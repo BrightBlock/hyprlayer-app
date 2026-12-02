@@ -4267,6 +4267,7 @@ name = "hyprlayer-ui"
 version = "0.1.0"
 dependencies = [
  "ghostty-vt",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

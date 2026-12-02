@@ -669,7 +669,7 @@ impl DocDetail {
                 .into_any_element()
         } else {
             hyprlayer_ui::markdown::view(&self.preview, cx)
-                .stream_fade(false)
+                .mt(-hyprlayer_ui::markdown::lead(&self.shown))
                 .on_reveal(self.reveal_handler())
                 .into_any_element()
         };
@@ -690,6 +690,8 @@ impl DocDetail {
                     div()
                         .id("doc-preview")
                         .relative()
+                        .flex()
+                        .flex_col()
                         .min_h(min)
                         .cursor_text()
                         .on_click(cx.listener(move |this, _, window, cx| {

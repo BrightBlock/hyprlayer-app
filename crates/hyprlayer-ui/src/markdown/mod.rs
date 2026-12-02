@@ -1,4 +1,4 @@
-//! Transcript markdown on gpui-component's TextView, styled as `MarkdownPreview`'s `.md` prose.
+//! Transcript markdown on gpui-base's TextView, styled as `MarkdownPreview`'s `.md` prose.
 //! Every painted view joins one window selection in paint order; a row gpui `list` scrolls out of
 //! view stops painting and leaves it (`tests.rs`).
 
@@ -7,10 +7,11 @@ use std::collections::HashMap;
 use gpui::{
     App, AppContext as _, Entity, FontWeight, Overflow, Rems, StyleRefinement, Styled as _,
 };
-use gpui_component::text::{TextView, TextViewState, TextViewStyle};
+use gpui_base::{TextView, TextViewMotion, TextViewState, TextViewStyle};
+use gpui_component::ActiveTheme as _;
 
 use crate::fonts;
-use crate::scale::{zpx, BASE_REM};
+use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed as _};
 
@@ -45,16 +46,46 @@ impl Store {
     }
 }
 
-/// `state` as `MarkdownPreview` renders it: selectable `text-body-lg` prose whose streamed words
-/// fade in. Only web and mail links stay links: `cx.open_url` hands anything else to the OS opener
-/// (`ShellExecuteW` on Windows).
+/// `state` as `MarkdownPreview` renders it: selectable `text-body-lg` prose, shown whole as it
+/// streams. Only web and mail links stay links: `cx.open_url` hands anything else to the OS
+/// opener (`ShellExecuteW` on Windows).
 pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
     view_typed(state, Type::BodyLg, cx)
 }
 
-/// `view` with body text in `base`; inline code follows it at `0.85em`, as `.md` sizes it.
+/// `view` with body text in `base`; inline code a token near `0.85em`, as `.md` sizes it.
 pub fn view_typed(state: &Entity<TextViewState>, base: Type, cx: &App) -> TextView {
     let t = tokens(cx);
+    TextView::new(state)
+        .style(style(cx))
+        .typed(base)
+        .selectable(true)
+        .motion(TextViewMotion::default())
+        .inline_code_style(
+            StyleRefinement::default()
+                .font_family(fonts::mono().family)
+                .text_size(code_size(base).size())
+                .bg(t.panel_2)
+                .rounded(zpx(4.))
+                .px(zpx(4.))
+                .py(zpx(2.)),
+        )
+        // `pl-6`: the marker hangs in a 24px column, outside the text.
+        .list_style(StyleRefinement::default().text_color(t.ink).min_w(zpx(24.)))
+        .blockquote_style(
+            StyleRefinement::default()
+                .border_color(t.edge)
+                .text_color(t.ink_dim)
+                .pl(zpx(12.)),
+        )
+        .code_block_actions(|block, _, _| fence::Header::new(block.lang(), block.code()))
+        .link(|link, _| openable(&link.url).then(|| link.clone()))
+}
+
+/// The `.md` style on the component theme's colours. Built whole rather than over the theme's
+/// own, which lights a hovered table row. Fences keep the theme's highlighter, installed with it.
+fn style(cx: &App) -> TextViewStyle {
+    let (t, theme) = (tokens(cx), cx.theme());
     let code_block = StyleRefinement::default()
         .typed(Type::Meta)
         .bg(t.panel)
@@ -69,63 +100,76 @@ pub fn view_typed(state: &Entity<TextViewState>, base: Type, cx: &App) -> TextVi
         .bg(gpui::transparent_black())
         .rounded(gpui::px(0.));
     table.overflow.x = Some(Overflow::Scroll);
-    let style = TextViewStyle::default()
-        // The second argument is the 14px heading base, not the rem size; the compat style takes
-        // only pixels, so headings don't follow zoom.
-        .heading_font_size(|level, _| {
-            match level {
-                1 => Type::H2,
-                2 => Type::H3,
-                3 => Type::Title,
-                _ => Type::Body,
-            }
-            .size()
-            .to_pixels(gpui::px(BASE_REM))
-        })
-        .code_block(code_block)
-        .table(table)
-        .table_head(
+    let edge = t.edge;
+    TextViewStyle::default()
+        .with_foreground(theme.foreground)
+        .with_muted_foreground(theme.muted_foreground)
+        .with_link(theme.link)
+        .with_selection(theme.selection)
+        .with_code_background(theme.muted)
+        .with_border(t.edge)
+        .with_dark(theme.is_dark())
+        .with_heading(move |level| heading(level, edge))
+        .with_code_block(code_block)
+        .with_table(table)
+        .with_table_head(
             StyleRefinement::default()
                 .bg(t.panel_2)
                 .text_color(t.ink)
                 .font_weight(FontWeight::MEDIUM),
         )
-        .table_cell(StyleRefinement::default().px(zpx(8.)).py(zpx(4.)))
-        .inline_code(gpui::HighlightStyle {
+        .with_table_cell(StyleRefinement::default().px(zpx(8.)).py(zpx(4.)))
+        .with_inline_code(gpui::HighlightStyle {
             background_color: Some(t.panel_2),
             ..Default::default()
-        });
-    TextView::new(state)
-        .style(style)
-        .typed(base)
-        .selectable(true)
-        .stream_fade(STREAM_FADE)
-        .inline_code_style(
-            StyleRefinement::default()
-                .font_family(fonts::mono().family)
-                .text_size(Rems(base.size().0 * 0.85))
-                .bg(t.panel_2)
-                .rounded(zpx(4.))
-                .px(zpx(4.))
-                .py(zpx(2.)),
-        )
-        .list_style(StyleRefinement::default().text_color(t.ink))
-        .blockquote_style(
-            StyleRefinement::default()
-                .border_color(t.edge)
-                .text_color(t.ink_dim)
-                .pl(zpx(12.)),
-        )
-        .code_block_actions(|block, _, _| fence::Header::new(block.lang(), block.code()))
-        .link(|link, _| openable(&link.url).then(|| link.clone()))
+        })
 }
 
-const STREAM_FADE: bool = true;
+/// `.md h1`-`h4`. The block before a heading already leaves the 12px paragraph gap, so `pt` is the
+/// rest of its `mt`; `pb` is the next block's 12px `my-3`, which collapses over the heading's `mb`.
+fn heading(level: u8, edge: gpui::Hsla) -> StyleRefinement {
+    let (token, top) = match level {
+        1 => (Type::H2, 12.),
+        2 => (Type::H3, 12.),
+        3 => (Type::Title, 4.),
+        4 => (Type::Body, 4.),
+        _ => return StyleRefinement::default(),
+    };
+    let el = StyleRefinement::default().typed(token).pt(zpx(top));
+    match level {
+        1 => el.pb(zpx(4.)).border_b_1().border_color(edge).mb(zpx(12.)),
+        4 => el.font_weight(FontWeight::SEMIBOLD).pb(zpx(12.)),
+        _ => el.pb(zpx(12.)),
+    }
+}
+
+/// `first:mt-0`: a text that opens with a heading pulls the view up by that heading's `pt`.
+pub fn lead(text: &str) -> Rems {
+    let hashes = text.trim_start().bytes().take_while(|b| *b == b'#').count();
+    let opens = text.trim_start()[hashes..].starts_with([' ', '\t']);
+    zpx(match (hashes, opens) {
+        (1 | 2, true) => 12.,
+        (3 | 4, true) => 4.,
+        _ => 0.,
+    })
+}
+
+/// `0.85em` of `base`, as the nearest token.
+fn code_size(base: Type) -> Type {
+    match base {
+        Type::BodyLg => Type::Ui,
+        Type::Body | Type::Ui => Type::Meta,
+        _ => Type::Tag,
+    }
+}
 
 /// What the drive bridge reads of the prose style: whether streamed words fade in and whether a
-/// hovered table row lights up (gpui-component's theme always sets one).
-pub fn dump() -> serde_json::Value {
-    serde_json::json!({ "streamFade": STREAM_FADE, "tableRowHover": true })
+/// hovered table row lights up.
+pub fn dump(cx: &App) -> serde_json::Value {
+    serde_json::json!({
+        "streamFade": !TextViewMotion::default().stream_fade().is_zero(),
+        "tableRowHover": style(cx).table_row_hover().is_some(),
+    })
 }
 
 /// `text` as Markdown that renders as itself, so plain text (a prompt, thinking) joins the same

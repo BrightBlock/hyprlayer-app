@@ -4,8 +4,8 @@
 use std::sync::{Arc, Once};
 
 use gpui::{App, Hsla};
+use gpui_base::TextView;
 use gpui_component::highlighter::{HighlightTheme, LanguageRegistry};
-use gpui_component::text::TextView;
 use serde_json::{json, Value};
 
 use crate::markdown::{self, Store};
