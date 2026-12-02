@@ -481,6 +481,11 @@ impl ValidateFlow {
         self.plan_key(cx).filter(|k| *k != rows::INLINE_PLAN_KEY)
     }
 
+    /// The plan doc as last read.
+    pub fn plan_document<'a>(&self, cx: &'a App) -> Option<&'a Document> {
+        self.doc.as_ref()?.1.read(cx).last()
+    }
+
     pub fn tasks_done(&self) -> bool {
         self.facts.is_some_and(|(_, f)| f.tasks_done)
     }

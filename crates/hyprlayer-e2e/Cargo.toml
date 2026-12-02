@@ -95,6 +95,10 @@ name = "gpui_validate_flow"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_ready_validate"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_goal_handoff"
 required-features = ["gpui"]
 
