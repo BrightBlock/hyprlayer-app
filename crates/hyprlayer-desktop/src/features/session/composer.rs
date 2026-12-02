@@ -545,6 +545,10 @@ impl Composer {
         self.recall(recall, window, cx);
     }
 
+    pub fn walking(&self) -> bool {
+        self.walk.index.is_some()
+    }
+
     /// `session.historyNext`: only while walking.
     pub fn history_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let recall = history::next(&self.prompts(cx), &self.walk);
