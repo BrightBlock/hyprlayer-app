@@ -3,6 +3,8 @@
 //! (`lib/diagnostics.ts`, the Help menu, Settings → Advanced) and Send test
 //! (`NotificationsSettings`). Needs `--features gpui`.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use hyprlayer_client::server_version::SERVER_VERSION;
@@ -11,6 +13,7 @@ use hyprlayer_core::system::FullDiskAccess;
 use hyprlayer_desktop::config::{Config, DiskAccess};
 use hyprlayer_desktop::effects::{self, Op};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::{Toast, Tone};
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
@@ -28,6 +31,11 @@ const COPIED_BODY: &str = "Home paths are masked; review it before sharing.";
 const UNDER_ACTION: &str = "settings:keyboard:nav.projectDocs:edit";
 const TEST_TITLE: &str = "Hyprlayer test toast";
 const TEST_BODY: &str = "If you see this, notifications are wired up correctly.";
+/// `showUpdateToast` and `useReviewDelivery`'s copy.
+const UPDATE: &str = "Update available";
+const RESTART: &str = "Restart to update";
+const UPDATING: &str = "Updating…";
+const SENT: &str = "2 comments sent to Claude";
 
 fn toast(d: &Value) -> &Value {
     &d["shell"]["toast"]
@@ -301,6 +309,87 @@ fn gpui_system() {
         "the row reads failed",
         failed && painted(&d, "settings:notifications:test-status"),
         json!({ "status": d["shell"]["settings"]["page"]["test"] }),
+    );
+
+    j.step("an action toast's button waits on its action, as `busyLabel` does");
+    let runs = Rc::new(Cell::new(0));
+    let settled = Rc::new(Cell::new(false));
+    shell.nav(|n, _, cx| {
+        let (runs, settled) = (runs.clone(), settled.clone());
+        let toast = Toast::new(UPDATE, Tone::Ok)
+            .awaited_action(RESTART, move |_, cx| {
+                runs.set(runs.get() + 1);
+                let settled = settled.clone();
+                cx.spawn(async move |cx| {
+                    while !settled.get() {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                    }
+                })
+            })
+            .busy_label(UPDATING);
+        n.show_toast(toast, cx)
+    });
+    let (offered, _) = shell.wait(PAINT, |d| {
+        titled(d, UPDATE) && toast(d)["action"] == json!(RESTART) && toast(d)["left"].is_null()
+    });
+    shell.click("toast:action");
+    let (busy, d) = shell.wait(PAINT, |d| {
+        toast(d)["action"] == json!(UPDATING) && toast(d)["busy"] == json!(true)
+    });
+    let busy_face = face(&d);
+    shell.click("toast:action");
+    shell.wait(Duration::from_millis(500), |_| false);
+    let once = runs.get() == 1;
+    settled.set(true);
+    let (back, d) = shell.wait(PAINT, |d| {
+        toast(d)["action"] == json!(RESTART) && toast(d)["busy"].is_null()
+    });
+    j.guard(
+        "it reads Updating… and takes no second click until the action settles, then reads as before",
+        offered && busy && once && back && runs.get() == 1,
+        json!({ "busy": busy_face, "runs": runs.get(), "after": face(&d) }),
+    );
+    shell.click("toast:dismiss");
+    shell.wait(PAINT, |d| toast(d).is_null());
+
+    j.step("a timed action toast counts down like a plain one");
+    shell.nav(|n, _, cx| {
+        let toast = Toast::new(SENT, Tone::Ok)
+            .action("Back to chat", |_, _| {})
+            .timed();
+        n.show_toast(toast, cx)
+    });
+    let (timed, d) = shell.wait(PAINT, |d| titled(d, SENT) && toast(d)["left"] == json!(5));
+    let shown = face(&d);
+    let (counted, _) = shell.wait(PAINT, |d| toast(d)["left"] == json!(3));
+    let (hidden, _) = shell.wait(PAINT, |d| toast(d).is_null() && !painted(d, "toast"));
+    j.guard(
+        "it keeps its action, counts down from 5 and hides itself",
+        timed && counted && hidden && shown["action"] == json!("Back to chat"),
+        json!({ "toast": shown, "counted": counted, "hidden": hidden }),
+    );
+
+    j.step("a dropped link's notice replaces the toast, as `showLost` does");
+    shell.nav(|n, _, cx| {
+        let toast = Toast::new(UPDATE, Tone::Ok).action(RESTART, |_, _| {});
+        n.show_toast(toast, cx)
+    });
+    let (up, _) = shell.wait(PAINT, |d| titled(d, UPDATE));
+    shell.link().cut(true);
+    let (replaced, d) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("lost") && painted(d, "recovery") && toast(d).is_null()
+    });
+    let during = toast(&d).clone();
+    shell.link().cut(false);
+    let (back, d) = shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == json!("connected") && !painted(d, "recovery")
+    });
+    j.guard(
+        "the sticky toast is gone while the link is down and doesn't come back with it",
+        up && replaced && back && toast(&d).is_null() && !painted(&d, "toast"),
+        json!({ "during": during, "after": toast(&d) }),
     );
 
     j.step("granted access clears the dismissed flag");

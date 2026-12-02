@@ -330,10 +330,11 @@ fn gpui_quick_settings() {
     let (dismissed, d) = shell.wait(PAINT, |d| {
         qs(d)["error"].is_null() && !painted(d, "quick-settings:error")
     });
+    let shared = shell.nav(|n, _, cx| n.services.settings.read(cx).error.is_some());
     j.guard(
-        "Dismiss clears it and the popover stays open",
-        dismissed && open(&d),
-        json!({ "error": qs(&d)["error"] }),
+        "Dismiss clears its own note and the popover stays open; the error other settings pages show stays",
+        dismissed && open(&d) && shared,
+        json!({ "error": qs(&d)["error"], "storeKeepsError": shared }),
     );
 
     j.step("links navigate and close the popover");

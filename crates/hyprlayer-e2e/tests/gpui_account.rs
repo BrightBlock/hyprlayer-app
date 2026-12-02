@@ -39,6 +39,10 @@ fn closed(d: &Value) -> bool {
     acct(d)["open"] == json!(false) && !painted(d, PANEL)
 }
 
+fn route(d: &Value) -> &str {
+    d["shell"]["route"]["page"].as_str().unwrap_or_default()
+}
+
 fn op<'a>(d: &'a Value, which: &str) -> &'a Value {
     &acct(d)[which]["state"]
 }
@@ -160,6 +164,20 @@ fn open_popover(shell: &mut Shell) -> (bool, Value) {
     shell.wait(PAINT, open)
 }
 
+fn sidebar(d: &Value) -> Option<bool> {
+    d["shell"]["sidebarCollapsed"].as_bool()
+}
+
+/// Opens the popover, which takes focus, presses the chord, then closes it with Escape.
+fn chord_while_open(shell: &mut Shell, id: &str, done: impl Fn(&Value) -> bool) -> bool {
+    let (shown, _) = open_popover(shell);
+    shell.chord(id);
+    let (ran, _) = shell.wait(PAINT, done);
+    shell.key("escape");
+    let (gone, _) = shell.wait(PAINT, closed);
+    shown && ran && gone
+}
+
 #[test]
 fn gpui_account() {
     let io = Io::start();
@@ -223,6 +241,22 @@ fn gpui_account() {
         "Escape, the button and a press outside each close it",
         escaped && gone && toggled && outside && !painted(&d, "status-popover"),
         json!({ "escape": gone, "button": toggled, "outside": outside }),
+    );
+
+    j.step("app chords run while the popover holds focus, as Tauri's window listener does");
+    let before = sidebar(&shell.dump());
+    let sidebar_ran = chord_while_open(&mut shell, "view.toggleProjectSidebar", |d| {
+        sidebar(d) != before
+    });
+    let sidebar_back = chord_while_open(&mut shell, "view.toggleProjectSidebar", |d| {
+        sidebar(d) == before
+    });
+    let library = chord_while_open(&mut shell, "nav.library", |d| route(d) == "library");
+    let home = chord_while_open(&mut shell, "nav.dashboard", |d| route(d) == "home");
+    j.guard(
+        "the sidebar, Library and Dashboard chords each run with the popover open, and Escape still closes it",
+        sidebar_ran && sidebar_back && library && home,
+        json!({ "sidebar": sidebar_ran && sidebar_back, "library": library, "dashboard": home }),
     );
 
     j.step("Sign in opens the browser once and waits for GitHub");

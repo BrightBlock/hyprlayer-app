@@ -241,33 +241,52 @@ fn gpui_quit() {
     let (quitted, d) = shell.wait(SETTLE, |d| quits(d) == 6 && closed(d));
     j.guard("its Quit records the quit", quitted, shown(&d));
 
-    j.step("Tab and Shift-Tab cycle the quit dialog's controls");
+    j.step("Tab cycles from the autofocused Quit, as useFocusTrap does over Tauri's tabbables");
+    let ticked = |d: &Value| quit(d)["dontAskAgain"] == json!(true);
     let (_, reopened, _) = ask(&mut shell);
-    let tab_to_dont_ask = shell.key("tab")
-        && shell.key("space")
-        && shell
-            .wait(PAINT, |d| quit(d)["dontAskAgain"] == json!(true))
-            .0;
-    let tab_to_cancel = shell.key("tab") && shell.key("enter") && shell.wait(PAINT, closed).0;
-    let (_, reopened_again, _) = ask(&mut shell);
-    let shift_tab_to_confirm = shell.key("shift-tab")
-        && shell.key("enter")
-        && shell.wait(SETTLE, |d| quits(d) == 7 && closed(d)).0;
-    let total_quits = quits(&shell.dump());
+    let tab_to_box = shell.key("tab") && shell.key("space") && shell.wait(PAINT, ticked).0;
+    let around_to_box = ["tab", "tab", "tab", "space"].iter().all(|k| shell.key(k))
+        && shell.wait(PAINT, |d| !ticked(d)).0;
+    shell.key("escape");
+    shell.wait(PAINT, closed);
+    let (_, back_asked, _) = ask(&mut shell);
+    let shift_tab_to_cancel =
+        shell.key("shift-tab") && shell.key("enter") && shell.wait(PAINT, closed).0;
+    let cancelled = quits(&shell.dump()) == 6;
     j.guard(
-        "Tab advances through checkbox and Cancel; Shift-Tab wraps back to Quit",
-        reopened
-            && tab_to_dont_ask
-            && tab_to_cancel
-            && reopened_again
-            && shift_tab_to_confirm
-            && total_quits == 7,
+        "Tab wraps from Quit to the box, then Cancel, Quit and the box; Shift-Tab steps back to Cancel",
+        reopened && tab_to_box && around_to_box && back_asked && shift_tab_to_cancel && cancelled,
         json!({
-            "tabToDontAsk": tab_to_dont_ask,
-            "tabToCancel": tab_to_cancel,
-            "shiftTabToConfirm": shift_tab_to_confirm,
-            "quits": total_quits,
+            "tabToBox": tab_to_box,
+            "aroundToBox": around_to_box,
+            "shiftTabToCancel": shift_tab_to_cancel,
+            "quits": quits(&shell.dump()),
         }),
+    );
+
+    block_settings_writes(&sandbox.app_config, true);
+    let (_, asked, _) = ask(&mut shell);
+    let box_back_to_quit = ["tab", "space", "shift-tab", "enter"]
+        .iter()
+        .all(|k| shell.key(k))
+        && shell
+            .wait(SETTLE, |d| {
+                quit(d)["error"].is_string()
+                    && painted(d, "quit:error")
+                    && quit(d)["busy"] == json!(false)
+            })
+            .0;
+    let tab_to_dismiss = ["tab", "tab", "enter"].iter().all(|k| shell.key(k))
+        && shell
+            .wait(PAINT, |d| quit(d)["error"].is_null() && open(d))
+            .0;
+    block_settings_writes(&sandbox.app_config, false);
+    shell.key("escape");
+    let (gone, d) = shell.wait(PAINT, closed);
+    j.guard(
+        "Shift-Tab wraps from the box to Quit, and the error's Dismiss sits between the box and Cancel",
+        asked && box_back_to_quit && tab_to_dismiss && gone && quits(&d) == 6,
+        json!({ "boxBackToQuit": box_back_to_quit, "tabToDismiss": tab_to_dismiss, "quits": quits(&d) }),
     );
 
     shell.quit();
