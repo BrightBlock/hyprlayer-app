@@ -26,6 +26,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_desktop::{keymap, shell};
 use hyprlayer_e2e::agent_stub::{install, set_engine, SCREEN_TUI};
+use hyprlayer_e2e::desktop::settle;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, keystrokes, text, Journey, Sandbox, Server, Value};
 use hyprlayer_ui::track::Tracker;
@@ -369,6 +370,7 @@ fn gpui_terminal() {
         Some(Target::LocalProfile(proxy_dir)),
     )
     .expect("prepare the desktop's profile");
+    let config = settle(config);
 
     let mut cx = TestAppContext::single();
     cx.executor().allow_parking();

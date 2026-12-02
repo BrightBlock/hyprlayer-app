@@ -1,7 +1,7 @@
 //! Quick settings (`SettingsButton`, `SettingsPopover`) through the GPUI title bar: the gear and
 //! ⌘, open it, Escape and an outside press close it, appearance restyles, the machine toggles
 //! survive a relaunch, the server-backed rows land on an independent client, a failed save shows
-//! its note until dismissed, links navigate or wait for their feature, and a dropped server closes
+//! its note until dismissed, links navigate or open the tour, and a dropped server closes
 //! it for good. Needs `--features gpui`.
 
 use std::path::Path;
@@ -36,8 +36,6 @@ const ROWS: [&str; 9] = [
     "quick-settings:link:keyboard",
     "quick-settings:link:all-settings",
 ];
-/// The tour and What's new (G11f) register when they land.
-const WAITING: [&str; 2] = ["tour", "whats-new"];
 
 fn qs(d: &Value) -> &Value {
     &d["shell"]["quickSettings"]
@@ -437,22 +435,27 @@ fn gpui_quick_settings() {
     shell.key("escape");
     shell.wait(PAINT, |d| !painted(d, "archive"));
 
-    j.step("links whose feature hasn't landed stay put");
-    let (_, d) = open_popover(&mut shell);
-    let route = d["shell"]["route"].clone();
-    let disabled: Vec<bool> = WAITING
-        .iter()
-        .map(|to| link(&d, to)["enabled"] == json!(false))
-        .collect();
-    for to in WAITING {
-        shell.click(&format!("quick-settings:link:{to}"));
-    }
-    let d = shell.dump();
+    j.step("Take the tour and What's new open the tour and close the popover");
+    open_popover(&mut shell);
+    shell.click("quick-settings:link:tour");
+    let (toured, d) = shell.wait(SETTLE, |d| {
+        d["tour"]["active"]["step"] == json!("fr.intro") && painted(d, "tour-coach") && closed(d)
+    });
+    let tour_at = d["tour"]["active"]["step"].clone();
+    shell.click("tour-skip-tour");
+    shell.wait(PAINT, |d| d["tour"]["active"].is_null());
+    open_popover(&mut shell);
+    shell.click("quick-settings:link:whats-new");
+    let (carded, d) = shell.wait(SETTLE, |d| {
+        d["tour"]["cardOpen"] == json!(true) && painted(d, "whats-new") && closed(d)
+    });
     j.guard(
-        "Take the tour and What's new are disabled; clicks neither navigate nor close",
-        disabled.iter().all(|d| *d) && d["shell"]["route"] == route && open(&d),
-        json!({ "disabled": disabled, "route": d["shell"]["route"], "open": open(&d) }),
+        "Take the tour starts first run at its intro, and What's new opens the card",
+        toured && carded,
+        json!({ "tour": tour_at, "cardOpen": d["tour"]["cardOpen"] }),
     );
+    shell.click("whats-new-dismiss");
+    shell.wait(PAINT, |d| !painted(d, "whats-new"));
 
     j.step("a dropped server closes it and keeps it shut");
     let killed = io.handle().block_on(server.kill());

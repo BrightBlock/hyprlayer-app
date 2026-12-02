@@ -230,7 +230,9 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   that adds `px(..)` lengths, run `node scripts/zoomable-px.mjs`; a site that needs real
   `Pixels` stays `gpui::px`, and the codemod skips it: window geometry, the drive bridge's
   points, `Popover::offset`, the terminal's cell paint (its size is the terminal font size, a
-  setting of its own) and the markdown tests' hit points. Text size scales the type tokens only.
+  setting of its own), the markdown tests' hit points, the tour's geometry on tracker bounds,
+  the pop shadow, and text measured at zoom 1, whose width callers apply through `zpx`. Text
+  size scales the type tokens only.
   The macOS traffic lights don't move with the zoom.
 
 ### Terminal

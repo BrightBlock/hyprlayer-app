@@ -1,0 +1,96 @@
+{
+  "scenario": "gpui_onboarding_resume",
+  "steps": [
+    {
+      "step": "Exit setup leaves the shell, with a way back",
+      "guards": [
+        {
+          "guard": "from the CLI step, Exit setup shows the shell",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the empty sidebar says setup is required, and no tour launches without a config",
+          "ok": true,
+          "evidence": {
+            "decided": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "Setup required. reopens the wizard at its first step",
+      "guards": [
+        {
+          "guard": "the wizard is back, at the name",
+          "ok": true,
+          "evidence": {
+            "step": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "a relaunch on a config still missing opens setup again",
+      "guards": [
+        {
+          "guard": "the wizard opens on its own at launch",
+          "ok": true,
+          "evidence": {
+            "step": 1,
+            "config": "missing"
+          }
+        },
+        {
+          "guard": "the tour store from the first launch counts as stored",
+          "ok": true,
+          "evidence": {
+            "storedAtLaunch": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "finishing setup on the relaunch opens the what's-new card, not first run",
+      "guards": [
+        {
+          "guard": "setup runs through to Set up",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the card opens with what shipped since the last release before the tour",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "since": "0.8.24",
+              "replay": false,
+              "label": "NEW SINCE 0.8.24",
+              "title": "Meet the Lead Engineer",
+              "rows": [
+                {
+                  "id": "wn.resume",
+                  "title": "Agents resume after a restart",
+                  "line": "In their own tabs, mid-conversation."
+                },
+                {
+                  "id": "wn.server",
+                  "title": "Server stats in the status bar",
+                  "line": "CPU, memory and agents for the server you’re on."
+                }
+              ],
+              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite."
+            }
+          }
+        },
+        {
+          "guard": "and first run waits for Help",
+          "ok": true,
+          "evidence": {
+            "firstRun": "new"
+          }
+        }
+      ]
+    }
+  ]
+}
