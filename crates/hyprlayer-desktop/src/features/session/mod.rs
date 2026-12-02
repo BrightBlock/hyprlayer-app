@@ -22,3 +22,4 @@ pub mod tasks;
 pub mod tools;
 pub mod transcript;
 pub mod view;
+pub mod written;

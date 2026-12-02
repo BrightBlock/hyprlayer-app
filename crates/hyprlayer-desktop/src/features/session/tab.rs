@@ -470,7 +470,8 @@ impl SessionTab {
             return;
         };
         let dismissed: HashSet<String> = spec.dismissed_docs.iter().cloned().collect();
-        let path = detect_handoff_doc(&entry.view.items, &dismissed)
+        let written = super::written::of(&entry.workstream_id, cx);
+        let path = detect_handoff_doc(&entry.view.items, written, &dismissed)
             .filter(|p| !spec.docs.iter().any(|d| &d.path == p))
             .filter(|p| self.attached.as_ref() != Some(p));
         if let Some(path) = path {

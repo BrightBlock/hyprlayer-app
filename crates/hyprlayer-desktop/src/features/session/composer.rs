@@ -22,6 +22,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::session::transcript::{is_terminal, Attachment, AttachmentKind};
+use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
@@ -248,10 +249,10 @@ pub struct DocChip {
 pub type DocSource = Rc<dyn Fn(Stage, &App) -> Vec<DocChip>>;
 
 /// `suggestedDocKind`: the doc kind a mode suggests the last of, or `None` for no suggestion.
-pub fn suggested_doc_kind(stage: Stage) -> Option<&'static str> {
+pub fn suggested_doc_kind(stage: Stage) -> Option<DocType> {
     match stage {
-        Stage::Plan => Some("research"),
-        Stage::Implement | Stage::Validate => Some("plan"),
+        Stage::Plan => Some(DocType::Research),
+        Stage::Implement | Stage::Validate => Some(DocType::Plan),
         _ => None,
     }
 }
