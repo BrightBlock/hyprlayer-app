@@ -267,6 +267,19 @@
       ]
     },
     {
+      "step": "a plan session follows the plan it writes, not the one it was handed",
+      "guards": [
+        {
+          "guard": "its aside holds the plan it wrote, not the plan its prompt handed it",
+          "ok": true,
+          "evidence": {
+            "plan": "written.md",
+            "view": "plan"
+          }
+        }
+      ]
+    },
+    {
       "step": "a closed adopted tab stays closed after a relaunch",
       "guards": [
         {

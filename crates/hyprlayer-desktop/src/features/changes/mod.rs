@@ -401,7 +401,7 @@ fn plan_signal(nav: &Navigation, cx: &App) -> Option<PlanSignal> {
     Some(PlanSignal {
         session: entry.id.clone(),
         // `usePlanKey`: the inline key too, which the panel reads from the transcript.
-        plan: ready::session_plan(&entry.view.items).map(|plan| plan.key),
+        plan: ready::session_plan(&entry.view.items, entry.stage).map(|plan| plan.key),
         stage: entry.stage,
         live: entry.live,
         hydrated: !entry.view.items.is_empty() && !entry.reloading,
