@@ -473,6 +473,16 @@ fn gpui_goal_start() {
         .first()
         .is_some_and(|tab| shell.click(tab));
     let (chipped, d) = shell.wait(SETTLE, |d| painted(d, "status:goal"));
+    // At 1400 Tauri's chip truncates its label: it ends before the scripts button, effort before it.
+    let size = shell.bounds().size;
+    shell.resize(1400., f32::from(size.height));
+    shell.wait(SETTLE, |d| painted(d, "status:goal"));
+    let bar = ["status:effort", "status:goal", "scripts-button"].map(|id| shell.bounds_of(id));
+    shell.resize(f32::from(size.width), f32::from(size.height));
+    let fits = bar.windows(2).all(|w| {
+        w[0].zip(w[1])
+            .is_some_and(|(a, b)| a.right() <= b.left() + gpui::px(1.))
+    });
     let chip = d["shell"]["controls"]["goal"]["text"]
         .as_str()
         .unwrap_or_default()
@@ -529,6 +539,11 @@ fn gpui_goal_start() {
             "stopped": stopped,
             "status": d["shell"]["controls"]["goal"]["status"],
         }),
+    );
+    j.guard(
+        "the chip's label truncates, so effort, the chip and the scripts button sit side by side",
+        fits,
+        json!({ "fits": fits }),
     );
 
     j.step("Save on an edit sheet beside only its goal's session tab saves and closes the sheet");

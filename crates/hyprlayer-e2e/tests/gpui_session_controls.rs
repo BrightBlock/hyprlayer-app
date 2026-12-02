@@ -437,6 +437,21 @@ fn gpui_session_controls() {
             .wait(SETTLE, |d| painted(d, "status:model:harnesses"))
             .0
     });
+    // `End` puts Harnesses last, 4px above the padding box's bottom, in rows an 8px gutter narrows.
+    shell.key("end");
+    let (ended, _) = shell.wait(SETTLE, |d| {
+        controls(d)["cursor"] == "status:model:harnesses"
+    });
+    let menu = shell.bounds_of("status:model:menu");
+    let last = shell.bounds_of("status:model:harnesses");
+    let inset = menu
+        .zip(last)
+        .map(|(m, l)| f32::from(m.bottom() - l.bottom()));
+    let row = last.map(|l| f32::from(l.size.width));
+    let separator = shell
+        .bounds_of("status:model:separator:harnesses")
+        .zip(last)
+        .is_some_and(|(s, l)| f32::from(s.size.height) >= 1. && s.size.width == l.size.width);
     shell.key("escape");
     let refolded = !unfolded
         || (shell.click("status:model")
@@ -456,6 +471,32 @@ fn gpui_session_controls() {
             "height": height.map(|h| h.round()),
             "scrolled": scrolled,
         }),
+    );
+    j.guard(
+        "after End the last row sits 4px above the bottom, rows are 158 wide beside the gutter, and a line sits above Harnesses",
+        ended
+            && inset.is_some_and(|i| (i - 4.).abs() < 0.5)
+            && row.is_some_and(|w| (w - 158.).abs() < 0.5)
+            && separator,
+        json!({ "ended": ended, "inset": inset, "row": row, "separator": separator }),
+    );
+
+    j.step("at 1180 wide the model button gives way to its padding, as Tauri's truncates");
+    let full = shell
+        .bounds_of("status:model")
+        .map(|b| f32::from(b.size.width));
+    shell.resize(1180., f32::from(size.height));
+    let narrow = shell
+        .wait(SETTLE, |d| painted(d, "status:model"))
+        .0
+        .then(|| shell.bounds_of("status:model"))
+        .flatten()
+        .map(|b| f32::from(b.size.width));
+    shell.resize(f32::from(size.width), f32::from(size.height));
+    j.guard(
+        "the model button is narrower than its label at 1180, and never below its 12px padding",
+        full.zip(narrow).is_some_and(|(f, n)| n < f && n >= 12.),
+        json!({ "shrinks": full.zip(narrow).map(|(f, n)| n < f), "floor": narrow.map(|n| n >= 12.) }),
     );
 
     j.step("an unstarted tab's picks are what its first send starts on");
