@@ -690,10 +690,12 @@
           "ok": true,
           "evidence": {
             "tab": {
-              "id": 4,
+              "id": 5,
               "title": "Web preview",
               "kind": "web",
               "key": null,
+              "origin": null,
+              "dot": null,
               "view": {
                 "url": null,
                 "opened": []
@@ -716,10 +718,12 @@
           "ok": true,
           "evidence": {
             "tab": {
-              "id": 4,
+              "id": 5,
               "title": "localhost:3000",
               "kind": "web",
               "key": "http://localhost:3000/",
+              "origin": null,
+              "dot": null,
               "view": {
                 "url": "http://localhost:3000/",
                 "opened": [
@@ -754,10 +758,12 @@
           "ok": true,
           "evidence": {
             "tab": {
-              "id": 4,
+              "id": 5,
               "title": "localhost:3000",
               "kind": "web",
               "key": "http://localhost:3000/",
+              "origin": null,
+              "dot": null,
               "view": {
                 "url": "http://localhost:3000/",
                 "opened": []
