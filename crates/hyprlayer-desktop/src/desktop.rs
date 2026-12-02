@@ -25,7 +25,7 @@ use crate::features::session::drafts::Drafts;
 use crate::features::session::kept::Kept;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
-use crate::features::terminal;
+use crate::features::{terminal, web};
 use crate::io::Io;
 use crate::navigation::{AppearanceChanged, Navigation};
 use crate::omarchy;
@@ -148,7 +148,14 @@ impl Desktop {
             navigation.downgrade(),
         );
         kinds::register(SESSION, tabs, cx);
+        crate::features::session_extras::register(
+            connection.clone(),
+            io.clone(),
+            navigation.downgrade(),
+            cx,
+        );
         terminal::register(connection.clone(), io.clone(), cx);
+        web::register(cx);
         let subscriptions = vec![
             // A quit runs no destructors, so a save still waiting would be lost.
             cx.on_app_quit(move |_, cx| {
@@ -333,6 +340,7 @@ impl Desktop {
                 "sessions": self.sessions.read(cx).fetches(),
             },
             "session": self.session_tab(cx).map(|tab| tab.read(cx).dump(cx)),
+            "extras": crate::features::session_extras::dump(self, cx),
             "watches": self.watch.read(cx).sends(),
             "painted": painted,
             "renders": self.renders,

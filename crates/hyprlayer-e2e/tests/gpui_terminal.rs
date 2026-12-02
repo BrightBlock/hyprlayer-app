@@ -1,6 +1,7 @@
 //! The GPUI terminal view against the real server: claude's `/effort` capture in the screen stub,
 //! attached from the desktop in a `TestAppContext`. After every step the grid's painted text must
-//! equal the `FrameScreen` it paints. Needs `--features gpui`.
+//! equal the `FrameScreen` it paints. Then the scripts dock (`ScriptDock.tsx`). Needs
+//! `--features gpui`.
 #![cfg(unix)] // windows: not yet ported: its stubs are `#!/bin/sh` scripts
 
 use std::time::{Duration, Instant};
@@ -209,6 +210,93 @@ fn event(cx: &mut TestAppContext, window: AnyWindowHandle, input: PlatformInput)
         window.dispatch_event(input, cx);
     })
     .expect("the window");
+}
+
+fn scripts(dump: &Value) -> &Value {
+    &dump["shell"]["scripts"]
+}
+
+/// The shown workstream's dock.
+fn dock(dump: &Value) -> &Value {
+    &scripts(dump)["dock"]
+}
+
+fn painted(dump: &Value, id: &str) -> bool {
+    dump["painted"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|p| p.as_str() == Some(id)))
+}
+
+fn bounds(cx: &mut TestAppContext, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.run_until_parked();
+    cx.read(|cx| Tracker::find(cx, id))
+}
+
+/// A tracked element's (width, height), rounded.
+fn size_of(cx: &mut TestAppContext, id: &str) -> Value {
+    bounds(cx, id).map_or(Value::Null, |b| {
+        json!([
+            f32::from(b.size.width).round(),
+            f32::from(b.size.height).round()
+        ])
+    })
+}
+
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+    let Some(at) = bounds(cx, id).map(|b| b.center()) else {
+        return false;
+    };
+    let clicked = cx
+        .update_window(window, |_, window, cx| {
+            hyprlayer_desktop::drive::click(window, at, cx)
+        })
+        .is_ok();
+    cx.run_until_parked();
+    clicked
+}
+
+/// Presses `id`'s centre and drags it `dy` down: a nudge starts the drag, then the move.
+fn drag_y(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, dy: f32) -> bool {
+    let Some(from) = bounds(cx, id).map(|b| b.center()) else {
+        return false;
+    };
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    let nudge = point(from.x, from.y + px(dy.signum() * 4.0));
+    let to = point(from.x, from.y + px(dy));
+    event(
+        cx,
+        window,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+    );
+    for position in [nudge, to] {
+        event(
+            cx,
+            window,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+        );
+    }
+    event(
+        cx,
+        window,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            modifiers,
+            click_count: 1,
+        }),
+    );
+    cx.run_until_parked();
+    true
 }
 
 /// The grid's cell at `(col, row)`, from its painted origin and the view's cell size.
@@ -861,7 +949,7 @@ printf '\033[?2004l'; stty sane
         json!({ "match": difference(tab(&dump, 2)), "kind": tab(&dump, 2)["kind"] }),
     );
 
-    j.step("a script tab runs the project's Run script, and a second one reattaches to it");
+    j.step("a script tab runs the project's Run script, and an attach tab shows the same run");
     io.handle()
         .block_on(client.set_scripts(
             project.clone(),
@@ -872,24 +960,27 @@ printf '\033[?2004l'; stty sane
             },
         ))
         .expect("set_scripts");
-    let script = || Kind::Script {
+    let script = Kind::Script {
         workstream: workstream.clone(),
         kind: ScriptKind::Run,
     };
-    open(&mut cx, &desktop, &workstream, script());
+    open(&mut cx, &desktop, &workstream, script);
     let (ran, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         let t = tab(d, 3);
         agrees(t) && shows(t, "G5_SCRIPT_READY")
     });
     let first = tab(&dump, 3)["terminalId"].clone();
-    open(&mut cx, &desktop, &workstream, script());
+    let attach = Kind::Attach {
+        terminal: first.as_str().unwrap_or_default().to_string(),
+    };
+    open(&mut cx, &desktop, &workstream, attach);
     let (again, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         let t = tab(d, 4);
         agrees(t) && shows(t, "G5_SCRIPT_READY")
     });
     let same = !first.is_null() && tab(&dump, 4)["terminalId"] == first;
     j.guard(
-        "the script's output paints, and the second tab shows the same run",
+        "the script's output paints, and the attach tab shows the same run",
         ran && again && same,
         json!({ "ran": ran, "again": again, "same_terminal": same }),
     );
@@ -911,7 +1002,10 @@ printf '\033[?2004l'; stty sane
             && d["zoom"]["terminalFontSize"] == json!(12)
             && t["size"] == before["size"]
     });
-    chord(&mut cx, any, "terminal.open");
+    let shell = Kind::Shell {
+        workstream: workstream.clone(),
+    };
+    open(&mut cx, &desktop, &workstream, shell);
     let (opened, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         tab(d, 5)["kind"] == json!("shell") && tab(d, 5)["frames"].as_u64().unwrap_or(0) > 0
     });
@@ -926,7 +1020,7 @@ printf '\033[?2004l'; stty sane
             .any(|l| l.trim() == "Chord")
     });
     j.guard(
-        "zoom steps every terminal's font and refits it; terminal.open opens a focused shell",
+        "zoom steps every terminal's font and refits it; a new shell tab takes focus",
         bigger && reset && opened && focused,
         json!({ "zoomed": bigger, "reset": reset, "opened": opened, "focused": focused }),
     );
@@ -1071,6 +1165,291 @@ printf '\033[?2004l'; stty sane
         "the tab runs a new shell, not a notice that the old one ended",
         fresh && tab(&dump, 4)["error"].is_null(),
         json!({ "fresh": fresh, "error": tab(&dump, 4)["error"] }),
+    );
+
+    j.step("terminal.open shows the dock on its first shell, which takes typing");
+    io.handle()
+        .block_on(client.set_scripts(
+            project.clone(),
+            ScriptSettings {
+                setup: "printf 'G5_SETUP_DONE\\n'".into(),
+                run: "printf 'G5_DOCK_RUN http://localhost:43210\\n'; exec sleep 600".into(),
+                archive: String::new(),
+            },
+        ))
+        .expect("set_scripts");
+    // Tall enough that a full-height dock (760) shows whole.
+    cx.simulate_window_resize(any, size(px(1400.0), px(1000.0)));
+    let (_, before) = wait(&mut cx, &desktop, Duration::ZERO, |_| true);
+    let hidden = !painted(&before, "scripts-dock") && painted(&before, "scripts-button");
+    chord(&mut cx, any, "terminal.open");
+    let (shown, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        painted(d, "scripts-dock")
+            && dock(d)["tab"] == json!({ "terminal": 1 })
+            && dock(d)["view"]["frames"].as_u64().unwrap_or(0) > 0
+    });
+    for k in [
+        "e", "c", "h", "o", "space", "shift-d", "o", "c", "k", "e", "d", "enter",
+    ] {
+        key(&mut cx, any, k);
+    }
+    let (typed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        lines(&dock(d)["view"], "painted")
+            .iter()
+            .any(|l| l.trim() == "Docked")
+    });
+    j.guard(
+        "the dock opens on terminal 1, and its shell takes the keys",
+        hidden && shown && typed,
+        json!({ "hidden_before": hidden, "shown": shown, "typed": typed }),
+    );
+    let shell = dock(&dump)["view"]["terminalId"].clone();
+
+    j.step(
+        "terminal.open hides it from inside its shell; chords still land; it reopens on that shell",
+    );
+    chord(&mut cx, any, "terminal.open");
+    let (gone, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        !painted(d, "scripts-dock") && dock(d)["shown"] == json!("closed")
+    });
+    chord(&mut cx, any, "view.toggleProjectSidebar");
+    let (landed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["sidebarCollapsed"] == json!(true)
+    });
+    chord(&mut cx, any, "view.toggleProjectSidebar");
+    chord(&mut cx, any, "terminal.open");
+    let (back, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        painted(d, "scripts-dock") && !shell.is_null() && dock(d)["view"]["terminalId"] == shell
+    });
+    let pressed = click(&mut cx, any, "scripts-button");
+    let (off, _) = wait(&mut cx, &desktop, SETTLE, |d| !painted(d, "scripts-dock"));
+    let pressed = pressed && click(&mut cx, any, "scripts-button");
+    let (on, _) = wait(&mut cx, &desktop, SETTLE, |d| painted(d, "scripts-dock"));
+    j.guard(
+        "the chord and the status bar button toggle it, and a hidden shell keeps no focus",
+        gone && landed && back && pressed && off && on,
+        json!({ "hidden": gone, "chord_landed": landed, "same_shell": back, "button": pressed && off && on }),
+    );
+
+    j.step(
+        "scripts.run opens the dock on Run and starts it; the bar, the tab and the port show it",
+    );
+    // Off macOS the focused shell takes ctrl+r (xterm's reverse search), as in Tauri; Run/Stop stands in.
+    let run_or_stop = |cx: &mut TestAppContext| {
+        if cfg!(target_os = "macos") {
+            chord(cx, any, "scripts.run");
+        } else {
+            click(cx, any, "scripts-dock:run");
+        }
+    };
+    run_or_stop(&mut cx);
+    let (started, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["tab"] == json!("run")
+            && dock(d)["body"] == json!("script")
+            && shows(&dock(d)["view"], "G5_DOCK_RUN")
+            && dock(d)["running"] == json!(true)
+            && scripts(d)["running"] == json!(true)
+            && painted(d, "scripts-button:running")
+            && painted(d, "scripts-dock:tab:run:running")
+            && painted(d, "scripts-dock:open-port")
+    });
+    let opened = click(&mut cx, any, "scripts-dock:open-port");
+    let url = cx
+        .read(hyprlayer_desktop::effects::dump)
+        .as_array()
+        .and_then(|e| {
+            e.iter()
+                .rev()
+                .find(|e| e["op"] == json!("openUrl"))
+                .cloned()
+        })
+        .and_then(|e| e["url"].as_str().map(str::to_string));
+    j.guard(
+        "the Run script paints in the dock, marked running in the bar and on its tab",
+        started,
+        json!({ "started": started }),
+    );
+    j.guard(
+        "Open :port opens the port the script printed",
+        opened && url.as_deref() == Some("http://localhost:43210"),
+        json!({ "url": url }),
+    );
+
+    j.step("scripts.run again stops it, and the dots go");
+    run_or_stop(&mut cx);
+    let (stopped, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["running"] == json!(false)
+            && scripts(d)["running"] == json!(false)
+            && !dock(d)["view"]["exited"].is_null()
+            && !painted(d, "scripts-button:running")
+    });
+    j.guard(
+        "the Run exits in place and nothing reads as running",
+        stopped,
+        json!({ "stopped": stopped }),
+    );
+
+    j.step("Setup runs from its tab, then shows its status and output, which Clear empties");
+    let picked = click(&mut cx, any, "scripts-dock:tab:setup");
+    let (setup, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["tab"] == json!("setup") && dock(d)["body"] == json!("setup")
+    });
+    let ran = click(&mut cx, any, "scripts-dock:run");
+    let (passed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["body"] == json!("setup")
+            && dock(d)["status"] == json!("passed")
+            && shows(&dock(d)["view"], "G5_SETUP_DONE")
+    });
+    let cleared = click(&mut cx, any, "scripts-dock:clear");
+    let (empty, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["body"] == json!("setup") && dock(d)["view"].is_null()
+    });
+    j.guard(
+        "Run setup runs it live, then the tab shows it passed with its output; Clear empties it",
+        picked && setup && ran && passed && cleared && empty,
+        json!({ "setup_tab": picked && setup, "passed": ran && passed, "cleared": cleared && empty }),
+    );
+
+    j.step(
+        "a new shell opens selected; closing it selects Run, which shows the stopped run's output",
+    );
+    let added = click(&mut cx, any, "scripts-dock:new-terminal");
+    let (second, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["tab"] == json!({ "terminal": 2 })
+            && dock(d)["shells"] == json!([1, 2])
+            && dock(d)["view"]["frames"].as_u64().unwrap_or(0) > 0
+    });
+    let second_id = text(&dock(&dump)["view"], "/terminalId");
+    let closed = click(&mut cx, any, "scripts-dock:tab:terminal:2:close");
+    let (selected_run, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["tab"] == json!("run")
+            && dock(d)["shells"] == json!([1])
+            && dock(d)["body"] == json!("output")
+            && shows(&dock(d)["view"], "G5_DOCK_RUN")
+    });
+    let attachable = io
+        .handle()
+        .block_on(client.terminal_attach_stream(second_id, None))
+        .expect("terminal_attach_stream")
+        .is_some();
+    j.guard(
+        "the closed shell's PTY ends, and Run shows the output the stopped run left",
+        added && second && closed && selected_run && !attachable,
+        json!({ "opened": added && second, "selected_run": closed && selected_run, "attachable": attachable }),
+    );
+
+    j.step("on the right it is a 420 wide column; it folds to its header and maximizes to 760");
+    // The right dock sits at the changes aside's foot, so it shows only with the aside.
+    let changes_hidden = |cx: &mut TestAppContext, hidden: bool| {
+        cx.update(|cx| {
+            nav.update(cx, |n, cx| {
+                n.state.changes_hidden = hidden;
+                cx.notify();
+            })
+        })
+    };
+    // With the aside hidden, the dock's chord opens the aside rather than closing the dock.
+    let moved = click(&mut cx, any, "scripts-dock:position");
+    chord(&mut cx, any, "terminal.open");
+    let (right, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        scripts(d)["position"] == json!("right")
+            && dock(d)["shown"] == json!("open")
+            && painted(d, "scripts-aside")
+    });
+    let (column, header) = (
+        size_of(&mut cx, "scripts-aside"),
+        size_of(&mut cx, "scripts-dock:header"),
+    );
+    let folded = click(&mut cx, any, "scripts-dock:minimize");
+    let (fold, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["fold"] == json!("collapsed") && !painted(d, "scripts-dock:body")
+    });
+    let folded_size = size_of(&mut cx, "scripts-dock");
+    chord(&mut cx, any, "terminal.toggleFullscreen");
+    let (maximized, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        scripts(d)["maximized"] == json!(true)
+            && dock(d)["fold"] == json!("expanded")
+            && painted(d, "scripts-dock:body")
+    });
+    let max_size = size_of(&mut cx, "scripts-dock");
+    j.guard(
+        "the column is 420 wide with a 36 tall header; folded it is the header; maximized 760",
+        moved
+            && right
+            && column[0] == json!(420.0)
+            && header[1] == json!(36.0)
+            && folded
+            && fold
+            && folded_size[1] == json!(37.0)
+            && maximized
+            && max_size[1] == json!(760.0),
+        json!({ "width": column[0], "header": header[1], "folded": folded_size[1], "maximized": max_size[1] }),
+    );
+
+    j.step("at the bottom its edge resizes it between 140 and 760, and the size persists");
+    let moved = click(&mut cx, any, "scripts-dock:position");
+    changes_hidden(&mut cx, true);
+    chord(&mut cx, any, "terminal.toggleFullscreen");
+    let (bottom, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        scripts(d)["position"] == json!("bottom") && scripts(d)["maximized"] == json!(false)
+    });
+    let (default, header) = (
+        size_of(&mut cx, "scripts-dock"),
+        size_of(&mut cx, "scripts-dock:header"),
+    );
+    drag_y(&mut cx, any, "scripts-dock:resize", -60.0);
+    let taller = size_of(&mut cx, "scripts-dock");
+    drag_y(&mut cx, any, "scripts-dock:resize", 1000.0);
+    let shortest = size_of(&mut cx, "scripts-dock");
+    let state = desktop_dir.join("config").join("native-client-state.json");
+    let (saved, _) = wait(&mut cx, &desktop, SETTLE, |_| {
+        std::fs::read_to_string(&state)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .is_some_and(|file| {
+                file["hosts"].as_object().is_some_and(|hosts| {
+                    hosts.values().any(|h| {
+                        h["scripts"]["height"] == json!(140.0)
+                            && h["scripts"]["position"] == json!("bottom")
+                    })
+                })
+            })
+    });
+    j.guard(
+        "320 tall with a 42 tall header by default; the edge takes it to 380 and floors it at 140, saved",
+        moved
+            && bottom
+            && default[1] == json!(320.0)
+            && header[1] == json!(42.0)
+            && taller[1] == json!(380.0)
+            && shortest[1] == json!(140.0)
+            && saved,
+        json!({ "default": default[1], "header": header[1], "dragged_up": taller[1], "floor": shortest[1], "saved": saved }),
+    );
+
+    j.step("full height on a dock that already shows leaves focus where it was");
+    let picked = click(&mut cx, any, "scripts-dock:tab:terminal:1");
+    let (shell_shown, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["body"] == json!("terminal") && dock(d)["view"]["frames"].as_u64().unwrap_or(0) > 0
+    });
+    cx.update_window(any, |_, window, cx| {
+        let focus = nav.read(cx).focus_handle(cx);
+        window.focus(&focus, cx)
+    })
+    .expect("the window");
+    chord(&mut cx, any, "terminal.toggleFullscreen");
+    chord(&mut cx, any, "terminal.toggleFullscreen");
+    for k in [
+        "e", "c", "h", "o", "space", "shift-m", "a", "x", "e", "d", "enter",
+    ] {
+        key(&mut cx, any, k);
+    }
+    let (_, dump) = wait(&mut cx, &desktop, Duration::from_secs(2), |_| false);
+    let stayed = !shows(&dock(&dump)["view"], "Maxed");
+    j.guard(
+        "the chord neither moves focus into the dock's shell nor types into it",
+        picked && shell_shown && stayed,
+        json!({ "shell_shown": picked && shell_shown, "focus_stayed": stayed }),
     );
 
     cx.update(|cx| cx.quit());

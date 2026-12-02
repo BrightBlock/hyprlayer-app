@@ -128,27 +128,30 @@ fn resolved(shell: &mut Shell) -> Value {
     json!({ "body": token("Body")["family"], "meta": token("Meta")["family"] })
 }
 
-/// Opens the workstream's web preview and its URL; whether each stage showed, and the effect.
+/// Opens a web tab on the workstream and enters its URL; whether each stage showed, and the effect.
 fn preview_link(shell: &mut Shell, project: &str, ws: &str) -> (bool, bool, bool, Value) {
     // Settings has no sidebar to click through.
     shell.nav(|n, _, cx| n.go(Route::workstream(project, ws), cx));
-    let preview = |d: &Value| {
+    let shown = |d: &Value, prefix: &str| {
         d["painted"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .find(|p| p.starts_with("tab-preview:"))
+            .find(|p| p.starts_with(prefix))
             .map(str::to_string)
     };
     let (page, d) = shell.wait(SETTLE, |d| {
-        d["shell"]["route"]["page"] == json!("workstream") && preview(d).is_some()
+        d["shell"]["route"]["page"] == json!("workstream") && shown(d, "tab-preview:").is_some()
     });
-    shell.click(&preview(&d).unwrap_or_default());
-    let (dialog, _) = shell.wait(PAINT, |d| painted(d, "preview-url"));
-    let typed = shell.fill("preview-url", "localhost:3000");
-    let (link, _) = recorded(shell, |s| s.click("preview-open"));
-    (page, dialog, typed, link)
+    shell.click(&shown(&d, "tab-preview:").unwrap_or_default());
+    let (tab, d) = shell.wait(PAINT, |d| shown(d, "web-url:").is_some());
+    let typed = shell.fill(&shown(&d, "web-url:").unwrap_or_default(), "localhost:3000");
+    let (link, _) = recorded(shell, |s| {
+        s.key("enter");
+        true
+    });
+    (page, tab, typed, link)
 }
 
 fn setup(home: PathBuf) -> impl Fn(Config) -> Config {
@@ -449,14 +452,14 @@ fn gpui_system_settings() {
         .handle()
         .block_on(create_workstream(&mut j, &client, &project, "Preview"));
     let ws_id = ws["item"]["id"].as_str().unwrap_or_default().to_string();
-    let (page, dialog, typed, link) = preview_link(&mut shell, &project, &ws_id);
+    let (page, tab, typed, link) = preview_link(&mut shell, &project, &ws_id);
     j.guard(
         "the web preview's URL opens in Firefox",
-        page && dialog
+        page && tab
             && typed
             && link
-                == json!({ "op": "openUrl", "url": "http://localhost:3000", "browser": "Firefox" }),
-        json!({ "effect": link, "dialog": dialog, "typed": typed }),
+                == json!({ "op": "openUrl", "url": "http://localhost:3000/", "browser": "Firefox" }),
+        json!({ "effect": link, "tab": tab, "typed": typed }),
     );
 
     j.step("the Interface and Code fonts apply at once");
@@ -520,7 +523,7 @@ fn gpui_system_settings() {
     let (_, _, _, link) = preview_link(&mut shell, &project, &ws_id);
     j.guard(
         "after the relaunch a link still opens in Firefox",
-        link == json!({ "op": "openUrl", "url": "http://localhost:3000", "browser": "Firefox" }),
+        link == json!({ "op": "openUrl", "url": "http://localhost:3000/", "browser": "Firefox" }),
         json!({ "effect": link }),
     );
     section(&mut shell, "general");

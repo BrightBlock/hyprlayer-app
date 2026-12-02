@@ -308,10 +308,10 @@
           "evidence": {
             "effect": {
               "op": "openUrl",
-              "url": "http://localhost:3000",
+              "url": "http://localhost:3000/",
               "browser": "Firefox"
             },
-            "dialog": true,
+            "tab": true,
             "typed": true
           }
         }
@@ -376,7 +376,7 @@
           "evidence": {
             "effect": {
               "op": "openUrl",
-              "url": "http://localhost:3000",
+              "url": "http://localhost:3000/",
               "browser": "Firefox"
             }
           }

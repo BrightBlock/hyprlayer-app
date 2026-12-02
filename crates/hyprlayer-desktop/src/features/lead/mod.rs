@@ -1,12 +1,19 @@
-//! The Lead on the board: `LeadChip`, the queue (`LeadPanel`/`LeadQueue`) and the dock's ask bar.
+//! The Lead on the board: `LeadChip`, the dock (`LeadDock`, `LeadSplit`) and its ask bar, and the
+//! Lead panel (`LeadPanel`) beside the expanded dock's chat.
 
+pub mod dock;
+pub mod meters;
+pub mod panel;
+pub mod phase;
+pub mod state;
+
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
-use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -14,18 +21,22 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+pub use dock::LeadDock;
+
 use crate::navigation::Navigation;
 
 /// The dock's ask field, kept across renders.
 pub struct LeadAsk {
     pub input: Entity<InputState>,
     pub sending: bool,
-    _sent: Subscription,
+    nav: WeakEntity<Navigation>,
+    project: String,
+    _input: Subscription,
 }
 
 impl LeadAsk {
     pub fn new(
-        nav: gpui::WeakEntity<Navigation>,
+        nav: WeakEntity<Navigation>,
         project: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -33,38 +44,99 @@ impl LeadAsk {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Ask the Lead to start, check or land work…")
         });
-        let sent = cx.subscribe_in(
-            &input,
-            window,
-            move |this, input, event: &InputEvent, window, cx| {
-                if !matches!(event, InputEvent::PressEnter { .. }) || this.sending {
-                    return;
-                }
-                let text = input.read(cx).value().trim().to_string();
-                if text.is_empty() {
-                    return;
-                }
-                this.sending = true;
-                let (nav, project, ask) = (nav.clone(), project.clone(), cx.weak_entity());
-                // Deferred: with no client, `rpc` answers at once and updates this entity.
-                window.defer(cx, move |window, cx| {
-                    let _ = nav.update(cx, |n, cx| n.message_lead(project, text, ask, window, cx));
-                });
-            },
-        );
+        let typed =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.submit(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            );
         Self {
             input,
             sending: false,
-            _sent: sent,
+            nav,
+            project,
+            _input: typed,
         }
+    }
+
+    fn draft(&self, cx: &App) -> String {
+        self.input.read(cx).value().trim().to_string()
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.draft(cx);
+        if text.is_empty() || self.sending {
+            return;
+        }
+        self.sending = true;
+        cx.notify();
+        let (nav, project, ask) = (self.nav.clone(), self.project.clone(), cx.weak_entity());
+        // Deferred: with no client, `rpc` answers at once and updates this entity.
+        window.defer(cx, move |window, cx| {
+            let _ = nav.update(cx, |n, cx| n.message_lead(project, text, ask, window, cx));
+        });
     }
 }
 
 impl gpui::Render for LeadAsk {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let ready = !self.sending && !self.draft(cx).is_empty();
+        let send = div()
+            .id("lead-ask-send")
+            .relative()
+            .h(zpx(24.0))
+            .px(zpx(8.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .rounded(zpx(3.0))
+            .border_1()
+            .text_color(t.accent_ink)
+            .typed(Type::Ui)
+            .font_weight(FontWeight::MEDIUM)
+            // WebKit's opacity-50 fades the button as one layer; gpui's opacity would fade the label into the fill.
+            .map(|el| {
+                if ready {
+                    el.border_color(t.accent).bg(t.accent)
+                } else {
+                    el.border_color(gpui::transparent_black())
+                        .bg(t.accent.opacity(0.5))
+                }
+            })
+            .when(ready, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(t.accent_hover))
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+            })
+            .child("Send");
         div()
-            .flex_1()
-            .child(Input::new(&self.input).typed(Type::Body))
+            .flex()
+            .items_center()
+            .gap(zpx(10.0))
+            .py(zpx(6.0))
+            .pr(zpx(10.0))
+            .pl(zpx(14.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(zpx(28.0))
+                    .flex()
+                    .items_center()
+                    .child(
+                        Input::new(&self.input)
+                            .appearance(false)
+                            .typed(Type::Body)
+                            .px(zpx(0.0)),
+                    ),
+            )
+            .child(tracked("lead-ask-send", send))
     }
 }
 
@@ -122,184 +194,8 @@ impl Navigation {
                     .border_color(t.edge)
                     .typed(Type::Meta)
                     .text_color(t.ink_dim)
-                    .child(icon(Key::Lead, Size::Xs))
+                    .child(dock::lead_mark(16.0, t))
                     .child(label),
-            )
-            .into_any_element(),
-        )
-    }
-
-    pub fn render_lead_panel(
-        &mut self,
-        project: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.lead_for(project, cx)?;
-        if self.state.lead_panel_hidden {
-            return None;
-        }
-        let t = tokens(cx);
-        let items = self.queued(project, cx).unwrap_or_default();
-        let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        let mut list = div().flex().flex_col().gap(zpx(4.0));
-        if items.is_empty() {
-            list = list.child(
-                div()
-                    .typed(Type::Meta)
-                    .text_color(t.ink_4)
-                    .child("Nothing queued"),
-            );
-        }
-        for (at, item) in items.iter().enumerate() {
-            let key = format!("lead-queue:{}", item.id);
-            let mover = |delta: isize, key_icon: Key, id: &str, cx: &mut Context<Self>| {
-                let (ids, project) = (ids.clone(), project.to_string());
-                div()
-                    .id(SharedString::from(format!("lead-move:{id}:{delta}")))
-                    .text_color(t.ink_4)
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(t.ink))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let to = at as isize + delta;
-                        if to < 0 || to as usize >= ids.len() {
-                            return;
-                        }
-                        let mut order = ids.clone();
-                        order.swap(at, to as usize);
-                        this.reorder_lead_queue(&project, order, window, cx);
-                    }))
-                    .child(icon(key_icon, Size::Xs))
-            };
-            let (remove_id, project_path) = (item.id.clone(), project.to_string());
-            list = list.child(tracked(
-                key.clone(),
-                div()
-                    .id(SharedString::from(key))
-                    .relative()
-                    .p(zpx(8.0))
-                    .rounded(zpx(5.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .flex()
-                    .gap(zpx(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(mover(-1, Key::ArrowUp, &item.id, cx))
-                            .child(mover(1, Key::ArrowDown, &item.id, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .typed(Type::Body)
-                                    .text_color(t.ink)
-                                    .child(item.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .typed(Type::Meta)
-                                    .text_color(t.ink_dim)
-                                    .line_clamp(2)
-                                    .child(item.summary.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("lead-remove:{}", item.id)))
-                            .text_color(t.ink_4)
-                            .cursor_pointer()
-                            .hover(move |s| s.text_color(t.ink))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_lead_item(&project_path, &remove_id, window, cx)
-                            }))
-                            .child(icon(Key::Close, Size::Xs)),
-                    ),
-            ));
-        }
-        Some(
-            tracked(
-                "lead-panel",
-                div()
-                    .relative()
-                    .w(zpx(300.0))
-                    .flex_none()
-                    .p(zpx(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(8.0))
-                    .border_l_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .child(
-                        div()
-                            .typed(Type::Label)
-                            .text_color(t.ink_dim)
-                            .child(format!("QUEUE · {}", items.len())),
-                    )
-                    .child(list),
-            )
-            .into_any_element(),
-        )
-    }
-
-    pub fn render_lead_dock(
-        &mut self,
-        project: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let lead = self.lead_for(project, cx)?;
-        let t = tokens(cx);
-        if self.lead_ask.as_ref().is_none_or(|(p, _)| p != project) {
-            let (nav, path) = (cx.entity().downgrade(), project.to_string());
-            let ask = cx.new(|cx| LeadAsk::new(nav, path.clone(), window, cx));
-            self.lead_ask = Some((path, ask));
-        }
-        let ask = self.lead_ask.as_ref().map(|(_, a)| a.clone())?;
-        Some(
-            tracked(
-                "lead-dock",
-                div()
-                    .relative()
-                    .flex_none()
-                    .px(zpx(16.0))
-                    .py(zpx(8.0))
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(6.0))
-                    .border_t_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(6.0))
-                            .typed(Type::Ui)
-                            .child(icon(Key::Lead, Size::Sm))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.ink)
-                                    .child("Lead Engineer"),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .typed(Type::Meta)
-                                    .text_color(t.ink_dim)
-                                    .child(lead.summary.unwrap_or_else(|| "No replies yet".into())),
-                            ),
-                    )
-                    .child(ask),
             )
             .into_any_element(),
         )
@@ -309,10 +205,11 @@ impl Navigation {
         &mut self,
         project: String,
         text: String,
-        ask: gpui::WeakEntity<LeadAsk>,
+        ask: WeakEntity<LeadAsk>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let path = project.clone();
         self.rpc(
             move |c| async move { c.message_lead(project, text).await },
             move |this, result, window, cx| {
@@ -322,9 +219,14 @@ impl Navigation {
                     if sent {
                         a.input.update(cx, |i, cx| i.set_value("", window, cx));
                     }
+                    cx.notify();
                 });
-                if let Err(e) = result {
-                    this.fail(&e, cx);
+                match result {
+                    Ok(_) => {
+                        let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
+                        this.lead.clear_note(ws.as_deref());
+                    }
+                    Err(e) => this.fail(&e, cx),
                 }
             },
             window,
@@ -384,6 +286,7 @@ impl Navigation {
             .as_ref()
             .filter(|(p, _)| p == project)
             .map(|(_, a)| a.read(cx));
+        let note = self.lead.note(lead.workstream_id.as_deref());
         json!({
             "ask": ask.map(|a| a.input.read(cx).value().to_string()),
             "sending": ask.is_some_and(|a| a.sending),
@@ -392,6 +295,16 @@ impl Navigation {
             "driving": lead.driving,
             "panel": !self.state.lead_panel_hidden,
             "queue": self.queued(project, cx).map(|q| q.iter().map(|i| i.id.clone()).collect::<Vec<_>>()),
+            "dock": self.lead.phase.name(),
+            "reply": self.lead_reply(cx),
+            "chat": self.chat_dump(cx),
+            "question": self.question_dump(cx),
+            "note": note.map(|n| json!({ "title": n.title, "body": n.body })),
+            "width": self.state.lead.width,
+            "running": self.driving(project, &lead, cx).iter().map(|w| w.item.id.clone()).collect::<Vec<_>>(),
+            "host": self.host_dump(cx),
+            "remoteControl": lead.remote_control,
+            "remoteUrl": lead.remote_control_url,
         })
     }
 }
