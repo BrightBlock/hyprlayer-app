@@ -31,11 +31,10 @@ use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
 use super::tasks;
 use super::tools::detect_handoff_doc;
-use super::transcript::TranscriptEvent;
+use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
-use crate::features::plan;
 use crate::features::settings::{HarnessTab, Section};
 use crate::features::statusbar::controls::Picks;
 use crate::features::system::notifications;
@@ -315,6 +314,11 @@ impl SessionTab {
         kinds::update(&self.place, update, cx);
     }
 
+    /// The started session's transcript; the plan aside jumps to a row through it.
+    pub fn transcript(&self, cx: &App) -> Option<Entity<Transcript>> {
+        (self.view.as_ref()).map(|v| v.read(cx).transcript.clone())
+    }
+
     /// The session's composer, or an unstarted tab's.
     pub fn composer(&self, cx: &App) -> Option<Entity<Composer>> {
         (self.view.as_ref())
@@ -329,9 +333,9 @@ impl SessionTab {
         );
         let tab = self.place.tab;
         composer.update(cx, |c, _| {
-            c.set_docs(Rc::new(move |cx: &App| {
+            c.set_docs(Rc::new(move |stage: Stage, cx: &App| {
                 (nav.upgrade())
-                    .map(|n| n.read(cx).tab_doc_chips(&ws, tab, cx))
+                    .map(|n| n.read(cx).tab_docs(&ws, tab, stage))
                     .unwrap_or_default()
             }))
         });
@@ -355,9 +359,7 @@ impl SessionTab {
                         window,
                         cx,
                     ),
-                    ComposerEvent::OpenDoc(path) => {
-                        kinds::request(&this.place, Change::Open(plan::tab(path)), cx)
-                    }
+                    ComposerEvent::OpenDoc(path) => this.open_doc(path, window, cx),
                     ComposerEvent::DetachDoc(path) => {
                         kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
                     }
@@ -384,6 +386,17 @@ impl SessionTab {
         if !shown && !looping {
             composer.update(cx, |c, cx| c.recap(ended_at, cx));
         }
+    }
+
+    /// `openDoc`: a chip opens the Library at its doc, with the shown project to go back to.
+    /// A plan's approval is the aside's Plan panel, not this doc.
+    fn open_doc(&self, path: &str, window: &mut Window, cx: &mut App) {
+        let Some(nav) = self.shared.navigation.upgrade() else {
+            return;
+        };
+        let from = nav.read(cx).route.project_path().map(str::to_string);
+        let path = path.to_string();
+        nav.update(cx, |n, cx| n.show_doc(path, from, window, cx));
     }
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.

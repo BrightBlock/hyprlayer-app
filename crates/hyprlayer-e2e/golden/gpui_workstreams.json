@@ -89,18 +89,19 @@
       "step": "the title bar hides and shows the aside, and its edge resizes it within 380 to 700",
       "guards": [
         {
-          "guard": "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380",
+          "guard": "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380; a grab 3px off the edge still moves it exactly 100",
           "ok": true,
           "evidence": {
             "wider": 520.0,
-            "floor": 380.0
+            "floor": 380.0,
+            "offGrab": 480.0
           }
         },
         {
           "guard": "the dragged width is the run's own: the saved state keeps nothing about it",
           "ok": true,
           "evidence": {
-            "width": 380.0,
+            "width": 480.0,
             "savedKeys": [
               "aside_view",
               "board_view",
@@ -145,7 +146,7 @@
       "step": "the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page",
       "guards": [
         {
-          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library keeps none, the rail opens it, and going back drops it",
+          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library swaps it for its own, the rail opens it, and going back drops it",
           "ok": true,
           "evidence": {
             "occluded": true,
@@ -153,7 +154,7 @@
             "escaped": true,
             "onHome": true,
             "onLibrary": true,
-            "notOnLibrary": true,
+            "libraryDrawerNotProjects": true,
             "fromRail": true,
             "wentBack": true
           }

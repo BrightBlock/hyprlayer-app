@@ -79,6 +79,11 @@ pub struct ProviderHttpResponse {
     pub body: String,
 }
 
+pub struct ProviderHttpBytes {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub struct ProviderHttpError(pub String);
 
@@ -90,9 +95,8 @@ impl std::fmt::Display for ProviderHttpError {
 
 impl std::error::Error for ProviderHttpError {}
 
-/// A GET and form-POST to `String` network seam: every network call core makes
-/// is one of the two, so this stays narrow rather than wrapping the whole of
-/// `reqwest`.
+/// A GET and form-POST network seam: every network call core makes is one of
+/// these, so this stays narrow rather than wrapping the whole of `reqwest`.
 pub trait ProviderHttp: Send + Sync {
     fn get<'a>(
         &'a self,
@@ -100,6 +104,18 @@ pub trait ProviderHttp: Send + Sync {
     ) -> Pin<
         Box<
             dyn Future<Output = std::result::Result<ProviderHttpResponse, ProviderHttpError>>
+                + Send
+                + 'a,
+        >,
+    >;
+
+    /// The same GET for a body that is not text, such as an avatar's image bytes.
+    fn get_bytes<'a>(
+        &'a self,
+        request: ProviderHttpRequest,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = std::result::Result<ProviderHttpBytes, ProviderHttpError>>
                 + Send
                 + 'a,
         >,
@@ -148,6 +164,19 @@ impl ProviderHttp for ReqwestProviderHttp {
         Box::pin(send(self.client.get(&request.url), request))
     }
 
+    fn get_bytes<'a>(
+        &'a self,
+        request: ProviderHttpRequest,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = std::result::Result<ProviderHttpBytes, ProviderHttpError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(send_bytes(self.client.get(&request.url), request))
+    }
+
     fn post_form<'a>(
         &'a self,
         request: ProviderHttpRequest,
@@ -164,9 +193,44 @@ impl ProviderHttp for ReqwestProviderHttp {
 }
 
 async fn send(
-    mut builder: reqwest::RequestBuilder,
+    builder: reqwest::RequestBuilder,
     request: ProviderHttpRequest,
 ) -> std::result::Result<ProviderHttpResponse, ProviderHttpError> {
+    let max_bytes = request.max_bytes;
+    let response = send_request(builder, request).await?;
+    let status = response.status().as_u16();
+    let body = match max_bytes {
+        Some(max) => String::from_utf8_lossy(&read_capped(response, max).await?).into_owned(),
+        None => response
+            .text()
+            .await
+            .map_err(|e| ProviderHttpError(e.to_string()))?,
+    };
+    Ok(ProviderHttpResponse { status, body })
+}
+
+async fn send_bytes(
+    builder: reqwest::RequestBuilder,
+    request: ProviderHttpRequest,
+) -> std::result::Result<ProviderHttpBytes, ProviderHttpError> {
+    let max_bytes = request.max_bytes;
+    let response = send_request(builder, request).await?;
+    let status = response.status().as_u16();
+    let body = match max_bytes {
+        Some(max) => read_capped(response, max).await?,
+        None => response
+            .bytes()
+            .await
+            .map_err(|e| ProviderHttpError(e.to_string()))?
+            .to_vec(),
+    };
+    Ok(ProviderHttpBytes { status, body })
+}
+
+async fn send_request(
+    mut builder: reqwest::RequestBuilder,
+    request: ProviderHttpRequest,
+) -> std::result::Result<reqwest::Response, ProviderHttpError> {
     for (key, value) in &request.headers {
         let mut value = reqwest::header::HeaderValue::from_str(value)
             .map_err(|e| ProviderHttpError(format!("header {key}: {e}")))?;
@@ -179,19 +243,10 @@ async fn send(
     if let Some(timeout) = request.timeout {
         builder = builder.timeout(timeout);
     }
-    let response = builder
+    builder
         .send()
         .await
-        .map_err(|e| ProviderHttpError(e.to_string()))?;
-    let status = response.status().as_u16();
-    let body = match request.max_bytes {
-        Some(max) => read_capped(response, max).await?,
-        None => response
-            .text()
-            .await
-            .map_err(|e| ProviderHttpError(e.to_string()))?,
-    };
-    Ok(ProviderHttpResponse { status, body })
+        .map_err(|e| ProviderHttpError(e.to_string()))
 }
 
 /// Runs a workstream's configured Setup/Archive command line and reports
@@ -213,7 +268,7 @@ pub trait LifecycleRunner: Send + Sync {
 async fn read_capped(
     mut response: reqwest::Response,
     max: usize,
-) -> std::result::Result<String, ProviderHttpError> {
+) -> std::result::Result<Vec<u8>, ProviderHttpError> {
     let too_big = || ProviderHttpError(format!("response body exceeds {max} bytes"));
     if response.content_length().is_some_and(|n| n > max as u64) {
         return Err(too_big());
@@ -229,5 +284,5 @@ async fn read_capped(
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&body).into_owned())
+    Ok(body)
 }

@@ -5,6 +5,14 @@ use std::collections::BTreeMap;
 use hyprlayer_models::{Harness, PermissionMode, SessionOrigin, Stage};
 use serde::{Deserialize, Serialize};
 
+/// `AttachedDoc`: a doc this tab carries, sent with its first message and shown as a chip until
+/// the session starts. A suggestion is derived per render, so only explicit docs are saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedDoc {
+    pub path: String,
+    pub role: String,
+}
+
 /// What a tab holds; a registered `TabKind` turns it into a view (`tabs::kinds`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSpec {
@@ -19,7 +27,7 @@ pub struct TabSpec {
     /// A tab saved before this field names none, and closing it only detaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<SessionOrigin>,
-    /// `dismissedSuggestions`: docs detached from this tab, which stay detached from it.
+    /// `dismissedSuggestions`: suggestions dismissed on this tab, never offered to it again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_docs: Vec<String>,
     /// The status bar's picks, kept as `ShellTab` keeps them so a relaunch starts on them.
@@ -28,6 +36,9 @@ pub struct TabSpec {
     /// `ShellTab.mode`: the mode an unstarted agent tab picked, which its composer opens in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<Stage>,
+    /// `docs`: the tab's own attached docs. A tab saved before this field carries none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub docs: Vec<AttachedDoc>,
 }
 
 /// Tauri's shell fields: what a tab picked, over its session's row and Settings.
@@ -75,9 +86,21 @@ impl TabSpec {
         }
     }
 
-    /// `detachDoc`: the chip goes from this tab for good, leaving the workstream's own alone.
+    /// A session tab seeded with the doc it was started for, as `openPlanStageTab` seeds one.
+    pub fn with_doc(mut self, path: &str, role: &str) -> Self {
+        self.docs.push(AttachedDoc {
+            path: path.to_string(),
+            role: role.to_string(),
+        });
+        self
+    }
+
+    /// `detachDoc`: an explicit doc is only dropped; a suggestion has nothing to drop, so its
+    /// path is remembered instead and it stays detached from this tab.
     pub fn detach_doc(&mut self, path: &str) {
-        if !self.dismissed_docs.iter().any(|p| p == path) {
+        let dropped = self.docs.iter().any(|d| d.path == path);
+        self.docs.retain(|d| d.path != path);
+        if !dropped && !self.dismissed_docs.iter().any(|p| p == path) {
             self.dismissed_docs.push(path.to_string());
         }
     }

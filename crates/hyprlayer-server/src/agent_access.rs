@@ -419,7 +419,9 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::AgentHarnessCounts { .. }
         | Request::ExportAgentFile { .. }
         | Request::AgentBundleStatus { .. }
-        | Request::AgentBundleVersions { .. } => Access::Denied,
+        | Request::AgentBundleVersions { .. }
+        // An agent has no sidebar to draw an avatar in.
+        | Request::GetRepoAvatar { .. } => Access::Denied,
     }
 }
 

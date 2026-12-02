@@ -124,8 +124,106 @@ impl Navigation {
         })
     }
 
+    /// `Root.tsx`'s Library crumb: `‹ project › Library › <box> › <doc>`, each pair chevroned.
+    fn render_library_crumbs(
+        &mut self,
+        crumb: crate::features::library::Breadcrumb,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let chevron = move || {
+            div()
+                .flex_none()
+                .text_color(t.ink_dim)
+                .child(icon(Key::ChevronRight, Size::Md))
+                .into_any_element()
+        };
+        let back = crumb.back.map(|(path, label)| {
+            tracked(
+                "breadcrumb-back",
+                div()
+                    .id("breadcrumb-back")
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(2.0))
+                    .cursor_pointer()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink_dim)
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(Route::project(&path), cx)))
+                    .child(icon(Key::ChevronLeft, Size::Md))
+                    .child(div().max_w(zpx(160.0)).truncate().child(label)),
+            )
+            .into_any_element()
+        });
+        let label = tracked(
+            "breadcrumb-library",
+            div()
+                .relative()
+                .flex_none()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.ink)
+                .child("Library"),
+        )
+        .into_any_element();
+        // The box drops the open doc, as `navigate({ search: { doc: undefined } })` does. The
+        // page writes the shell's memory back when it does, so this takes `App`, not a listener.
+        let page = self.library.page.clone();
+        let boxed = tracked(
+            "breadcrumb-box",
+            div()
+                .id("breadcrumb-box")
+                .relative()
+                .flex_none()
+                .cursor_pointer()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.ink)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| {
+                    if let Some(page) = &page {
+                        page.update(cx, |p, cx| p.select(None, window, cx));
+                    }
+                })
+                .child(crumb.boxed),
+        )
+        .into_any_element();
+        let doc = crumb.doc.map(|title| {
+            tracked(
+                "breadcrumb-doc",
+                div()
+                    .relative()
+                    .truncate()
+                    .text_color(t.ink_dim)
+                    .child(title),
+            )
+            .into_any_element()
+        });
+        let crumbs = [back, Some(label), Some(boxed), doc].into_iter().flatten();
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .typed(Type::Body)
+            .children(
+                crumbs
+                    .enumerate()
+                    .flat_map(|(at, el)| (at > 0).then(chevron).into_iter().chain([el])),
+            )
+            .into_any_element()
+    }
+
     fn render_breadcrumb(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
+        let library = (self.route == Route::Library)
+            .then(|| crate::features::library::breadcrumb(self, cx))
+            .flatten();
+        if let Some(crumb) = library {
+            return self.render_library_crumbs(crumb, cx);
+        }
         let crumbs = div()
             .min_w_0()
             .flex()
@@ -275,9 +373,13 @@ impl Navigation {
             .gap(zpx(8.0))
             .children(ahead_behind)
             .child(self.open_in.clone())
+            // "View on GitHub" and `LibrarySyncButton`, ahead of the gear as in `Root.tsx`.
+            .children(crate::features::library::title_actions(self, cx))
             .child(self.quick_settings.clone())
             .children(lead_toggle)
             .children(changes_toggle)
+            // `toggleDocRail`, after the changes toggle as in `Root.tsx`.
+            .children(crate::features::library::rail_toggle(self, cx))
             // `mx-0.5 h-4 w-px shrink-0 bg-edge`, then the account button, last as in Root.tsx.
             .child(
                 div()

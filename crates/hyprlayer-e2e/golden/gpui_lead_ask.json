@@ -177,6 +177,22 @@
           }
         }
       ]
+    },
+    {
+      "step": "on the Lead's own tab the aside is the Lead's: the third segment reads Lead",
+      "guards": [
+        {
+          "guard": "the Lead's tab labels the segment Lead and shows the Lead panel; another tab shows changes",
+          "ok": true,
+          "evidence": {
+            "onLead": "Lead",
+            "running": [
+              "$WS"
+            ],
+            "offLead": "Changes"
+          }
+        }
+      ]
     }
   ]
 }
