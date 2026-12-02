@@ -3,7 +3,9 @@
 //! Also the plan's lifecycle after it is built: validation, review and ship, read by the plan tab
 //! and the transcript; the `Review` global holds what those surfaces share.
 
+mod attribution;
 pub mod checklist;
+mod coverage;
 mod deliver;
 pub mod flow;
 pub mod goal_actions;
@@ -20,6 +22,7 @@ mod submit;
 mod view;
 pub mod widgets;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
@@ -31,10 +34,11 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_client::session::transcript::{is_terminal, TranscriptItem};
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::pr::{PrLookup, PrState};
 use hyprlayer_core::review::diff::{ReviewFile, ReviewFileSides};
+use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::{
     AddReviewCommentRequest, ReviewView, SetReviewFileViewedRequest,
 };
@@ -46,14 +50,20 @@ use serde_json::{json, Value};
 
 use crate::connection::Notice;
 use crate::error::UiError;
+use crate::events::Topic;
+use crate::features::plan::doc::{self as plan_doc, PlanDoc};
+use crate::features::plan::tracker;
+use crate::features::session::model::SessionModel;
+use crate::features::session::store::SessionEntry;
 use crate::features::session::transcript::harness_label;
+use crate::features::session::{live, rows};
 use crate::io::Io;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Query};
 use crate::state::DiffMode;
 use crate::tabs::tree::WsTabs;
 
-use model::{Compose, Item, Placement};
+use model::{Compose, Group, GroupBy, Item, Placement};
 use slots::Slot;
 use submit::Submit;
 
@@ -111,6 +121,12 @@ pub fn register(cx: &mut App) {
                 ..Goto::default()
             };
             request_open(&place.workstream, goto, cx)
+        }),
+        cx,
+    );
+    seams::register_resend(
+        Rc::new(|place, round, message, comments, cx| {
+            deliver::deliver(&place.workstream, round, comments, message, true, cx)
         }),
         cx,
     );
@@ -192,6 +208,12 @@ pub struct Goto {
     pub submit: bool,
 }
 
+/// Each workstream's Group by for the app's run, as `reviewStore` keeps it.
+#[derive(Default)]
+struct GroupChoices(HashMap<String, GroupBy>);
+
+impl Global for GroupChoices {}
+
 /// Each workstream's `Goto` until its review tab takes it.
 #[derive(Default)]
 struct Gotos(HashMap<String, Goto>);
@@ -246,6 +268,8 @@ struct Composer {
     _events: Subscription,
 }
 
+type DocQuery = Query<String, Document>;
+
 pub struct ReviewTab {
     ws: String,
     services: Services,
@@ -267,8 +291,62 @@ pub struct ReviewTab {
     goto: Option<Goto>,
     /// A `Goto`'s line, scrolled to once its file's diff is built.
     line: Option<u32>,
+    showing: Showing,
+    /// The implement session's plan doc, by path.
+    plan_doc: Option<(String, Entity<DocQuery>, Subscription)>,
+    /// The implement session's model, restored without a tab or shared with its tab; its
+    /// transcript attributes the files. Held while this review is the shell's.
+    implement_model: Option<(Entity<SessionModel>, Subscription)>,
+    memo: RefCell<Memo>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// `ReviewTab`: the strip's Files and Plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Showing {
+    Files,
+    Plan,
+}
+
+fn phases(plan: Option<&PlanRead>) -> &[plan_doc::Phase] {
+    plan.and_then(|p| p.doc.as_ref())
+        .map_or(&[], |d| d.phases.as_slice())
+}
+
+/// What the Plan tab reads: the plan, its key, and the transcript that built it.
+struct PlanRead {
+    doc: Option<Rc<PlanDoc>>,
+    error: Option<UiError>,
+    since: Option<String>,
+    stamp: Option<PlanStamp>,
+}
+
+/// A plan revision: the doc as read, or the inline plan a presentation carries.
+#[derive(Clone, PartialEq)]
+enum PlanStamp {
+    Doc {
+        path: String,
+        mtime: u64,
+        len: usize,
+    },
+    Inline {
+        key: String,
+        tool_use_id: String,
+    },
+}
+
+/// The implement log's length, by model, so a rewind or a new model moves it.
+type LogStamp = (Option<EntityId>, usize, i64);
+
+/// The plan's parse, once per revision, and the files' attribution, once per revision and log.
+#[derive(Default)]
+struct Memo {
+    presented: Option<(LogStamp, Option<rows::Plan>)>,
+    parsed: Option<(PlanStamp, Option<Rc<PlanDoc>>)>,
+    attributed: Option<(AttributionStamp, Rc<attribution::Attribution>)>,
+}
+
+type AttributionStamp = (Option<PlanStamp>, LogStamp, String);
 
 impl ReviewTab {
     fn new(ws: String, services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -317,8 +395,9 @@ impl ReviewTab {
                 }
             }),
             cx.observe(&review, |this, _, cx| this.follow(cx)),
-            cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.observe(&sessions, |this, _, cx| this.follow_plan(cx)),
             cx.observe(&pr, |_, _, cx| cx.notify()),
+            deliver::observe_settled(Self::reread, cx),
             cx.observe_global::<Gotos>(|this, cx| {
                 this.goto = this.take_goto(cx).or(this.goto.take());
                 cx.notify();
@@ -329,6 +408,10 @@ impl ReviewTab {
                 }
             }),
         ];
+        if let Some(review) = cx.try_global::<Review>().cloned() {
+            subscriptions.push(cx.observe(&review.keys, |this, _, cx| this.follow_plan(cx)));
+        }
+        subscriptions.push(cx.on_release(|_, cx| live::released(cx)));
         if let Some(nav) = services.nav.upgrade() {
             subscriptions.push(cx.observe(&nav, |this, nav, cx| {
                 let mode = nav.read(cx).state.diff_mode;
@@ -353,6 +436,10 @@ impl ReviewTab {
             mode: DiffMode::default(),
             goto: None,
             line: None,
+            showing: Showing::Files,
+            plan_doc: None,
+            implement_model: None,
+            memo: RefCell::default(),
             _subscriptions: subscriptions,
         }
         .with_goto(cx)
@@ -469,6 +556,266 @@ impl ReviewTab {
             })
     }
 
+    /// `usePlanTracker`'s key for the implement session; `None` until read or without a plan.
+    fn plan_key<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        let id = self.implement(cx)?.id.as_str();
+        cx.try_global::<Review>()?.keys.read(cx).get(id).flatten()
+    }
+
+    fn implement_entry<'a>(&self, cx: &'a App) -> Option<&'a SessionEntry> {
+        let id = self.implement(cx)?.id.as_str();
+        let (model, _) = self.implement_model.as_ref()?;
+        model.read(cx).entry().filter(|e| e.id == id)
+    }
+
+    fn implement_items<'a>(&self, cx: &'a App) -> &'a [TranscriptItem] {
+        self.implement_entry(cx)
+            .map_or(&[], |e| e.view.items.as_slice())
+    }
+
+    fn log_stamp(&self, cx: &App) -> LogStamp {
+        let entry = self.implement_entry(cx);
+        (
+            self.implement_model.as_ref().map(|(m, _)| m.entity_id()),
+            entry.map_or(0, |e| e.view.items.len()),
+            entry.map_or(0, |e| e.applied_seq),
+        )
+    }
+
+    /// Reads the implement session's plan key and doc, and watches its open tab.
+    fn follow_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.implement(cx).map(|s| s.id.clone()) else {
+            return cx.notify();
+        };
+        if let Some(review) = cx.try_global::<Review>().cloned() {
+            review.keys.update(cx, |k, cx| k.want(&id, cx));
+        }
+        let path = self
+            .plan_key(cx)
+            .filter(|k| *k != rows::INLINE_PLAN_KEY)
+            .map(str::to_string);
+        if self.plan_doc.as_ref().map(|(p, _, _)| p) != path.as_ref() {
+            self.plan_doc = path.map(|path| {
+                let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
+                let read =
+                    fetch(|c: Arc<RpcClient>, path: String| async move { c.get_doc(path).await });
+                let query =
+                    cx.new(|cx| Query::new(path.clone(), &[Topic::Docs], read, connection, io, cx));
+                let observed = cx.observe(&query, |_, _, cx| cx.notify());
+                (path, query, observed)
+            });
+        }
+        self.hold_implement(cx);
+        cx.notify();
+    }
+
+    /// `useImplementSession`'s restore: the implement session's model without its tab, or the
+    /// tab's own; a failed one is retried.
+    fn hold_implement(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.implement(cx).cloned() else {
+            if self.implement_model.take().is_some() {
+                live::released(cx);
+            }
+            return;
+        };
+        let current = self.implement_model.as_ref().is_some_and(|(m, _)| {
+            let m = m.read(cx);
+            m.id() == session.id && (m.entry().is_some() || m.error().is_none())
+        });
+        if current {
+            return;
+        }
+        let model = live::restore(&session, cx);
+        let replaced = self.implement_model.take().is_some();
+        self.implement_model = model.map(|m| {
+            let observed = cx.observe(&m, |_, _, cx| cx.notify());
+            (m, observed)
+        });
+        if replaced {
+            live::released(cx);
+        }
+    }
+
+    /// The plan the Plan tab covers: the doc, else the inline plan the transcript holds.
+    fn plan_read(&self, cx: &App) -> Option<PlanRead> {
+        let key = self.plan_key(cx)?.to_string();
+        let presented = self.presented(cx).filter(|p| p.key == key);
+        let since = presented
+            .as_ref()
+            .map(|p| p.tool_use_id.clone())
+            .filter(|id| !id.is_empty());
+        let (stamp, error) = match &self.plan_doc {
+            Some((path, query, _)) => {
+                let q = query.read(cx);
+                let stamp = q.last().map(|d| PlanStamp::Doc {
+                    path: path.clone(),
+                    mtime: d.mtime_ms.to_bits(),
+                    len: d.content.len(),
+                });
+                (stamp, q.error().cloned())
+            }
+            None => {
+                let stamp =
+                    (presented.as_ref())
+                        .filter(|p| p.text.is_some())
+                        .map(|p| PlanStamp::Inline {
+                            key: key.clone(),
+                            tool_use_id: p.tool_use_id.clone(),
+                        });
+                (stamp, None)
+            }
+        };
+        let doc = stamp
+            .as_ref()
+            .and_then(|stamp| self.parsed(stamp, presented.as_ref(), cx));
+        Some(PlanRead {
+            doc,
+            error,
+            since,
+            stamp,
+        })
+    }
+
+    /// `newestPlan` over the implement log, once per log length.
+    fn presented(&self, cx: &App) -> Option<rows::Plan> {
+        let stamp = self.log_stamp(cx);
+        if let Some((at, plan)) = &self.memo.borrow().presented {
+            if *at == stamp {
+                return plan.clone();
+            }
+        }
+        let plan = rows::newest_plan(self.implement_items(cx));
+        self.memo.borrow_mut().presented = Some((stamp, plan.clone()));
+        plan
+    }
+
+    fn parsed(
+        &self,
+        stamp: &PlanStamp,
+        presented: Option<&rows::Plan>,
+        cx: &App,
+    ) -> Option<Rc<PlanDoc>> {
+        if let Some((at, doc)) = &self.memo.borrow().parsed {
+            if at == stamp {
+                return doc.clone();
+            }
+        }
+        let doc = match stamp {
+            PlanStamp::Doc { path, .. } => (self.plan_doc.as_ref())
+                .and_then(|(_, q, _)| q.read(cx).last())
+                .map(|d| plan_doc::parse(&d.content, path)),
+            PlanStamp::Inline { key, .. } => presented
+                .and_then(|p| p.text.as_deref())
+                .map(|text| plan_doc::parse(text, key)),
+        }
+        .map(Rc::new);
+        self.memo.borrow_mut().parsed = Some((stamp.clone(), doc.clone()));
+        doc
+    }
+
+    /// `Plan done/total`, as the strip labels it.
+    fn plan_label(plan: &PlanRead) -> String {
+        plan.doc.as_ref().map_or_else(
+            || "Plan".to_string(),
+            |doc| {
+                let t = tracker::track(doc, tracker::Signal::default());
+                format!("Plan {}/{}", t.done, t.total)
+            },
+        )
+    }
+
+    /// `attributeFiles` over the plan's phases, or none without a plan; once per plan revision
+    /// and log length.
+    fn attribution(&self, plan: Option<&PlanRead>, cx: &App) -> Rc<attribution::Attribution> {
+        let worktree = self
+            .services
+            .nav
+            .upgrade()
+            .and_then(|n| n.read(cx).workstream(&self.ws, cx))
+            .map(|w| w.item.worktree_path.clone())
+            .unwrap_or_default();
+        let stamp = (
+            plan.and_then(|p| p.stamp.clone()),
+            self.log_stamp(cx),
+            worktree,
+        );
+        if let Some((at, attribution)) = &self.memo.borrow().attributed {
+            if *at == stamp {
+                return attribution.clone();
+            }
+        }
+        let attribution = Rc::new(attribution::attribute_files(
+            self.implement_items(cx),
+            phases(plan),
+            &stamp.2,
+            plan.and_then(|p| p.since.as_deref()),
+        ));
+        self.memo.borrow_mut().attributed = Some((stamp, attribution.clone()));
+        attribution
+    }
+
+    fn coverage(&self, plan: &PlanRead, cx: &App) -> Option<Vec<coverage::PhaseCard>> {
+        let (doc, review) = (plan.doc.as_ref()?, self.data(cx)?);
+        Some(coverage::coverage(
+            doc,
+            &review.files.files,
+            &self.attribution(Some(plan), cx),
+            &self.viewed(cx),
+        ))
+    }
+
+    fn group_by(&self, cx: &App) -> GroupBy {
+        cx.try_global::<GroupChoices>()
+            .and_then(|c| c.0.get(&self.ws).copied())
+            .unwrap_or_default()
+    }
+
+    /// `setReviewGroupBy`.
+    fn choose_group_by(&mut self, by: GroupBy, cx: &mut Context<Self>) {
+        cx.default_global::<GroupChoices>()
+            .0
+            .insert(self.ws.clone(), by);
+        self.follow(cx);
+    }
+
+    /// The tree's groups and its toggle, from one attribution; a `None` toggle is hidden, as
+    /// untracked work has no tasks to group by.
+    fn layout<'a>(&self, cx: &'a App) -> (Vec<Group<'a>>, Option<GroupBy>) {
+        let Some(files) = self.data(cx).map(|r| r.files.files.as_slice()) else {
+            return (Vec::new(), None);
+        };
+        let plan = self.plan_read(cx);
+        let attribution = self.attribution(plan.as_ref(), cx);
+        let by = self.group_by(cx);
+        let groups = match by == GroupBy::Task && attribution.tracked {
+            true => model::task_groups(files, &attribution, phases(plan.as_ref())),
+            false => model::folder_groups(files),
+        };
+        (groups, attribution.tracked.then_some(by))
+    }
+
+    /// `byTask`'s groups when chosen and tracked, else folders; their files are the walk order.
+    fn groups<'a>(&self, cx: &'a App) -> Vec<Group<'a>> {
+        match self.group_by(cx) {
+            GroupBy::Folder => self
+                .data(cx)
+                .map(|r| model::folder_groups(&r.files.files))
+                .unwrap_or_default(),
+            GroupBy::Task => self.layout(cx).0,
+        }
+    }
+
+    fn show(&mut self, showing: Showing, cx: &mut Context<Self>) {
+        self.showing = showing;
+        cx.notify();
+    }
+
+    /// A Plan tab chip: its file, in Files.
+    fn select_from_plan(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.showing = Showing::Files;
+        self.select(path, cx);
+    }
+
     /// `knownPr`'s number while that PR is open or merged.
     fn shipped(&self, cx: &App) -> Option<u32> {
         match self.pr.read(cx).last()? {
@@ -491,14 +838,7 @@ impl ReviewTab {
 
     /// The tree's walk order.
     fn ordered<'a>(&self, cx: &'a App) -> Vec<&'a ReviewFile> {
-        self.data(cx)
-            .map(|r| {
-                model::folder_groups(&r.files.files)
-                    .into_iter()
-                    .flat_map(|g| g.files)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.groups(cx).into_iter().flat_map(|g| g.files).collect()
     }
 
     /// The selected file, falling back to the first.
@@ -526,6 +866,8 @@ impl ReviewTab {
             return;
         };
         let (path, oid, binary) = (file.path.clone(), file.content_oid.clone(), file.binary);
+        // Task groups reorder as the plan and transcript load, so the shown file is pinned.
+        self.selected = Some(path.clone());
         if self.pane.as_ref().is_none_or(|p| p.path != path) {
             self.drop_new_thread_composers();
             self.pane = None;
@@ -1129,14 +1471,6 @@ impl ReviewTab {
         self.place(cx);
     }
 
-    fn open_session(&self, session: &str, title: &str, cx: &mut App) {
-        let (ws, session, title) = (self.ws.clone(), session.to_string(), title.to_string());
-        let _ = self
-            .services
-            .nav
-            .update(cx, |n, cx| n.select_agent_tab(&ws, &session, &title, cx));
-    }
-
     pub fn dump(&self, cx: &App) -> Value {
         let query = self.review.read(cx);
         let Some(review) = query.last() else {
@@ -1212,13 +1546,24 @@ impl ReviewTab {
                 })
             })
             .collect();
+        let plan = self.plan_read(cx);
         json!({
             "workstream": self.ws,
             "loaded": true,
+            "tab": match self.showing { Showing::Files => "files", Showing::Plan => "plan" },
+            "planTab": plan.as_ref().map(Self::plan_label),
+            "plan": plan.as_ref().and_then(|p| self.coverage(p, cx)).map(|c| coverage::dump(&c)),
             "status": self.chip(cx),
             "unsent": model::unsent(review),
             "baseResolved": review.files.base_resolved,
             "files": files,
+            "groupBy": match self.group_by(cx) { GroupBy::Task => "task", GroupBy::Folder => "folder" },
+            "groups": self.groups(cx).iter().map(|g| json!({
+                "key": g.key,
+                "title": g.title,
+                "detail": g.detail,
+                "files": g.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
             "selected": current.map(|(_, f)| f.path.clone()),
             "mode": match self.mode { DiffMode::Unified => "unified", DiffMode::Split => "split" },
             "pane": pane,

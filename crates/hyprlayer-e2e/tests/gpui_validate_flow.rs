@@ -5,11 +5,15 @@
 #![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
+use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_core::models::review::ReviewVerdict;
+use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control, control_for};
@@ -71,6 +75,14 @@ fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
         .into_iter()
         .find(|t| t["kind"] == kind)
         .map_or(&Value::Null, |t| &t["view"])
+}
+
+/// The parsed key of the first tab of `kind`, which a goal tab's request is.
+fn tab_key(dump: &Value, kind: &str) -> Option<Value> {
+    tabs(dump)
+        .into_iter()
+        .find(|t| t["kind"] == kind)
+        .and_then(|t| serde_json::from_str(t["key"].as_str()?).ok())
 }
 
 fn lifecycle(dump: &Value) -> &Value {
@@ -155,7 +167,7 @@ fn set_status(path: &Path, status: &str) {
 fn gpui_validate_flow() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let claude = goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     let mut j = Journey::new("gpui_validate_flow", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
@@ -285,6 +297,33 @@ fn gpui_validate_flow() {
         json!({ "source": g["source"], "withValidation": g["withValidation"], "validationRow": validation_row, "runIn": g["runIn"]["mode"] }),
     );
     let closed = close_tab(&mut shell, "goal");
+
+    j.step(
+        "Run until met… from the board's card reuses the live implement session building the plan",
+    );
+    shell.click(&project_row);
+    let card = format!("card:{ws}");
+    let (board, _) = shell.wait(SETTLE, |d| page(d) == "board" && painted(d, &card));
+    let menu =
+        shell.right_click(&card) && shell.wait(SETTLE, |d| painted(d, "menu:run-until-met")).0;
+    shell.click("menu:run-until-met");
+    let (sheet, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(ws) && view(d, "goal")["ready"] == true
+    });
+    let target = tab_key(&d, "goal").map(|k| k["target"].clone());
+    let run_in = view(&d, "goal")["runIn"]["mode"].clone();
+    let reclosed = close_tab(&mut shell, "goal");
+    j.guard(
+        "the sheet targets that session, not a new one",
+        closed
+            && board
+            && menu
+            && sheet
+            && target == Some(json!({ "kind": "session", "id": implement }))
+            && run_in == "this"
+            && reclosed,
+        json!({ "target": target, "runIn": run_in }),
+    );
 
     j.step("Validate in new agent starts a linked validate session");
     // A validate session reads its controls from `goal-control/validate/`.
@@ -457,6 +496,43 @@ fn gpui_validate_flow() {
         json!({ "findings": l["findings"], "checks": r["checks"], "buttons": buttons(&d) }),
     );
 
+    j.step("a fix the ended implement chat can't take leaves the step alone");
+    let _ = io.handle().block_on(client.kill_session(implement.clone()));
+    let ended = |io: &Io| {
+        io.handle()
+            .block_on(client.list_sessions(ws.clone()))
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.id == implement && is_terminal(s.state))
+    };
+    let deadline = std::time::Instant::now() + SETTLE;
+    while !ended(&io) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let parked = claude.with_extension("off");
+    std::fs::rename(&claude, &parked).expect("take the harness away");
+    let before = user_lines(&sandbox, &implement).len();
+    let refused = press(&mut shell, "validation-fix-all");
+    let (failed, d) = shell.wait(START, |d| {
+        let l = lifecycle(d);
+        l["busy"].is_null() && l["error"].is_string()
+    });
+    let l = lifecycle(&d);
+    std::fs::rename(&parked, &claude).expect("bring the harness back");
+    j.guard(
+        "the send is dropped: the step stays on its issues, and the plan says the chat couldn't be resumed",
+        ended(&io)
+            && refused
+            && failed
+            && l["phase"] == "issues"
+            && l["step"]["kind"] != "fixing"
+            && l["error"]
+                .as_str()
+                .is_some_and(|e| e.ends_with("The implementation chat couldn't be resumed."))
+            && user_lines(&sandbox, &implement).len() == before,
+        json!({ "phase": l["phase"], "step": l["step"]["kind"], "error": l["error"] }),
+    );
+
     j.step("Fix all sends every finding, and validation is offered again");
     let before = user_lines(&sandbox, &implement).len();
     let fixed = press(&mut shell, "validation-fix-all");
@@ -510,6 +586,86 @@ fn gpui_validate_flow() {
         json!({ "before": unpromoted, "line": l["validationLine"], "badge": l["badge"], "buttons": buttons(&d) }),
     );
 
+    j.step("Resend on the plan's checklist delivers a change request no surface delivered");
+    const ASK: &str = "Rename the theme flag.";
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::SubmitReview {
+                req: SubmitReviewRequest {
+                    workstream_id: ws.clone(),
+                    verdict: ReviewVerdict::RequestChanges,
+                    summary: Some(ASK.into()),
+                },
+            },
+        ))
+        .expect("submit_review");
+    let round = || {
+        io.handle()
+            .block_on(client.get_review(ws.clone()))
+            .ok()
+            .and_then(|r| r.rounds.last().cloned())
+    };
+    let before = user_lines(&sandbox, &implement).len();
+    let focused = focus_plan(&mut shell);
+    let (offered, _) = shell.wait(SETTLE, |d| has(d, "review-resend"));
+    let resent = press(&mut shell, "review-resend");
+    let deadline = std::time::Instant::now() + START;
+    while !round().is_some_and(|r| r.delivered) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let (gone, d) = shell.wait(SETTLE, |d| !has(d, "review-resend"));
+    let copies = user_lines(&sandbox, &implement)[before..]
+        .iter()
+        .filter(|t| t.contains(ASK))
+        .count();
+    j.guard(
+        "the round is marked delivered, the implement chat takes it once, and Resend leaves the checklist",
+        focused && offered && resent && round().is_some_and(|r| r.delivered) && copies == 1 && gone,
+        json!({
+            "offered": offered,
+            "delivered": round().map(|r| r.delivered),
+            "copies": copies,
+            "buttons": buttons(&d),
+        }),
+    );
+
+    j.step("an approved review moves the plan to Ship, whose Ship shows busy while a ship starts");
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::SubmitReview {
+                req: SubmitReviewRequest {
+                    workstream_id: ws.clone(),
+                    verdict: ReviewVerdict::Approve,
+                    summary: None,
+                },
+            },
+        ))
+        .expect("submit_review");
+    let focused = focus_plan(&mut shell);
+    let (offered, _) = shell.wait(SETTLE, |d| {
+        lifecycle(d)["stage"] == "ship"
+            && lifecycle(d)["canShip"] == true
+            && painted(d, "lifecycle-ship")
+    });
+    let checked =
+        shell.click("lifecycle-ship") && shell.wait(SETTLE, |d| painted(d, "ship-check-ship")).0;
+    shell.link().stalled.store(true, Relaxed);
+    let shipped = shell.click("ship-check-ship");
+    let (busy, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["changes"]["ship"]["shipping"] == true && painted(d, "lifecycle-ship:spinner")
+    });
+    shell.link().stalled.store(false, Relaxed);
+    let (done, _) = shell.wait(START, |d| {
+        d["shell"]["changes"]["ship"]["shipping"] == false
+    });
+    j.guard(
+        "Ship draws its spinner until the Ship session has started",
+        focused && offered && checked && shipped && busy && done,
+        json!({ "ship": d["shell"]["changes"]["ship"], "buttons": buttons(&d) }),
+    );
+
     j.step("an open PR moves the plan to Ship, and a merged one to Shipped");
     let pr = |state: &'static str| FakePr {
         title: Some("Theme the app"),
@@ -527,7 +683,10 @@ fn gpui_validate_flow() {
             },
         ))
         .expect("attach_workstream_pr");
-    let (ship, d) = shell.wait(SETTLE, |d| lifecycle(d)["stage"] == "ship");
+    // The approval already moved the stage to Ship; wait on the PR itself.
+    let (ship, d) = shell.wait(SETTLE, |d| {
+        lifecycle(d)["stage"] == "ship" && lifecycle(d)["badge"]["detail"] == "PR #7 open"
+    });
     let l = lifecycle(&d);
     let rows = l["rows"].clone();
     j.guard(

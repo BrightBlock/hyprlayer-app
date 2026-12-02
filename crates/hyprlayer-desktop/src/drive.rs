@@ -430,6 +430,21 @@ fn answer(
             json!({ "ok": done, "width": f32::from(w), "height": f32::from(h) })
         }
         // The recorder's failure paths, for a live check of a failure toast or note.
+        "fail" if request.get("send").is_some() => {
+            let code = match request.get("send").and_then(Value::as_str) {
+                Some("stale_transcript") => Some("stale_transcript"),
+                Some("session_not_found") => Some("session_not_found"),
+                _ => None,
+            };
+            let Some(code) = code else {
+                return Answer::Now(failed("fail send takes stale_transcript or session_not_found"));
+            };
+            let queued = crate::features::session::model::FAIL_SENDS
+                .lock()
+                .map(|mut codes| codes.push(code))
+                .is_ok();
+            json!({ "ok": queued, "send": code })
+        }
         "fail" => {
             let op = request
                 .get("effect")

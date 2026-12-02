@@ -17,6 +17,15 @@
               "goal-handoff-ship"
             ]
           }
+        },
+        {
+          "guard": "the ready card steps aside while the met goal offers the next step",
+          "ok": true,
+          "evidence": {
+            "phase": "choosing",
+            "held": true,
+            "ready": false
+          }
         }
       ]
     },
@@ -50,6 +59,14 @@
             "validations": 1,
             "handoff": null
           }
+        },
+        {
+          "guard": "once a validate step exists the goal no longer owns the next step, and the ready card returns",
+          "ok": true,
+          "evidence": {
+            "held": false,
+            "ready": true
+          }
         }
       ]
     },
@@ -82,6 +99,49 @@
             ],
             "shipCheck": true,
             "review": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Ship follows one gate: a newer ended implement session outranks an older one still working",
+      "guards": [
+        {
+          "guard": "as Tauri's gate reads the newest implement session, Ship is enabled on the card and in the Changes panel, and the press opens the check",
+          "ok": true,
+          "evidence": {
+            "settled": true,
+            "enabled": [
+              "goal-handoff-review",
+              "goal-handoff-ship"
+            ],
+            "panel": {
+              "livePr": false,
+              "ready": true,
+              "blocked": null,
+              "shipping": false
+            },
+            "shipCheck": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the hand-off's Ship shows busy while a ship starts",
+      "guards": [
+        {
+          "guard": "Ship draws its spinner until the Ship session has started",
+          "ok": true,
+          "evidence": {
+            "ship": {
+              "livePr": false,
+              "ready": true,
+              "blocked": null,
+              "shipping": true
+            },
+            "busy": [
+              "goal-handoff-ship"
+            ]
           }
         }
       ]

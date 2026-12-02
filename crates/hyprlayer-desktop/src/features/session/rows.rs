@@ -55,6 +55,7 @@ pub enum Body {
     /// A goal iteration's prompt, folded to a divider; the id finds its iteration in the goal.
     GoalIteration {
         text: String,
+        /// Its iteration's `client_message_id`, whose count, time and spend the divider reads.
         client_message_id: Option<String>,
     },
     Assistant {

@@ -132,7 +132,7 @@
             "opened": true,
             "paused": true,
             "stopped": true,
-            "status": "stopped"
+            "stoppedChip": true
           }
         },
         {

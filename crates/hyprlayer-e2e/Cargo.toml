@@ -83,11 +83,35 @@ name = "gpui_attach_pr"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_pr_status"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_pr_checks"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_validate_flow"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_ready_validate"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_review_restore"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_goal_handoff"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_goal_card"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_goal_aside"
 required-features = ["gpui"]
 
 [[test]]
