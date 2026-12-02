@@ -1,7 +1,7 @@
 //! The v4 palettes from `src/index.css` (`html.dark`, `html.light`) as semantic tokens.
 //! Light values the CSS derives with `color-mix()` are resolved here (ADR-0006's v4 table).
 
-use gpui::{rgb, App, Global, Hsla, WindowAppearance};
+use gpui::{point, rgb, rgba, App, BoxShadow, Global, Hsla, WindowAppearance};
 use gpui_component::{Theme, ThemeMode};
 
 use crate::code;
@@ -513,4 +513,27 @@ pub fn mode(cx: &App) -> Mode {
 pub fn tokens(cx: &App) -> Tokens {
     cx.try_global::<Current>()
         .map_or_else(Tokens::dark, |c| c.1)
+}
+
+/// `--tour-scrim`: the dim over everything a tour step isn't pointing at.
+pub fn scrim(cx: &App) -> Hsla {
+    match mode(cx) {
+        Mode::Dark => rgba(0x0000006b).into(),
+        Mode::Light => rgba(0x11111129).into(),
+    }
+}
+
+/// `shadow-pop`: a floating card's drop shadow.
+pub fn shadow_pop(cx: &App) -> Vec<BoxShadow> {
+    let alpha = match mode(cx) {
+        Mode::Dark => 0.6,
+        Mode::Light => 0.12,
+    };
+    vec![BoxShadow {
+        color: gpui::black().opacity(alpha),
+        offset: point(gpui::px(0.0), gpui::px(8.0)),
+        blur_radius: gpui::px(20.0),
+        spread_radius: gpui::px(0.0),
+        inset: false,
+    }]
 }

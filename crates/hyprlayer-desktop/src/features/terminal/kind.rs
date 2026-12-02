@@ -41,6 +41,7 @@ pub fn key(kind: &Kind, terminal: Option<&str>) -> String {
         Kind::Agent { engine, .. } => format!("agent:{engine}"),
         Kind::Script { kind, .. } => format!("script:{}", kind.as_str()),
         Kind::Attach { terminal } => return format!("attach@{terminal}"),
+        Kind::Setup(_) => "setup".to_string(),
         Kind::Output { .. } => "output".to_string(),
     };
     match terminal {

@@ -63,10 +63,20 @@ pub enum Kind {
     Attach {
         terminal: String,
     },
+    /// Setup's own PTY (`SetupTerminal`): no tab, so nothing is written back.
+    Setup(SetupCommand),
     /// A script's kept output, drawn once with no PTY (`ScriptOutputView`).
     Output {
         text: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SetupCommand {
+    /// A package manager's install line, through the server's shell.
+    Shell(String),
+    /// The hyprlayer CLI with these arguments.
+    Cli(Vec<String>),
 }
 
 impl Kind {
@@ -76,6 +86,7 @@ impl Kind {
             Self::Agent { engine, .. } => engine.clone(),
             Self::Script { kind, .. } => format!("Script · {}", kind.as_str()),
             Self::Attach { .. } => "Terminal".into(),
+            Self::Setup(_) => "Setup".into(),
             Self::Output { .. } => "Output".into(),
         }
     }
@@ -86,13 +97,17 @@ impl Kind {
             Self::Agent { .. } => "agent",
             Self::Script { .. } => "script",
             Self::Attach { .. } => "attach",
+            Self::Setup(_) => "setup",
             Self::Output { .. } => "output",
         }
     }
 
     /// A shell or agent PTY is the tab's own, so closing the tab ends it.
     fn owns_pty(&self) -> bool {
-        matches!(self, Self::Shell { .. } | Self::Agent { .. })
+        matches!(
+            self,
+            Self::Shell { .. } | Self::Agent { .. } | Self::Setup(_)
+        )
     }
 }
 
@@ -1007,6 +1022,11 @@ impl TerminalView {
         self.scroll(-(steps as isize), cx);
     }
 
+    /// The PTY's exit, once it ended: its code, if it reported one.
+    pub fn exited(&self) -> Option<Option<i32>> {
+        self.exited
+    }
+
     /// What the drive bridge and the E2E tier read: the painted grid beside the model it paints.
     pub fn dump(&self) -> Value {
         let t = self.screen.terminal();
@@ -1189,6 +1209,16 @@ async fn open(
             .map(fresh)
             .map_err(wire),
         Kind::Attach { terminal } => Err(format!("terminal {terminal} has no id to attach")),
+        Kind::Setup(SetupCommand::Shell(command)) => client
+            .spawn_shell_terminal_stream(command, cols, rows)
+            .await
+            .map(fresh)
+            .map_err(wire),
+        Kind::Setup(SetupCommand::Cli(args)) => client
+            .spawn_cli_terminal_stream(args, cols, rows)
+            .await
+            .map(fresh)
+            .map_err(wire),
         Kind::Output { .. } => Err("output has no PTY".into()),
     }
 }

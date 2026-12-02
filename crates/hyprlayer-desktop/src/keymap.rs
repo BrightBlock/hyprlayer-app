@@ -177,6 +177,14 @@ pub fn keystroke(chord: &str, mac: bool) -> String {
         .join("-")
 }
 
+/// A command's default chord as it reads in the UI; empty when it has none.
+pub fn chord_text(id: &str, mac: bool) -> String {
+    command(id)
+        .and_then(|cmd| chords(cmd, mac).first().copied())
+        .map(|chord| format_chord(chord, mac))
+        .unwrap_or_default()
+}
+
 /// `hasPrimaryModifier`: a chord of shift alone is left to a focused text field.
 fn context(cmd: &Command, chord: &str) -> String {
     let primary = chord
