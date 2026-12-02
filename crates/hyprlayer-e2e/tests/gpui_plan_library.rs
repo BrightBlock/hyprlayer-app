@@ -21,24 +21,6 @@ fn tabs(dump: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// Plan chips sit in the unstarted composer, so a chip click first shows the agent tab.
-fn show_agent(shell: &mut Shell) {
-    let dump = shell.dump();
-    let tab = dump["shell"]["tabs"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|p| {
-            let tabs = p["tabs"].as_array().into_iter().flatten();
-            tabs.filter(|t| t["kind"] == "session" && t["key"].is_null())
-                .map(move |t| format!("tab:{}:{}", p["id"], t["id"]))
-        })
-        .next();
-    if let Some(tab) = tab {
-        shell.click(&tab);
-    }
-}
-
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
     tabs(dump)
         .into_iter()
@@ -115,6 +97,9 @@ fn gpui_plan_library() {
     let ws_row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &ws_row));
     shell.click(&ws_row);
+    // A tab carrying both docs, as a plan-stage tab carries its plan; chips are per tab.
+    let carrier = shell.seed_doc_tab(&ws, &[(&plan_path, "plan"), (&outside_path, "reference")]);
+    shell.show_tab(carrier);
     let chip = format!("plan-chip:{plan_path}");
     shell.wait(SETTLE, |d| painted(d, &chip));
     shell.click(&chip);
@@ -157,7 +142,7 @@ fn gpui_plan_library() {
     shell.click(&ws_row);
     // A `reference` doc takes the doc chip.
     let outside_chip = format!("doc-chip:{outside_path}");
-    show_agent(&mut shell);
+    shell.show_tab(carrier);
     shell.wait(SETTLE, |d| painted(d, &outside_chip));
     shell.click(&outside_chip);
     let (file, d) = shell.wait(SETTLE, |d| {
