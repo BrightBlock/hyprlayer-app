@@ -550,9 +550,14 @@ impl Render for SearchPalette {
                             .border_color(t.edge)
                             .text_color(t.ink_dim)
                             .child(icon(Key::Search, Size::Sm))
-                            .child(div().flex_1().child(
-                                Input::new(&self.input).appearance(false).typed(Type::Body),
-                            )),
+                            .child(
+                                div().flex_1().child(
+                                    Input::new(&self.input)
+                                        .appearance(false)
+                                        .placeholder_alpha(0.5)
+                                        .typed(Type::Body),
+                                ),
+                            ),
                     )
                     .child(list),
             ))

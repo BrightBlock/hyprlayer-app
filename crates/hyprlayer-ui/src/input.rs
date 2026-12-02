@@ -1,5 +1,5 @@
-//! Text inputs whose placeholder paints in `ink-dim/70` (`ui.tsx:170`) while `Theme::muted_foreground`
-//! stays full `ink-dim` for every other muted control.
+//! Text inputs whose placeholder paints in `ink-dim/70` (`ui.tsx:170`), or the screen's own alpha,
+//! while `Theme::muted_foreground` stays full `ink-dim` for every other muted control.
 
 use std::collections::HashMap;
 
@@ -27,9 +27,13 @@ pub fn placeholder_ink(text: &str, cx: &App) -> Option<Hsla> {
     cx.try_global::<PlaceholderInks>()?.0.get(text).copied()
 }
 
+/// `ui.tsx`'s `placeholder:text-ink-dim/70`.
+const PLACEHOLDER_ALPHA: f32 = 0.7;
+
 struct PlaceholderScope {
     el: AnyElement,
     placeholder: SharedString,
+    alpha: f32,
 }
 
 impl Element for PlaceholderScope {
@@ -52,7 +56,7 @@ impl Element for PlaceholderScope {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let previous = Theme::global(cx).colors.muted_foreground;
-        let ink = tokens(cx).ink_dim.opacity(0.7);
+        let ink = tokens(cx).ink_dim.opacity(self.alpha);
         Theme::global_mut(cx).colors.muted_foreground = ink;
         let id = self.el.request_layout(window, cx);
         Theme::global_mut(cx).colors.muted_foreground = previous;
@@ -92,6 +96,7 @@ impl Element for PlaceholderScope {
 pub struct Input {
     inner: base::Input,
     state: Entity<InputState>,
+    alpha: f32,
 }
 
 impl Input {
@@ -99,7 +104,13 @@ impl Input {
         Self {
             inner: base::Input::new(state),
             state: state.clone(),
+            alpha: PLACEHOLDER_ALPHA,
         }
+    }
+
+    /// The placeholder's ink as a fraction of `ink-dim`, for a screen whose Tauri class differs.
+    pub fn placeholder_alpha(self, alpha: f32) -> Self {
+        Self { alpha, ..self }
     }
 
     fn map(self, f: impl FnOnce(base::Input) -> base::Input) -> Self {
@@ -167,6 +178,7 @@ impl RenderOnce for Input {
         PlaceholderScope {
             placeholder: self.state.read(cx).presentation().placeholder().clone(),
             el: self.inner.into_any_element(),
+            alpha: self.alpha,
         }
     }
 }
@@ -175,6 +187,7 @@ impl RenderOnce for Input {
 pub struct Textarea {
     inner: base::Textarea,
     state: Entity<TextareaState>,
+    alpha: f32,
 }
 
 impl Textarea {
@@ -182,7 +195,13 @@ impl Textarea {
         Self {
             inner: base::Textarea::new(state),
             state: state.clone(),
+            alpha: PLACEHOLDER_ALPHA,
         }
+    }
+
+    /// The placeholder's ink as a fraction of `ink-dim`, for a screen whose Tauri class differs.
+    pub fn placeholder_alpha(self, alpha: f32) -> Self {
+        Self { alpha, ..self }
     }
 
     fn map(self, f: impl FnOnce(base::Textarea) -> base::Textarea) -> Self {
@@ -225,6 +244,7 @@ impl RenderOnce for Textarea {
         PlaceholderScope {
             placeholder: self.state.read(cx).presentation().placeholder().clone(),
             el: self.inner.into_any_element(),
+            alpha: self.alpha,
         }
     }
 }

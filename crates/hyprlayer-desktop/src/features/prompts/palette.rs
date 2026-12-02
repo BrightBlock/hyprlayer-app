@@ -10,7 +10,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Sizable as _;
 use hyprlayer_client::client::RpcClient;
@@ -18,6 +18,7 @@ use hyprlayer_core::gitops::WorktreeGitStatus;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::Input;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -454,6 +455,7 @@ impl Render for PromptPalette {
                                     // A bare `<input>` is one line tall; gpui-component's smallest is 20px.
                                     Input::new(&self.input)
                                         .appearance(false)
+                                        .placeholder_alpha(0.5)
                                         .xsmall()
                                         .typed(Type::Body),
                                 ),
