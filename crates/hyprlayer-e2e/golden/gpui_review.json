@@ -53,6 +53,19 @@
       ]
     },
     {
+      "step": "closing the review hands focus to the focused tab's composer, so typing lands there",
+      "guards": [
+        {
+          "guard": "a character typed after ‹ Chat reaches the composer, not the page",
+          "ok": true,
+          "evidence": {
+            "typed": "Z",
+            "cleared": ""
+          }
+        }
+      ]
+    },
+    {
       "step": "select a file: its diff paints what an independent diff of the server's sides gives",
       "guards": [
         {

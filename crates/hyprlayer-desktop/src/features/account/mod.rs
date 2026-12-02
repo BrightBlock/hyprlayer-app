@@ -183,7 +183,7 @@ impl AccountButton {
         matches!(self.connection.read(cx).status(), Status::Connected { .. })
     }
 
-    fn shown(&self, cx: &App) -> bool {
+    pub(crate) fn shown(&self, cx: &App) -> bool {
         self.open && self.connected(cx)
     }
 

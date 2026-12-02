@@ -126,6 +126,22 @@
       ]
     },
     {
+      "step": "the sidebar draws the owner's avatar, and a letter tile with no origin",
+      "guards": [
+        {
+          "guard": "the GitHub project shows its picture, the folder project its letter, on one fetch",
+          "ok": true,
+          "evidence": {
+            "fetched": 1,
+            "avatars": [
+              "project-avatar-letter:$FOLDER",
+              "project-avatar:$SANDBOX/home/code/demo"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "the kept draft, sent with the server gone, stays",
       "guards": [
         {

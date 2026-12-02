@@ -36,6 +36,7 @@ use hyprlayer_core::repos::{GithubRepo, RepoPathStatus};
 use hyprlayer_core::review::diff::{ReviewFileList, ReviewFileSides};
 use hyprlayer_core::runtime::account::{AccountStatus, SignInStart};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
+use hyprlayer_core::runtime::avatars::AvatarFormat;
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, StartGoalRequest};
 use hyprlayer_core::runtime::library::{
     CreateDocumentRequest, Document, FrontmatterEdit, RelatedLink,
@@ -138,6 +139,15 @@ pub struct AnnouncedClient {
     pub features: Vec<String>,
 }
 
+/// An owner's GitHub avatar. `data` is base64: a JSON number array costs 3.6x
+/// on the wire, and the format travels with it because GitHub serves an
+/// uploaded photo as JPEG and a generated identicon as PNG.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoAvatar {
+    pub format: AvatarFormat,
+    pub data: String,
+}
+
 /// A session a client views and the rev it last applied.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchedSession {
@@ -170,6 +180,7 @@ hyprlayer_proto::commands! {
     BrowseDirectory: browse_directory(path: Option<String>) -> DirListing;
     FindProject: find_project(path: String) -> Option<ProjectView>;
     ProjectSourceOf: project_source_of(path: String) -> ProjectSource;
+    GetRepoAvatar: get_repo_avatar(owner: String, size: u32) -> Option<RepoAvatar>;
 
     QueryDocs: query_docs(query: ThoughtQuery) -> QueryResult;
     CountDocs: count_docs(project: Option<String>, filters: Option<ThoughtQuery>) -> DocCounts;
