@@ -432,10 +432,19 @@ fn gpui_session_followups() {
     shell.key("escape");
     let (_, handled) = shell.chord("session.historyNext");
     let d = shell.dump();
+    // With no walk the chord falls through to whatever has focus.
+    shell.chord("search.open");
+    shell.key("escape");
+    let (_, unwalked) = shell.chord("session.historyNext");
     j.guard(
-        "the chord is handled and the composer shows the draft, no longer walking",
-        focused && walking && handled && composer(&d) == "E2E_AWAY" && active(&d).is_null(),
-        json!({ "walking": walking, "handled": handled, "composer": composer(&d), "active": active(&d) }),
+        "the chord is handled and the composer shows the draft, no longer walking; without a walk it is not",
+        focused
+            && walking
+            && handled
+            && composer(&d) == "E2E_AWAY"
+            && active(&d).is_null()
+            && !unwalked,
+        json!({ "walking": walking, "handled": handled, "composer": composer(&d), "active": active(&d), "unwalked": unwalked }),
     );
     if !active(&d).is_null() {
         shell.click("composer:input");

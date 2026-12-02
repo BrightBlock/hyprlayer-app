@@ -197,13 +197,14 @@
       "step": "alt+down walks back to the draft with focus outside the session tab",
       "guards": [
         {
-          "guard": "the chord is handled and the composer shows the draft, no longer walking",
+          "guard": "the chord is handled and the composer shows the draft, no longer walking; without a walk it is not",
           "ok": true,
           "evidence": {
             "walking": true,
             "handled": true,
             "composer": "E2E_AWAY",
-            "active": null
+            "active": null,
+            "unwalked": false
           }
         }
       ]
