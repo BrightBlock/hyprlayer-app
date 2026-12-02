@@ -26,7 +26,7 @@ impl Navigation {
         let page = self.workshop_page(cx);
         page.update(cx, |p, cx| p.show(section, project, cx));
         // `go` leaves the overlays alone when the route is already the Workshop.
-        self.overlay = None;
+        self.set_overlay(None);
         self.status_open = false;
         crate::features::session_extras::sessions::close(cx);
         self.go(Route::Workshop, cx);
@@ -147,7 +147,7 @@ impl Navigation {
         });
         self.status_open = false;
         crate::features::session_extras::sessions::close(cx);
-        self.overlay = Some(Overlay::Prompts(palette, events));
+        self.set_overlay(Some(Overlay::Prompts(palette, events)));
         cx.notify();
     }
 

@@ -222,21 +222,21 @@ lags and receives `RecvError::Lagged`.
 
 ## Services
 
-Seventeen handles, each borrowed from the runtime for the duration of one call:
+Eighteen handles, each borrowed from the runtime for the duration of one call:
 
 ```rust
 runtime.settings()   runtime.providers()  runtime.sessions()   runtime.projects()
 runtime.library()    runtime.agents()     runtime.prompts()    runtime.workstreams()
 runtime.attachments() runtime.terminals() runtime.scripts()    runtime.reviews()
 runtime.skills()     runtime.account()    runtime.goals()      runtime.agent_control()
-runtime.pty_controls()
+runtime.pty_controls() runtime.avatars()
 ```
 
 Each handle's operational request/result types live in that service's module and
 are supported alongside it: `hyprlayer_core::runtime::{settings_service,
 providers, sessions, projects, library, agents, prompts, workstreams,
 attachments, terminals, scripts, reviews, skills, account, goals, agent_control,
-agent_control::pty_controls}`. The handles
+agent_control::pty_controls, avatars}`. The handles
 themselves are also re-exported at the crate root.
 
 Every method takes `&self` and returns `Result<T>` unless shown otherwise.
@@ -274,7 +274,8 @@ an internal type, and they are supported for that reason.
 `opencode_complete_sign_in(&str, &str, &str)`, `opencode_cancel_sign_in(&str, &str)`.
 
 Network calls go through the internal `ProviderHttp` port, which GETs and
-form-POSTs to `String`; the desktop shell has no HTTP client of its own.
+form-POSTs to `String` and GETs to bytes; the desktop shell has no HTTP client
+of its own.
 
 OpenCode means OpenCode 2 (`@opencode/cli` 2.4 or later); `opencode_server()`
 refuses an older, unparseable or OpenCode 1 binary before it spawns one
@@ -582,6 +583,22 @@ returning `AttachmentPath` (an alias for `PathBuf`). Both write under the
 workstream's `.hyprlayer/attachments/` and reject a path that escapes it. There
 is no removal method: dropping an attachment from a draft is a client-side
 concern and cannot delete a file.
+
+### `AvatarService`
+
+`get(&str, u32)` returns `Option<Avatar>` (its `AvatarFormat` and bytes) for a
+GitHub owner at one of a fixed set of sizes. The owner is validated against what
+a GitHub login may be (`valid_owner`); `github_owner` parses one out of a project
+origin the way the webview's `githubOwner` does. Only `https://github.com/<owner>.png`
+is ever fetched, never a URL a caller supplies. Hits are cached in memory and under
+`RuntimePaths::app_data_dir`, 128 at most, for about a week (a disk hit restarts the
+memory window, so staleness can reach roughly two); a miss is remembered in memory for
+ten minutes so an outage is not re-fetched per repaint.
+
+`HYPRLAYER_AVATAR_BASE_URL` replaces `https://github.com` as the host fetched from,
+for a test with no internet. Like ADR-0011's Cloud knobs its reader is compiled into
+debug builds only, it is read through `RuntimeEnvironment::var`, it accepts `https://`
+or loopback `http://` with a trailing `/` trimmed, and it warns once when set.
 
 ### `TerminalService`
 

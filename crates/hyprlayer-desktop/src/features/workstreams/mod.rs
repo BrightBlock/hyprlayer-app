@@ -5,6 +5,9 @@ pub mod docs;
 
 pub use attach_pr::attach_pr_dialog;
 
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
 use gpui::{
     div, AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -19,12 +22,35 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
+
 use crate::features::plan;
-use crate::features::session::composer::DocChip;
+use crate::features::session::composer::{suggested_doc_kind, DocChip};
+use crate::features::session::{live, tools};
 use crate::navigation::{Navigation, Route, Toast, Tone};
 
 pub mod create;
 pub mod rename;
+
+/// `useMostRecentDoc`'s answer for every kind at once: the newest doc of each that the
+/// workstream's open sessions wrote, with the transcript stamp it was read from.
+pub struct Written {
+    workstream: String,
+    stamp: u64,
+    newest: BTreeMap<&'static str, String>,
+}
+
+impl Written {
+    fn is(&self, workstream: &str, stamp: u64) -> bool {
+        self.workstream == workstream && self.stamp == stamp
+    }
+
+    fn newest(&self, workstream: &str, kind: &str) -> Option<&String> {
+        (self.workstream == workstream)
+            .then(|| self.newest.get(kind))
+            .flatten()
+    }
+}
 
 const STAGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -290,35 +316,82 @@ impl Navigation {
         }
     }
 
-    /// A tab's chips: the workstream's plans, less the ones detached from it; titled by its tab.
-    pub fn tab_doc_chips(&self, id: &str, tab: u32, cx: &gpui::App) -> Vec<DocChip> {
+    /// A tab's chips (`WorkstreamDocChips` over `shell.docs`): its own docs, then the mode's
+    /// suggestion from `follow_written`'s memo, unless the tab carries or dismissed it.
+    pub fn tab_docs(&self, id: &str, tab: u32, stage: Stage) -> Vec<DocChip> {
         let Some(tabs) = self.state.tabs.get(id) else {
             return Vec::new();
         };
         let Some(spec) = tabs.tabs.iter().find(|t| t.id == tab).map(|t| &t.spec) else {
             return Vec::new();
         };
-        let title = |path: &str| {
-            (tabs.tabs.iter())
-                .find(|t| t.spec.kind == plan::KIND && t.spec.key.as_deref() == Some(path))
-                .map_or_else(
-                    || plan::chip_label(path).to_string(),
-                    |t| t.spec.title.clone(),
-                )
-        };
-        (self.docs.as_ref())
-            .filter(|(ws, _, _)| ws == id)
-            .and_then(|(_, docs, _)| docs.read(cx).last().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(plan::is_plan)
-            .filter(|d| !spec.dismissed_docs.contains(&d.doc_path))
+        let suggestion = suggested_doc_kind(stage).and_then(|kind| {
+            let path = self.written.as_ref()?.newest(id, kind)?;
+            let fresh = !spec.docs.iter().any(|d| &d.path == path)
+                && !spec.dismissed_docs.iter().any(|p| p == path);
+            fresh.then_some((path, kind))
+        });
+        // `chipLabel` alone: a chip reads the same whether or not the doc's own tab is open.
+        (spec.docs.iter())
             .map(|d| DocChip {
-                title: title(&d.doc_path),
-                path: d.doc_path,
-                role: d.role,
+                title: plan::chip_label(&d.path).to_string(),
+                path: d.path.clone(),
+                role: d.role.clone(),
+                suggested: false,
             })
+            .chain(suggestion.map(|(path, kind)| DocChip {
+                title: plan::chip_label(path).to_string(),
+                path: path.clone(),
+                role: kind.to_string(),
+                suggested: true,
+            }))
             .collect()
+    }
+
+    /// `useMostRecentDoc`'s scan, rerun only when a transcript grows, so the render path parses no
+    /// tool input. Called as the workstream renders, before its tabs do.
+    pub fn follow_written(&mut self, id: &str, cx: &gpui::App) {
+        let models = live::all(cx);
+        let mine = || {
+            (models.iter())
+                .filter_map(|m| m.read(cx).entry())
+                .filter(|e| e.workstream_id == id)
+        };
+        // Order-insensitive, since `live::all` is a map's values, whose order is its own. A tool's
+        // input never grows in place, so a new item or a rewind's seq is the whole signal.
+        let stamp = mine().fold(0u64, |stamp, e| {
+            let mut hasher = DefaultHasher::new();
+            (e.id.as_str(), e.view.items.len(), e.applied_seq).hash(&mut hasher);
+            stamp.wrapping_add(hasher.finish())
+        });
+        if self.written.as_ref().is_some_and(|w| w.is(id, stamp)) {
+            return;
+        }
+        let rows = self.sessions.read(cx).last();
+        let started = |session: &str| {
+            (rows.iter().flat_map(|r| r.iter()))
+                .find(|r| r.session.id == session)
+                .map_or(0., |r| r.session.started_at)
+        };
+        let mut open: Vec<(f64, &str, &[TranscriptItem])> = mine()
+            .map(|e| (started(&e.id), e.id.as_str(), e.view.items.as_slice()))
+            .collect();
+        open.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        let newest = (open.iter())
+            .flat_map(|(_, _, items)| items.iter())
+            .filter_map(|item| match &item.kind {
+                ItemKind::Tool { name, input, .. } => tools::written_doc(name, input),
+                _ => None,
+            })
+            .fold(BTreeMap::new(), |mut found, (path, kind)| {
+                found.insert(kind, path);
+                found
+            });
+        self.written = Some(Written {
+            workstream: id.to_string(),
+            stamp,
+            newest,
+        });
     }
 
     pub fn render_workstream(
@@ -331,8 +404,9 @@ impl Navigation {
             return div().into_any_element();
         }
         self.tabs(id);
-        self.follow_docs(id, cx);
+        self.follow_written(id, cx);
         self.follow_pty_agents(id, cx);
+        crate::features::changes::follow_plan(self, cx);
         let body = match crate::features::review::workspace(self, id, window, cx) {
             Some(review) => div().flex_1().min_h_0().child(review).into_any_element(),
             None => {
