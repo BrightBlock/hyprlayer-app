@@ -53,6 +53,10 @@ pub enum Key {
     Branch,
     Chat,
     Check,
+    /// Icon.tsx's `checkSkipped`.
+    CheckSkipped,
+    /// Icon.tsx's `checkCancelled`.
+    CheckCancelled,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
@@ -281,6 +285,7 @@ const IMPORT: &[u8] = include_bytes!("../assets/icons/import.svg");
 const LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
 const FOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/fold-horizontal.svg");
 const UNFOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/unfold-horizontal.svg");
+const BAN: &[u8] = include_bytes!("../assets/icons/ban.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -297,6 +302,8 @@ impl Key {
             Self::Branch => return Source::Data(GIT_BRANCH),
             Self::Chat => return Source::Data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
+            Self::CheckSkipped => IconName::Minus,
+            Self::CheckCancelled => return Source::Data(BAN),
             Self::ChevronDown => IconName::ChevronDown,
             Self::ChevronLeft => IconName::ChevronLeft,
             Self::Comment => return Source::Data(MESSAGE_SQUARE_PLUS),

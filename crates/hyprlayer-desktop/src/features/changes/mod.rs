@@ -2,6 +2,7 @@
 //! header with the PR card, Commit and Ship, then Changes, Commits, Files and Memory. Stage, unstage
 //! and discard run only on a click, and discard asks first. A folder workstream shows Files and Memory.
 
+mod checks;
 mod commit;
 mod merge;
 pub mod ship;
@@ -263,6 +264,8 @@ pub struct ChangesPanel {
     review: Option<Read<String, ReviewView>>,
     /// Every session, ended ones too, which name the implement agent in the check.
     history: Option<Read<String, Vec<Session>>>,
+    /// Mounted under every aside view, so it lives apart from this panel's column.
+    pub checks: Entity<checks::Checks>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -295,7 +298,9 @@ pub fn aside(
     }
     let t = tokens(cx);
     let width = nav.aside_width.get();
-    let panel = panel(nav, workstream, cx)?;
+    // A right-hand scripts dock sits between the panel and CI Checks.
+    let docked = nav.scripts.read(cx).right_dock(workstream);
+    let panel = panel(nav, workstream, !docked, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
     let handle = div()
         .id("changes-resize")
@@ -331,10 +336,18 @@ pub fn aside(
     )
 }
 
+/// `PrChecksPanel`, last in the aside's column; under a right dock it draws the aside's left edge.
+pub fn checks(nav: &Navigation, docked: bool, cx: &mut App) -> Option<Entity<checks::Checks>> {
+    let checks = (nav.changes.as_ref()).map(|c| c.read(cx).checks.clone())?;
+    checks.update(cx, |c, _| c.docked = docked);
+    Some(checks)
+}
+
 /// The switcher row over the panel it picks: what the aside shows, and the narrow Diff drawer.
 pub fn panel(
     nav: &mut Navigation,
     workstream: &str,
+    with_checks: bool,
     cx: &mut Context<Navigation>,
 ) -> Option<gpui::Div> {
     let switcher = switcher(nav, cx);
@@ -346,13 +359,15 @@ pub fn panel(
         }
         _ => column(nav, cx)?.into_any_element(),
     };
+    let checks = with_checks.then(|| checks(nav, false, cx)).flatten();
     Some(
         div()
             .size_full()
             .flex()
             .flex_col()
             .children(switcher)
-            .child(div().flex_1().min_h_0().child(picked)),
+            .child(div().flex_1().min_h_0().child(picked))
+            .children(checks),
     )
 }
 
@@ -1032,8 +1047,9 @@ impl ChangesPanel {
             cx.observe(&sessions, |_, q, cx| release_commits(&q, cx)),
             cx.observe_global::<Commits>(|_, cx| cx.notify()),
             cx.observe_global::<ship::Shipping>(|_, cx| cx.notify()),
-            cx.observe_self(|_, cx| {
+            cx.observe_self(|this, cx| {
                 cx.default_global::<GateMoved>();
+                this.checks.update(cx, |_, cx| cx.notify());
             }),
         ];
         let pr = (!folder).then(|| {
@@ -1089,6 +1105,10 @@ impl ChangesPanel {
                     )),
                 )
             };
+        let checks = {
+            let panel = cx.weak_entity();
+            cx.new(|_| checks::Checks::new(panel))
+        };
         let mut this = Self {
             services,
             workstream,
@@ -1123,6 +1143,7 @@ impl ChangesPanel {
             pr,
             review: None,
             history,
+            checks,
             _subscriptions: subscriptions,
         };
         this.watch(cx);
@@ -1130,6 +1151,14 @@ impl ChangesPanel {
             this.open_dir(String::new(), cx);
         }
         this
+    }
+
+    /// `knownPr`: the PR, or the last one read before a failed lookup.
+    fn known(&self, cx: &App) -> Option<PrStatus> {
+        (self.pr.as_ref())
+            .and_then(|q| q.read(cx).last())
+            .and_then(PrLookup::known)
+            .cloned()
     }
 
     /// The server keeps one watch per connection, and a new connection starts with none.
@@ -1985,6 +2014,7 @@ impl ChangesPanel {
                 Committing::Rereading(_) => "rereading",
             }),
             "discarding": self.discarding,
+            "checks": self.checks.read(cx).dump(self.known(cx).as_ref()),
             "pr": self
                 .pr
                 .as_ref()

@@ -157,20 +157,22 @@ impl Navigation {
                 let width = drawer_width(self.aside_width.get(), page);
                 let item = (self.route.item().map(str::to_string))
                     .filter(|_| !crate::features::review::shown(self));
-                (item.and_then(|ws| crate::features::changes::panel(self, &ws, cx))).map(|panel| {
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .bottom(zpx(STATUS_BAR))
-                        .w(zpx(width))
-                        .border_l_1()
-                        .border_color(t.edge)
-                        .bg(t.panel)
-                        .shadow_lg()
-                        .occlude()
-                        .child(panel)
-                })
+                (item.and_then(|ws| crate::features::changes::panel(self, &ws, true, cx))).map(
+                    |panel| {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .bottom(zpx(STATUS_BAR))
+                            .w(zpx(width))
+                            .border_l_1()
+                            .border_color(t.edge)
+                            .bg(t.panel)
+                            .shadow_lg()
+                            .occlude()
+                            .child(panel)
+                    },
+                )
             }
         };
         let scrim = tracked(
