@@ -940,7 +940,10 @@ impl Transcript {
         });
         if let Some(item) = item.filter(|id| self.built.rows.iter().any(|r| &r.id == id)) {
             self.anchor = Some(item);
-            self.stuck = false;
+            // With nothing to scroll, `follow` never sees a move that would stick it again.
+            if f32::from(self.scroll.max_offset().y) > 0. {
+                self.stuck = false;
+            }
             cx.notify();
         }
     }

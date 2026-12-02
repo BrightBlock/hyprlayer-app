@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::goal::{
-    Goal, GoalCheck, GoalDetail, GoalLimits, GoalSource, GoalSpec, GoalStatus,
+    Goal, GoalCheck, GoalDetail, GoalLimits, GoalSource, GoalSpec, GoalStatus, GoalStep,
 };
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, Stage};
@@ -146,8 +146,11 @@ fn wait_goal(
     loop {
         let detail: Option<GoalDetail> =
             io.handle().block_on(client.get_goal(goal.to_string())).ok();
-        if detail.as_ref().is_some_and(&done) || Instant::now() >= deadline {
+        if detail.as_ref().is_some_and(&done) {
             return detail;
+        }
+        if Instant::now() >= deadline {
+            return None;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -378,6 +381,10 @@ fn gpui_goal_aside() {
 
     j.step("the aside's Pause, Resume and Stop drive the goal");
     let pressed = shell.click("goal-aside-pause");
+    // The held turn ends only once the pause has landed, or the goal would run on.
+    let pausing = wait_goal(&io, &client, &goal.id, |d| {
+        d.goal.step == Some(GoalStep::Pausing) || d.goal.status == GoalStatus::Paused
+    });
     control(&sandbox, "hold", "4");
     control(&sandbox, "release", "");
     let paused = wait_goal(&io, &client, &goal.id, |d| {
@@ -387,6 +394,7 @@ fn gpui_goal_aside() {
     j.guard(
         "Pause pauses it: the pill reads Paused, offering Resume, Stop and Edit",
         pressed
+            && pausing.is_some()
             && paused.is_some_and(|d| d.goal.status == GoalStatus::Paused)
             && shown
             && strings(&goal_view(&d)["controls"])
@@ -409,6 +417,9 @@ fn gpui_goal_aside() {
         json!({ "iterations": goal_view(&d)["tiles"]["iterations"] }),
     );
     let pressed = shell.click("goal-aside-stop");
+    let stopping = wait_goal(&io, &client, &goal.id, |d| {
+        d.goal.step == Some(GoalStep::Stopping) || d.goal.status == GoalStatus::Stopped
+    });
     control(&sandbox, "release", "");
     let stopped = wait_goal(&io, &client, &goal.id, |d| {
         d.goal.status == GoalStatus::Stopped
@@ -422,6 +433,7 @@ fn gpui_goal_aside() {
     j.guard(
         "Stop stops it: the pill reads Stopped with Start again, and the chip follows",
         pressed
+            && stopping.is_some()
             && stopped.is_some_and(|d| d.goal.status == GoalStatus::Stopped)
             && shown
             && strings(&goal_view(&d)["controls"]) == ["goal-aside-start-again"],

@@ -58,6 +58,11 @@ impl GoalChip {
         this
     }
 
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        cx.notify();
+    }
+
     pub fn session(&self, cx: &App) -> String {
         self.source.read(cx).session.clone()
     }

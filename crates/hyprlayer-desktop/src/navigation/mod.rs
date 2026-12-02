@@ -1105,6 +1105,9 @@ impl Navigation {
         self.status_open = false;
         session_extras::sessions::close(cx);
         self.controls.close();
+        if let Some(watch) = &self.goal {
+            watch.chip.update(cx, |c, cx| c.close(cx));
+        }
         self.quick_settings
             .update(cx, |q, cx| q.dismiss(window, cx));
         self.account.update(cx, |a, cx| a.dismiss(window, cx));
