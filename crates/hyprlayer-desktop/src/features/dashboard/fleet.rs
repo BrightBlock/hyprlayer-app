@@ -291,6 +291,8 @@ fn registry_activity(session: &Session) -> Option<Activity> {
             Some(Activity::NeedsYou)
         }
         SessionState::Starting => Some(Activity::Working),
+        // An unopened session's turn: the registry is all that sees it.
+        _ if session.working => Some(Activity::Working),
         _ => None,
     })
 }
