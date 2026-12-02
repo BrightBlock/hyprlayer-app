@@ -138,6 +138,11 @@ pub enum Key {
     SplitDown,
     PanelBottom,
     Download,
+    Export,
+    Import,
+    Layers,
+    Narrow,
+    Widen,
     ArrowRight,
 }
 
@@ -242,6 +247,12 @@ const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
 const PANEL_BOTTOM: &[u8] = include_bytes!("../assets/icons/panel-bottom.svg");
 const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
 const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
+const PUZZLE: &[u8] = include_bytes!("../assets/icons/puzzle.svg");
+const SHARE: &[u8] = include_bytes!("../assets/icons/share.svg");
+const IMPORT: &[u8] = include_bytes!("../assets/icons/import.svg");
+const LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
+const FOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/fold-horizontal.svg");
+const UNFOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/unfold-horizontal.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -320,7 +331,7 @@ impl Key {
             Self::Increase => IconName::Plus,
             Self::Keyboard => return Source::Data(KEYBOARD),
             Self::Notifications => IconName::Bell,
-            Self::Plugin => IconName::Cpu,
+            Self::Plugin => return Source::Data(PUZZLE),
             Self::Sliders => IconName::Settings2,
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
@@ -341,6 +352,11 @@ impl Key {
             Self::SplitDown => return Source::Data(ROWS_2),
             Self::PanelBottom => return Source::Data(PANEL_BOTTOM),
             Self::Download => return Source::Data(DOWNLOAD),
+            Self::Export => return Source::Data(SHARE),
+            Self::Import => return Source::Data(IMPORT),
+            Self::Layers => return Source::Data(LAYERS),
+            Self::Narrow => return Source::Data(FOLD_HORIZONTAL),
+            Self::Widen => return Source::Data(UNFOLD_HORIZONTAL),
             Self::ArrowRight => IconName::ArrowRight,
         };
         Source::Name(name)
@@ -348,6 +364,14 @@ impl Key {
 
     fn glyph(self, size: Size) -> Icon {
         Icon::default().data(svg_data(self, size))
+    }
+
+    /// The asset-source path a named glyph loads from; `None` for embedded bytes.
+    pub fn asset_path(self) -> Option<gpui::SharedString> {
+        match self.source() {
+            Source::Name(name) => Some(name.path()),
+            Source::Data(_) => None,
+        }
     }
 
     /// The glyph as a bare `svg()`, for a timed transformation the window runs without

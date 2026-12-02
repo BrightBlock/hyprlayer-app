@@ -1087,7 +1087,7 @@ impl ChangesPanel {
             .services
             .nav
             .upgrade()
-            .and_then(|n| n.read(cx).settings_store.read(cx).view());
+            .and_then(|n| n.read(cx).services.settings.read(cx).view());
         harness_label(settings.and_then(|s| commit::launch_opts(&s).harness))
     }
 
