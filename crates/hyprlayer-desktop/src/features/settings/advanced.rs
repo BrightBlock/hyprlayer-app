@@ -155,7 +155,10 @@ impl Advanced {
                     .flex_col()
                     .gap(zpx(4.0))
                     .child(div().typed(Type::Label).text_color(t.ink_dim).child(name))
-                    .child(tracked(id, div().relative().child(ui::input(input, cx))))
+                    .child(tracked(
+                        id,
+                        div().relative().child(ui::input(input, window, cx)),
+                    ))
             };
             let this = this.clone();
             sized(dialog, Size::Md, window)

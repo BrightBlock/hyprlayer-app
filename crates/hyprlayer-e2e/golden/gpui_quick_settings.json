@@ -10,7 +10,11 @@
           "evidence": {
             "open": true,
             "expanded": true,
-            "chord": true
+            "chord": true,
+            "tooltip": true,
+            "menuOpens": true,
+            "menuKeepsOpen": true,
+            "sidebarWhilePopoverFocused": true
           }
         },
         {
@@ -202,6 +206,26 @@
             },
             "archive": true,
             "gearOpen": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "icons, muted text, input placeholders and shadows match Tauri",
+      "guards": [
+        {
+          "guard": "icon strokes follow Icon.tsx widths, muted_foreground stays full ink_dim after Input renders, and shadow blur uses half CSS px",
+          "ok": true,
+          "evidence": {
+            "assetStroke15": true,
+            "iconXs18": true,
+            "iconMd15": true,
+            "vendoredXs18": true,
+            "vendoredMd15": true,
+            "mutedFull": true,
+            "cardBlur": 1.5,
+            "popBlur": 10.0,
+            "popoverBlur": 10.0
           }
         }
       ]

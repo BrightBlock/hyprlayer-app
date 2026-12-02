@@ -437,11 +437,11 @@ impl Render for DocsPanel {
                         .gap(zpx(8.0))
                         .child(tracked(
                             "ws-docs-search",
-                            div()
-                                .relative()
-                                .w_full()
-                                .min_w_0()
-                                .child(input(&self.search, cx)),
+                            div().relative().w_full().min_w_0().child(input(
+                                &self.search,
+                                window,
+                                cx,
+                            )),
                         ))
                         .child(filter),
                 )

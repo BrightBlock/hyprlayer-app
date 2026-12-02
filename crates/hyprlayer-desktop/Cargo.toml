@@ -38,6 +38,8 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs.workspace = true
 ghostty-vt.workspace = true
+# `RenderImage` frames for the knowledge graph's backdrop and grain; gpui-pre already builds it.
+image = { version = "0.25", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -45,6 +47,7 @@ log = "0.4"
 raw-window-handle = "0.6"
 regex = "1"
 time = { version = "0.3", features = ["formatting", "macros"] }
+url = "2.5"
 uuid = { version = "1.23.3", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -53,7 +56,7 @@ core-foundation = "0.9"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
-objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 notify-rust = "4"

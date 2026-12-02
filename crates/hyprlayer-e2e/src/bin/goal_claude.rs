@@ -10,6 +10,7 @@ use std::time::Duration;
 
 const TRIP: &str = r#","terminal_reason":"budget_exhausted","errors":["Reached maximum budget"]"#;
 const SPIN: Duration = Duration::from_millis(100);
+const REMOTE_URL: &str = "https://claude.ai/code/session_e2e_lead";
 
 fn main() {
     #[cfg(unix)]
@@ -158,6 +159,22 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// `usage` holds "<context tokens> <window>": the turn reports that fill and window.
+    fn usage(&self) -> String {
+        let setting = self.setting("usage");
+        let mut numbers = setting
+            .split_whitespace()
+            .filter_map(|w| w.parse::<u64>().ok());
+        let (Some(tokens), Some(window)) = (numbers.next(), numbers.next()) else {
+            return String::new();
+        };
+        emit(&format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[],"usage":{{"input_tokens":{tokens},"output_tokens":1}}}},"session_id":"{}"}}"#,
+            self.sid
+        ));
+        format!(r#","modelUsage":{{"claude-e2e":{{"contextWindow":{window}}}}}"#)
+    }
+
     fn reply(&self, text: &str) {
         emit(&format!(
             r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{text}"}}]}},"session_id":"{}"}}"#,
@@ -206,6 +223,17 @@ impl Session {
             self.sid
         ));
         while let Some(line) = self.read(stdin) {
+            if line.contains(r#""subtype":"remote_control""#) {
+                remote_control(&line);
+                continue;
+            }
+            // An empty list keeps the app's fallback models; silence would hold the probe for 20 s.
+            if line.contains(r#""subtype":"list_models""#) {
+                emit(
+                    r#"{"type":"control_response","response":{"subtype":"success","request_id":"hyprlayer-list-models","response":{"models":[]}}}"#,
+                );
+                continue;
+            }
             if !line.contains(r#""type":"user""#) {
                 continue;
             }
@@ -267,7 +295,8 @@ impl Session {
             self.reply("still working");
             turns = 2;
         }
-        self.result("success", false, turns, "");
+        let usage = self.usage();
+        self.result("success", false, turns, &usage);
         if self.ctl("crash-after") {
             std::process::exit(1);
         }
@@ -521,6 +550,23 @@ fn read_trimmed(path: &Path) -> Option<String> {
 
 fn read_number(path: &Path) -> i64 {
     read_trimmed(path).map_or(0, |n| n.trim().parse().unwrap_or(0))
+}
+
+/// Remote Control's reply between turns: `REMOTE_URL` while it is on.
+fn remote_control(line: &str) {
+    let id = line
+        .split(r#""request_id":""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default();
+    let response = if line.contains(r#""enabled":true"#) {
+        format!(r#"{{"session_url":"{REMOTE_URL}"}}"#)
+    } else {
+        "{}".to_string()
+    };
+    emit(&format!(
+        r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{id}","response":{response}}}}}"#
+    ));
 }
 
 fn emit(line: &str) {

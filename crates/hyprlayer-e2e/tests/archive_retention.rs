@@ -47,9 +47,7 @@ struct Ws {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn archive_retention() {
     let sandbox = Sandbox::new();
-    let gh_state = sandbox.root.join("gh-state");
-    std::fs::create_dir_all(&gh_state).expect("create the gh state dir");
-    sandbox.stage_tool("gh", &fake_gh::script(&gh_state));
+    let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     sandbox.stage_tool("claude", FAKE_CLAUDE);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     sandbox.git(&repo, &["remote", "add", "github", fake_gh::GITHUB_REMOTE]);

@@ -10,7 +10,6 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, GoalTarget, StartGoalRequest};
@@ -20,6 +19,7 @@ use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{GoalCheck, GoalDetail, GoalSource, GoalSpec, Harness, Stage};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -259,7 +259,7 @@ impl GoalView {
                 plan_path: start.plan.clone(),
                 phases: start.phases.clone(),
                 research_path: None,
-                findings: Vec::new(),
+                findings: start.findings.clone(),
             };
             let query = self.services.query(
                 request,
@@ -297,7 +297,16 @@ impl GoalView {
                 Some(Target::Session { .. }) => RunIn::This,
                 _ => RunIn::New,
             };
-            self.form = Some(GoalForm::new(spec, run_in, Some(settings)));
+            let validation = self
+                .start()
+                .filter(|s| s.with_validation)
+                .and_then(|s| s.plan.clone());
+            self.form = Some(GoalForm::new(
+                spec,
+                run_in,
+                validation.as_deref(),
+                Some(settings),
+            ));
         }
         self.follow_plan(cx);
         cx.notify();
@@ -1601,10 +1610,14 @@ impl GoalView {
             );
         }
         let checks = form.checks();
+        let start = self.start();
         json!({
             "mode": mode,
             "title": self.title(),
             "ready": true,
+            "source": self.spec.as_ref().map(|s| s.source).or(start.map(|s| s.source)),
+            "findings": start.map(|s| s.findings.clone()).unwrap_or_default(),
+            "withValidation": start.is_some_and(|s| s.with_validation),
             "page": match &page {
                 Page::Goal => "goal".to_string(),
                 Page::Phase(id) => format!("phase:{id}"),

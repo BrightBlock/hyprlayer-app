@@ -97,6 +97,7 @@ pub struct Hosts {
     /// Whom "Server updated" names once the reconnect lands.
     announce: Option<String>,
     settle: Option<Settle>,
+    settle_gen: u64,
     pub auto: AutoUpdate,
     _tasks: Vec<Task<()>>,
 }
@@ -104,6 +105,7 @@ pub struct Hosts {
 /// An update waiting for its drop to reconnect, or for `update::SETTLE`.
 struct Settle {
     dropped: bool,
+    generation: u64,
 }
 
 impl Hosts {
@@ -172,6 +174,7 @@ impl Hosts {
             planned_restart: false,
             announce: None,
             settle: None,
+            settle_gen: 0,
             auto: AutoUpdate::default(),
             _tasks: vec![watch, ticker],
         }
@@ -370,6 +373,9 @@ impl Hosts {
     // Tests and installs, one at a time each: an install pushes 16 MB over ssh.
 
     pub fn test(&mut self, host: Host, cx: &mut Context<Self>) -> Task<()> {
+        if self.testing.is_some() {
+            return Task::ready(());
+        }
         self.testing = Some(host.destination.clone());
         cx.notify();
         let (data, ssh) = (
@@ -628,13 +634,20 @@ impl Hosts {
                             this.restart = Some(Restart::Requested);
                         }
                         if connected {
+                            this.settle_gen += 1;
+                            let generation = this.settle_gen;
                             this.settle = Some(Settle {
                                 dropped: this.connection.read(cx).client().is_none(),
+                                generation,
                             });
                             cx.spawn(async move |this, cx| {
                                 cx.background_executor().timer(update::SETTLE).await;
                                 let _ = this.update(cx, |this, cx| {
-                                    if this.settle.is_some() {
+                                    if this
+                                        .settle
+                                        .as_ref()
+                                        .is_some_and(|s| s.generation == generation)
+                                    {
                                         this.settled(cx);
                                     }
                                 });

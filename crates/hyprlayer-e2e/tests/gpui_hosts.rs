@@ -110,6 +110,36 @@ fn gpui_hosts() {
             }),
         json!({ "row": row(&d, "e2e-down"), "hosts": destinations(&file) }),
     );
+    let single_flight = shell.cx.update(|cx| {
+        let hosts = shell.desktop.read(cx).navigation.read(cx).hosts.clone();
+        hosts.update(cx, |h, cx| {
+            let first = h.test(
+                Host {
+                    destination: "e2e-down".into(),
+                    label: "Down box".into(),
+                },
+                cx,
+            );
+            let during_first = h.testing.clone();
+            let second = h.test(
+                Host {
+                    destination: "e2e-second".into(),
+                    label: "Second".into(),
+                },
+                cx,
+            );
+            first.detach();
+            second.detach();
+            (during_first, h.testing.clone())
+        })
+    });
+    let _ = shell.wait(SETTLE, |d| hosts_model(d)["testing"].is_null());
+    j.guard(
+        "Hosts::test stays single-flight while a test is already running",
+        single_flight.0.as_deref() == Some("e2e-down")
+            && single_flight.1.as_deref() == Some("e2e-down"),
+        json!({ "first": single_flight.0, "afterSecond": single_flight.1 }),
+    );
     j.guard(
         "a host added twice is refused",
         {

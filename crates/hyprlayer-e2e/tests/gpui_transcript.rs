@@ -118,7 +118,6 @@ fn gpui_transcript() {
         })
     };
     let pane = bounds(&mut shell, "pane:1").unwrap_or_default();
-    let tab = bounds(&mut shell, "tab:1:1").unwrap_or_default();
     let list = bounds(&mut shell, "transcript").unwrap_or_default();
     let row = bounds(&mut shell, &format!("row:{first}")).unwrap_or_default();
     let width = 0.9 * (pane[2] - 40.);
@@ -132,7 +131,8 @@ fn gpui_transcript() {
             && near(row[1] - list[1], 20.)
             // The pane's 40px tab strip, then the transcript: a session header would add 28.
             && list[1] - pane[1] <= 41.,
-        json!({ "pane": pane, "tab": tab, "transcript": list, "row": row, "width": width, "inset": inset }),
+        // The tab's title and the activity line land on their own time: only what is compared.
+        json!({ "opened": opened, "pane": pane, "top": list[1], "row": row, "width": width, "inset": inset }),
     );
 
     j.step("a user message has Tauri's toolbar: copy, rewind and its time");
@@ -221,11 +221,11 @@ fn gpui_transcript() {
         .unwrap_or_default();
     let card = format!("file:{edit}");
     let hovered = shell.hover(&card);
-    let (diff, d) = shell.wait(SETTLE, |d| painted(d, &format!("diff:{edit}")));
+    let (diff, _) = shell.wait(SETTLE, |d| painted(d, &format!("diff:{edit}")));
     j.guard(
         "hovering the card opens the diff popover",
         hovered && diff,
-        json!({ "hovered": hovered, "painted": d["painted"] }),
+        json!({ "hovered": hovered, "diff": diff }),
     );
 
     j.step("Rewind to here: the transcript ends before that message, its prompt is the draft again, and the next turn runs");

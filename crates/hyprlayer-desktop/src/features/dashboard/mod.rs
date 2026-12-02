@@ -1,0 +1,1316 @@
+//! Home (`routes/Dashboard.tsx` and `Observatory.tsx`): the knowledge graph behind the greeting,
+//! the search, the stat pills, the Live now and Latest activity panels and the graph's pins;
+//! `FirstRunBlank` while there are no projects, and the Discover dialog.
+
+pub mod discover;
+pub mod first_run;
+pub mod fleet;
+pub mod graph;
+pub mod knowledge_graph;
+pub mod model;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    bounce, div, ease_in_out, linear_color_stop, linear_gradient, point, relative, rems, Animation,
+    AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, Div, ElementId,
+    Entity, EntityId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
+};
+use gpui_component::tooltip::Tooltip;
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::index::indexer::{QueryResult, SortKey, ThoughtQuery};
+use hyprlayer_core::runtime::projects::BootstrapResult;
+use hyprlayer_models::{PtyAgent, Stage};
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use self::discover::{Discover, Recents};
+use self::fleet::{Activity, Picked};
+use self::knowledge_graph::KnowledgeGraph;
+use self::model::{
+    Badge, Card, Detail, FirstRun, Graph, Home, Inputs, Panels, Pills, Pin, Row, Tone,
+};
+use crate::connection::Connection;
+use crate::events::Topic;
+use crate::features::session::model::SessionModel;
+use crate::features::session::tab::SessionTab;
+use crate::features::settings::store::Settings;
+use crate::io::Io;
+use crate::keymap;
+use crate::navigation::{Navigation, Route};
+use crate::query::{fetch, Query};
+
+const GRAPH_DOC_LIMIT: u32 = 200;
+/// `useSlowNow`'s interval.
+const SLOW_NOW: Duration = Duration::from_secs(30);
+/// Tailwind's `lg:`, in zoomed CSS pixels of the window's content.
+const WIDE: f32 = 1024.0;
+const MAC: bool = cfg!(target_os = "macos");
+/// `PIN_SLOTS`: (left, top) fractions of the page.
+const PIN_SLOTS: [(f32, f32); 3] = [(0.57, 0.26), (0.27, 0.50), (0.66, 0.47)];
+/// `PANEL_SCRIM`'s stops: (position, surface opacity).
+const SCRIM: [(f32, f32); 8] = [
+    (0.0, 0.0),
+    (0.15, 0.06),
+    (0.30, 0.22),
+    (0.45, 0.43),
+    (0.60, 0.65),
+    (0.75, 0.84),
+    (0.90, 0.97),
+    (1.0, 1.0),
+];
+
+pub use crate::features::projects::add::Mode;
+
+pub fn add_project(
+    nav: &mut Navigation,
+    mode: Mode,
+    url: Option<String>,
+    window: &mut Window,
+    cx: &mut Context<Navigation>,
+) {
+    nav.add_project(mode, url, window, cx);
+}
+
+/// The onboarding wizard once it lands.
+fn open_onboarding(nav: &mut Navigation, cx: &mut Context<Navigation>) {
+    nav.note("Onboarding isn't available yet.", cx);
+}
+
+/// `/library?doc=<id>` once the Library lands; its placeholder can't show one doc yet.
+fn open_doc(nav: &mut Navigation, _id: &str, cx: &mut Context<Navigation>) {
+    nav.go(Route::Library, cx);
+}
+
+pub struct Dashboard {
+    nav: WeakEntity<Navigation>,
+    bootstrap: Entity<Query<(), BootstrapResult>>,
+    docs: Entity<Query<(), QueryResult>>,
+    ptys: Entity<Query<(), Vec<PtyAgent>>>,
+    graph: Graph,
+    knowledge: Entity<KnowledgeGraph>,
+    open: HashMap<String, Picked>,
+    models: HashMap<EntityId, Subscription>,
+    /// `useSlowNow`: set when Home shows and on each tick.
+    now: f64,
+    /// Home was left, so its next render starts from a fresh `now`, as a remount does.
+    away: bool,
+    ticks: u64,
+    wide: bool,
+    /// Reduced motion: `animate-pulse` holds still.
+    still: bool,
+    /// What the last frame painted, for the dump.
+    shown: Option<Home>,
+    first_run: Option<FirstRun>,
+    art: first_run::Art,
+    recents: Entity<Recents>,
+    /// The open Discover dialog, for the dump.
+    discover: Option<WeakEntity<Discover>>,
+    _nav: Option<Subscription>,
+    _tick: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn now_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_millis() as f64)
+}
+
+pub fn new(
+    connection: &Entity<Connection>,
+    io: &Io,
+    settings: &Entity<Settings>,
+    cx: &mut Context<Navigation>,
+) -> Entity<Dashboard> {
+    let nav = cx.weak_entity();
+    let bootstrap = settings.read(cx).bootstrap.clone();
+    let (connection, io) = (connection.clone(), io.clone());
+    cx.new(|cx| Dashboard::new(nav, bootstrap, connection, io, cx))
+}
+
+impl Dashboard {
+    fn new(
+        nav: WeakEntity<Navigation>,
+        bootstrap: Entity<Query<(), BootstrapResult>>,
+        connection: Entity<Connection>,
+        io: Io,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let docs = {
+            let (connection, io) = (connection.clone(), io.clone());
+            let read = fetch(|c: Arc<RpcClient>, ()| async move {
+                c.query_docs(ThoughtQuery {
+                    sort: SortKey::Mtime,
+                    limit: Some(GRAPH_DOC_LIMIT),
+                    ..Default::default()
+                })
+                .await
+            });
+            cx.new(|cx| Query::new((), &[Topic::Docs], read, connection, io, cx))
+        };
+        let recents = cx.new(|cx| Recents::new(connection.clone(), io.clone(), cx));
+        let ptys = {
+            let read = fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await });
+            cx.new(|cx| Query::new((), &[Topic::PtyAgents], read, connection, io, cx))
+        };
+        let subscriptions = vec![
+            cx.observe(&bootstrap, |this, _, cx| {
+                this.show_graph(cx);
+                cx.notify();
+            }),
+            cx.observe(&ptys, |_, _, cx| cx.notify()),
+            cx.observe(&docs, |this, docs, cx| {
+                let items = docs.read(cx).last().map_or(&[][..], |r| r.items.as_slice());
+                let graph = model::build_graph(items);
+                if graph != this.graph {
+                    this.graph = graph;
+                    this.show_graph(cx);
+                    cx.notify();
+                }
+            }),
+        ];
+        let knowledge = {
+            let nav = nav.clone();
+            cx.new(|cx| KnowledgeGraph::new(nav, cx))
+        };
+        let tick = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(SLOW_NOW).await;
+            let ticked = this.update(cx, |this, cx| {
+                this.now = now_ms();
+                this.ticks += 1;
+                cx.notify();
+            });
+            if ticked.is_err() {
+                return;
+            }
+        });
+        Self {
+            nav,
+            bootstrap,
+            docs,
+            ptys,
+            graph: Graph::default(),
+            knowledge,
+            open: HashMap::new(),
+            models: HashMap::new(),
+            now: now_ms(),
+            away: false,
+            ticks: 0,
+            wide: false,
+            still: false,
+            shown: None,
+            first_run: None,
+            art: first_run::Art::default(),
+            recents,
+            discover: None,
+            _nav: None,
+            _tick: tick,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Observes every open session's model, re-picking only when what a card shows changes.
+    fn follow(&mut self, nav: &Entity<Navigation>, cx: &mut Context<Self>) {
+        if self._nav.is_none() {
+            self._nav = Some(cx.observe(nav, |this, nav, cx| {
+                this.away |= nav.read(cx).route != Route::Home;
+            }));
+        }
+        let models = open_models(nav.read(cx), cx);
+        let ids: HashSet<EntityId> = models.iter().map(|m| m.entity_id()).collect();
+        self.models.retain(|id, _| ids.contains(id));
+        for model in models {
+            self.models
+                .entry(model.entity_id())
+                .or_insert_with(|| cx.observe(&model, |this, _, cx| this.repick(cx)));
+        }
+    }
+
+    fn repick(&mut self, cx: &mut Context<Self>) {
+        let Some(nav) = self.nav.upgrade() else {
+            return;
+        };
+        let open = {
+            let nav = nav.read(cx);
+            if nav.route != Route::Home {
+                return;
+            }
+            picks(nav, cx)
+        };
+        if open != self.open {
+            self.open = open;
+            cx.notify();
+        }
+    }
+
+    /// The docs' graph, or `EMPTY_GRAPH` before thoughts are set up.
+    fn show_graph(&mut self, cx: &mut Context<Self>) {
+        let setup = model::setup(self.bootstrap.read(cx).last().map(|b| &b.config));
+        let graph = if setup {
+            Graph::default()
+        } else {
+            self.graph.clone()
+        };
+        self.knowledge.update(cx, |k, cx| k.set_graph(graph, cx));
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        let discover = (self.discover.as_ref())
+            .and_then(WeakEntity::upgrade)
+            .map(|d| d.read(cx).dump());
+        json!({
+            "ticks": self.ticks,
+            "wide": self.wide,
+            "home": self.shown,
+            "firstRun": self.first_run,
+            "graph": self.knowledge.read(cx).dump(),
+            "discover": discover,
+            "recents": self.recents.read(cx).dump(),
+        })
+    }
+}
+
+fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
+    nav.tab_views()
+        .into_iter()
+        .filter_map(SessionTab::of)
+        .filter_map(|tab| tab.read(cx).model().cloned())
+        .collect()
+}
+
+/// The open entries' picks, each classified with its registry row's goal brief.
+fn picks(nav: &Navigation, cx: &App) -> HashMap<String, Picked> {
+    let registry = nav.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
+    let models = open_models(nav, cx);
+    fleet::pick(models.iter().filter_map(|m| m.read(cx).entry()).map(|e| {
+        let goal = registry
+            .iter()
+            .find(|a| a.session.id == e.id)
+            .and_then(|a| a.session.goal.as_ref());
+        (e, goal)
+    }))
+}
+
+fn stage_color(stage: Stage, t: &Tokens) -> Hsla {
+    let s = &t.stages;
+    match stage {
+        Stage::General => s.working,
+        Stage::Research => s.research,
+        Stage::Plan => s.plan,
+        Stage::Implement => s.implement,
+        Stage::Validate => s.validate,
+        Stage::Commit => s.commit,
+        Stage::Ship => s.ship,
+        Stage::Revise => s.revise,
+    }
+}
+
+fn color(tone: Tone, t: &Tokens) -> Hsla {
+    match tone {
+        Tone::Edge => t.edge,
+        Tone::Accent => t.accent,
+        Tone::Attention => t.attention,
+        Tone::Ok => t.ok,
+        Tone::Bad => t.bad,
+        Tone::Stage(stage) => stage_color(stage, t),
+    }
+}
+
+/// A dot; `animate-pulse` while `pulse`, so a quiet page requests no frames.
+fn dot(id: impl Into<SharedString>, size: f32, fill: Hsla, pulse: bool) -> AnyElement {
+    let el = div().flex_none().size(zpx(size)).rounded_full().bg(fill);
+    if !pulse {
+        return el.into_any_element();
+    }
+    let pulse = Animation::new(Duration::from_secs(2))
+        .repeat_synced()
+        .with_easing(bounce(ease_in_out))
+        .with_max_fps(30.0);
+    el.with_animation(ElementId::Name(id.into()), pulse, |el, v| {
+        el.opacity(1.0 - 0.5 * v)
+    })
+    .into_any_element()
+}
+
+fn bold(text: String, at: std::ops::Range<usize>, ink: Hsla) -> StyledText {
+    let style = HighlightStyle {
+        color: Some(ink),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let at = (!at.is_empty()).then_some((at, style));
+    StyledText::new(text).with_highlights(at)
+}
+
+/// A CSS `box-shadow` of black at `alpha`, in zoomed pixels.
+fn shadow(y: f32, blur: f32, alpha: f32, zoom: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: gpui::black().opacity(alpha),
+        offset: point(gpui::px(0.0), gpui::px(y * zoom)),
+        // gpui's shader takes this as sigma; a CSS blur radius is 2σ.
+        blur_radius: gpui::px(blur * zoom / 2.0),
+        spread_radius: gpui::px(0.0),
+        inset: false,
+    }]
+}
+
+/// `Button` at its default size: ghost, or the filled primary.
+fn button(id: &'static str, primary: bool, t: Tokens) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(zpx(8.0))
+        .px(zpx(12.0))
+        .py(zpx(6.0))
+        .rounded(zpx(3.0))
+        .border_1()
+        .typed(Type::Ui)
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer();
+    if primary {
+        base.border_color(t.accent)
+            .bg(t.accent)
+            .text_color(t.accent_ink)
+            .hover(move |s| s.bg(t.accent_hover))
+    } else {
+        base.border_color(t.edge)
+            .bg(t.panel_2)
+            .text_color(t.ink)
+            .hover(move |s| s.bg(t.edge.opacity(0.6)))
+    }
+}
+
+fn label(text: &str, t: Tokens) -> Div {
+    div()
+        .typed(Type::Label)
+        .text_color(t.ink_dim)
+        .child(text.to_uppercase())
+}
+
+/// `leading-prose` over `text-body`, truncated to whole pixels as `typed` does.
+fn prose_line_height() -> gpui::Rems {
+    let css = Type::Body.size().0 * 16.0 * 1.65;
+    rems(
+        if cfg!(windows) {
+            css.round()
+        } else {
+            css.floor()
+        } / 16.0,
+    )
+}
+
+type Go = Arc<dyn Fn(&mut Navigation, &mut Window, &mut Context<Navigation>)>;
+
+/// Runs `go` on the navigation when `el` is clicked.
+fn on_click(el: Stateful<Div>, nav: &WeakEntity<Navigation>, go: Go) -> Stateful<Div> {
+    let nav = nav.clone();
+    el.on_click(move |_, window, cx| {
+        let go = go.clone();
+        let _ = nav.update(cx, |n, cx| go(n, window, cx));
+    })
+}
+
+/// `openWorkstream`: its page, then the agent's tab when one speaks for it.
+fn open_workstream(project: String, id: String, session: Option<String>) -> Go {
+    Arc::new(move |n, _, cx| {
+        n.go(Route::workstream(&project, &id), cx);
+        if let Some(session) = &session {
+            let stage = (n.sessions.read(cx).last())
+                .and_then(|l| l.iter().find(|a| a.session.id == *session))
+                .map_or(Stage::General, |a| a.session.stage);
+            n.select_agent_tab(&id, session, stage.as_str(), cx);
+        }
+    })
+}
+
+impl Render for Dashboard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let Some(nav) = self.nav.upgrade() else {
+            return div().into_any_element();
+        };
+        self.follow(&nav, cx);
+        if std::mem::take(&mut self.away) {
+            self.now = now_ms();
+            self.knowledge.update(cx, |k, cx| k.remount(cx));
+        }
+        let zoom = f32::from(window.rem_size()) / 16.0;
+        self.wide = f32::from(window.viewport_size().width) / zoom >= WIDE;
+        self.still = cx.reduce_motion();
+        if let Some(e) = self.bootstrap.read(cx).error() {
+            return div()
+                .size_full()
+                .p(zpx(32.0))
+                .child(
+                    div()
+                        .p(zpx(12.0))
+                        .rounded(zpx(3.0))
+                        .border_1()
+                        .border_color(t.bad.opacity(0.3))
+                        .bg(t.bad.opacity(0.1))
+                        .typed(Type::Body)
+                        .child(div().text_color(t.bad).child(e.message.clone()))
+                        .children(
+                            (e.remedy.clone())
+                                .map(|r| div().mt(zpx(4.0)).text_color(t.ink_dim).child(r)),
+                        ),
+                )
+                .into_any_element();
+        }
+        let overrides = (nav.read(cx).settings_store.read(cx).view())
+            .map(|s| s.keybindings.overrides)
+            .unwrap_or_default();
+        let chord = |id: &str| {
+            keymap::command(id)
+                .and_then(|cmd| keymap::effective_chord(cmd, &overrides, MAC))
+                .map(|c| keymap::format_chord(&c, MAC))
+        };
+        let first = (self.bootstrap.read(cx).last())
+            .filter(|b| b.projects.is_empty())
+            .map(|b| FirstRun {
+                version: concat!("Hyprlayer ", env!("CARGO_PKG_VERSION")).into(),
+                open_chord: chord("project.open"),
+                settings_chord: chord("nav.settings"),
+                finish_setup: model::setup(Some(&b.config)),
+            });
+        self.art.release(first.is_some(), window);
+        if let Some(first) = first {
+            let el = self.first_run(&first, t, cx);
+            (self.shown, self.first_run) = (None, Some(first));
+            return el;
+        }
+        self.first_run = None;
+        self.open = picks(nav.read(cx), cx);
+        let home = {
+            let n = nav.read(cx);
+            let boot = self.bootstrap.read(cx).last();
+            model::build(&Inputs {
+                now: self.now,
+                config: boot.map(|b| &b.config),
+                projects: boot.map_or(&[][..], |b| b.projects.as_slice()),
+                workstreams: n.workstreams.read(cx).last().map(Vec::as_slice),
+                archived: n.archived.read(cx).last().map_or(&[][..], Vec::as_slice),
+                docs: self.docs.read(cx).last(),
+                graph: &self.graph,
+                open: &self.open,
+                ptys: self.ptys.read(cx).last().map_or(&[][..], Vec::as_slice),
+                registry: n.sessions.read(cx).last().map_or(&[][..], Vec::as_slice),
+            })
+        };
+        let el = self.page(&home, chord("search.open"), zoom, t);
+        self.shown = Some(home);
+        el
+    }
+}
+
+impl Dashboard {
+    fn page(&self, home: &Home, chord: Option<String>, zoom: f32, t: Tokens) -> AnyElement {
+        let gutter = zpx(if self.wide { 44.0 } else { 28.0 });
+        let search = hero_search(&self.nav, home.documents, chord, zoom, t);
+        // Centred on the page during setup, else above the pills.
+        let (centred, inline) = if home.setup {
+            (Some(search), None)
+        } else {
+            (None, Some(search))
+        };
+        let content = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .px(gutter)
+            .pt(zpx(28.0))
+            .pb(zpx(24.0))
+            .child(self.header(home, t))
+            .child(spacer(16.0, 1.0))
+            .when_some(home.pills.as_ref(), |el, pills| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(zpx(14.0))
+                        .children(inline)
+                        .child(stat_pills(pills, t))
+                        .when(home.no_docs, |el| {
+                            el.child(tracked(
+                                "dashboard:no-docs",
+                                div()
+                                    .relative()
+                                    .max_w(zpx(420.0))
+                                    .text_center()
+                                    .typed(Type::Ui)
+                                    .text_color(t.ink_dim)
+                                    .child(
+                                        "No documents yet. Agents file research, plans, and notes \
+                                         here as they work, and they light up as a connected graph.",
+                                    ),
+                            ))
+                        }),
+                )
+            })
+            .child(spacer(24.0, 1.5))
+            .when_some(home.panels.as_ref(), |el, panels| {
+                el.child(self.panels(panels, t, zoom))
+            });
+        let page = div()
+            .id("dashboard")
+            .relative()
+            .size_full()
+            .min_h(zpx(560.0))
+            .overflow_hidden()
+            .bg(t.surface)
+            .child(self.knowledge.clone())
+            .when(home.scrim, |el| {
+                el.child(tracked("dashboard:scrim", scrim(t)))
+            })
+            .when(self.wide && !home.pins.is_empty(), |el| {
+                el.child(self.pins(&home.pins, t))
+            })
+            .when_some(centred, |el, search| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(relative(0.5))
+                        .h(zpx(0.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .px(gutter)
+                        .child(search),
+                )
+            })
+            .child(content)
+            .when(home.setup, |el| el.child(self.setup_pill(t)));
+        tracked("dashboard", page).into_any_element()
+    }
+
+    fn header(&self, home: &Home, t: Tokens) -> Div {
+        let status = &home.status;
+        let actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(zpx(10.0))
+            .block_mouse_except_scroll()
+            .child(tracked(
+                "dashboard:discover",
+                on_click(
+                    button("dashboard:discover", false, t),
+                    &self.nav,
+                    Arc::new(discover::open),
+                )
+                .child("Discover"),
+            ))
+            .child(tracked(
+                "dashboard:add-repo",
+                on_click(
+                    button("dashboard:add-repo", true, t).gap(zpx(6.0)),
+                    &self.nav,
+                    Arc::new(|n, window, cx| add_project(n, Mode::Clone, None, window, cx)),
+                )
+                .child(icon(Key::Add, Size::Xs))
+                .child("Add repo"),
+            ));
+        div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(zpx(16.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .child(tracked("dashboard:date", label(&home.date, t).relative()))
+                    .child(tracked(
+                        "dashboard:greeting",
+                        div()
+                            .relative()
+                            .mt(zpx(6.0))
+                            .truncate()
+                            .typed(Type::H1)
+                            .text_color(t.ink)
+                            .child(home.greeting.clone()),
+                    ))
+                    .child(tracked(
+                        "dashboard:status",
+                        div()
+                            .relative()
+                            .mt(zpx(10.0))
+                            .flex()
+                            .items_center()
+                            .gap(zpx(8.0))
+                            .typed(Type::Body)
+                            .text_color(t.ink_dim)
+                            .child(dot(
+                                "dashboard:status-dot",
+                                7.0,
+                                color(status.tone, &t),
+                                status.pulse && !self.still,
+                            ))
+                            .child(status.text.clone()),
+                    )),
+            )
+            .child(actions)
+    }
+
+    /// Below the content: its actions, search, pills and panels block the mouse, as their
+    /// `pointer-events-auto` does over Tauri's pins.
+    fn pins(&self, pins: &[Pin], t: Tokens) -> Div {
+        let pins = pins.iter().zip(PIN_SLOTS).map(|(pin, (left, top))| {
+            let key = format!("dashboard:pin:{}", pin.id);
+            let border = pin
+                .border
+                .map_or(t.edge, |tone| color(tone, &t).opacity(0.3));
+            let open = open_workstream(
+                pin.project_path.clone(),
+                pin.id.clone(),
+                pin.session_id.clone(),
+            );
+            let button = div()
+                .id(SharedString::from(key.clone()))
+                .block_mouse_except_scroll()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .rounded_full()
+                .border_1()
+                .border_color(border)
+                .bg(t.panel.opacity(0.7))
+                .px(zpx(10.0))
+                .py(zpx(4.0))
+                .typed(Type::UiSm)
+                .text_color(t.ink_dim)
+                .cursor_pointer()
+                .hover(move |s| s.text_color(t.ink))
+                .child(dot(
+                    format!("{key}:dot"),
+                    6.0,
+                    color(pin.tone, &t),
+                    pin.pulse && !self.still,
+                ))
+                .child(div().max_w(zpx(240.0)).truncate().child(pin.label.clone()));
+            // `-translate-y-1/2`: a zero-height row centres the pin on its slot's line.
+            div()
+                .absolute()
+                .left(relative(left))
+                .top(relative(top))
+                .h(zpx(0.0))
+                .flex()
+                .items_center()
+                .child(tracked(key, on_click(button, &self.nav, open)))
+        });
+        div().absolute().inset_0().children(pins)
+    }
+
+    fn panels(&self, panels: &Panels, t: Tokens, zoom: f32) -> Div {
+        let live = !panels.live.is_empty();
+        // `lg:grid-cols-[3fr_2fr]` while agents are live, else `[2fr_3fr]`.
+        let (left, right) = if live { (3.0, 2.0) } else { (2.0, 3.0) };
+        // An unpadded track: a padded flex item's basis can't drop below its padding, so `fr`
+        // shares would skew by the panels' 34px.
+        let cell = |el: Div, grow: f32| {
+            if self.wide {
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_grow(grow)
+                    .flex_basis(relative(0.0))
+                    .child(el.flex_1())
+            } else {
+                el
+            }
+        };
+        div()
+            .flex()
+            .when(!self.wide, |el| el.flex_col())
+            .gap(zpx(16.0))
+            .block_mouse_except_scroll()
+            .child(cell(self.live_now(panels, t, zoom), left))
+            .child(cell(self.activity(&panels.recent, t, zoom), right))
+    }
+
+    fn live_now(&self, panels: &Panels, t: Tokens, zoom: f32) -> Div {
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(zpx(10.0))
+            .child(label("Live now", t))
+            .when(!panels.live.is_empty(), |el| {
+                el.child(
+                    div()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(t.accent.opacity(0.25))
+                        .bg(t.accent.opacity(0.1))
+                        .px(zpx(8.0))
+                        .py(zpx(1.0))
+                        .typed(Type::UiSm)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.accent)
+                        .child(format!("{} live", panels.live.len())),
+                )
+            });
+        let body = if panels.live.is_empty() {
+            self.live_empty(panels, t)
+        } else {
+            div()
+                .id("dashboard:live")
+                .mt(zpx(12.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .max_h(zpx(170.0))
+                .overflow_y_scroll()
+                .children(panels.live.iter().map(|c| self.agent_card(c, t)))
+                .into_any_element()
+        };
+        tracked(
+            "dashboard:live-panel",
+            glass(t, zoom).child(head).child(body),
+        )
+    }
+
+    fn live_empty(&self, panels: &Panels, t: Tokens) -> AnyElement {
+        let mut text = panels.empty_hint.clone();
+        let mut at = 0..0;
+        if let Some(s) = &panels.shipped {
+            text.push_str(" Your last agent shipped ");
+            at = text.len()..text.len() + s.title.len();
+            text.push_str(&s.title);
+            text.push_str(&format!(" (PR #{}) {}.", s.pr, s.ago));
+        }
+        let start = panels.start.clone().map(|project| {
+            let go: Go = Arc::new(move |n, window, cx| {
+                n.go(Route::project(&project), cx);
+                n.new_workstream(window, cx);
+            });
+            tracked(
+                "dashboard:start-agent",
+                on_click(button("dashboard:start-agent", true, t), &self.nav, go)
+                    .child("Start an agent"),
+            )
+        });
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .justify_center()
+            .gap(zpx(12.0))
+            .py(zpx(8.0))
+            .child(
+                div()
+                    .typed(Type::Body)
+                    .line_height(prose_line_height())
+                    .text_color(t.ink_dim)
+                    .child(bold(text, at, t.ink)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(zpx(10.0))
+                    .children(start)
+                    .child(tracked(
+                        "dashboard:open-library",
+                        on_click(
+                            button("dashboard:open-library", false, t),
+                            &self.nav,
+                            Arc::new(|n, _, cx| n.go(Route::Library, cx)),
+                        )
+                        .child("Open library"),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn agent_card(&self, card: &Card, t: Tokens) -> AnyElement {
+        let key = format!("dashboard:live:{}", card.id);
+        let stage = stage_color(card.stage, &t);
+        let detail = match &card.detail {
+            Detail::Diff {
+                additions,
+                deletions,
+                files,
+            } => {
+                let add = format!("+{additions}");
+                let del = format!("−{deletions}");
+                let noun = if *files == 1 { "file" } else { "files" };
+                let text = format!("{add} {del} · {files} {noun}");
+                let tint = |c: Hsla| HighlightStyle {
+                    color: Some(c),
+                    ..Default::default()
+                };
+                let del_at = add.len() + 1;
+                StyledText::new(text).with_highlights([
+                    (0..add.len(), tint(t.diff_add)),
+                    (del_at..del_at + del.len(), tint(t.diff_del)),
+                ])
+            }
+            Detail::Text(text) => StyledText::new(text.clone()),
+        };
+        let badge = card.badge.as_ref().map(|badge| {
+            let (bg, ink, text) = match badge {
+                Badge::Stage(Stage::General) => {
+                    (t.edge.opacity(0.6), t.ink_dim, "general".to_string())
+                }
+                Badge::Stage(s) => (stage.opacity(0.1), stage, s.as_str().to_string()),
+                Badge::State(a) => {
+                    let c = match a {
+                        Activity::NeedsYou => t.attention,
+                        Activity::Error => t.bad,
+                        _ => t.ok,
+                    };
+                    (c.opacity(0.15), c, a.as_str().replacen('-', " ", 1))
+                }
+            };
+            div()
+                .flex_none()
+                .rounded_full()
+                .px(zpx(8.0))
+                .py(zpx(1.0))
+                .bg(bg)
+                .text_color(ink)
+                .typed(Type::UiSm)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text)
+        });
+        let row = div()
+            .flex()
+            .w_full()
+            .items_center()
+            .gap(zpx(10.0))
+            .child(dot(
+                format!("{key}:dot"),
+                8.0,
+                color(card.tone, &t),
+                card.pulse && !self.still,
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(relative(0.45))
+                    .truncate()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(card.title.clone()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(detail),
+            )
+            .children(badge)
+            .when_some(card.elapsed.clone(), |el, elapsed| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .w(zpx(36.0))
+                        .text_right()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child(elapsed),
+                )
+            });
+        let meter = card.meter.map(|pct| {
+            div()
+                .relative()
+                .h(zpx(3.0))
+                .w_full()
+                .overflow_hidden()
+                .rounded_full()
+                .bg(t.panel_2.opacity(0.8))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(relative(pct as f32 / 100.0))
+                        .rounded_full()
+                        .bg(stage),
+                )
+        });
+        let el = div()
+            .id(SharedString::from(key.clone()))
+            .relative()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .w_full()
+            .gap(zpx(8.0))
+            .rounded(zpx(10.0))
+            .border_1()
+            .border_color(t.edge.opacity(0.7))
+            .bg(t.panel_2.opacity(0.4))
+            .px(zpx(12.0))
+            .py(zpx(10.0))
+            .cursor_pointer()
+            .hover(move |s| s.border_color(t.ink_dim.opacity(0.4)))
+            .child(row)
+            .children(meter);
+        let open = open_workstream(
+            card.project_path.clone(),
+            card.id.clone(),
+            card.session_id.clone(),
+        );
+        tracked(key, on_click(el, &self.nav, open)).into_any_element()
+    }
+
+    fn activity(&self, rows: &[Row], t: Tokens, zoom: f32) -> Div {
+        let archive: Go = Arc::new(|n, window, cx| n.open_archive(window, cx));
+        let head = div()
+            .flex()
+            .items_baseline()
+            .child(label("Latest activity", t))
+            .child(div().flex_1())
+            .child(tracked(
+                "dashboard:view-all",
+                on_click(
+                    div()
+                        .id("dashboard:view-all")
+                        .relative()
+                        .typed(Type::UiSm)
+                        .text_color(t.ink_dim)
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(t.ink)),
+                    &self.nav,
+                    archive.clone(),
+                )
+                .child("View all →"),
+            ));
+        let list = div()
+            .id("dashboard:recent")
+            .mt(zpx(8.0))
+            .flex()
+            .flex_col()
+            .gap(zpx(2.0))
+            .max_h(zpx(170.0))
+            .overflow_y_scroll()
+            .when(rows.is_empty(), |el| {
+                el.child(
+                    div()
+                        .px(zpx(6.0))
+                        .py(zpx(8.0))
+                        .typed(Type::Ui)
+                        .text_color(t.ink_dim)
+                        .child("No activity yet."),
+                )
+            })
+            .children(rows.iter().map(|row| {
+                let key = format!("dashboard:recent:{}", row.id);
+                let go = match row.archived {
+                    Some(_) => archive.clone(),
+                    None => open_workstream(row.project_path.clone(), row.id.clone(), None),
+                };
+                let el = div()
+                    .id(SharedString::from(key.clone()))
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .w_full()
+                    .items_center()
+                    .gap(zpx(10.0))
+                    .rounded(zpx(8.0))
+                    .px(zpx(6.0))
+                    .py(zpx(4.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.edge.opacity(0.5)))
+                    .child(dot(format!("{key}:dot"), 6.0, color(row.tone, &t), false))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .typed(Type::Ui)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.ink)
+                            .child(row.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .typed(Type::Meta)
+                            .text_color(t.ink_dim)
+                            .child(row.project.clone()),
+                    )
+                    .child(div().min_w_0().flex_1())
+                    .when_some(row.archived, |el, merged| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .typed(Type::Meta)
+                                .text_color(if merged { t.ok } else { t.ink_dim })
+                                .child(if merged { "merged" } else { "archived" }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(zpx(32.0))
+                            .text_right()
+                            .typed(Type::Meta)
+                            .text_color(t.ink_dim)
+                            .child(row.age.clone()),
+                    );
+                tracked(key, on_click(el, &self.nav, go))
+            }));
+        tracked(
+            "dashboard:activity-panel",
+            glass(t, zoom).child(head).child(list),
+        )
+    }
+
+    fn setup_pill(&self, t: Tokens) -> AnyElement {
+        let el = div()
+            .id("dashboard:setup")
+            .block_mouse_except_scroll()
+            .absolute()
+            .bottom(zpx(24.0))
+            .right(zpx(24.0))
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .rounded_full()
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel.opacity(0.75))
+            .px(zpx(14.0))
+            .py(zpx(8.0))
+            .cursor_pointer()
+            .hover(move |s| s.border_color(t.ink_dim.opacity(0.4)))
+            .child(dot("dashboard:setup:dot", 6.0, t.accent, false))
+            .child(
+                div()
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink)
+                    .child("Get set up"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .text_color(t.ink_dim)
+                    .child(icon(Key::ChevronRight, Size::Sm)),
+            );
+        tracked(
+            "dashboard:setup",
+            on_click(el, &self.nav, Arc::new(|n, _, cx| open_onboarding(n, cx))),
+        )
+        .into_any_element()
+    }
+}
+
+/// `min-h-N flex-[grow]`.
+fn spacer(min: f32, grow: f32) -> Div {
+    div()
+        .min_h(zpx(min))
+        .flex_grow(grow)
+        .flex_basis(relative(0.0))
+}
+
+/// `GLASS_PANEL`, less the backdrop blur GPUI has no per-element form of.
+fn glass(t: Tokens, zoom: f32) -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h(zpx(150.0))
+        .min_w_0()
+        .rounded(zpx(14.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel.opacity(0.75))
+        .p(zpx(16.0))
+        .shadow(shadow(16.0, 48.0, 0.35, zoom))
+}
+
+/// `PANEL_SCRIM`: one band per pair of stops, as GPUI's gradient takes two.
+fn scrim(t: Tokens) -> Div {
+    let bands = SCRIM.windows(2).map(|pair| {
+        let [(from, a), (to, b)] = [pair[0], pair[1]];
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(relative(from))
+            .h(relative(to - from))
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(t.surface.opacity(a), 0.0),
+                linear_color_stop(t.surface.opacity(b), 1.0),
+            ))
+    });
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(zpx(300.0))
+        .children(bands)
+}
+
+fn stat_pills(p: &Pills, t: Tokens) -> Stateful<Div> {
+    let pill = |n: usize, word: &str| {
+        let count = n.to_string();
+        let text = format!("{count} {word}");
+        div()
+            .rounded_full()
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel.opacity(0.6))
+            .px(zpx(12.0))
+            .py(zpx(4.0))
+            .typed(Type::UiSm)
+            .text_color(t.ink_dim)
+            .child(bold(text, 0..count.len(), t.ink))
+    };
+    let plural = |n: usize, one: &str, many: &str| if n == 1 { one } else { many }.to_string();
+    let docs = p.documents as usize;
+    let tail = if p.agents_live > 0 {
+        let count = p.agents_live.to_string();
+        let text = format!("{count} {} live", plural(p.agents_live, "agent", "agents"));
+        Some(
+            div()
+                .rounded_full()
+                .border_1()
+                .border_color(t.accent.opacity(0.3))
+                .bg(t.accent.opacity(0.1))
+                .px(zpx(12.0))
+                .py(zpx(4.0))
+                .typed(Type::UiSm)
+                .text_color(t.accent)
+                .child(bold(text, 0..count.len(), t.accent)),
+        )
+    } else {
+        (p.week > 0).then(|| {
+            pill(
+                p.week,
+                &format!("workstream{} this week", if p.week == 1 { "" } else { "s" }),
+            )
+        })
+    };
+    let el = div()
+        .id("dashboard:pills")
+        .relative()
+        .block_mouse_except_scroll()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_center()
+        .gap(zpx(8.0))
+        .child(pill(docs, &plural(docs, "document", "documents")))
+        .child(pill(p.links, &plural(p.links, "link", "links")))
+        .child(pill(p.projects, &plural(p.projects, "project", "projects")))
+        .children(tail);
+    let el = match p.hint.clone() {
+        Some(hint) => el.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx)),
+        None => el,
+    };
+    tracked("dashboard:pills", el)
+}
+
+/// `Kbd`'s chip around a formatted chord.
+fn kbd(chord: String, t: Tokens) -> Div {
+    // `ChordHint`'s 0.14em tracking on macOS: a gap after each key, as letter-spacing leaves one.
+    let keys: Vec<AnyElement> = if MAC {
+        let track = zpx(Type::Meta.size().0 * 16.0 * 0.14);
+        (chord.chars())
+            .map(|key| div().pr(track).child(key.to_string()).into_any_element())
+            .collect()
+    } else {
+        vec![chord.into_any_element()]
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(zpx(3.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel.opacity(0.7))
+        .px(zpx(6.0))
+        .py(zpx(2.0))
+        .typed(Type::Meta)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.ink_dim)
+        .whitespace_nowrap()
+        .children(keys)
+}
+
+/// `HeroSearch`: opens the search palette, showing `search.open`'s effective chord.
+fn hero_search(
+    nav: &WeakEntity<Navigation>,
+    total: u32,
+    chord: Option<String>,
+    zoom: f32,
+    t: Tokens,
+) -> AnyElement {
+    let what = match total {
+        0 => String::new(),
+        1 => "1 document, ".into(),
+        n => format!("{n} documents, "),
+    };
+    let kbd = chord.map(|chord| kbd(chord, t));
+    let open: Go = Arc::new(|_, window, cx| {
+        if let Some(cmd) = keymap::command("search.open") {
+            window.dispatch_action((cmd.action)(), cx);
+        }
+    });
+    let el = div()
+        .id("dashboard:hero-search")
+        .relative()
+        .block_mouse_except_scroll()
+        .flex()
+        .w_full()
+        .max_w(zpx(560.0))
+        .items_center()
+        .gap(zpx(12.0))
+        .rounded(zpx(13.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel.opacity(0.7))
+        .px(zpx(18.0))
+        .py(zpx(14.0))
+        .shadow(shadow(12.0, 40.0, 0.35, zoom))
+        .cursor_pointer()
+        .hover(move |s| s.border_color(t.ink_dim.opacity(0.5)))
+        .child(
+            div()
+                .flex()
+                .text_color(t.ink_dim)
+                .child(icon(Key::Search, Size::Md)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .typed(Type::Body)
+                .text_color(t.ink_dim)
+                .child(format!("Search {what}workstreams, agents…")),
+        )
+        .children(kbd);
+    tracked("dashboard:hero-search", on_click(el, nav, open)).into_any_element()
+}
