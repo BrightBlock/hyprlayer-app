@@ -401,6 +401,93 @@ fn gpui_lead_ask() {
         }),
     );
 
+    j.step("an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect");
+    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    // Opening the workstream re-reads the settings, as a change in Settings does.
+    io.handle().block_on(async {
+        set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
+        update_settings(&mut j, &client, |s| s.multiplexer.enabled = true).await;
+    });
+    // A Lead's agents run in other workstreams; this one is shown, so its tabs are this desktop's.
+    let driven_row = format!("workstreams:{ws}");
+    let shown_ws = shell.wait(SETTLE, |d| painted(d, &driven_row)).0
+        && shell.click(&driven_row)
+        && shell
+            .wait(SETTLE, |d| d["shell"]["route"]["workstream"] == ws.as_str())
+            .0;
+    let mut mcp = io.handle().block_on(async {
+        let mut mcp = McpDriver::start(&agent_env(&sandbox, &session), false);
+        mcp.initialize("2025-06-18").await;
+        mcp
+    });
+    let spawn = |mcp: &mut McpDriver, prompt: &str| {
+        let reply = io.handle().block_on(mcp.call(
+            "spawn_agent",
+            json!({ "prompt": prompt, "title": prompt, "workstream_id": ws }),
+        ));
+        parsed(&reply)
+    };
+    let before = shell.dump()["shell"]["tabs"]["panes"][0]["active"].clone();
+    let first = spawn(&mut mcp, "E2E_PTY_ONE");
+    let terminal = text(&first, "/terminalId");
+    j.alias(&terminal, "$PTY_ONE");
+    let attach = format!("attach@{terminal}");
+    let (adopted, d) = shell.wait(SETTLE, |d| tab_keys(d).contains(&attach));
+    j.guard(
+        "the spawned PTY agent's tab opens behind the shown one",
+        shown_ws
+            && !terminal.is_empty()
+            && first.get("sessionId").is_none()
+            && adopted
+            && d["shell"]["tabs"]["panes"][0]["active"] == before,
+        json!({
+            "terminal": !terminal.is_empty(),
+            "hasSessionId": first.get("sessionId").is_some(),
+            "adopted": adopted,
+            "focusKept": d["shell"]["tabs"]["panes"][0]["active"] == before,
+        }),
+    );
+    let shown = shell.chord("tab.selectLast").1
+        && shell
+            .wait(SETTLE, |d| active_key(d) == Some(attach.as_str()))
+            .0;
+    let closed = shown && shell.chord("tab.close").1;
+    let (gone, _) = shell.wait(SETTLE, |d| !tab_keys(d).contains(&attach));
+    let listed_key = format!("pty:{terminal}");
+    let listed_row = |d: &Value| {
+        d["extras"]["sessions"]["current"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r["key"] == listed_key.as_str()))
+    };
+    let opened = shell.click("status-sessions");
+    let (listed, _) = shell.wait(SETTLE, |d| {
+        listed_row(d) && painted(d, &format!("sessions:{listed_key}"))
+    });
+    shell.key("escape");
+    j.guard(
+        "closed here, it detaches and the sessions button lists it as a running agent",
+        shown && closed && gone && opened && listed,
+        json!({ "closed": closed && gone, "listed": listed }),
+    );
+    shell.link().cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    let second = spawn(&mut mcp, "E2E_PTY_TWO");
+    let missed = text(&second, "/terminalId");
+    j.alias(&missed, "$PTY_TWO");
+    shell.link().cut(false);
+    let missed_key = format!("attach@{missed}");
+    let (caught_up, d) = shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected" && tab_keys(d).contains(&missed_key)
+    });
+    j.guard(
+        "a reconnect adopts the one spawned while the link was down, and not the one closed here",
+        lost && !missed.is_empty() && caught_up && !tab_keys(&d).contains(&attach),
+        json!({ "lost": lost, "adopted": caught_up, "closedStaysClosed": !tab_keys(&d).contains(&attach) }),
+    );
+    io.handle().block_on(update_settings(&mut j, &client, |s| {
+        s.multiplexer.enabled = false;
+    }));
+
     j.step("an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip");
     let child = serde_json::from_str::<Value>(&spawned)
         .map(|v| text(&v, "/sessionId"))
@@ -541,93 +628,6 @@ fn gpui_lead_ask() {
             let _ = client.kill_session(id).await;
         }
     });
-
-    j.step("an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect");
-    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
-    // Opening the workstream re-reads the settings, as a change in Settings does.
-    io.handle().block_on(async {
-        set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
-        update_settings(&mut j, &client, |s| s.multiplexer.enabled = true).await;
-    });
-    // A Lead's agents run in other workstreams; this one is shown, so its tabs are this desktop's.
-    let driven_row = format!("workstreams:{ws}");
-    let shown_ws = shell.wait(SETTLE, |d| painted(d, &driven_row)).0
-        && shell.click(&driven_row)
-        && shell
-            .wait(SETTLE, |d| d["shell"]["route"]["workstream"] == ws.as_str())
-            .0;
-    let mut mcp = io.handle().block_on(async {
-        let mut mcp = McpDriver::start(&agent_env(&sandbox, &session), false);
-        mcp.initialize("2025-06-18").await;
-        mcp
-    });
-    let spawn = |mcp: &mut McpDriver, prompt: &str| {
-        let reply = io.handle().block_on(mcp.call(
-            "spawn_agent",
-            json!({ "prompt": prompt, "title": prompt, "workstream_id": ws }),
-        ));
-        parsed(&reply)
-    };
-    let before = shell.dump()["shell"]["tabs"]["panes"][0]["active"].clone();
-    let first = spawn(&mut mcp, "E2E_PTY_ONE");
-    let terminal = text(&first, "/terminalId");
-    j.alias(&terminal, "$PTY_ONE");
-    let attach = format!("attach@{terminal}");
-    let (adopted, d) = shell.wait(SETTLE, |d| tab_keys(d).contains(&attach));
-    j.guard(
-        "the spawned PTY agent's tab opens behind the shown one",
-        shown_ws
-            && !terminal.is_empty()
-            && first.get("sessionId").is_none()
-            && adopted
-            && d["shell"]["tabs"]["panes"][0]["active"] == before,
-        json!({
-            "terminal": !terminal.is_empty(),
-            "hasSessionId": first.get("sessionId").is_some(),
-            "adopted": adopted,
-            "focusKept": d["shell"]["tabs"]["panes"][0]["active"] == before,
-        }),
-    );
-    let shown = shell.chord("tab.selectLast").1
-        && shell
-            .wait(SETTLE, |d| active_key(d) == Some(attach.as_str()))
-            .0;
-    let closed = shown && shell.chord("tab.close").1;
-    let (gone, _) = shell.wait(SETTLE, |d| !tab_keys(d).contains(&attach));
-    let listed_key = format!("pty:{terminal}");
-    let listed_row = |d: &Value| {
-        d["extras"]["sessions"]["current"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|r| r["key"] == listed_key.as_str()))
-    };
-    let opened = shell.click("status-sessions");
-    let (listed, _) = shell.wait(SETTLE, |d| {
-        listed_row(d) && painted(d, &format!("sessions:{listed_key}"))
-    });
-    shell.key("escape");
-    j.guard(
-        "closed here, it detaches and the sessions button lists it as a running agent",
-        shown && closed && gone && opened && listed,
-        json!({ "closed": closed && gone, "listed": listed }),
-    );
-    shell.link().cut(true);
-    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
-    let second = spawn(&mut mcp, "E2E_PTY_TWO");
-    let missed = text(&second, "/terminalId");
-    j.alias(&missed, "$PTY_TWO");
-    shell.link().cut(false);
-    let missed_key = format!("attach@{missed}");
-    let (caught_up, d) = shell.wait(Duration::from_secs(60), |d| {
-        d["connection"]["state"] == "connected" && tab_keys(d).contains(&missed_key)
-    });
-    j.guard(
-        "a reconnect adopts the one spawned while the link was down, and not the one closed here",
-        lost && !missed.is_empty() && caught_up && !tab_keys(&d).contains(&attach),
-        json!({ "lost": lost, "adopted": caught_up, "closedStaysClosed": !tab_keys(&d).contains(&attach) }),
-    );
-    io.handle().block_on(update_settings(&mut j, &client, |s| {
-        s.multiplexer.enabled = false;
-    }));
 
     j.step("a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar");
     let killed = io
