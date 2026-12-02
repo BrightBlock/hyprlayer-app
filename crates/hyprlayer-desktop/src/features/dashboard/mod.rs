@@ -86,9 +86,9 @@ fn open_onboarding(_: &mut Navigation, cx: &mut Context<Navigation>) {
     cx.emit(crate::navigation::NavEvent::OpenSetup);
 }
 
-/// `/library?doc=<id>` once the Library lands; its placeholder can't show one doc yet.
-fn open_doc(nav: &mut Navigation, _id: &str, cx: &mut Context<Navigation>) {
-    nav.go(Route::Library, cx);
+/// `/library?doc=<id>`.
+fn open_doc(nav: &mut Navigation, id: &str, cx: &mut Context<Navigation>) {
+    nav.land_doc(id.to_string(), None, cx);
 }
 
 pub struct Dashboard {

@@ -141,6 +141,17 @@ pub enum Key {
     Worktree,
     Sessions,
     SplitDown,
+    Inbox,
+    Unread,
+    Draft,
+    Research,
+    Handoff,
+    Note,
+    /// Icon.tsx's `docText`.
+    DocText,
+    Filter,
+    Sort,
+    LinkDoc,
     PanelBottom,
     Download,
     Export,
@@ -251,6 +262,16 @@ const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
 const SMARTPHONE: &[u8] = include_bytes!("../assets/icons/smartphone.svg");
 const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const CIRCLE_DOT: &[u8] = include_bytes!("../assets/icons/circle-dot.svg");
+const PENCIL: &[u8] = include_bytes!("../assets/icons/pencil.svg");
+const FLASK_CONICAL: &[u8] = include_bytes!("../assets/icons/flask-conical.svg");
+const FORWARD: &[u8] = include_bytes!("../assets/icons/forward.svg");
+const STICKY_NOTE: &[u8] = include_bytes!("../assets/icons/sticky-note.svg");
+const LIST_FILTER: &[u8] = include_bytes!("../assets/icons/list-filter.svg");
+const ARROW_DOWN_WIDE_NARROW: &[u8] = include_bytes!("../assets/icons/arrow-down-wide-narrow.svg");
+const LINK_2: &[u8] = include_bytes!("../assets/icons/link-2.svg");
+const INBOX: &[u8] = include_bytes!("../assets/icons/inbox.svg");
+const FILE_TEXT: &[u8] = include_bytes!("../assets/icons/file-text.svg");
 const PANEL_BOTTOM: &[u8] = include_bytes!("../assets/icons/panel-bottom.svg");
 const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
 const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
@@ -362,6 +383,16 @@ impl Key {
             Self::Worktree => return Source::Data(GIT_FORK),
             Self::Sessions => return Source::Data(MESSAGES_SQUARE),
             Self::SplitDown => return Source::Data(ROWS_2),
+            Self::Inbox => return Source::Data(INBOX),
+            Self::Unread => return Source::Data(CIRCLE_DOT),
+            Self::Draft => return Source::Data(PENCIL),
+            Self::Research => return Source::Data(FLASK_CONICAL),
+            Self::Handoff => return Source::Data(FORWARD),
+            Self::Note => return Source::Data(STICKY_NOTE),
+            Self::DocText => return Source::Data(FILE_TEXT),
+            Self::Filter => return Source::Data(LIST_FILTER),
+            Self::Sort => return Source::Data(ARROW_DOWN_WIDE_NARROW),
+            Self::LinkDoc => return Source::Data(LINK_2),
             Self::PanelBottom => return Source::Data(PANEL_BOTTOM),
             Self::Download => return Source::Data(DOWNLOAD),
             Self::Export => return Source::Data(SHARE),

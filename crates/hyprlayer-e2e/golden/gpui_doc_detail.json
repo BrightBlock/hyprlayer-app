@@ -1,0 +1,401 @@
+{
+  "scenario": "gpui_doc_detail",
+  "steps": [
+    {
+      "step": "opening a doc renders its body, lists its contents and marks it read",
+      "guards": [
+        {
+          "guard": "the preview renders the headings at their levels, without their marks",
+          "ok": true,
+          "evidence": {
+            "headings": [
+              {
+                "level": 1,
+                "text": "Detail doc"
+              },
+              {
+                "level": 2,
+                "text": "Overview"
+              },
+              {
+                "level": 3,
+                "text": "Details"
+              },
+              {
+                "level": 2,
+                "text": "Notes"
+              }
+            ]
+          }
+        },
+        {
+          "guard": "both fenced blocks render as code with their languages",
+          "ok": true,
+          "evidence": {
+            "code": [
+              {
+                "lang": "rust",
+                "text": "fn main() {}"
+              },
+              {
+                "lang": "python",
+                "text": "print(\"hi\")"
+              }
+            ]
+          }
+        },
+        {
+          "guard": "the rail's contents list the ## to #### headings, and the header shows the path",
+          "ok": true,
+          "evidence": {
+            "contents": [
+              {
+                "level": 2,
+                "text": "Overview"
+              },
+              {
+                "level": 3,
+                "text": "Details"
+              },
+              {
+                "level": 2,
+                "text": "Notes"
+              }
+            ],
+            "mode": "read"
+          }
+        },
+        {
+          "guard": "the unread doc is marked read on open, in the list and on the server",
+          "ok": true,
+          "evidence": {
+            "unread": false,
+            "serverRead": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Edit raw shows the frontmatter block in place of the properties",
+      "guards": [
+        {
+          "guard": "the raw editor holds the file's block, and the property rows step aside",
+          "ok": true,
+          "evidence": {
+            "frontmatter": "raw",
+            "raw": "title: Detail doc\ntype: plan\nstatus: draft\nauthor: demo\ntags:\n  - gpui\nrelated:\n  - linked-doc\n  - https://example.com/spec\n  - missing-doc\n"
+          }
+        },
+        {
+          "guard": "Cancel raw edit brings the property rows back, clean",
+          "ok": true,
+          "evidence": {
+            "dirty": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "property edits save to the file's frontmatter and leave the body alone",
+      "guards": [
+        {
+          "guard": "the draft shows unsaved, with the saved status beside the new one",
+          "ok": true,
+          "evidence": {
+            "status": "Unsaved",
+            "edited": [
+              "title",
+              "status"
+            ]
+          }
+        },
+        {
+          "guard": "Save writes title and status to disk, the body byte for byte as it was",
+          "ok": true,
+          "evidence": {
+            "status": "Saved",
+            "error": null
+          }
+        },
+        {
+          "guard": "the server reads the new title and status back",
+          "ok": true,
+          "evidence": {
+            "title": "Detail doc renamed",
+            "status": "active"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the related field resolves its links, and the picker links another thought",
+      "guards": [
+        {
+          "guard": "a stem links its doc, a URL stays external, and a miss reads unresolved",
+          "ok": true,
+          "evidence": {
+            "related": [
+              {
+                "raw": "linked-doc",
+                "kind": "doc",
+                "id": "$LINKED",
+                "title": "Linked doc"
+              },
+              {
+                "raw": "https://example.com/spec",
+                "kind": "external",
+                "url": "https://example.com/spec"
+              },
+              {
+                "raw": "missing-doc",
+                "kind": "unresolved",
+                "ambiguous": false
+              }
+            ]
+          }
+        },
+        {
+          "guard": "Link a thought opens the picker without the doc itself or what it links",
+          "ok": true,
+          "evidence": {
+            "picker": true
+          }
+        },
+        {
+          "guard": "picking writes the stem that resolves back to it, shown as its title",
+          "ok": true,
+          "evidence": {
+            "related": [
+              {
+                "raw": "linked-doc",
+                "kind": "doc",
+                "id": "$LINKED",
+                "title": "Linked doc"
+              },
+              {
+                "raw": "https://example.com/spec",
+                "kind": "external",
+                "url": "https://example.com/spec"
+              },
+              {
+                "raw": "missing-doc",
+                "kind": "unresolved",
+                "ambiguous": false
+              },
+              {
+                "raw": "picker-target",
+                "kind": "doc",
+                "id": "$TARGET",
+                "title": "Picker target"
+              }
+            ],
+            "edited": [
+              "related"
+            ]
+          }
+        },
+        {
+          "guard": "the link saves to disk and the server reads it back",
+          "ok": true,
+          "evidence": {
+            "related": [
+              "linked-doc",
+              "https://example.com/spec",
+              "missing-doc",
+              "picker-target"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a linked doc opens from the related list, named in the crumb from the loaded doc",
+      "guards": [
+        {
+          "guard": "the link opens the note though Plans doesn't list it, and the crumb ends in its title",
+          "ok": true,
+          "evidence": {
+            "breadcrumb": {
+              "back": null,
+              "segments": [
+                "Library",
+                "Plans",
+                "Linked doc"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a click on the preview edits the body in the shared editor",
+      "guards": [
+        {
+          "guard": "the editor opens on the body, and typing reads unsaved",
+          "ok": true,
+          "evidence": {
+            "mode": "edit",
+            "status": "Unsaved"
+          }
+        },
+        {
+          "guard": "the save chord writes the body, the frontmatter's bytes untouched",
+          "ok": true,
+          "evidence": {
+            "handled": true
+          }
+        },
+        {
+          "guard": "Escape returns to the rendered doc",
+          "ok": true,
+          "evidence": {
+            "mode": "read"
+          }
+        }
+      ]
+    },
+    {
+      "step": "an outside write under a property draft surfaces as a conflict, and Reload adopts it",
+      "guards": [
+        {
+          "guard": "the save is refused as doc_conflict, the draft kept and the file untouched",
+          "ok": true,
+          "evidence": {
+            "error": {
+              "code": "doc_conflict",
+              "message": "The document changed on disk since you opened it.",
+              "remedy": "Reload the document to pick up the external changes, then re-apply yours."
+            },
+            "status": "implemented"
+          }
+        },
+        {
+          "guard": "Reload from disk drops the draft and shows the outside edit",
+          "ok": true,
+          "evidence": {
+            "status": "active",
+            "edited": []
+          }
+        }
+      ]
+    },
+    {
+      "step": "switching docs with unsaved changes asks first",
+      "guards": [
+        {
+          "guard": "the Unsaved changes prompt holds the doc open",
+          "ok": true,
+          "evidence": {
+            "selected": "$DETAIL"
+          }
+        },
+        {
+          "guard": "Escape closes the prompt and keeps the edit, still unsaved",
+          "ok": true,
+          "evidence": {
+            "selected": "$DETAIL",
+            "dirty": true
+          }
+        },
+        {
+          "guard": "Save writes the edit, then opens the other doc",
+          "ok": true,
+          "evidence": {
+            "selected": "$LINKED"
+          }
+        },
+        {
+          "guard": "Discard drops the edit and opens the other doc",
+          "ok": true,
+          "evidence": {
+            "selected": "$LINKED"
+          }
+        }
+      ]
+    },
+    {
+      "step": "an edit made while the next doc reads asks before the doc is dropped",
+      "guards": [
+        {
+          "guard": "the next doc's landing asks, and the edited doc stays open",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "shown": "$DETAIL",
+            "dirty": true
+          }
+        },
+        {
+          "guard": "Cancel keeps the edited doc selected, still unsaved",
+          "ok": true,
+          "evidence": {
+            "selected": "$DETAIL",
+            "dirty": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "changing the project with unsaved changes asks first",
+      "guards": [
+        {
+          "guard": "the prompt holds the project and the doc",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "scope": null
+          }
+        },
+        {
+          "guard": "Cancel keeps the project and the unsaved edit",
+          "ok": true,
+          "evidence": {
+            "scope": null,
+            "dirty": true
+          }
+        },
+        {
+          "guard": "Discard changes the project, closes the doc and leaves the file alone",
+          "ok": true,
+          "evidence": {
+            "scope": "demo",
+            "selected": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "arriving from elsewhere on another doc with unsaved changes asks first",
+      "guards": [
+        {
+          "guard": "the project's remembered doc asks before it replaces the edited one",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "shown": "$DETAIL",
+            "dirty": true
+          }
+        },
+        {
+          "guard": "Discard opens the remembered doc and leaves the file alone",
+          "ok": true,
+          "evidence": {
+            "selected": "$LINKED"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the open doc is remembered with the last search",
+      "guards": [
+        {
+          "guard": "a relaunch opens the Library on the doc that was open",
+          "ok": true,
+          "evidence": {
+            "selected": "$DETAIL"
+          }
+        }
+      ]
+    }
+  ]
+}

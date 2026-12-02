@@ -1,47 +1,467 @@
-//! The doc editor (`DocDetail`, `useDocSave`): a thoughts doc's body in the shared text editor,
-//! saved with its frontmatter untouched. The library page itself is G11a's.
+//! The Library page (G11a), New thought (`CreateDocDialog`) and the `doc` tab (`DocPreviewTab`).
+//! A thoughts doc's body edits in the shared text editor, saved with its frontmatter untouched.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyView, App, AppContext as _, Window};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    canvas, div, point, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::frontmatter::FmPatch;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::runtime::library::{Document, FrontmatterEdit};
+use hyprlayer_core::store::ProjectSource;
 use hyprlayer_models::DocStateChange;
 use hyprlayer_ui::editor::Look;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::Value;
 
 use crate::error::UiError;
-use crate::features::files::editor::{self, Base, Source, TextEditor};
-use crate::navigation::Services;
+use crate::features::files::editor::{Base, Head, Source, TextEditor};
+use crate::navigation::{Navigation, Route};
 use crate::query::Fetched;
-use crate::tabs::kinds::{self, TabKind, TabPlace};
+use crate::tabs::kinds;
+
+mod blank;
+mod card;
+mod create;
+mod detail;
+mod draft;
+mod list;
+pub mod model;
+mod nav;
+mod outline;
+mod page;
+mod properties;
+mod rail;
+mod related;
+mod sync;
+mod tab;
+
+use create::CreateDoc;
+pub(crate) use list::status_pill;
+pub use page::{Breadcrumb, LibraryPage};
+pub use sync::ThoughtsSync;
+use tab::DocPreviewTab;
+
+use model::Search;
 
 pub const DOC: &str = "doc";
 
+/// Each popover anchor's bounds from the last frame, recorded at prepaint.
+pub(crate) type Anchors = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
+
+/// `border`: the anchor's border width, since an absolute child fills only the padding box.
+pub(crate) fn probe(anchors: &Anchors, key: &'static str, border: f32) -> impl IntoElement {
+    let anchors = anchors.clone();
+    canvas(
+        move |bounds, _, _| {
+            anchors.borrow_mut().insert(key, bounds);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset(zpx(-border))
+}
+
+/// Below the anchor by `Popover`'s 4px gap, at its left edge or, for `end`, its right.
+pub(crate) fn anchor_point(anchors: &Anchors, key: &str, end: bool) -> Option<Point<Pixels>> {
+    let b = *anchors.borrow().get(key)?;
+    let x = if end { b.right() } else { b.left() };
+    Some(point(x, b.bottom() + gpui::px(4.0)))
+}
+
+/// WebKit's 8px scrollbar (`index.css`), which takes layout width while its content overflows:
+/// `content` (an `overflow_y_scroll` tracking `handle`) gives up its right 8px to the thumb.
+/// `shown` is what the last frame measured; `report` hears when that changes.
+pub(crate) fn scroll_area(
+    content: gpui::Stateful<gpui::Div>,
+    handle: &ScrollHandle,
+    shown: bool,
+    report: impl Fn(bool, &mut App) + 'static,
+    t: hyprlayer_ui::theme::Tokens,
+) -> gpui::Div {
+    let (max, offset) = (handle.max_offset().y, handle.offset().y);
+    let view = handle.bounds().size.height;
+    let thumb = (shown && max > gpui::px(0.0) && view > gpui::px(0.0)).then(|| {
+        let length = view * (view / (view + max));
+        let top = (view - length) * (-offset / max).clamp(0.0, 1.0);
+        div()
+            .absolute()
+            .right_0()
+            .top(top)
+            .w(zpx(8.0))
+            .h(length)
+            .p(zpx(2.0))
+            .child(div().size_full().rounded_full().bg(t.panel_2))
+    });
+    let probe = handle.clone();
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(content.flex_1().min_h_0().when(shown, |c| c.mr(zpx(8.0))))
+        .children(thumb)
+        .child(
+            canvas(
+                move |_, _, cx| {
+                    let over = probe.max_offset().y > gpui::px(0.5);
+                    if over != shown {
+                        cx.defer(move |cx| report(over, cx));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        )
+}
+
+/// `RowSpine`.
+pub(crate) fn spine(t: hyprlayer_ui::theme::Tokens) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .w(zpx(3.0))
+        .bg(t.accent)
+}
+
+/// The title bar's crumb on the Library: `‹ project › Library › <box> › <doc>`.
+pub fn breadcrumb(nav: &Navigation, cx: &App) -> Option<Breadcrumb> {
+    nav.library
+        .page
+        .as_ref()
+        .filter(|_| nav.route == Route::Library)
+        .map(|page| page.read(cx).breadcrumb(cx))
+}
+
+/// The doc open on the Library, for its title-bar actions.
+fn open_doc(
+    nav: &Navigation,
+    cx: &App,
+) -> Option<(Entity<LibraryPage>, Entity<detail::DocDetail>)> {
+    let page = nav
+        .library
+        .page
+        .as_ref()
+        .filter(|_| nav.route == Route::Library)?;
+    let detail = page.read(cx).shown()?.clone();
+    Some((page.clone(), detail))
+}
+
+/// The title bar's leading Library actions: "View on GitHub" while the open doc has a web URL,
+/// then `LibrarySyncButton` while its repo syncs through git.
+pub fn title_actions(nav: &Navigation, cx: &App) -> Option<AnyElement> {
+    let page = nav
+        .library
+        .page
+        .as_ref()
+        .filter(|_| nav.route == Route::Library)?;
+    let t = tokens(cx);
+    let web = open_doc(nav, cx)
+        .and_then(|(_, detail)| detail.read(cx).web_url(cx).map(str::to_string))
+        .map(|url| {
+            tracked(
+                "library-web-url",
+                div()
+                    .id("library-web-url")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(4.0))
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink_dim)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .child("View on GitHub")
+                    .child(icon(Key::External, Size::Xs)),
+            )
+            .into_any_element()
+        });
+    let sync = sync::button(&page.read(cx).sync, cx);
+    (web.is_some() || sync.is_some()).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .children(web)
+            .children(sync)
+            .into_any_element()
+    })
+}
+
+/// `toggleDocRail`, after the settings button as in `Root.tsx`.
+pub fn rail_toggle(nav: &Navigation, cx: &App) -> Option<AnyElement> {
+    let (page, detail) = open_doc(nav, cx)?;
+    let t = tokens(cx);
+    Some(
+        tracked(
+            "library-rail-toggle",
+            div()
+                .id("library-rail-toggle")
+                .relative()
+                .size(zpx(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(6.0))
+                .text_color(t.ink_dim)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                .on_click(move |_, _, cx| {
+                    page.update(cx, |p, cx| {
+                        p.memory.rail_hidden = !p.memory.rail_hidden;
+                        p.persist(cx);
+                        cx.notify();
+                    });
+                    detail.update(cx, |_, cx| cx.notify());
+                })
+                .child(icon(Key::Panels, Size::Md)),
+        )
+        .into_any_element(),
+    )
+}
+
+/// What the shell keeps for the Library: its page, built on first show, the search it opens on,
+/// and New thought's form while its dialog holds it.
+#[derive(Default)]
+pub struct Library {
+    pub page: Option<Entity<LibraryPage>>,
+    arrival: Option<(Search, Option<String>, Option<String>)>,
+    create: Option<WeakEntity<CreateDoc>>,
+    /// `ThoughtsSyncStatus`'s, built on its first mount so nothing syncs until the bar shows it.
+    status_sync: Option<Entity<ThoughtsSync>>,
+}
+
+/// The editor a doc or file tab types into: the file tab itself, or a doc tab while editing.
+pub fn text_editor(view: &AnyView, cx: &App) -> Option<Entity<TextEditor>> {
+    view.clone().downcast::<TextEditor>().ok().or_else(|| {
+        view.clone()
+            .downcast::<DocPreviewTab>()
+            .ok()
+            .and_then(|t| t.read(cx).text_editor().cloned())
+    })
+}
+
+impl Navigation {
+    /// `toggleLibraryNav` with no `from`: the last search, else the last project visited.
+    /// `openProjectDocs` with one: that project's own last search, scoped to it.
+    pub fn arrive_library(&mut self, from: Option<String>, cx: &App) {
+        let memory = &self.state.library;
+        let projects = self.projects.read(cx).last().cloned().unwrap_or_default();
+        let opener = from
+            .as_ref()
+            .and_then(|path| projects.iter().find(|p| &p.path == path));
+        let arrival = match opener {
+            Some(p) => {
+                let name = p.thoughts_project.clone();
+                let saved = memory.by_project.get(&name).cloned().unwrap_or_default();
+                let doc = memory.doc_by_project.get(&name).cloned();
+                let search = Search {
+                    project: Some(name),
+                    ..saved
+                };
+                (search, from, doc)
+            }
+            None => {
+                let known = |n: &&String| projects.iter().any(|p| &p.thoughts_project == *n);
+                let search = memory.last_search.clone().unwrap_or_else(|| Search {
+                    project: memory.last_project.as_ref().filter(known).cloned(),
+                    ..Search::default()
+                });
+                (search, None, memory.last_doc.clone())
+            }
+        };
+        self.library.arrival = Some(arrival);
+    }
+
+    /// `navigate({ to: "/library", search: { doc, from } })`: the whole search resets, so the Library
+    /// shows every thought with `id` open; an unsaved doc on screen asks first.
+    pub fn show_doc(
+        &mut self,
+        id: String,
+        from: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self
+            .library
+            .page
+            .clone()
+            .filter(|p| self.route == Route::Library && p.read(cx).dirty(cx));
+        if let Some(page) = dirty {
+            return page.update(cx, |p, cx| p.select(Some(id), window, cx));
+        }
+        self.land_doc(id, from, cx);
+    }
+
+    /// `show_doc` without a window: an unsaved doc on screen asks once the page renders.
+    pub fn land_doc(&mut self, id: String, from: Option<String>, cx: &mut Context<Self>) {
+        self.go(Route::Library, cx);
+        self.library.arrival = Some((Search::default(), from, Some(id)));
+        cx.notify();
+    }
+
+    /// The status bar's `ThoughtsSyncStatus` for the shown project, labelled unless `compact`;
+    /// `None` while it is hidden (`Root.tsx` passes `thoughts={null}` then).
+    pub fn thoughts_sync_status(
+        &mut self,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let path = self.route.project_path().map(str::to_string);
+        let sync = match &self.library.status_sync {
+            Some(s) => s.clone(),
+            None => {
+                let s = cx.new(|_| ThoughtsSync::new());
+                cx.observe(&s, |_, _, cx| cx.notify()).detach();
+                self.library.status_sync = Some(s.clone());
+                s
+            }
+        };
+        sync.update(cx, |s, cx| s.follow(path, cx));
+        sync::status(&sync, compact, cx)
+    }
+
+    /// `doc.new` on the Library.
+    pub fn on_doc_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = self
+            .library
+            .page
+            .as_ref()
+            .and_then(|p| p.read(cx).search.project.clone());
+        self.new_doc(scope, window, cx);
+    }
+
+    /// `nav.projectDocs`: a git project's docs; a folder project has none.
+    pub fn open_project_docs(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self
+            .route
+            .project_path()
+            .and_then(|path| self.project(path, cx))
+            .filter(|p| p.source != ProjectSource::Folder)
+        else {
+            return;
+        };
+        self.go(Route::Library, cx);
+        self.arrive_library(Some(project.path), cx);
+    }
+
+    /// The shown project is the Library's default scope (`setLastProject`).
+    pub(crate) fn remember_project(&mut self, cx: &App) {
+        let visited = self
+            .route
+            .project_path()
+            .and_then(|path| self.project(path, cx))
+            .map(|p| p.thoughts_project);
+        if visited.is_some() && visited != self.state.library.last_project {
+            self.state.library.last_project = visited;
+            self.save();
+        }
+    }
+
+    pub(crate) fn render_library(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let memory = self.state.library.clone();
+        let nav = cx.weak_entity();
+        let page = match &self.library.page {
+            Some(page) => page.clone(),
+            None => {
+                let page = cx.new(|cx| LibraryPage::new(nav, memory.clone(), window, cx));
+                // The title bar's sync button repaints with it.
+                let sync = page.read(cx).sync.clone();
+                cx.observe(&sync, |_, _, cx| cx.notify()).detach();
+                self.library.page = Some(page.clone());
+                page
+            }
+        };
+        if let Some((search, from, doc)) = self.library.arrival.take() {
+            page.update(cx, |p, cx| {
+                p.arrive(search, from, doc, memory, window, cx);
+                p.revisit = true;
+            });
+        }
+        page.into_any_element()
+    }
+
+    /// `view.toggleProjectSidebar` on the Library folds its nav (`libraryCollapsed`).
+    pub fn toggle_library_nav(&mut self, cx: &mut Context<Self>) {
+        let collapsed = !self.state.library.nav_collapsed;
+        self.state.library.nav_collapsed = collapsed;
+        self.save();
+        if let Some(page) = &self.library.page {
+            page.update(cx, |p, cx| {
+                p.memory.nav_collapsed = collapsed;
+                cx.notify();
+            });
+        }
+    }
+
+    pub(crate) fn library_dump(&self, cx: &App) -> Value {
+        let create = self
+            .library
+            .create
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .map_or(Value::Null, |f| f.read(cx).dump(cx));
+        let status = self
+            .library
+            .status_sync
+            .as_ref()
+            .map_or(Value::Null, |s| s.read(cx).dump(cx));
+        match self.library.page.as_ref().map(|p| p.read(cx).dump(cx)) {
+            Some(Value::Object(mut page)) => {
+                page.insert("create".into(), create);
+                page.insert("statusSync".into(), status);
+                Value::Object(page)
+            }
+            other => other.unwrap_or(Value::Null),
+        }
+    }
+}
+
 pub fn register(cx: &mut App) {
-    kinds::register(DOC, Kind, cx);
+    kinds::register(DOC, tab::Kind, cx);
 }
 
 /// Keyed by the id `get_doc` resolves: an indexed id or the doc's path.
-struct Doc {
-    id: String,
+pub(crate) struct Doc {
+    pub id: String,
 }
 
-/// `docTitle(meta)`.
 fn base(doc: Document) -> Base {
-    let title = doc.meta.fm.title.clone().unwrap_or_else(|| {
-        let rel = &doc.meta.rel_path;
-        rel.rsplit('/').next().unwrap_or(rel).to_string()
-    });
+    let head = Head {
+        meta: doc.meta,
+        raw: doc.frontmatter,
+        error: doc.fm_error,
+        keys: doc.fm_keys,
+    };
     Base {
         text: doc.body,
         mtime: doc.mtime_ms,
-        id: doc.meta.id,
-        label: doc.meta.rel_path,
-        title: Some(title),
+        id: head.meta.id.clone(),
+        label: head.meta.rel_path.clone(),
+        title: Some(model::doc_title(&head.meta)),
+        head: Some(Arc::new(head)),
     }
 }
 
@@ -56,17 +476,31 @@ impl Source for Doc {
     }
 
     /// Then re-reads for the mtime and body the server wrote, unless another write beat the read.
-    fn write(&self, client: Arc<RpcClient>, text: String, sent: Base) -> Fetched<Base> {
+    fn write(
+        &self,
+        client: Arc<RpcClient>,
+        text: String,
+        frontmatter: Option<FrontmatterEdit>,
+        sent: Base,
+    ) -> Fetched<Base> {
         let id = self.id.clone();
         Box::pin(async move {
-            let frontmatter = FrontmatterEdit::Patch(FmPatch::default());
+            let frontmatter =
+                frontmatter.unwrap_or_else(|| FrontmatterEdit::Patch(FmPatch::default()));
             let saved = client
                 .save_doc_parts(id.clone(), text.clone(), frontmatter, sent.mtime)
                 .await
                 .map_err(UiError::from)?;
+            let head = sent.head.as_ref().map(|h| {
+                Arc::new(Head {
+                    meta: saved.clone(),
+                    ..Head::clone(h)
+                })
+            });
             let ours = Base {
                 text,
                 mtime: saved.mtime_ms,
+                head,
                 ..sent
             };
             Ok(match client.get_doc(id).await {
@@ -100,29 +534,5 @@ impl Source for Doc {
 
     fn look(&self) -> Look {
         Look::Prose
-    }
-}
-
-struct Kind;
-
-impl TabKind for Kind {
-    fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
-        let services = cx.global::<Services>().clone();
-        let source = Rc::new(Doc {
-            id: place.spec.key.clone().unwrap_or_default(),
-        });
-        let place = place.clone();
-        cx.new(|cx| TextEditor::new(source, services, place, window, cx))
-            .into()
-    }
-
-    fn close(&self, _: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
-        if let Some(view) = view {
-            editor::stash(view, cx);
-        }
-    }
-
-    fn dump(&self, view: &AnyView, cx: &App) -> Value {
-        editor::dump(view, cx)
     }
 }
