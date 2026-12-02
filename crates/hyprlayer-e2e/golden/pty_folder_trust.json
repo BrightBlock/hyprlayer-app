@@ -1,0 +1,44 @@
+{
+  "scenario": "pty_folder_trust",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "briefed": true,
+            "firstLine": "trust"
+          },
+          "guard": "hyprlayer answers yes to the prompt naming its own worktree, wrapped across rows, then pastes the brief",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity in a worktree hyprlayer made: trusted, then briefed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "briefed": true,
+            "firstLine": "trust"
+          },
+          "guard": "codex's \"Trust and continue\" is confirmed before the brief is typed, so the brief isn't lost to the prompt",
+          "ok": true
+        }
+      ],
+      "step": "codex in a worktree hyprlayer made: trusted, then briefed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "briefed": true,
+            "untouched": true
+          },
+          "guard": "nothing is typed at the prompt, which defaults to yes; once the person trusts the folder the brief arrives",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity in a folder hyprlayer didn't make waits on the person"
+    }
+  ]
+}

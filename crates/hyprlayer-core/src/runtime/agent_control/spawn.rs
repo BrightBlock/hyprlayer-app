@@ -38,7 +38,7 @@ const POLL: Duration = Duration::from_millis(250);
 /// old width's copy in scrollback. This is the size before any desktop has fitted one.
 pub(super) const SPAWN_COLS: u16 = 120;
 pub(super) const SPAWN_ROWS: u16 = 32;
-/// Answers to claude's folder-trust prompt before it is left to a person.
+/// Answers to an engine's folder-trust prompt before it is left to a person.
 const TRUST_TRIES: u32 = 3;
 /// A first prompt still waiting on its TUI counts as owed this long past each check.
 pub(super) const PROMPT_WAIT: Duration = Duration::from_secs(60);
@@ -853,8 +853,10 @@ impl AgentControlService<'_> {
             let (caller, project) = (identity.caller.clone(), identity.project_path.clone());
             let terminal_id = agent.terminal_id.clone();
             // A worktree hyprlayer made is one the user already chose to work in.
-            let trust = (agent.engine_id == "claude-code" && check.workstream.app_owns_worktree())
-                .then(|| check.workstream.worktree_path.clone());
+            let trust = match check.workstream.app_owns_worktree() {
+                true => trusted_folders(&check.workstream.worktree_path),
+                false => Vec::new(),
+            };
             tokio::spawn(async move {
                 if first_prompt(agents, snapshot, text, trust).await {
                     return;
@@ -1432,23 +1434,57 @@ pub(crate) fn send_first_prompt(agents: Arc<PtyAgents>, terminal_id: &str, text:
         return;
     };
     agents.owe_prompt(terminal_id, PROMPT_WAIT);
-    tokio::spawn(first_prompt(agents, snapshot, text, None));
+    tokio::spawn(first_prompt(agents, snapshot, text, Vec::new()));
+}
+
+/// A worktree's path as given and as resolved: an engine may name either in its trust prompt.
+fn trusted_folders(worktree: &str) -> Vec<String> {
+    let resolved = std::fs::canonicalize(worktree)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| p != worktree);
+    std::iter::once(worktree.to_string())
+        .chain(resolved)
+        .collect()
 }
 
 /// Waits for the TUI to be ready, however long a startup prompt holds it, then pastes under the
-/// input lock: hooked, idle with nothing over its input box; unhooked, a quiet spell. claude's
-/// folder-trust prompt for `trust`, the launch's own worktree, gets one "Yes". `false` when the
-/// agent exited first.
+/// input lock: hooked, idle with nothing over its input box; unhooked, a quiet spell. A
+/// folder-trust prompt naming one of `trust`, the launch's own worktree, gets one "Yes"; any other
+/// holds the prompt until the person answers it. `false` when the agent exited first.
 async fn first_prompt(
     agents: Arc<PtyAgents>,
     launch: PtySnapshot,
     text: String,
-    trust: Option<String>,
+    trust: Vec<String>,
 ) -> bool {
     let terminal_id = launch.agent.terminal_id.clone();
+    let screen = launch.session.screen();
     let send = || async {
         agents.owe_prompt(&terminal_id, PROMPT_ACK);
         paste(&agents, &terminal_id, &launch.session, &text).await
+    };
+    // A prompt that comes back after an answer is answered again, up to `TRUST_TRIES`.
+    let mut answers = 0;
+    let mut answer_trust = |rows: &[String]| {
+        let prompt = pty_controls::folder_trust(rows)?;
+        let ours = prompt.names(&trust) && answers < TRUST_TRIES;
+        answers += u32::from(ours);
+        Some(ours)
+    };
+    let accept = || async {
+        let _input = launch.input.lock().await;
+        match pty_controls::accept_folder_trust(&screen, &launch.session).await {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!(
+                "terminal {terminal_id}: its folder-trust prompt never highlighted yes"
+            ),
+            Err(e) => {
+                tracing::warn!(
+                    "terminal {terminal_id}: its folder-trust prompt wasn't answered: {e}"
+                )
+            }
+        }
     };
     let sent = if launch.agent.hooked {
         // `SessionStart` can idle it before claude has painted its input box.
@@ -1465,12 +1501,24 @@ async fn first_prompt(
         };
         let codex = launch.agent.engine_id == "codex";
         let mut reader = launch.session.subscribe();
-        let mut answers = 0;
         loop {
-            let Some(now) = agents.snapshot(&terminal_id) else {
+            if agents.snapshot(&terminal_id).is_none() {
                 break None;
-            };
+            }
             agents.owe_prompt(&terminal_id, PROMPT_WAIT);
+            let rows = screen.rows();
+            match rows.as_deref().and_then(&mut answer_trust) {
+                Some(true) => {
+                    accept().await;
+                    continue;
+                }
+                Some(false) => {
+                    agents.startup_prompt(&terminal_id, true);
+                    tokio::time::sleep(POLL).await;
+                    continue;
+                }
+                None => {}
+            }
             if idle() {
                 let _input = launch.input.lock().await;
                 // Again under the lock: a bar change that held it may have opened a picker.
@@ -1484,29 +1532,13 @@ async fn first_prompt(
                     break None;
                 }
                 let _input = launch.input.lock().await;
-                if starting() {
+                let trusting = screen
+                    .rows()
+                    .is_some_and(|rows| pty_controls::folder_trust(&rows).is_some());
+                if starting() && !trusting {
                     break Some(send().await);
                 }
                 continue;
-            }
-            let rows = now.screen.as_ref().and_then(|screen| screen.rows());
-            // A prompt that comes back after an answer is answered again, up to `TRUST_TRIES`.
-            let folder = trust.as_deref().filter(|_| answers < TRUST_TRIES);
-            if let (Some(folder), Some(screen), Some(rows)) = (folder, &now.screen, &rows) {
-                if pty_controls::folder_trust(rows, folder) {
-                    let _input = launch.input.lock().await;
-                    match pty_controls::accept_folder_trust(screen, &launch.session).await {
-                        Ok(true) => {}
-                        Ok(false) => tracing::warn!(
-                            "terminal {terminal_id}: claude's folder-trust prompt never highlighted yes"
-                        ),
-                        Err(e) => tracing::warn!(
-                            "terminal {terminal_id}: claude's folder-trust prompt wasn't answered: {e}"
-                        ),
-                    }
-                    answers += 1;
-                    continue;
-                }
             }
             let prompting = rows.is_some_and(|rows| pty_controls::covered(&rows));
             agents.startup_prompt(&terminal_id, prompting);
@@ -1514,11 +1546,21 @@ async fn first_prompt(
         }
     } else {
         let mut reader = launch.session.subscribe();
-        if quiet_spell(&mut reader).await {
-            let _input = launch.input.lock().await;
-            Some(send().await)
-        } else {
-            None
+        loop {
+            if !quiet_spell(&mut reader).await {
+                break None;
+            }
+            let Some(rows) = screen.rows() else {
+                continue;
+            };
+            match answer_trust(&rows) {
+                Some(true) => accept().await,
+                Some(false) => {}
+                None => {
+                    let _input = launch.input.lock().await;
+                    break Some(send().await);
+                }
+            }
         }
     };
     match sent {
