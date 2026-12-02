@@ -98,6 +98,17 @@ fn unstarted_tab(dump: &Value) -> Option<String> {
         })
 }
 
+/// The unstarted session tab's composer text.
+fn start_text(dump: &Value) -> Option<String> {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()?
+        .iter()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .find(|t| t["view"]["unstarted"] == true)?["view"]["composer"]["text"]
+        .as_str()
+        .map(str::to_string)
+}
+
 fn controls(dump: &Value) -> &Value {
     &dump["shell"]["controls"]
 }
@@ -406,9 +417,40 @@ fn gpui_session_controls() {
         }),
     );
 
+    j.step("at 1180 wide the model label gives way, so no control sits over another");
+    let size = shell.bounds().size;
+    let bar = [
+        "status:ctx",
+        "status:permission",
+        "status:model",
+        "status:effort",
+        "scripts-button",
+    ];
+    let wide = shell.bounds_of("status:model");
+    shell.resize(1180., f32::from(size.height));
+    let narrow = bar.map(|id| shell.bounds_of(id));
+    let cluster = shell.bounds_of("status-controls");
+    shell.resize(f32::from(size.width), f32::from(size.height));
+    let edges = |b: Option<gpui::Bounds<gpui::Pixels>>| {
+        b.map_or(Value::Null, |b| {
+            json!([f32::from(b.left()), f32::from(b.right())])
+        })
+    };
+    let ordered = narrow
+        .windows(2)
+        .all(|w| w[0].zip(w[1]).is_some_and(|(a, b)| a.right() <= b.left()));
+    j.guard(
+        "each control ends before the next begins, the scripts button last",
+        ordered,
+        json!({
+            "bar": narrow.map(edges),
+            "cluster": edges(cluster),
+            "modelWidth": [wide.map(|b| f32::from(b.size.width)), narrow[2].map(|b| f32::from(b.size.width))],
+        }),
+    );
+
     j.step("at 620 tall the model menu stops at 60% of the window and scrolls");
     let size = shell.bounds().size;
-    // Height only: at 1180 wide the overflowing cluster puts the scripts button over the trigger.
     shell.resize(f32::from(size.width), 620.);
     let opened =
         shell.click("status:model") && shell.wait(SETTLE, |d| painted(d, "status:model:menu")).0;
@@ -504,15 +546,28 @@ fn gpui_session_controls() {
     shell.click(&project_row);
     let shown = open(&mut shell, &ws);
     let unstarted = shell.wait(SETTLE, |d| unstarted_tab(d).is_some()).1;
-    let focused = unstarted_tab(&unstarted).is_some_and(|tab| shell.click(&tab));
     let (restored, d) = shell.wait(SETTLE, |d| {
         controls(d)["model"]["active"] == "claude:sonnet"
             && controls(d)["permission"]["mode"] == "acceptEdits"
     });
     let kept = json!({ "model": controls(&d)["model"]["active"], "mode": controls(&d)["permission"]["mode"] });
     let known: Vec<String> = session_keys(&d).into_iter().flatten().collect();
-    shell.click("composer:input");
+    // `requestComposerFocus` on the workstream's mount: the shown agent tab takes typing unclicked.
     shell.type_text("E2E_AFTER");
+    let unclicked = start_text(&shell.dump()).as_deref() == Some("E2E_AFTER");
+    j.guard(
+        "the relaunched workstream's unstarted tab takes typing with no click",
+        unclicked,
+        json!({ "text": start_text(&shell.dump()) }),
+    );
+    let focused = unclicked
+        || (unstarted_tab(&unstarted).is_some_and(|tab| shell.click(&tab))
+            && shell.click("composer:input")
+            && {
+                shell.clear_field();
+                shell.type_text("E2E_AFTER");
+                true
+            });
     shell.key("enter");
     let (keyed, d) = shell.wait(START, |d| {
         session_keys(d).iter().flatten().any(|k| !known.contains(k))

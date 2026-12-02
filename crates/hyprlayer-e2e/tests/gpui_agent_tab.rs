@@ -1,6 +1,8 @@
 //! A workstream's Agent tab in the GPUI client: a fresh one starts a chat from its own composer
 //! with real typing, one with a live session adopts it, and with the multiplexer's CLI default it
-//! opens a terminal agent. Against `goal_stub`'s claude. Needs `--features gpui`.
+//! opens a terminal agent, whose model and effort the status bar's shared cluster drives. Against
+//! `goal_stub`'s claude, and `agent_stub`'s TUI claude for the terminal agent's model and effort.
+//! Needs `--features gpui`.
 #![cfg(unix)] // windows: the terminal step's PTY echo is a Unix tty's
 
 use std::time::{Duration, Instant};
@@ -10,7 +12,9 @@ use hyprlayer_core::models::PtyLaunchSession;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
-use hyprlayer_e2e::agent_stub::set_level;
+use hyprlayer_e2e::agent_stub::{
+    install, launch_log, set_engine, set_level, type_line, PTY_CLAUDE,
+};
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
@@ -148,6 +152,24 @@ fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) ->
 fn open(shell: &mut Shell, ws: &str) -> bool {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
+}
+
+/// The probe's live catalog: Haiku offers three tiers and Opus none below medium.
+const MODELS: &str = r#"[
+{"value":"default","resolvedModel":"claude-sonnet-5-5","displayName":"Default (recommended)","supportedEffortLevels":["low","medium","high","xhigh","max"]},
+{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku","supportedEffortLevels":["low","medium","high"]},
+{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus","supportedEffortLevels":["medium","high","xhigh","max"]}
+]"#;
+
+/// `a` ends at or left of where `b` starts.
+fn left_of(a: Option<gpui::Bounds<gpui::Pixels>>, b: Option<gpui::Bounds<gpui::Pixels>>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| a.right() <= b.left())
+}
+
+fn edges(b: Option<gpui::Bounds<gpui::Pixels>>) -> Value {
+    b.map_or(Value::Null, |b| {
+        json!([f32::from(b.left()), f32::from(b.right())])
+    })
 }
 
 #[test]
@@ -593,6 +615,91 @@ fn gpui_agent_tab() {
         shown && seeded && !readopted && running,
         json!({ "seeded": seeded, "readopted": readopted, "running": running }),
     );
+
+    j.step("a terminal agent's model and effort go through the status bar's shared cluster, on its model's tiers");
+    let tui = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    io.handle().block_on(set_engine(
+        &mut j,
+        &client,
+        "claude-code",
+        &tui,
+        &["--stub-tui", "--stub-silent-switch"],
+    ));
+    goal_stub::control(&sandbox, "models", MODELS);
+    let _ = io.handle().block_on(client.redetect_binaries());
+    let tiers = created(&mut j, "Model tiers", "$WS_TIERS");
+    let shown = open(&mut shell, &tiers);
+    let (launched, d) = shell.wait(START, |d| d["extras"]["pty"]["terminal"].is_string());
+    let terminal = text(&d, "/extras/pty/terminal");
+    j.alias(&terminal, "$TIERS_TERMINAL");
+    // The TUI's statusLine reports Haiku 5.5 at low effort.
+    io.handle()
+        .block_on(type_line(&client, &terminal, "status"));
+    let (reported, d) = shell.wait(START, |d| {
+        d["extras"]["pty"]["model"] == "claude-haiku-5-5"
+            && d["extras"]["pty"]["efforts"] == json!(["low", "medium", "high"])
+    });
+    let ids = [
+        "status:permission",
+        "status:model",
+        "status:effort",
+        "status:restart",
+    ];
+    let (shared, _) = shell.wait(SETTLE, |d| ids.iter().all(|id| painted(d, id)));
+    let own = ["pty-permission", "pty-model", "pty-effort", "pty-restart"]
+        .iter()
+        .any(|id| painted(&shell.dump(), id));
+    let menu =
+        shell.click("status:effort") && shell.wait(SETTLE, |d| painted(d, "status:effort:high")).0;
+    let rows: Vec<&str> = ["low", "medium", "high", "xhigh", "max", "ultracode"]
+        .into_iter()
+        .filter(|k| painted(&shell.dump(), &format!("status:effort:{k}")))
+        .collect();
+    shell.key("escape");
+    let bar = [
+        "status:model",
+        "status:effort",
+        "status:restart",
+        "scripts-button",
+    ]
+    .map(|id| shell.bounds_of(id));
+    j.guard(
+        "the bar draws the agent's controls with the chat cluster's ids, and its effort menu lists Haiku's three tiers",
+        shown && launched && reported && shared && !own && menu && rows == ["low", "medium", "high"],
+        json!({ "efforts": d["extras"]["pty"]["efforts"], "shared": shared, "own": own, "rows": rows }),
+    );
+    j.guard(
+        "model, effort, restart and the scripts button sit side by side",
+        bar.windows(2).all(|w| left_of(w[0], w[1])),
+        json!({ "bar": bar.map(edges) }),
+    );
+
+    j.step("a model pick claude can't confirm relaunches on it, dropping an effort the model doesn't offer");
+    let picked = shell.click("status:model")
+        && shell
+            .wait(SETTLE, |d| painted(d, "status:model:claude:opus"))
+            .0
+        && shell.click("status:model:claude:opus");
+    let (relaunched, d) = shell.wait(START, |d| {
+        d["extras"]["pty"]["terminal"].is_string()
+            && d["extras"]["pty"]["terminal"] != terminal.as_str()
+    });
+    let again = text(&d, "/extras/pty/terminal");
+    j.alias(&again, "$TIERS_RELAUNCH");
+    let argv_file = launch_log(&sandbox, &again).join("argv");
+    let argv = poll(START, || {
+        let argv = std::fs::read_to_string(&argv_file).ok()?;
+        Some(argv.lines().map(str::to_string).collect::<Vec<_>>()).filter(|a| !a.is_empty())
+    })
+    .unwrap_or_default();
+    let model = argv.windows(2).any(|w| w == ["--model", "claude-opus-5-5"]);
+    let effort = argv.iter().any(|a| a == "--effort");
+    j.guard(
+        "the relaunch runs Opus with no --effort, since Opus offers no low",
+        picked && relaunched && model && !effort,
+        json!({ "picked": picked, "relaunched": relaunched, "model": model, "effort": effort }),
+    );
+    goal_stub::clear(&sandbox, "models");
 
     shell.quit();
     j.finish();
