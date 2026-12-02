@@ -25,6 +25,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use crate::events::Topic;
+use crate::features::files::Save;
 use crate::features::settings::ui::Menus;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Query};
@@ -438,7 +439,8 @@ impl LibraryPage {
             None => return,
         };
         match (discard, self.detail.as_ref().map(|(d, _)| d.clone())) {
-            (false, Some(detail)) => {
+            // A save that landed while the prompt was up leaves nothing to save.
+            (false, Some(detail)) if detail.read(cx).dirty(cx) => {
                 self.pending = Some(Prompt::Saving(target));
                 detail.update(cx, |d, cx| d.save(window, cx));
             }
@@ -903,6 +905,11 @@ impl Render for LibraryPage {
                 .relative()
                 .size_full()
                 .key_context("Library")
+                .on_action(cx.listener(|this, _: &Save, window, cx| {
+                    if let Some((detail, _)) = &this.detail {
+                        detail.update(cx, |d, cx| d.save(window, cx));
+                    }
+                }))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     if this.drag.take().is_some() {
                         this.persist(cx);

@@ -314,6 +314,29 @@ fn gpui_doc_preview() {
         json!({ "mode": mode(&d) }),
     );
 
+    j.step("Done keeps an unsaved buffer, and Edit resumes it after the file changes on disk");
+    shell.click("doc-tab-edit");
+    shell.wait(SETTLE, |d| {
+        mode(d) == json!("edit") && painted(d, "doc-tab-editor")
+    });
+    type_at_end(&mut shell, "HELD_EDIT");
+    shell.click("doc-tab-done");
+    let (left, d) = shell.wait(SETTLE, |d| mode(d) == json!("preview"));
+    let previewed = left && shown(&d) == body(&after);
+    distinct_mtime();
+    std::fs::write(&plan_path, format!("{after}\nOUTSIDE")).expect("write the plan");
+    shell.click("doc-tab-edit");
+    let (resumed, d) = shell.wait(SETTLE, |d| {
+        mode(d) == json!("edit") && shown(d).ends_with("HELD_EDIT")
+    });
+    j.guard(
+        "the preview shows the disk's body, and Edit resumes the unsaved buffer",
+        previewed && resumed && doc_view(&d)["status"] == json!("Unsaved"),
+        json!({ "previewed": previewed, "resumed": resumed, "status": doc_view(&d)["status"] }),
+    );
+    shell.click("doc-tab-done");
+    shell.wait(SETTLE, |d| mode(d) == json!("preview"));
+
     j.step("the composer's Attach from library lists the project's docs and attaches them");
     let d = shell.dump();
     let agent = d["shell"]["tabs"]["panes"]

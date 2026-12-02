@@ -49,7 +49,7 @@ enum Source {
 
 enum Mode {
     Preview,
-    /// A thoughts doc in the shared editor; leaving it stashes a dirty buffer, as closing does.
+    /// A thoughts doc in the shared editor.
     Editing(Entity<TextEditor>),
     MemoryEditing(Draft),
 }
@@ -107,6 +107,8 @@ pub struct DocPreviewTab {
     settled: bool,
     scroll: ScrollHandle,
     gutter: bool,
+    /// A dirty editor Done left: the next Edit resumes it, as the Library detail's Done does.
+    held: Option<Entity<TextEditor>>,
     _editing: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -150,6 +152,7 @@ impl DocPreviewTab {
             settled: false,
             scroll: ScrollHandle::new(),
             gutter: false,
+            held: None,
             _editing: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -236,7 +239,14 @@ impl DocPreviewTab {
                     id: self.id.clone(),
                 });
                 let services = self.services.clone();
-                let editor = cx.new(|cx| TextEditor::new(source, services, None, window, cx));
+                let held = self.held.take();
+                // A resumed editor has opened already, so it never sends `Opened` again.
+                if let Some(state) = held.as_ref().and_then(|e| e.read(cx).state().cloned()) {
+                    state.update(cx, |s, cx| s.focus(window, cx));
+                }
+                let editor = held.unwrap_or_else(|| {
+                    cx.new(|cx| TextEditor::new(source, services, None, window, cx))
+                });
                 self._editing = vec![
                     cx.observe(&editor, |_, _, cx| cx.notify()),
                     cx.subscribe_in(&editor, window, |_, editor, event, window, cx| {
@@ -265,7 +275,7 @@ impl DocPreviewTab {
     /// Done, or a memory draft's Cancel.
     fn leave(&mut self, cx: &mut Context<Self>) {
         if let Mode::Editing(editor) = std::mem::replace(&mut self.mode, Mode::Preview) {
-            editor::stash(&editor.into(), cx);
+            self.held = editor.read(cx).is_dirty().then_some(editor);
         }
         self._editing.clear();
         cx.notify();
@@ -281,7 +291,11 @@ impl DocPreviewTab {
                     .0
                     .insert((self.place.workstream.clone(), self.id.clone()), kept);
             }
-            Mode::Preview => {}
+            Mode::Preview => {
+                if let Some(editor) = &self.held {
+                    editor::stash(&editor.clone().into(), cx);
+                }
+            }
         }
     }
 

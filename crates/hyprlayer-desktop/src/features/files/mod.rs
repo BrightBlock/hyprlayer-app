@@ -26,7 +26,11 @@ pub fn register(cx: &mut App) {
     } else {
         "ctrl-s"
     };
-    cx.bind_keys([KeyBinding::new(save, Save, Some(editor::CONTEXT))]);
+    // The Library saves its open doc wherever focus sits, as `setActiveFileSave` does.
+    cx.bind_keys([
+        KeyBinding::new(save, Save, Some(editor::CONTEXT)),
+        KeyBinding::new(save, Save, Some("Library")),
+    ]);
     kinds::register(FILE, viewer::Kind, cx);
     kinds::register(DIFF, diff::Kind, cx);
 }

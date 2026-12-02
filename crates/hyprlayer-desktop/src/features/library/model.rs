@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use hyprlayer_core::docs::vocab::{DocStatus, DocType};
 use hyprlayer_core::index::indexer::{DocMeta, SortKey, TagMode, ThoughtQuery};
 use hyprlayer_core::index::DocCounts;
@@ -403,8 +403,24 @@ fn parse_doc_date(date: Option<&str>) -> Option<Stamp> {
             .map(|t| (t.timestamp_millis() as f64, true)),
         None => DateTime::parse_from_rfc3339(date)
             .ok()
-            .map(|t| (t.timestamp_millis() as f64, false)),
+            .map(|t| t.timestamp_millis())
+            .or_else(|| local_date_time(date))
+            .map(|ms| (ms as f64, false)),
     }
+}
+
+/// `Date.parse` reads a date-time without an offset as local time.
+fn local_date_time(date: &str) -> Option<i64> {
+    [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M",
+    ]
+    .iter()
+    .find_map(|f| NaiveDateTime::parse_from_str(date, f).ok())
+    .and_then(|t| Local.from_local_datetime(&t).earliest())
+    .map(|t| t.timestamp_millis())
 }
 
 /// `rowStamp`.

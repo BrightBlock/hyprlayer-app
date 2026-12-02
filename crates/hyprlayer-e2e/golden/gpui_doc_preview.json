@@ -64,6 +64,20 @@
       ]
     },
     {
+      "step": "Done keeps an unsaved buffer, and Edit resumes it after the file changes on disk",
+      "guards": [
+        {
+          "guard": "the preview shows the disk's body, and Edit resumes the unsaved buffer",
+          "ok": true,
+          "evidence": {
+            "previewed": true,
+            "resumed": true,
+            "status": "Unsaved"
+          }
+        }
+      ]
+    },
+    {
       "step": "the composer's Attach from library lists the project's docs and attaches them",
       "guards": [
         {
