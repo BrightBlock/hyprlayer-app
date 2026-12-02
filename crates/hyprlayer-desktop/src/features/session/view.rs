@@ -79,6 +79,7 @@ impl SessionView {
             .try_global::<Review>()
             .cloned()
             .map(|review| cx.new(|cx| GoalCard::new(review, row, cx)));
+        let link = (connection.clone(), io.clone());
         let card_events = goal.as_ref().map(|goal| {
             cx.subscribe_in(
                 goal,
@@ -91,7 +92,7 @@ impl SessionView {
                 },
             )
         });
-        let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, goal, cwd, cx));
+        let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, goal, cwd, link, cx));
         let (stage, id) = (row.session.stage, row.session.id.clone());
         let composer = match composer {
             Some(composer) => {
@@ -120,7 +121,7 @@ impl SessionView {
                 &transcript,
                 |this, _, event: &TranscriptEvent, cx| match event {
                     TranscriptEvent::Preview(plan) => this.preview(plan.clone(), cx),
-                    TranscriptEvent::OpenSettings(_) => {}
+                    TranscriptEvent::OpenSettings(_) | TranscriptEvent::OpenSender(_) => {}
                 },
             ),
             cx.subscribe(
@@ -129,12 +130,16 @@ impl SessionView {
                     ComposerEvent::Sent => {
                         this.transcript.update(cx, |t, cx| t.scroll_to_bottom(cx))
                     }
+                    ComposerEvent::JumpTo(tool) => this
+                        .transcript
+                        .update(cx, |t, cx| t.scroll_to_tool(tool, cx)),
                     ComposerEvent::Started(_)
                     | ComposerEvent::Goal(_)
                     | ComposerEvent::Clear
                     | ComposerEvent::Library
                     | ComposerEvent::OpenDoc(_)
-                    | ComposerEvent::DetachDoc(_) => {}
+                    | ComposerEvent::DetachDoc(_)
+                    | ComposerEvent::TurnEnded(_) => {}
                 },
             ),
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -188,6 +193,14 @@ impl SessionView {
         dump
     }
 
+    /// The plan card whose preview shows marks itself active.
+    fn previewing(&mut self, cx: &mut Context<Self>) {
+        let shown = self.preview.as_ref().map(|p| p.plan.tool_use_id.clone());
+        self.transcript
+            .update(cx, |t, cx| t.set_previewing(shown, cx));
+        cx.notify();
+    }
+
     fn preview(&mut self, plan: Plan, cx: &mut Context<Self>) {
         if self
             .preview
@@ -195,7 +208,7 @@ impl SessionView {
             .is_some_and(|p| p.plan.tool_use_id == plan.tool_use_id)
         {
             self.preview = None;
-            cx.notify();
+            self.previewing(cx);
             return;
         }
         let shown = match &plan.text {
@@ -206,7 +219,7 @@ impl SessionView {
             }
         };
         self.preview = Some(Preview { plan, shown });
-        cx.notify();
+        self.previewing(cx);
     }
 
     fn load(&mut self, key: String, cx: &mut Context<Self>) {
@@ -256,7 +269,9 @@ impl Render for SessionView {
                 Shown::Failed(e) => div().text_color(t.bad).child(e.clone()).into_any_element(),
                 Shown::Text(text) => {
                     let state = self.store.sync("preview", text, cx);
-                    markdown::view(&state, cx).into_any_element()
+                    markdown::view(&state, cx)
+                        .mt(-markdown::lead(text))
+                        .into_any_element()
                 }
             };
             tracked(
@@ -295,13 +310,15 @@ impl Render for SessionView {
                                     .xsmall()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.preview = None;
-                                        cx.notify();
+                                        this.previewing(cx);
                                     })),
                             )),
                     )
                     .child(
                         div()
                             .id("preview:body")
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()

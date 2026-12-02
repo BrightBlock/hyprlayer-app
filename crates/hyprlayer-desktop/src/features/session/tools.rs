@@ -1,8 +1,11 @@
 //! Port of `toolDisplay.ts`'s naming and summaries: how a tool call reads collapsed, as Claude
 //! Code's own transcript writes it. GPUI-free.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
+use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
+use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::Harness;
 use regex::Regex;
 use serde::Serialize;
@@ -502,6 +505,40 @@ pub fn file_path(name: &str, input: &str) -> Option<String> {
         field(&obj, "notebook_path"),
     ]);
     (!path.is_empty()).then_some(path)
+}
+
+/// `docKindForPath`. Only a file directly in plans/ is a plan: plans/assets/ holds evidence.
+pub fn doc_kind_for_path(path: &str) -> Option<DocType> {
+    let path = path.replace('\\', "/");
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    if !path.ends_with(".md") {
+        None
+    } else if path.contains("/research/") {
+        Some(DocType::Research)
+    } else if dir.ends_with("/plans") || dir.ends_with("/plan") {
+        Some(DocType::Plan)
+    } else if path.contains("/handoffs/") || path.contains("/handoff/") {
+        Some(DocType::Handoff)
+    } else {
+        None
+    }
+}
+
+/// `detectHandoffDoc`: the latest handoff doc a Write or Edit wrote, unless dismissed. Bash
+/// write targets and the index's canonical paths need the written-docs index, not ported.
+pub fn detect_handoff_doc(items: &[TranscriptItem], dismissed: &HashSet<String>) -> Option<String> {
+    items
+        .iter()
+        .rev()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Tool { name, input, .. }
+                if matches!(name.as_str(), "Write" | "Edit" | "MultiEdit") =>
+            {
+                parse_input(input).map(|o| field(&o, "file_path"))
+            }
+            _ => None,
+        })
+        .find(|path| doc_kind_for_path(path) == Some(DocType::Handoff) && !dismissed.contains(path))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

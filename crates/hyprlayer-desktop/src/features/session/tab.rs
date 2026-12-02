@@ -1,6 +1,7 @@
 //! Sessions as `session` tabs (`tabs::kinds`): each tab builds its model and view once the
 //! session's row is listed. A closed tab ends its session unless an agent spawned it.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use gpui::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{SessionOrigin, Stage};
+use hyprlayer_models::{PtyAgent, Session, SessionOrigin, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{json, Value};
@@ -20,6 +21,7 @@ use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::composer::{Composer, ComposerEvent};
@@ -28,6 +30,7 @@ use super::live;
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
 use super::tasks;
+use super::tools::detect_handoff_doc;
 use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
@@ -35,14 +38,17 @@ use crate::features::goals::GoalRequest;
 use crate::features::settings::{HarnessTab, Section};
 use crate::features::statusbar::controls::Picks;
 use crate::features::system::notifications;
+use crate::features::terminal::TERMINAL;
 use crate::features::workstreams::footer;
 use crate::io::Io;
 use crate::keymap::{
     SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionStop, SessionTogglePlan, When,
 };
-use crate::navigation::Navigation;
+use crate::navigation::toast::{Toast, Tone};
+use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
+use crate::tabs::tree::TabSpec;
 
 type Sessions = Entity<Query<(), Vec<ActiveSession>>>;
 type Workstreams = Entity<Query<(), Vec<WorkstreamView>>>;
@@ -326,10 +332,29 @@ impl SessionTab {
                     ComposerEvent::DetachDoc(path) => {
                         kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
                     }
-                    ComposerEvent::Sent => {}
+                    ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
+                    ComposerEvent::Sent | ComposerEvent::JumpTo(_) => {}
                 },
             ),
         ];
+    }
+
+    /// `recapIfAway`: only a turn that ended out of view, and not one of a running goal's.
+    fn turn_ended(
+        &self,
+        composer: &Entity<Composer>,
+        ended_at: f64,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        let (ws, tab) = (&self.place.workstream, self.place.tab);
+        let shown = window.is_window_active()
+            && (self.shared.navigation.upgrade()).is_some_and(|nav| nav.read(cx).shows(ws, tab));
+        let looping = (self.view.as_ref())
+            .is_some_and(|view| view.read(cx).transcript.read(cx).goal_running(cx));
+        if !shown && !looping {
+            composer.update(cx, |c, cx| c.recap(ended_at, cx));
+        }
     }
 
     /// `openDoc`: a chip opens the Library at its doc, with the shown project to go back to.
@@ -345,12 +370,22 @@ impl SessionTab {
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let live = (self.model.as_ref())
+        let entry = (self.model.as_ref())
             .and_then(|m| m.read(cx).entry())
-            .is_some_and(|e| e.live && !is_terminal(e.view.state));
-        if !live {
+            .filter(|e| e.live && !is_terminal(e.view.state));
+        let Some(entry) = entry else {
             return self.reset(window, cx);
-        }
+        };
+        let (id, message) = match detect_handoff_doc(&entry.view.items, &HashSet::new()) {
+            Some(_) => (
+                "clear-context:handoff",
+                "Clear this conversation and start fresh? The captured handoff doc will attach to the next session in this tab.",
+            ),
+            None => (
+                "clear-context:message",
+                "Clear this conversation and start fresh? The current session ends and its context is discarded.",
+            ),
+        };
         let tab = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let confirm = {
@@ -362,11 +397,14 @@ impl SessionTab {
             };
             sized(dialog, DialogSize::Md, window)
                 .title("Clear context?")
-                .child(
-                    div().typed(Type::Body).text_color(tokens(cx).ink_dim).child(
-                        "Clear this conversation and start fresh? The current session ends and its context is discarded.",
-                    ),
-                )
+                .child(tracked(
+                    id,
+                    div()
+                        .relative()
+                        .typed(Type::Body)
+                        .text_color(tokens(cx).ink_dim)
+                        .child(message),
+                ))
                 .footer(footer(
                     |w, cx| w.close_dialog(cx),
                     "clear-context-confirm",
@@ -527,13 +565,21 @@ impl SessionTab {
         self._model = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
-                if let TranscriptEvent::OpenSettings(harness) = event {
-                    let harness = harness.map(HarnessTab::from);
-                    if let Some(nav) = this.shared.navigation.upgrade() {
+                let Some(nav) = this.shared.navigation.upgrade() else {
+                    return;
+                };
+                match event {
+                    TranscriptEvent::OpenSettings(harness) => {
+                        let harness = harness.map(HarnessTab::from);
                         cx.defer(move |cx| {
                             nav.update(cx, |n, cx| n.open_settings(Section::Harnesses, harness, cx))
                         });
                     }
+                    TranscriptEvent::OpenSender(id) => {
+                        let id = id.clone();
+                        cx.defer(move |cx| open_sender(nav, id, cx));
+                    }
+                    TranscriptEvent::Preview(_) => {}
                 }
             }),
             cx.subscribe_in(
@@ -542,9 +588,10 @@ impl SessionTab {
                 move |this, _, notice, window, cx| match notice {
                     SessionNotice::NeedsYou => this.needs_you(&row, window, cx),
                     SessionNotice::Rewind { text, first } => this.rewound(text, *first, window, cx),
-                    SessionNotice::Toast { title, body } => {
+                    SessionNotice::Toast { title, body, tone } => {
                         if let Some(nav) = this.shared.navigation.upgrade() {
-                            nav.update(cx, |n, cx| n.note(format!("{title}. {body}"), cx));
+                            let toast = Toast::new(*title, *tone).body(body.clone());
+                            nav.update(cx, |n, cx| n.show_toast(toast, cx));
                         }
                     }
                     SessionNotice::Returned => {}
@@ -673,4 +720,85 @@ impl Render for SessionTab {
             .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
             .child(body)
     }
+}
+
+/// `openSender`: the live session's tab, else a tab here holding its PTY, else the running
+/// terminal agent's, else an ended session's in its workstream; a warn toast when none is found.
+fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
+    let live = nav.read(cx).sessions.read(cx).last().and_then(|rows| {
+        rows.iter()
+            .find(|a| a.session.id == id)
+            .map(|a| (a.workstream.clone(), a.session.stage))
+    });
+    if let Some((ws, stage)) = live {
+        return nav.update(cx, |n, cx| {
+            n.go(Route::workstream(&ws.project_path, &ws.id), cx);
+            n.select_agent_tab(&ws.id, &id, stage.as_str(), cx);
+        });
+    }
+    let holds = |k: &str| k.rsplit_once('@').is_some_and(|(_, t)| t == id);
+    let held = nav.read(cx).state.tabs.iter().find_map(|(ws, tabs)| {
+        (tabs.tabs.iter())
+            .find(|t| t.spec.key.as_deref().is_some_and(holds))
+            .map(|t| (ws.clone(), t.spec.clone()))
+    });
+    if let Some((ws, spec)) = held {
+        return nav.update(cx, |n, cx| {
+            n.reveal_tab(&ws, spec, cx);
+        });
+    }
+    let services = nav.read(cx).services.clone();
+    let Some(client) = services.connection.read(cx).client() else {
+        return;
+    };
+    let workstreams: Vec<String> = (services.workstreams.read(cx).current(cx))
+        .map(|list| list.iter().map(|w| w.item.id.clone()).collect())
+        .unwrap_or_default();
+    let sender = services.io.spawn(async move {
+        let agent = (client.list_pty_agents(None).await.ok())
+            .and_then(|list| list.into_iter().find(|a| a.terminal_id == id));
+        if let Some(agent) = agent {
+            return Some(Sender::Pty(agent));
+        }
+        for ws in workstreams {
+            let ended =
+                (client.list_sessions(ws).await.ok().into_iter().flatten()).find(|s| s.id == id);
+            if let Some(session) = ended {
+                return Some(Sender::Ended(session));
+            }
+        }
+        None
+    });
+    cx.spawn(async move |cx| {
+        let sender = sender.await.ok().flatten();
+        nav.update(cx, |n, cx| match sender {
+            Some(Sender::Pty(agent)) => {
+                let spec = TabSpec {
+                    kind: TERMINAL.into(),
+                    key: Some(format!("attach@{}", agent.terminal_id)),
+                    title: agent.engine_id.clone(),
+                    adopted: true,
+                    ..Default::default()
+                };
+                n.reveal_tab(&agent.workstream_id, spec, cx);
+            }
+            Some(Sender::Ended(session)) => {
+                if let Some(ws) = n.workstream(&session.workstream_id, cx) {
+                    n.go(Route::workstream(&ws.item.project_path, &ws.item.id), cx);
+                    n.select_agent_tab(&ws.item.id, &session.id, session.stage.as_str(), cx);
+                }
+            }
+            None => n.show_toast(
+                Toast::new("Agent not found", Tone::Warn)
+                    .body("It has ended, or its workstream is archived."),
+                cx,
+            ),
+        });
+    })
+    .detach();
+}
+
+enum Sender {
+    Pty(PtyAgent),
+    Ended(Session),
 }

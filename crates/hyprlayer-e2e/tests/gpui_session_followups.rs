@@ -1,8 +1,10 @@
 //! A session tab's G7 follow-ups in the GPUI client, through real keys: alt+up and alt+down walk
 //! the session's prompts over a stashed draft, the history stack recalls one on click, a send
 //! queued behind a held turn and an unsaved draft survive a quit and relaunch, and the tasks panel
-//! shows the transcript's tracked tasks and folds with `session.togglePlan`. Against `goal_stub`'s
-//! claude. Needs `--features gpui`.
+//! shows the transcript's tracked tasks and folds with `session.togglePlan`; alt+down works with
+//! focus outside the tab, Enter submits an Other… answer, a written handoff doc changes the clear
+//! confirm, and a plan written mid-turn opens the aside until Changes is picked. Against
+//! `goal_stub`'s claude. Needs `--features gpui`.
 #![cfg(unix)] // windows: not yet ported, as gpui_agent_tab
 
 use std::time::{Duration, Instant};
@@ -420,6 +422,101 @@ fn gpui_session_followups() {
         toggled && folded && saved && unfolded,
         json!({ "toggled": toggled, "folded": folded, "collapsed": d["session"]["tasksCollapsed"], "saved": saved, "unfolded": unfolded }),
     );
+
+    j.step("alt+down walks back to the draft with focus outside the session tab");
+    let focused = shell.click("composer:input");
+    shell.clear_field();
+    shell.type_text("E2E_AWAY");
+    shell.chord("session.historyPrev");
+    let walking = composer(&shell.dump()) == "E2E_QUEUED";
+    // Search's Escape hands focus to the shell.
+    shell.chord("search.open");
+    shell.key("escape");
+    let (_, handled) = shell.chord("session.historyNext");
+    let d = shell.dump();
+    // With no walk the chord falls through to whatever has focus.
+    shell.chord("search.open");
+    shell.key("escape");
+    let (_, unwalked) = shell.chord("session.historyNext");
+    j.guard(
+        "the chord is handled and the composer shows the draft, no longer walking; without a walk it is not",
+        focused
+            && walking
+            && handled
+            && composer(&d) == "E2E_AWAY"
+            && active(&d).is_null()
+            && !unwalked,
+        json!({ "walking": walking, "handled": handled, "composer": composer(&d), "active": active(&d), "unwalked": unwalked }),
+    );
+    if !active(&d).is_null() {
+        shell.click("composer:input");
+        shell.chord("session.historyNext");
+    }
+    shell.click("composer:input");
+    shell.clear_field();
+
+    j.step("Enter in an Other… answer submits it");
+    let before = users(&shell.dump());
+    goal_stub::control(&sandbox, "ask-question", "");
+    shell.type_text("E2E_ASK");
+    shell.key("enter");
+    let (asked, d) = shell.wait(START, |d| !d["session"]["pendingQuestion"].is_null());
+    goal_stub::clear(&sandbox, "ask-question");
+    let request = text(&d, "/session/pendingQuestion/requestId");
+    let opened = shell.click(&format!("question:{request}:other"));
+    shell.type_text("E2E_OTHER");
+    shell.key("enter");
+    let (answered, _) = shell.wait(SETTLE, |d| {
+        d["session"]["pendingQuestion"].is_null() && idle(d, before + 1)
+    });
+    let reached = std::fs::read_to_string(
+        sandbox
+            .root
+            .join("goal-control")
+            .join(&session)
+            .join("stdin.log"),
+    )
+    .unwrap_or_default()
+    .lines()
+    .any(|l| l.contains("control_response") && l.contains("E2E_OTHER"));
+    j.guard(
+        "the typed answer reaches the provider and the turn ends",
+        asked && opened && answered && reached,
+        json!({ "asked": asked, "opened": opened, "answered": answered, "reached": reached }),
+    );
+    if !answered {
+        shell.click(&format!("question:{request}:submit"));
+        shell.wait(START, |d| idle(d, before + 1));
+    }
+
+    j.step("with a handoff doc written, the clear confirm says it attaches to the next session");
+    let before = users(&shell.dump());
+    let handoff =
+        json!({ "file_path": "{cwd}/thoughts/shared/handoffs/x.md", "content": "# Handoff\n" });
+    goal_stub::control(
+        &sandbox,
+        "script",
+        &[
+            tool("toolu-handoff", "Write", handoff, None),
+            result("toolu-handoff", "File created", None),
+        ]
+        .join("\n"),
+    );
+    shell.click("composer:input");
+    shell.type_text("E2E_HANDOFF");
+    shell.key("enter");
+    let (written, _) = shell.wait(START, |d| idle(d, before + 1));
+    goal_stub::clear(&sandbox, "script");
+    let (_, asked) = shell.chord("session.clear");
+    let (named, _) = shell.wait(SETTLE, |d| painted(d, "clear-context:handoff"));
+    j.guard(
+        "session.clear opens the confirm with the handoff message",
+        written && asked && named,
+        json!({ "written": written, "asked": asked, "named": named }),
+    );
+    // The later-plan steps open other workstreams, so the confirm goes first.
+    shell.key("escape");
+    shell.wait(SETTLE, |d| !painted(d, "clear-context:handoff"));
 
     // `usePlanAside`'s second effect: a plan the session writes while it runs opens the aside
     // only over a Plan panel, a hidden aside, or a Changes the person never picked. Each arm

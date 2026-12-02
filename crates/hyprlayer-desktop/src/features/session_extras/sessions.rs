@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla,
+    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
@@ -1104,7 +1104,7 @@ pub fn button(workstream: Option<&str>, cx: &mut Context<Navigation>) -> Option<
     let (toggle, content) = (entity.downgrade(), entity.downgrade());
     let menu = popover("agent-sessions")
         .anchor(Anchor::BottomLeft)
-        .offset(px(10.))
+        .offset(gpui::px(10.))
         .open(shown)
         .on_open_change(move |open, window, cx| {
             let _ = toggle.update(cx, |s, cx| s.set_open(*open, View::Current, window, cx));

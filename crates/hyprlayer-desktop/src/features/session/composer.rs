@@ -221,6 +221,10 @@ pub enum ComposerEvent {
     OpenDoc(String),
     /// A doc chip's ✕: detach it from this tab, dismissing a suggestion for good.
     DetachDoc(String),
+    /// A background task's row: the transcript shows its tool, by tool use id.
+    JumpTo(String),
+    /// A turn ended here, at this time: the tab asks for its recap if it ended out of view.
+    TurnEnded(f64),
 }
 
 /// One `AttachedDoc` as its chip shows it.
@@ -557,6 +561,10 @@ impl Composer {
         self.recall(recall, window, cx);
     }
 
+    pub fn walking(&self) -> bool {
+        self.walk.index.is_some()
+    }
+
     /// `session.historyNext`: only while walking.
     pub fn history_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let recall = history::next(&self.prompts(cx), &self.walk);
@@ -667,14 +675,39 @@ impl Composer {
         if self.history(cx).is_none() {
             self.hovered = None;
         }
-        self.clock = self
+        let next = self
             .entry(cx)
             .map_or_else(Clock::default, |e| self.clock.next(e, format::now_ms()));
+        let ended = self
+            .entry(cx)
+            .and_then(|e| self.clock.recap_wanted(&next, e));
+        self.clock = next;
+        if let Some(at) = ended {
+            cx.emit(ComposerEvent::TurnEnded(at));
+        }
         if self.open == Popup::Background && self.background(cx).is_empty() {
             self.open = Popup::None;
         }
         self.retick(cx);
         cx.notify();
+    }
+
+    /// `recapIfAway`'s call: a recap of the turn that ended at `ended_at`, kept only while that turn
+    /// is still the last. Errors (an older server, recaps off) just leave none.
+    pub fn recap(&mut self, ended_at: f64, cx: &mut Context<Self>) {
+        let Some(id) = self.session.as_ref().map(|m| m.read(cx).id().to_string()) else {
+            return;
+        };
+        self.rpc(
+            cx,
+            move |c| Box::pin(async move { c.recap_session(id).await }),
+            move |this, result, cx| {
+                let text = result.ok().flatten().filter(|t| !t.trim().is_empty());
+                if text.is_some_and(|text| this.clock.set_recap(text, ended_at)) {
+                    cx.notify();
+                }
+            },
+        );
     }
 
     fn activity(&self, cx: &App) -> Option<Activity> {
@@ -1405,7 +1438,11 @@ impl Composer {
                 .text_color(t.tints.background)
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(work_pulse(Key::Terminal, Size::Xs, t.tints.background))
+                .child(work_pulse(
+                    Key::Terminal,
+                    Size::Xs,
+                    Some(t.tints.background),
+                ))
                 .child(div().typed(Type::Meta).child(tasks.len().to_string())),
         );
         let rows: Vec<(Task, String)> = tasks
@@ -1437,7 +1474,7 @@ impl Composer {
                 let items = rows.iter().map(|(task, elapsed)| {
                     let id = format!("composer:background:{}", task.tool_use_id);
                     let awaiting = task.status == TaskStatus::Awaiting;
-                    let close = close.clone();
+                    let (close, tool) = (close.clone(), task.tool_use_id.clone());
                     tracked(
                         id.clone(),
                         div()
@@ -1452,10 +1489,14 @@ impl Composer {
                             .py(zpx(6.))
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.edge.opacity(0.4)))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Jump to transcript").build(window, cx)
+                            })
                             .on_click(move |_, _, cx| {
                                 let _ = close.update(cx, |this, cx| {
                                     this.open = Popup::None;
                                     this.retick(cx);
+                                    cx.emit(ComposerEvent::JumpTo(tool.clone()));
                                     cx.notify();
                                 });
                             })
@@ -1494,7 +1535,7 @@ impl Composer {
                             .pt(zpx(2.))
                             .typed(Type::Label)
                             .text_color(t.ink_dim.opacity(0.6))
-                            .child(count.clone()),
+                            .child(count.to_uppercase()),
                     )
                     .children(items)
             })
@@ -1787,8 +1828,16 @@ impl Render for Composer {
                         .px(zpx(12.))
                         .py(zpx(6.))
                         .cursor_pointer()
-                        .when(i == active, |el| el.bg(t.accent.opacity(0.15)))
-                        .hover(move |s| s.bg(t.edge.opacity(0.5)))
+                        .map(|el| match i == active {
+                            true => el.bg(t.accent.opacity(0.15)),
+                            false => el.hover(move |s| s.bg(t.edge.opacity(0.5))),
+                        })
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered && this.menu.active != i {
+                                this.menu.active = i;
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, window, cx| this.apply(i, window, cx)))
                         .child(div().flex_shrink_0().text_color(t.ink).child(label))
                         .when(!s.detail.is_empty(), |el| {
@@ -1810,7 +1859,7 @@ impl Render for Composer {
                                     .px(zpx(4.))
                                     .typed(Type::Label)
                                     .text_color(t.ink_dim)
-                                    .child(badge),
+                                    .child(badge.to_uppercase()),
                             )
                         }),
                 )

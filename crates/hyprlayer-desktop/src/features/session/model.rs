@@ -33,6 +33,7 @@ use super::sync::SyncPhase;
 use crate::connection::{Connection, Notice};
 use crate::error::UiError;
 use crate::io::Io;
+use crate::navigation::toast::Tone;
 
 const FOLD_PAGE: u32 = 2000;
 const PULL_PAGE: u32 = 200;
@@ -109,7 +110,8 @@ pub enum SessionNotice {
     },
     Toast {
         title: &'static str,
-        body: &'static str,
+        body: String,
+        tone: Tone,
     },
 }
 
@@ -145,7 +147,8 @@ enum Msg {
     Ended(u64),
     Page(Result<SessionTurns, WireError>),
     Sent(Outgoing, Result<(), WireError>),
-    Answered(Undo, Result<(), WireError>),
+    /// The toast title a failed answer shows.
+    Answered(Undo, &'static str, Result<(), WireError>),
     Cancelled(String, bool),
     Withdrawn(Vec<String>),
     StopDue,
@@ -861,7 +864,8 @@ impl SessionModel {
                 if !live_rewound {
                     cx.emit(SessionNotice::Toast {
                         title: "Rewound the transcript only",
-                        body: "The agent still remembers the removed turns. Its memory couldn't be truncated in place.",
+                        body: "The agent still remembers the removed turns. Its memory couldn't be truncated in place.".into(),
+                        tone: Tone::Warn,
                     });
                 }
                 let (replayed, drained) = received(&mut events);
@@ -885,8 +889,13 @@ impl SessionModel {
             Msg::Page(Ok(page)) => self.step(cx, |e, ctx| store::pull_page(e, page, ctx)),
             Msg::Page(Err(error)) => self.step(cx, |e, ctx| store::pull_failed(e, error, ctx)),
             Msg::Sent(send, result) => self.sent(send, result, cx),
-            Msg::Answered(_, Ok(())) => {}
-            Msg::Answered(undo, Err(error)) => {
+            Msg::Answered(_, _, Ok(())) => {}
+            Msg::Answered(undo, title, Err(error)) => {
+                cx.emit(SessionNotice::Toast {
+                    title,
+                    body: error.message.clone(),
+                    tone: Tone::Bad,
+                });
                 self.fail(error);
                 self.step(cx, |e, ctx| {
                     store::reopen_ask(e, undo, ctx);
@@ -1066,7 +1075,14 @@ impl SessionModel {
                         .respond_permission(id, request_id, allow, message)
                         .await
                 },
-                move |result| Msg::Answered(undo, result),
+                move |result| {
+                    let title = if allow {
+                        "Allow didn't reach the agent"
+                    } else {
+                        "Deny didn't reach the agent"
+                    };
+                    Msg::Answered(undo, title, result)
+                },
             ),
             Effect::Answer {
                 request_id,
@@ -1075,7 +1091,7 @@ impl SessionModel {
             } => self.rpc(
                 cx,
                 move |client| async move { client.answer_question(id, request_id, answers).await },
-                move |result| Msg::Answered(undo, result),
+                move |result| Msg::Answered(undo, "Your answer didn't reach the agent", result),
             ),
             Effect::Interrupt { declines, check } => {
                 let tx = self.tx.clone();

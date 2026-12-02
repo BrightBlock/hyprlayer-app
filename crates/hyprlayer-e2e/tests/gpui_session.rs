@@ -460,6 +460,11 @@ impl Run {
         };
         let (ws, stage) = (row.workstream.id.clone(), row.session.stage.as_str());
         let route = Route::workstream(&row.workstream.project_path, &ws);
+        // The desktop drops a route to a workstream its own list doesn't hold yet.
+        self.wait(SETTLE, |d| {
+            (d["lists"]["workstreams"].as_array().into_iter().flatten())
+                .any(|w| w["key"] == ws.as_str())
+        });
         let desktop = self.desktop.clone();
         let nav = self.cx.read(|cx| desktop.read(cx).navigation.clone());
         nav.update(&mut self.cx, |n, cx| {
@@ -1013,6 +1018,8 @@ fn gpui_session() {
         desktop_id: desktop_id.clone(),
         worktrees: BTreeMap::new(),
     };
+    // The user is at the desk; an inactive window would recap every turn through the stub.
+    let _ = (run.window).update(&mut run.cx, |_, window, _| window.activate_window());
 
     j.step("the desktop attaches");
     let (connected, dump) = run.wait(SETTLE, |d| d["connection"]["state"] == "connected");

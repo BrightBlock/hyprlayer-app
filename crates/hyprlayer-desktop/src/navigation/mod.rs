@@ -939,6 +939,17 @@ impl Navigation {
         Some(row.session.origin)
     }
 
+    /// Focuses the tab `spec` keys, else opens it, and shows that workstream's page.
+    pub fn reveal_tab(&mut self, workstream: &str, spec: TabSpec, cx: &mut Context<Self>) {
+        let Some(project) = self.workstream(workstream, cx).map(|w| w.item.project_path) else {
+            return;
+        };
+        self.tabs(workstream).open(spec);
+        self.go(Route::workstream(&project, workstream), cx);
+        self.save();
+        cx.notify();
+    }
+
     /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.
     pub fn open_tab(
         &mut self,
@@ -1749,6 +1760,16 @@ impl Render for Navigation {
                 .on_action(cx.listener(|this, _: &SessionClear, window, cx| {
                     if let Some(tab) = this.active_session_tab() {
                         tab.update(cx, |t, cx| t.clear_active(window, cx));
+                    }
+                }))
+                // `historyNext` registers only while a walk runs, and then works wherever focus is.
+                .on_action(cx.listener(|this, _: &SessionHistoryNext, window, cx| {
+                    let walking = (this.active_session_tab())
+                        .and_then(|tab| tab.read(cx).composer(cx))
+                        .filter(|c| c.read(cx).walking());
+                    match walking {
+                        Some(composer) => composer.update(cx, |c, cx| c.history_next(window, cx)),
+                        None => cx.propagate(),
                     }
                 }))
                 .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
