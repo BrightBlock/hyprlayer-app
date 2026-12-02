@@ -26,9 +26,12 @@ use crate::error::UiError;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
 use crate::features::plan;
 use crate::features::projects::{git_chip, pr_items};
+use crate::features::review::Review;
+use crate::features::session::live;
 use crate::features::settings::ui;
 use crate::navigation::Navigation;
 use crate::state::BoardView;
+use crate::tabs::tree::SESSION;
 
 mod blank;
 mod picker;
@@ -328,6 +331,9 @@ impl Navigation {
         let nav = cx.entity();
         let (id, pr) = (w.item.id.clone(), w.item.pr_number);
         let plan = self.carried_plan(&id);
+        if plan.is_some() {
+            self.want_plan_keys(&id, cx);
+        }
         move |menu, window, _| {
             let menu = pr_items(sized_menu(menu, window), &nav, &id, pr, true);
             match &plan {
@@ -336,7 +342,8 @@ impl Navigation {
                     menu.item(menu_item("menu:run-until-met", "Run until met…").on_click(
                         move |_, _, cx| {
                             nav.update(cx, |n, cx| {
-                                n.open_tab(&id, run_until_met(&path), cx);
+                                let target = plan_goal_target(n, &id, &path, cx);
+                                n.open_tab(&id, run_until_met(&path, target), cx);
                             })
                         },
                     ))
@@ -344,6 +351,26 @@ impl Navigation {
                 None => menu,
             }
         }
+    }
+
+    /// The workstream's open session tabs, by session id.
+    fn session_tabs<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a str> {
+        self.state
+            .tabs
+            .get(id)
+            .into_iter()
+            .flat_map(|ws| ws.tabs.iter())
+            .filter(|tab| tab.spec.kind == SESSION)
+            .filter_map(|tab| tab.spec.key.as_deref())
+    }
+
+    /// Reads the plan each of `id`'s session tabs builds, for `plan_goal_target`.
+    fn want_plan_keys(&self, id: &str, cx: &mut Context<Self>) {
+        let Some(keys) = cx.try_global::<Review>().map(|r| r.keys.clone()) else {
+            return;
+        };
+        let sessions: Vec<String> = self.session_tabs(id).map(str::to_string).collect();
+        keys.update(cx, |k, cx| sessions.iter().for_each(|s| k.want(s, cx)));
     }
 
     /// `usePlanPath`: Tauri reads a plan attached to one of the workstream's tabs; GPUI tabs carry
@@ -718,9 +745,29 @@ fn not_found(project: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// `openGoalSheet` from a card: `planGoalTarget` finds no live session carrying the plan, since
-/// none records one, so the goal starts a new implement session with the plan attached.
-fn run_until_met(path: &str) -> crate::tabs::tree::TabSpec {
+/// `planGoalTarget`: a live implement session in one of `id`'s tabs building `path`, else a new
+/// one with the plan attached.
+fn plan_goal_target(nav: &Navigation, id: &str, path: &str, cx: &App) -> Target {
+    let keys = cx.try_global::<Review>().map(|r| r.keys.read(cx));
+    let builds = |session: &str| {
+        let live = live::get(session, cx).is_some_and(|m| {
+            m.read(cx)
+                .entry()
+                .is_some_and(|e| e.stage == Stage::Implement && e.live)
+        });
+        live && keys.is_some_and(|k| k.get(session).flatten() == Some(path))
+    };
+    nav.session_tabs(id).find(|s| builds(s)).map_or_else(
+        || Target::NewSession {
+            stage: Stage::Implement,
+            attached: vec![path.to_string()],
+        },
+        |s| Target::Session { id: s.to_string() },
+    )
+}
+
+/// `openGoalSheet` from a card.
+fn run_until_met(path: &str, target: Target) -> crate::tabs::tree::TabSpec {
     GoalRequest::Start(Box::new(StartRequest {
         source: GoalSource::Plan,
         text: None,
@@ -728,10 +775,7 @@ fn run_until_met(path: &str) -> crate::tabs::tree::TabSpec {
         phases: Vec::new(),
         manual: None,
         spec: None,
-        target: Target::NewSession {
-            stage: Stage::Implement,
-            attached: vec![path.to_string()],
-        },
+        target,
         findings: Vec::new(),
         with_validation: false,
     }))

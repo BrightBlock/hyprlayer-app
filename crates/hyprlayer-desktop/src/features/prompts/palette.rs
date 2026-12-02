@@ -177,10 +177,12 @@ impl PromptPalette {
         Gates {
             commit: (changed == 0 || ship::shipping(ws, cx)).then(|| NO_COMMIT.into()),
             ship: match ship {
-                Some(gate) => gate
-                    .blocked
-                    .map(SharedString::from)
-                    .or_else(|| (!gate.ready || gate.shipping).then(|| NO_SHIP.into())),
+                Some(gate) => {
+                    let open = gate.open();
+                    gate.blocked
+                        .map(SharedString::from)
+                        .or_else(|| (!open).then(|| NO_SHIP.into()))
+                }
                 None => Some(NO_SHIP.into()),
             },
         }

@@ -1,16 +1,17 @@
 //! Goals: the sheet that starts, edits and extends one (`GoalSheet.tsx`), opened as a `goal` tab.
 
+pub mod aside;
 pub mod checks;
+pub mod display;
+pub mod session_goal;
 pub mod sheet;
 mod view;
 
 use gpui::App;
 use hyprlayer_core::settings::{AppSettings, ProviderSettings};
-use hyprlayer_models::{Goal, GoalSource, GoalSpec, Harness, PermissionMode, Stage};
+use hyprlayer_models::{GoalSource, GoalSpec, Harness, PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 
-use crate::features::session::rows::format_tokens;
-use crate::format::format_usd;
 use crate::services::Services;
 use crate::tabs::kinds;
 use crate::tabs::tree::TabSpec;
@@ -184,12 +185,4 @@ pub fn permission_label(mode: PermissionMode) -> &'static str {
 
 pub fn stage_permission(stage: Stage) -> PermissionMode {
     hyprlayer_core::pipeline::policy_for(stage).permission_mode
-}
-
-/// `goalSpent`, in the goal's own budget unit.
-pub fn goal_spent(goal: &Goal) -> String {
-    match goal.limits.max_cost_usd {
-        Some(_) => format_usd(goal.spent_cost_usd),
-        None => format!("{} tokens", format_tokens(goal.spent_tokens)),
-    }
 }

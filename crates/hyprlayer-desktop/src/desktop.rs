@@ -25,6 +25,7 @@ use crate::features::hosts::{Hosts, HostsLayer};
 use crate::features::onboarding::{self, Onboarding};
 use crate::features::session::drafts::Drafts;
 use crate::features::session::kept::Kept;
+use crate::features::session::live;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
 use crate::features::settings::store::Settings;
@@ -158,6 +159,12 @@ impl Desktop {
         let hosts = navigation.read(cx).hosts.clone();
         let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), cx));
         let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        cx.set_global(live::Restorer {
+            connection: connection.clone(),
+            io: io.clone(),
+            watch: watch.clone(),
+            kept: kept.clone(),
+        });
         let tabs = SessionTabs::new(
             connection.clone(),
             io.clone(),
@@ -165,7 +172,6 @@ impl Desktop {
             workstreams.clone(),
             watch.clone(),
             drafts.clone(),
-            kept.clone(),
             navigation.downgrade(),
         );
         kinds::register(SESSION, tabs, cx);

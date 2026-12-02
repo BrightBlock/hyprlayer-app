@@ -1,7 +1,8 @@
 //! `usePlanTracker(sessionId)`'s key: the plan a session builds, from a head read of its log. A
 //! session's opening prompt never changes, so a key, once read, is kept for the run.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use gpui::Context;
 use hyprlayer_client::session::transcript::ItemKind;
@@ -13,12 +14,15 @@ use crate::features::session::store::{self, Read};
 use crate::services::Services;
 
 const HEAD: u32 = 50;
+/// A read that named nothing yet waits this long before another, since renders ask for it.
+const RETRY: Duration = Duration::from_secs(5);
 
 pub struct PlanKeys {
     services: Services,
     /// `None`: the session names no plan.
     keys: HashMap<String, Option<String>>,
-    reading: HashSet<String>,
+    /// When each unsettled session's read last started.
+    reading: HashMap<String, Instant>,
 }
 
 impl PlanKeys {
@@ -26,7 +30,7 @@ impl PlanKeys {
         Self {
             services,
             keys: HashMap::new(),
-            reading: HashSet::new(),
+            reading: HashMap::new(),
         }
     }
 
@@ -36,9 +40,11 @@ impl PlanKeys {
     }
 
     pub fn want(&mut self, session: &str, cx: &mut Context<Self>) {
-        if self.keys.contains_key(session) || !self.reading.insert(session.to_string()) {
+        let recent = (self.reading.get(session)).is_some_and(|at| at.elapsed() < RETRY);
+        if self.keys.contains_key(session) || recent {
             return;
         }
+        self.reading.insert(session.to_string(), Instant::now());
         let id = session.to_string();
         self.services.call(
             {
@@ -46,7 +52,6 @@ impl PlanKeys {
                 move |c| async move { c.list_session_turns(id, LogCursor::Empty, HEAD).await }
             },
             move |this: &mut Self, result, cx| {
-                this.reading.remove(&id);
                 let turns = match result {
                     Ok(turns) => turns,
                     Err(e) => {
@@ -67,6 +72,7 @@ impl PlanKeys {
                 {
                     return;
                 }
+                this.reading.remove(&id);
                 let key = ready::referenced_plan(&items)
                     .or_else(|| rows::newest_plan(&items).map(|p| p.key));
                 this.keys.insert(id, key);

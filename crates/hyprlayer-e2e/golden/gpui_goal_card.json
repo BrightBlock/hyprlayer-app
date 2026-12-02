@@ -1,0 +1,215 @@
+{
+  "scenario": "gpui_goal_card",
+  "steps": [
+    {
+      "step": "a goal paused on the agent's question shows the needs-you card",
+      "guards": [
+        {
+          "guard": "Goal paused, needs you: the agent's question, Reply and resume, Resume and Stop",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "status": "paused",
+              "title": "Goal paused, needs you",
+              "tone": "ask",
+              "icon": "warning",
+              "condition": null,
+              "body": "which database?",
+              "buttons": [
+                "goal-card-reply",
+                "goal-card-resume",
+                "goal-card-stop"
+              ],
+              "enabled": [
+                "goal-card-reply",
+                "goal-card-resume",
+                "goal-card-stop"
+              ],
+              "before": null,
+              "handoff": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Resume resumes the goal, whose next iteration asks again",
+      "guards": [
+        {
+          "guard": "the goal runs a second iteration and pauses on the question again",
+          "ok": true,
+          "evidence": {
+            "status": "paused",
+            "iteration": 2,
+            "card": "Goal paused, needs you"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Reply and resume sends the reply from the composer, then resumes the goal",
+      "guards": [
+        {
+          "guard": "the composer takes the reply, it is sent, and the resumed goal's checks pass",
+          "ok": true,
+          "evidence": {
+            "typed": true,
+            "status": "met",
+            "title": "Goal met"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a Reply and resume whose send comes back to the queue resumes the goal once the resend lands",
+      "guards": [
+        {
+          "guard": "the refused reply goes back to the queue and out again, and its landing resumes the goal to met",
+          "ok": true,
+          "evidence": {
+            "replies": 1,
+            "status": "met",
+            "queued": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "Stop ends a paused goal, and the stopped line offers Start again",
+      "guards": [
+        {
+          "guard": "the goal stops, and its card is the Goal stopped line with Start again",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "status": "stopped",
+              "title": "Goal stopped",
+              "tone": "neutral",
+              "icon": "goal",
+              "condition": null,
+              "body": null,
+              "buttons": [
+                "goal-card-start-again"
+              ],
+              "enabled": [
+                "goal-card-start-again"
+              ],
+              "before": null,
+              "handoff": null
+            }
+          }
+        },
+        {
+          "guard": "Start again opens the goal sheet on the stopped goal's spec",
+          "ok": true,
+          "evidence": {
+            "mode": "start",
+            "condition": "E2E_GOAL_STOP"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a goal at its iteration limit offers Extend, Start again and Take over",
+      "guards": [
+        {
+          "guard": "Goal stopped at its limit: iterations of the cap, spend and the last check; Extend, Start again and Take over",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "status": "exhausted",
+              "title": "Goal stopped at its limit",
+              "tone": "neutral",
+              "icon": "paused",
+              "condition": null,
+              "body": "1 of 1 iterations · $0.40 · last: false exited 1",
+              "buttons": [
+                "goal-card-extend",
+                "goal-card-start-again",
+                "goal-card-take-over"
+              ],
+              "enabled": [
+                "goal-card-extend",
+                "goal-card-start-again",
+                "goal-card-take-over"
+              ],
+              "before": null,
+              "handoff": null
+            }
+          }
+        },
+        {
+          "guard": "Extend opens the goal sheet to extend this goal",
+          "ok": true,
+          "evidence": {
+            "mode": "extend"
+          }
+        },
+        {
+          "guard": "Take over puts the card away and the composer takes the typing",
+          "ok": true,
+          "evidence": {
+            "card": null,
+            "composer": "E2E_TAKEOVER"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a goal whose checks keep breaking fails, offering Start again and Take over",
+      "guards": [
+        {
+          "guard": "Goal failed: checks broken, in the failed tone, with Start again and Take over",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "status": "failed",
+              "title": "Goal failed: checks broken",
+              "tone": "failed",
+              "icon": "failed",
+              "condition": null,
+              "body": "3 of 10 iterations · $1.20 · last: sleep 5: timed out after 1 s",
+              "buttons": [
+                "goal-card-start-again",
+                "goal-card-take-over"
+              ],
+              "enabled": [
+                "goal-card-start-again",
+                "goal-card-take-over"
+              ],
+              "before": null,
+              "handoff": null
+            }
+          }
+        },
+        {
+          "guard": "Start again opens the goal sheet on the failed goal's spec",
+          "ok": true,
+          "evidence": {
+            "mode": "start",
+            "condition": "E2E_GOAL_FAIL"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the sessions end",
+      "guards": [
+        {
+          "guard": "every session ended",
+          "ok": true,
+          "evidence": {
+            "failures": []
+          }
+        },
+        {
+          "guard": "the server shuts down cleanly",
+          "ok": true,
+          "evidence": {
+            "exit": 0
+          }
+        }
+      ]
+    }
+  ]
+}

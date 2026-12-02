@@ -26,7 +26,7 @@ use super::ready::Ready;
 use super::rows::Plan;
 use super::transcript::{Transcript, TranscriptEvent};
 use crate::connection::Connection;
-use crate::features::review::handoff::GoalCard;
+use crate::features::review::handoff::{GoalCard, GoalCardEvent};
 use crate::features::review::Review;
 use crate::io::Io;
 
@@ -80,6 +80,18 @@ impl SessionView {
             .cloned()
             .map(|review| cx.new(|cx| GoalCard::new(review, row, cx)));
         let link = (connection.clone(), io.clone());
+        let card_events = goal.as_ref().map(|goal| {
+            cx.subscribe_in(
+                goal,
+                window,
+                |this, _, event: &GoalCardEvent, window, cx| {
+                    if let GoalCardEvent::Reply(id) = event {
+                        this.model.update(cx, |m, _| m.arm_resume(id.clone()));
+                    }
+                    this.composer.update(cx, |c, cx| c.focus(window, cx));
+                },
+            )
+        });
         let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, goal, cwd, link, cx));
         let (stage, id) = (row.session.stage, row.session.id.clone());
         let composer = match composer {
@@ -104,7 +116,7 @@ impl SessionView {
             }),
         };
         composer.update(cx, |c, _| c.set_harness(row.session.harness));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe(
                 &transcript,
                 |this, _, event: &TranscriptEvent, cx| match event {
@@ -135,6 +147,7 @@ impl SessionView {
             ),
             cx.observe(&model, |_, _, cx| cx.notify()),
         ];
+        subscriptions.extend(card_events);
         Self {
             model,
             transcript,
@@ -149,6 +162,19 @@ impl SessionView {
 
     pub fn model(&self) -> &Entity<SessionModel> {
         &self.model
+    }
+
+    pub fn goal_source(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<Entity<crate::features::goals::session_goal::SessionGoal>> {
+        self.transcript.read(cx).goal_source(cx)
+    }
+
+    /// A Goal view timeline row: the transcript shows that iteration's divider.
+    pub fn jump_to_message(&mut self, client_message_id: &str, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |t, cx| t.jump_to_message(client_message_id, cx));
     }
 
     /// The model's dump, plus what the view rendered from it.

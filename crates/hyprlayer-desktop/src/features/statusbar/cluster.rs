@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, Anchor, AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
@@ -33,7 +33,7 @@ use super::controls::{
     self, permission_items, permission_short, Choice, Confirm, ContextUse, Controls, Facts, Item,
     Op, Permission, Pick, Picks, Plan, Resolved, Sources,
 };
-use super::goal::GoalsQuery;
+use super::goal_chip::GoalChip;
 use crate::catalog;
 use crate::error::UiError;
 use crate::features::goals::permission_label;
@@ -51,7 +51,6 @@ pub enum Menu {
     Permission,
     Model,
     Effort,
-    Goal,
 }
 
 /// The cluster's open menu, its open "More models" folds, and the catalogs it reads.
@@ -68,10 +67,6 @@ pub struct ControlsState {
     claude: Option<Entity<Query<(), ClaudeProbe>>>,
     codex: Option<Entity<Query<(), CodexProbe>>>,
     opencode: Option<Entity<Query<(), OpencodeCatalog>>>,
-    pub(super) goals: Option<(String, GoalsQuery)>,
-    /// The goal clock the chip follows, and the timer that re-renders it.
-    pub(super) tick: Option<(f64, Task<()>)>,
-    pub(super) goal_pending: bool,
     /// The chat tab or terminal agent the open menu belongs to.
     owner: Option<String>,
 }
@@ -197,7 +192,7 @@ fn rows(menu: Menu, c: &Controls, expanded: &HashSet<&'static str>) -> Vec<Row> 
                 .chain([Row::Separator("harnesses"), Row::Harnesses])
                 .collect()
         }
-        Menu::Context | Menu::Goal => Vec::new(),
+        Menu::Context => Vec::new(),
     }
 }
 
@@ -236,6 +231,14 @@ fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'stati
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
+/// A popover trigger's wrapper that lets a `min-w-0 shrink` button truncate, as in CSS.
+pub(super) fn shrinking() -> gpui::StyleRefinement {
+    gpui::StyleRefinement::default()
+        .flex()
+        .min_w_0()
+        .flex_shrink_1()
+}
+
 /// `BAR_BUTTON`: 24px, 6px apart and padded, `hover` behind it, half opacity when disabled.
 pub(super) fn bar_button(id: &'static str, enabled: bool, hover: gpui::Hsla) -> Stateful<Div> {
     div()
@@ -255,7 +258,7 @@ pub(super) fn bar_button(id: &'static str, enabled: bool, hover: gpui::Hsla) -> 
 }
 
 /// `meterClasses`: a usage limit is not an error, so nothing is `bad`.
-fn meter_colors(percent: u32, t: Tokens) -> (gpui::Hsla, gpui::Hsla, FontWeight) {
+pub(super) fn meter_colors(percent: u32, t: Tokens) -> (gpui::Hsla, gpui::Hsla, FontWeight) {
     match percent {
         100.. => (t.ink, t.ink, FontWeight::SEMIBOLD),
         90.. => (t.warn, t.ink, FontWeight::SEMIBOLD),
@@ -627,6 +630,13 @@ impl Navigation {
         }
     }
 
+    /// The goal chip, while the focused session has a goal.
+    fn goal_chip(&self, tab: &Entity<SessionTab>, cx: &App) -> Option<Entity<GoalChip>> {
+        let session = tab.read(cx).session_id()?;
+        let chip = &self.goal.as_ref()?.chip;
+        (chip.read(cx).shows(cx) && chip.read(cx).session(cx) == session).then(|| chip.clone())
+    }
+
     pub fn controls_dump(&self, cx: &App) -> Value {
         let Some((target, _)) = self.target(cx) else {
             return Value::Null;
@@ -653,18 +663,14 @@ impl Navigation {
         let Target::Chat(tab) = target else {
             return dump;
         };
-        let sid = tab.read(cx).session_id();
-        let goal = (self.controls.goals.as_ref()).and_then(|(_, q)| {
-            let goals = q.read(cx).last()?;
-            goals.iter().find(|g| Some(g.session_id.as_str()) == sid)
-        });
-        dump["goal"] = goal.map_or(Value::Null, Self::goal_dump);
+        dump["goal"] = self
+            .goal_chip(&tab, cx)
+            .map_or(Value::Null, |c| c.read(cx).dump(cx));
         dump
     }
 
     pub fn render_session_controls(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some((target, owner)) = self.target(cx) else {
-            self.controls.tick = None;
             self.controls.owner = None;
             return None;
         };
@@ -684,15 +690,9 @@ impl Navigation {
                 if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
                     self.wire_launch(tab, &composer, cx);
                 }
-                let t = tab.read(cx);
-                let (ws, sid) = (
-                    t.workstream().to_string(),
-                    t.session_id().map(str::to_string),
-                );
-                self.session_goal(&ws, sid.as_deref(), cx)
+                self.goal_chip(tab, cx)
             }
             Target::Pty => {
-                self.controls.tick = None;
                 let reporting = pty::focused(self, cx).and_then(|f| f.reporting());
                 self.want_pty_catalog(reporting, cx);
                 None
@@ -701,7 +701,7 @@ impl Navigation {
         let c = self.controls_for(&target, cx)?;
         // `useMenuOpen`: a menu whose button is disabled closes for good.
         let enabled = |m: Menu| match m {
-            Menu::Context | Menu::Goal => true,
+            Menu::Context => true,
             Menu::Permission => c.interactive || c.choices.is_some(),
             Menu::Model | Menu::Effort => c.interactive,
         };
@@ -715,7 +715,6 @@ impl Navigation {
             }
             self.controls.fresh = false;
         }
-        let goal = goal.map(|g| self.goal_chip(g, cx));
         let t = tokens(cx);
         let context = c.context.map(|u| self.context_meter(u, cx));
         let permission = (c.permission).map(|p| self.permission_pill(p, &c, &target, cx));
