@@ -869,14 +869,17 @@ fn gpui_agent_tab() {
     // which auto-open never overrides.
     let (switcher, _) = shell.wait(START, |d| painted(d, "aside-view:plan"));
     shell.click("aside-view:plan");
-    let (followed, d) = shell.wait(SETTLE, |d| !d["shell"]["aside"]["plan"].is_null());
+    // Waits for the approval too: its reason moves with the turn, so only its presence is evidence.
+    let (followed, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["aside"]["plan"]["approve"]["shown"] == json!(true)
+    });
     j.guard(
         "its aside holds the plan it wrote, not the plan its prompt handed it",
         shown && switcher && followed && d["shell"]["aside"]["plan"]["file"] == json!("written.md"),
         json!({
             "plan": d["shell"]["aside"]["plan"]["file"],
             "view": d["shell"]["aside"]["view"],
-            "approve": d["shell"]["aside"]["plan"]["approve"],
+            "approve": d["shell"]["aside"]["plan"]["approve"]["shown"],
         }),
     );
 
