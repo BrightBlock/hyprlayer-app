@@ -9,6 +9,7 @@ use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::models::PtyLaunchSession;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_e2e::agent_stub::set_level;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -19,6 +20,47 @@ use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const START: Duration = Duration::from_secs(60);
+
+/// `describeState`'s tones, as a dot's painted id names them.
+const TONES: [&str; 5] = ["working", "ok", "warn", "bad", "idle"];
+
+/// The suffix of the one painted id under `prefix`, which is what the pill drew.
+fn drawn(dump: &Value, prefix: &str) -> Option<String> {
+    dump["painted"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| p.as_str()?.strip_prefix(prefix))
+        .filter_map(|rest| rest.rsplit(':').next())
+        .map(str::to_string)
+        .next()
+}
+
+/// The tone of the tab pill's state dot, from what was painted.
+fn dot_tone(dump: &Value) -> Option<String> {
+    drawn(dump, "tab-dot:")
+}
+
+/// The mode the tab pill's badge drew.
+fn mode_badge(dump: &Value) -> Option<String> {
+    drawn(dump, "tab-mode:")
+}
+
+/// The engine the tab pill's glyph drew.
+fn tab_engine(dump: &Value) -> Option<String> {
+    drawn(dump, "tab-engine:")
+}
+
+/// Every painted id under `prefix`, so one tab's paint is read without another's.
+fn under(dump: &Value, prefix: &str) -> Vec<String> {
+    dump["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+        .filter(|p| p.starts_with(prefix))
+        .map(str::to_string)
+        .collect()
+}
 
 /// The shown workstream's tabs as (kind, key).
 fn tabs(dump: &Value) -> Vec<(String, Option<String>)> {
@@ -181,6 +223,32 @@ fn gpui_agent_tab() {
         json!({ "attached": attached, "refocused": refocused }),
     );
 
+    j.step("Escape closes an open drawer while the composer holds focus, as `useEscape` does");
+    let window = shell.bounds().size;
+    shell.resize(1180.0, 620.0);
+    for _ in 0..4 {
+        shell.chord("view.zoomIn");
+    }
+    let (compact, _) = shell.wait(SETTLE, |d| d["shell"]["compact"] == true);
+    // Only compact does the button open a drawer; otherwise it would collapse the sidebar.
+    let (drawered, gone, d) = match compact {
+        true => {
+            shell.click("titlebar-sidebar");
+            let (open, _) = shell.wait(SETTLE, |d| d["shell"]["drawer"] == json!("project"));
+            shell.key("escape");
+            let (shut, d) = shell.wait(SETTLE, |d| d["shell"]["drawer"].is_null());
+            (open, shut, d)
+        }
+        false => (false, false, shell.dump()),
+    };
+    shell.chord("view.zoomReset");
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    j.guard(
+        "the drawer closes though the focused composer takes Escape for its own turn",
+        compact && drawered && gone,
+        json!({ "drawer": d["shell"]["drawer"], "composer": d["session"]["composer"]["text"] }),
+    );
+
     j.step("a workstream with a live session adopts it as its tab, not a fresh composer");
     let shown = open(&mut shell, &busy);
     let (adopted, d) = shell.wait(SETTLE, |d| {
@@ -191,6 +259,13 @@ fn gpui_agent_tab() {
         "its one tab is the live session's",
         shown && adopted,
         json!({ "tabs": tabs(&d).len() }),
+    );
+    // `SessionTabDot`: the tone is the session's own, so the guard names what was painted.
+    let (dotted, d) = shell.wait(SETTLE, |d| dot_tone(d).is_some());
+    j.guard(
+        "the adopted tab's pill carries its session's state dot",
+        dotted && dot_tone(&d).is_some_and(|t| TONES.contains(&t.as_str())),
+        json!({ "tone": dot_tone(&d) }),
     );
 
     j.step("closing the adopted tab only detaches: the session keeps running on the server");
@@ -228,6 +303,13 @@ fn gpui_agent_tab() {
             .wait(SETTLE, |d| painted(d, "composer:mode:research"))
             .0
         && shell.click("composer:mode:research");
+    // `SessionTabIcon`: an unstarted tab badges its own composer's mode, not the workstream's.
+    let (badged, d) = shell.wait(SETTLE, |d| mode_badge(d).as_deref() == Some("research"));
+    j.guard(
+        "its pill's mode badge follows the composer",
+        picked && badged,
+        json!({ "badge": mode_badge(&d) }),
+    );
     shell.type_text("Map the auth flow");
     let goal = shell.click("composer:goal");
     let (sheet, d) = shell.wait(SETTLE, |d| tabs(d).iter().any(|(kind, _)| kind == "goal"));
@@ -367,6 +449,13 @@ fn gpui_agent_tab() {
         shown && seeded && requested && added,
         json!({ "tabs": tabs(&d).iter().map(|(k, _)| k.clone()).collect::<Vec<_>>() }),
     );
+    // `EngineGlyph` and `PtyTabDot`: the glyph is the engine's, and an unlaunched agent reads idle.
+    j.guard(
+        "a PTY agent tab draws its engine's glyph and a state dot",
+        tab_engine(&d).as_deref() == Some("claude-code")
+            && dot_tone(&d).is_some_and(|t| TONES.contains(&t.as_str())),
+        json!({ "engine": tab_engine(&d), "tone": dot_tone(&d) }),
+    );
 
     j.step("the status bar's permission pill relaunches the focused terminal agent in bypass");
     // Unhooked, as with agent control off, the pill is the engine's bypass toggle.
@@ -437,8 +526,10 @@ fn gpui_agent_tab() {
         .expect("list_pty_agents");
     let shown = open(&mut shell, &running);
     let attach = format!("attach@{terminal}");
+    // An `attach@` key names no engine, so a glyph here came from the listed PTY agent row.
     let (attached, d) = shell.wait(SETTLE, |d| {
         tabs(d) == [("terminal".to_string(), Some(attach.clone()))]
+            && tab_engine(d).as_deref() == Some("claude-code")
     });
     let after = io
         .handle()
@@ -447,7 +538,37 @@ fn gpui_agent_tab() {
     j.guard(
         "its one tab attaches the running PTY, which stays the workstream's only one",
         shown && attached && listed.len() == 1 && after.len() == 1,
-        json!({ "tabs": tabs(&d).len(), "listed": listed.len(), "after": after.len() }),
+        json!({
+            "tabs": tabs(&d).len(),
+            "listed": listed.len(),
+            "after": after.len(),
+            "engine": tab_engine(&d),
+        }),
+    );
+
+    // `isTerminalShell` comes first in Tauri, so a shell tab stays one however its key reads.
+    let shell_key = format!("shell@{terminal}");
+    let spec = TabSpec {
+        kind: "terminal".into(),
+        key: Some(shell_key.clone()),
+        title: "Shell".into(),
+        ..Default::default()
+    };
+    let (ws_pty, keyed) = (running.clone(), shell_key.clone());
+    let tab_id = shell
+        .nav(move |n, _, cx| n.open_tab(&ws_pty, spec, cx))
+        .unwrap_or_default();
+    let (added, d) = shell.wait(SETTLE, |d| {
+        tabs(d)
+            .iter()
+            .any(|(kind, key)| kind == "terminal" && key.as_deref() == Some(keyed.as_str()))
+    });
+    let glyphs = under(&d, &format!("tab-engine:{tab_id}:"));
+    let dots = under(&d, &format!("tab-dot:1:{tab_id}:"));
+    j.guard(
+        "a shell tab whose key names that PTY draws no engine glyph and takes no dot",
+        added && glyphs.is_empty() && dots.is_empty(),
+        json!({ "glyphs": glyphs, "dots": dots }),
     );
 
     j.step("a closed adopted tab stays closed after a relaunch");

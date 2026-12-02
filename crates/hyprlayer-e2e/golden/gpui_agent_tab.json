@@ -33,6 +33,19 @@
       ]
     },
     {
+      "step": "Escape closes an open drawer while the composer holds focus, as `useEscape` does",
+      "guards": [
+        {
+          "guard": "the drawer closes though the focused composer takes Escape for its own turn",
+          "ok": true,
+          "evidence": {
+            "drawer": null,
+            "composer": "E2E_SECOND"
+          }
+        }
+      ]
+    },
+    {
       "step": "a workstream with a live session adopts it as its tab, not a fresh composer",
       "guards": [
         {
@@ -40,6 +53,13 @@
           "ok": true,
           "evidence": {
             "tabs": 1
+          }
+        },
+        {
+          "guard": "the adopted tab's pill carries its session's state dot",
+          "ok": true,
+          "evidence": {
+            "tone": "ok"
           }
         }
       ]
@@ -61,6 +81,13 @@
     {
       "step": "an unstarted tab's mode tile picks the stage its first send starts in, and its goal button opens the goal sheet with the draft",
       "guards": [
+        {
+          "guard": "its pill's mode badge follows the composer",
+          "ok": true,
+          "evidence": {
+            "badge": "research"
+          }
+        },
         {
           "guard": "the goal tab carries the draft and a new research session as its target",
           "ok": true,
@@ -124,6 +151,14 @@
               "terminal"
             ]
           }
+        },
+        {
+          "guard": "a PTY agent tab draws its engine's glyph and a state dot",
+          "ok": true,
+          "evidence": {
+            "engine": "claude-code",
+            "tone": "idle"
+          }
         }
       ]
     },
@@ -153,7 +188,16 @@
           "evidence": {
             "tabs": 1,
             "listed": 1,
-            "after": 1
+            "after": 1,
+            "engine": "claude-code"
+          }
+        },
+        {
+          "guard": "a shell tab whose key names that PTY draws no engine glyph and takes no dot",
+          "ok": true,
+          "evidence": {
+            "glyphs": [],
+            "dots": []
           }
         }
       ]

@@ -6,6 +6,7 @@ use gpui::{
     MouseButton, ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
+use gpui_component::tooltip::Tooltip;
 use gpui_component::TitleBar;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -14,7 +15,6 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::lead::phase::DockPhase;
-use crate::keymap::ToggleProjectSidebar;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::SESSION;
 
@@ -58,9 +58,9 @@ impl Navigation {
         let toggle = tracked(
             "titlebar-sidebar",
             control("titlebar-sidebar", t)
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_click(cx.listener(|this, _, _, cx| {
                     if this.route != Route::Settings {
-                        this.on_toggle_sidebar(&ToggleProjectSidebar, window, cx);
+                        this.toggle_project_sidebar(cx);
                     }
                 }))
                 .child(icon(Key::Sidebar, Size::Md)),
@@ -251,6 +251,24 @@ impl Navigation {
             }
             _ => None,
         };
+        let shown_label = match self.state.changes_hidden {
+            true => "Show changes sidebar",
+            false => "Hide changes sidebar",
+        };
+        let changes_toggle =
+            matches!(self.route, Route::Project { item: Some(_), .. }).then(|| {
+                tracked(
+                    "titlebar-changes",
+                    control("titlebar-changes", t)
+                        .tooltip(move |window, cx| Tooltip::new(shown_label).build(window, cx))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| {
+                                crate::features::changes::toggle(this, cx)
+                            }),
+                        )
+                        .child(icon(Key::Panels, Size::Md)),
+                )
+            });
         div()
             .flex_none()
             .flex()
@@ -260,6 +278,7 @@ impl Navigation {
             .child(self.open_in.clone())
             .child(self.quick_settings.clone())
             .children(lead_toggle)
+            .children(changes_toggle)
             // `mx-0.5 h-4 w-px shrink-0 bg-edge`, then the account button, last as in Root.tsx.
             .child(
                 div()
