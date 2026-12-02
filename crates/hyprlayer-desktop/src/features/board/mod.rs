@@ -189,7 +189,7 @@ fn merged_today(archived: &[ArchivedWorkstreamView], project: &str) -> Vec<Archi
 }
 
 impl Navigation {
-    fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
+    pub(crate) fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
         let mut list: Vec<WorkstreamView> = self
             .workstreams
             .read(cx)
@@ -460,34 +460,41 @@ impl Navigation {
             BoardView::Triage => self.render_triage(project, cx),
             BoardView::Table => self.render_table(project, cx),
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(body))
-                    .children(self.render_lead_panel(project, cx)),
-            )
-            .children(self.render_lead_dock(project, window, cx))
-            .child(
-                div()
-                    .h(zpx(28.0))
-                    .px(zpx(16.0))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(t.edge)
-                    .typed(Type::Meta)
-                    .text_color(t.ink_4)
-                    .child(format!("{active} branches active")),
-            )
-            .into_any_element()
+        let dock = self.render_lead_dock(project, window, cx);
+        let overlay = self.render_lead_overlay(project, window, cx);
+        tracked(
+            "board-page",
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(header)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(div().flex_1().min_w_0().flex().flex_col().child(body)),
+                )
+                .child(
+                    div()
+                        .h(zpx(28.0))
+                        .px(zpx(16.0))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .border_t_1()
+                        .border_color(t.edge)
+                        .typed(Type::Meta)
+                        .text_color(t.ink_4)
+                        .child(format!("{active} branches active")),
+                )
+                .children(dock)
+                .children(overlay),
+        )
+        .into_any_element()
     }
 
     fn render_columns(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
