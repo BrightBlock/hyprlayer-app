@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use crate::appearance::Appearance;
 use crate::io::Io;
+use crate::persist::{self, Writer};
 use crate::tabs::tree::WsTabs;
 
 const FILE: &str = "native-client-state.json";
@@ -99,48 +99,17 @@ struct File {
 pub struct ClientState {
     host: String,
     file: File,
-    writes: UnboundedSender<String>,
+    writer: Writer,
 }
 
 impl ClientState {
-    /// A missing or unreadable file starts from defaults.
     pub fn load(config_dir: &Path, host: &str, io: Io) -> Self {
         let path = config_dir.join(FILE);
-        let file = match std::fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
-                // Kept for a look rather than overwritten by the first save.
-                log::warn!(
-                    "{} is unreadable ({e}); starting from defaults",
-                    path.display()
-                );
-                let _ = std::fs::rename(&path, path.with_extension("json.bad"));
-                File::default()
-            }),
-            Err(_) => File::default(),
-        };
-        let (writes, mut rx) = unbounded_channel::<String>();
-        io.handle().spawn(async move {
-            while let Some(mut raw) = rx.recv().await {
-                while let Ok(newer) = rx.try_recv() {
-                    raw = newer;
-                }
-                let path = path.clone();
-                // A crash mid-write leaves the previous file whole.
-                let written = tokio::task::spawn_blocking(move || {
-                    let tmp = path.with_extension("json.tmp");
-                    std::fs::write(&tmp, raw)
-                        .and_then(|()| std::fs::rename(&tmp, &path))
-                        .map_err(|e| (path, e))
-                });
-                if let Ok(Err((path, e))) = written.await {
-                    log::warn!("could not save {}: {e}", path.display());
-                }
-            }
-        });
+        let (file, _) = persist::load(&path);
         Self {
             host: host.to_string(),
             file,
-            writes,
+            writer: Writer::new(path, &io),
         }
     }
 
@@ -153,13 +122,12 @@ impl ClientState {
         state
     }
 
-    /// One writer on the io thread, which skips to the newest pending state.
     pub fn save(&mut self, state: &HostState) {
         if self.file.hosts.get(&self.host) == Some(state) {
             return;
         }
         self.file.hosts.insert(self.host.clone(), state.clone());
-        self.write();
+        self.writer.save(&self.file);
     }
 
     pub fn appearance(&self) -> Appearance {
@@ -171,7 +139,7 @@ impl ClientState {
             return;
         }
         self.file.appearance = appearance.clone();
-        self.write();
+        self.writer.save(&self.file);
     }
 
     pub fn toggles(&self) -> Toggles {
@@ -181,7 +149,7 @@ impl ClientState {
     pub fn save_toggles(&mut self, toggles: Toggles) {
         if self.file.toggles != toggles {
             self.file.toggles = toggles;
-            self.write();
+            self.writer.save(&self.file);
         }
     }
 
@@ -192,13 +160,7 @@ impl ClientState {
     pub fn save_browser(&mut self, browser: Option<String>) {
         if self.file.browser != browser {
             self.file.browser = browser;
-            self.write();
-        }
-    }
-
-    fn write(&self) {
-        if let Ok(raw) = serde_json::to_string(&self.file) {
-            let _ = self.writes.send(raw);
+            self.writer.save(&self.file);
         }
     }
 }

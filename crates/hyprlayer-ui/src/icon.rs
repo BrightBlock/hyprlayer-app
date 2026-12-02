@@ -46,6 +46,8 @@ pub enum Key {
     Agents,
     Archive,
     ArrowDown,
+    ArrowLeft,
+    ArrowRight,
     ArrowUp,
     Attachment,
     Branch,
@@ -54,6 +56,7 @@ pub enum Key {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    CirclePlus,
     Comment,
     Clear,
     Close,
@@ -71,7 +74,9 @@ pub enum Key {
     Edit,
     Folder,
     FolderOpen,
+    Github,
     Goal,
+    History,
     Home,
     Image,
     Info,
@@ -143,7 +148,6 @@ pub enum Key {
     Layers,
     Narrow,
     Widen,
-    ArrowRight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +228,8 @@ const GAUGE: &[u8] = include_bytes!("../assets/icons/gauge.svg");
 const ARROW_DOWN_TO_LINE: &[u8] = include_bytes!("../assets/icons/arrow-down-to-line.svg");
 const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
 const LAMBDA: &[u8] = include_bytes!("../assets/icons/lambda.svg");
+const HISTORY: &[u8] = include_bytes!("../assets/icons/history.svg");
+const CIRCLE_PLUS: &[u8] = include_bytes!("../assets/icons/circle-plus.svg");
 const BOX: &[u8] = include_bytes!("../assets/icons/box.svg");
 const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg");
 const GLOBE: &[u8] = include_bytes!("../assets/icons/globe.svg");
@@ -261,6 +267,8 @@ impl Key {
             Self::Agents => IconName::Bot,
             Self::Archive => return Source::Data(ARCHIVE),
             Self::ArrowDown => IconName::ArrowDown,
+            Self::ArrowLeft => IconName::ArrowLeft,
+            Self::ArrowRight => IconName::ArrowRight,
             Self::ArrowUp => IconName::ArrowUp,
             // Lucide's Paperclip isn't in the embedded subset.
             Self::Attachment => IconName::File,
@@ -271,6 +279,7 @@ impl Key {
             Self::ChevronLeft => IconName::ChevronLeft,
             Self::Comment => return Source::Data(MESSAGE_SQUARE_PLUS),
             Self::ChevronRight => IconName::ChevronRight,
+            Self::CirclePlus => return Source::Data(CIRCLE_PLUS),
             Self::Clear => return Source::Data(ERASER),
             Self::Close => IconName::Close,
             Self::CloudUpload => return Source::Data(CLOUD_UPLOAD),
@@ -285,7 +294,9 @@ impl Key {
             Self::Edit => return Source::Data(PEN_LINE),
             Self::Folder => IconName::Folder,
             Self::FolderOpen => IconName::FolderOpen,
+            Self::Github => IconName::Github,
             Self::Goal => return Source::Data(TARGET),
+            Self::History => return Source::Data(HISTORY),
             Self::Home => return Source::Data(LAMBDA),
             Self::Image => return Source::Data(IMAGE),
             Self::Info => IconName::Info,
@@ -357,7 +368,6 @@ impl Key {
             Self::Layers => return Source::Data(LAYERS),
             Self::Narrow => return Source::Data(FOLD_HORIZONTAL),
             Self::Widen => return Source::Data(UNFOLD_HORIZONTAL),
-            Self::ArrowRight => IconName::ArrowRight,
         };
         Source::Name(name)
     }
