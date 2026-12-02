@@ -25,18 +25,7 @@ use crate::features::session::store::{is_busy, SessionEntry};
 const LOCKED: &str =
     "Locked to this session's provider. Start a new agent to use a different provider";
 
-/// Tauri's shell fields: what this tab picked, over its session's row and Settings.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Picks {
-    pub harness: Option<Harness>,
-    /// A Claude catalog key.
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub codex_model: Option<String>,
-    pub codex_effort: Option<String>,
-    pub opencode_model: Option<String>,
-    pub permission: Option<PermissionMode>,
-}
+pub use crate::tabs::tree::Picks;
 
 /// What the tab knows of its session: its row while listed and its entry once read.
 #[derive(Clone, Copy)]
@@ -115,12 +104,16 @@ pub struct Permission {
 pub struct ContextUse {
     pub tokens: u32,
     pub window: u32,
+    /// The CLI's own rounded figure, which wins over `meterPercent`.
+    pub reported: Option<u32>,
 }
 
 impl ContextUse {
     /// `meterPercent`.
     pub fn percent(self) -> u32 {
-        (100 * u64::from(self.tokens) / u64::from(self.window)).min(100) as u32
+        self.reported.unwrap_or_else(|| {
+            (100 * u64::from(self.tokens) / u64::from(self.window)).min(100) as u32
+        })
     }
 
     pub fn used(self) -> f32 {
@@ -131,27 +124,34 @@ impl ContextUse {
 /// `SessionControlsSnapshot`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Controls {
-    pub harness: Harness,
+    /// None for a terminal agent whose engine is no harness.
+    pub harness: Option<Harness>,
     /// False once the session has ended, unless its start failed.
     pub interactive: bool,
     pub context: Option<ContextUse>,
     /// None on OpenCode, which has no mode menu.
     pub permission: Option<Permission>,
-    pub model: Choice,
+    /// `permissionChoices`: a terminal agent's relaunch toggle, whose pill is always live.
+    pub choices: Option<Vec<PermissionMode>>,
+    /// None for a terminal agent that hasn't reported one.
+    pub model: Option<Choice>,
     pub groups: Vec<Group>,
     /// None on OpenCode and on a Claude model with no tiers.
     pub effort: Option<(Choice, Vec<Item>)>,
+    /// `actions.restart`: a terminal agent's Restart button.
+    pub restart: bool,
 }
 
 impl Controls {
     pub fn dump(&self) -> Value {
         json!({
-            "harness": self.harness.as_str(),
+            "harness": self.harness.map(Harness::as_str),
             "interactive": self.interactive,
             "context": self.context.map(|c| json!({ "tokens": c.tokens, "window": c.window })),
             "permission": self.permission.map(|p| json!({ "mode": p.mode, "planning": p.planning })),
-            "model": { "label": self.model.label, "active": self.model.active },
+            "model": self.model.as_ref().map(|m| json!({ "label": m.label, "active": m.active })),
             "effort": self.effort.as_ref().map(|(c, _)| json!({ "label": c.label, "active": c.active })),
+            "efforts": self.effort.as_ref().map(|(_, items)| items.iter().map(|i| &i.key).collect::<Vec<_>>()),
         })
     }
 }
@@ -497,22 +497,25 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
 
     let entry = facts.entry;
     let controls = Controls {
-        harness,
+        harness: Some(harness),
         interactive: !entry.is_some_and(session_ended) || failed_start,
         context: entry.and_then(|e| {
             let window = e.view.context_window.filter(|w| *w > 0)?;
             Some(ContextUse {
                 tokens: e.view.context_tokens?,
                 window,
+                reported: None,
             })
         }),
         permission: (harness != Harness::Opencode).then_some(Permission {
             mode,
             planning: entry.is_some_and(|e| e.live && e.planning),
         }),
-        model: model_choice,
+        choices: None,
+        model: Some(model_choice),
         groups,
         effort: effort_control,
+        restart: false,
     };
     let launch = Launch {
         harness,
@@ -589,7 +592,7 @@ impl Resolved {
         let started = facts.started;
         let live = facts.entry.is_some_and(live);
         let busy = live && facts.entry.is_some_and(|e| is_busy(&e.view));
-        let harness = self.controls.harness;
+        let harness = self.controls.harness.unwrap_or_default();
         match pick {
             Pick::Permission(mode) => {
                 let in_place = harness == Harness::Claude;

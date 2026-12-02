@@ -195,6 +195,7 @@ impl Desktop {
             Tour::new(&config_dir, &io, n, c, b, cx)
         });
         navigation.update(cx, |n, _| n.tour = Some(tour.downgrade()));
+        crate::features::system::notifications::set_window_active(window.is_window_active(), cx);
         let subscriptions = vec![
             // A quit runs no destructors, so a save still waiting would be lost.
             cx.on_app_quit(move |_, cx| {
@@ -231,6 +232,7 @@ impl Desktop {
             // The user coming back is the strongest signal a retry is worth making (`reconnect.ts`).
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
+                crate::features::system::notifications::set_window_active(active, cx);
                 this.connection.update(cx, |c, cx| {
                     c.set_foreground(active);
                     if active {

@@ -399,8 +399,7 @@ impl Navigation {
                         .top_0()
                         .bottom_0()
                         .right_0()
-                        // A screen hairline at every zoom; gpui::px keeps zoomable-px.mjs off it.
-                        .w(gpui::px(1.0))
+                        .w(zpx(1.0))
                         .bg(t.edge),
                 ),
         )

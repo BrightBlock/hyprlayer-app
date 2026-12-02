@@ -1,16 +1,17 @@
 //! Sessions as `session` tabs (`tabs::kinds`): each tab builds its model and view once the
 //! session's row is listed. A closed tab ends its session unless an agent spawned it.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{SessionOrigin, Stage};
+use hyprlayer_models::{PtyAgent, Session, SessionOrigin, SessionState, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{json, Value};
@@ -20,6 +21,7 @@ use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::composer::{Composer, ComposerEvent};
@@ -28,6 +30,7 @@ use super::live;
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
 use super::tasks;
+use super::tools::detect_handoff_doc;
 use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
@@ -35,14 +38,18 @@ use crate::features::goals::GoalRequest;
 use crate::features::settings::{HarnessTab, Section};
 use crate::features::statusbar::controls::Picks;
 use crate::features::system::notifications;
+use crate::features::terminal::TERMINAL;
 use crate::features::workstreams::footer;
 use crate::io::Io;
 use crate::keymap::{
     SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionStop, SessionTogglePlan, When,
 };
-use crate::navigation::Navigation;
+use crate::navigation::toast::{Toast, Tone};
+use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
+use crate::tabs::tree::TabSpec;
+use crate::tabs::tree::{AttachedDoc, HANDOFF};
 
 type Sessions = Entity<Query<(), Vec<ActiveSession>>>;
 type Workstreams = Entity<Query<(), Vec<WorkstreamView>>>;
@@ -227,8 +234,10 @@ pub struct SessionTab {
     /// A tab with no session yet: its composer, whose first send starts one and which the
     /// session's view then keeps.
     pending: Option<Entity<Composer>>,
-    /// The status bar's picks for this tab.
-    pub picks: Picks,
+    /// The log read for a session the live list no longer holds.
+    restoring: Option<Task<()>>,
+    /// The handoff this tab last asked to attach, so a re-render doesn't ask again.
+    attached: Option<String>,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
     _model: Vec<Subscription>,
@@ -243,10 +252,10 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let sessions = cx.observe_in(&shared.sessions, window, |this, _, window, cx| {
-            this.build(window, cx)
+            this.build(this.shown(cx), window, cx)
         });
         let workstreams = cx.observe_in(&shared.workstreams, window, |this, _, window, cx| {
-            this.build(window, cx)
+            this.build(this.shown(cx), window, cx)
         });
         let mut this = Self {
             shared,
@@ -257,12 +266,13 @@ impl SessionTab {
             model: None,
             view: None,
             pending: None,
-            picks: Picks::default(),
+            restoring: None,
+            attached: None,
             _composer: Vec::new(),
             _sessions: sessions,
             _model: vec![workstreams],
         };
-        this.build(window, cx);
+        this.build(true, window, cx);
         this
     }
 
@@ -276,6 +286,35 @@ impl SessionTab {
 
     pub fn session_id(&self) -> Option<&str> {
         self.place.spec.key.as_deref()
+    }
+
+    pub fn workstream(&self) -> &str {
+        &self.place.workstream
+    }
+
+    /// The status bar's picks for this tab.
+    pub fn picks(&self) -> &Picks {
+        &self.place.spec.picks
+    }
+
+    /// Kept on the tab's spec, so a relaunch starts on them.
+    pub fn set_picks(&mut self, picks: Picks, cx: &mut App) {
+        self.place.spec.picks = picks.clone();
+        let update = TabUpdate {
+            picks: Some(picks),
+            ..Default::default()
+        };
+        kinds::update(&self.place, update, cx);
+    }
+
+    /// Kept on the tab's spec, so a relaunch opens its composer in it.
+    fn set_mode(&mut self, mode: Stage, cx: &mut App) {
+        self.place.spec.mode = Some(mode);
+        let update = TabUpdate {
+            mode: Some(mode),
+            ..Default::default()
+        };
+        kinds::update(&self.place, update, cx);
     }
 
     /// The started session's transcript; the plan aside jumps to a row through it.
@@ -295,13 +334,14 @@ impl SessionTab {
             self.shared.navigation.clone(),
             self.place.workstream.clone(),
         );
-        let tab = self.place.tab;
-        composer.update(cx, |c, _| {
+        let (tab, dismissed) = (self.place.tab, self.place.spec.handoff_nudge_dismissed);
+        composer.update(cx, |c, cx| {
             c.set_docs(Rc::new(move |stage: Stage, cx: &App| {
                 (nav.upgrade())
                     .map(|n| n.read(cx).tab_docs(&ws, tab, stage))
                     .unwrap_or_default()
-            }))
+            }));
+            c.set_nudge_dismissed(dismissed, cx);
         });
         // Its mode badges the tab's pill, which the shell paints, so the shell hears of a change.
         self._composer = vec![
@@ -311,6 +351,7 @@ impl SessionTab {
                 window,
                 |this, composer, event, window, cx| match event {
                     ComposerEvent::Started(row) => this.started(row, window, cx),
+                    ComposerEvent::Mode(stage) => this.set_mode(*stage, cx),
                     ComposerEvent::Goal(start) => {
                         let spec = GoalRequest::Start(start.clone()).tab();
                         kinds::request(&this.place, Change::Open(spec), cx);
@@ -326,10 +367,31 @@ impl SessionTab {
                     ComposerEvent::DetachDoc(path) => {
                         kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
                     }
-                    ComposerEvent::Sent => {}
+                    ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
+                    ComposerEvent::DismissNudge => this.dismiss_nudge(cx),
+                    ComposerEvent::ClearAndResume => this.clear_and_resume(window, cx),
+                    ComposerEvent::Sent | ComposerEvent::JumpTo(_) => {}
                 },
             ),
         ];
+    }
+
+    /// `recapIfAway`: only a turn that ended out of view, and not one of a running goal's.
+    fn turn_ended(
+        &self,
+        composer: &Entity<Composer>,
+        ended_at: f64,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        let (ws, tab) = (&self.place.workstream, self.place.tab);
+        let shown = window.is_window_active()
+            && (self.shared.navigation.upgrade()).is_some_and(|nav| nav.read(cx).shows(ws, tab));
+        let looping = (self.view.as_ref())
+            .is_some_and(|view| view.read(cx).transcript.read(cx).goal_running(cx));
+        if !shown && !looping {
+            composer.update(cx, |c, cx| c.recap(ended_at, cx));
+        }
     }
 
     /// `openDoc`: a chip opens the Library at its doc, with the shown project to go back to.
@@ -351,6 +413,17 @@ impl SessionTab {
         if !live {
             return self.reset(window, cx);
         }
+        let handoff = self.composer(cx).and_then(|c| c.read(cx).handoff_doc(cx));
+        let (id, message) = match handoff {
+            Some(_) => (
+                "clear-context:handoff",
+                "Clear this conversation and start fresh? The captured handoff doc will attach to the next session in this tab.",
+            ),
+            None => (
+                "clear-context:message",
+                "Clear this conversation and start fresh? The current session ends and its context is discarded.",
+            ),
+        };
         let tab = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let confirm = {
@@ -362,11 +435,14 @@ impl SessionTab {
             };
             sized(dialog, DialogSize::Md, window)
                 .title("Clear context?")
-                .child(
-                    div().typed(Type::Body).text_color(tokens(cx).ink_dim).child(
-                        "Clear this conversation and start fresh? The current session ends and its context is discarded.",
-                    ),
-                )
+                .child(tracked(
+                    id,
+                    div()
+                        .relative()
+                        .typed(Type::Body)
+                        .text_color(tokens(cx).ink_dim)
+                        .child(message),
+                ))
                 .footer(footer(
                     |w, cx| w.close_dialog(cx),
                     "clear-context-confirm",
@@ -376,6 +452,46 @@ impl SessionTab {
                     cx,
                 ))
         });
+    }
+
+    /// `handleClearAndResume`: no confirm, and an empty draft becomes `/resume_handoff`.
+    fn clear_and_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(window, cx);
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| {
+                if c.text(cx).trim().is_empty() {
+                    c.set_draft("/resume_handoff", window, cx);
+                }
+            });
+        }
+    }
+
+    /// `onAttachHandoffDoc`: the newest handoff the session wrote joins the tab's docs, unless
+    /// the tab dismissed it.
+    fn attach_handoff(&mut self, cx: &mut Context<Self>) {
+        let Some(nav) = self.shared.navigation.upgrade() else {
+            return;
+        };
+        let Some(entry) = self.model.as_ref().and_then(|m| m.read(cx).entry()) else {
+            return;
+        };
+        let (ws, tab) = (&self.place.workstream, self.place.tab);
+        let Some(spec) = nav.read(cx).tab_spec(ws, tab) else {
+            return;
+        };
+        let dismissed: HashSet<String> = spec.dismissed_docs.iter().cloned().collect();
+        let written = super::written::of(&entry.workstream_id, cx);
+        let path = detect_handoff_doc(&entry.view.items, written, &dismissed)
+            .filter(|p| !spec.docs.iter().any(|d| &d.path == p))
+            .filter(|p| self.attached.as_ref() != Some(p));
+        if let Some(path) = path {
+            self.attached = Some(path.clone());
+            let doc = AttachedDoc {
+                path,
+                role: HANDOFF.into(),
+            };
+            kinds::request(&self.place, Change::AttachDoc(doc), cx);
+        }
     }
 
     pub fn clear_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -433,39 +549,71 @@ impl SessionTab {
         let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
         let s = &self.shared;
         let (connection, io, drafts) = (s.connection.clone(), s.io.clone(), s.drafts.clone());
+        let stage = self.place.spec.mode.unwrap_or(Stage::General);
         let composer = cx.new(|cx| {
             Composer::new(
-                None,
-                Stage::General,
-                &draft,
-                workstream,
-                connection,
-                io,
-                drafts,
-                window,
-                cx,
+                None, stage, &draft, workstream, connection, io, drafts, window, cx,
             )
         });
         self.follow(&composer, window, cx);
+        // `requestComposerFocus`: the shell took focus while the workstreams were still listing.
+        let (nav, ws, tab) = (
+            self.shared.navigation.clone(),
+            self.place.workstream.clone(),
+            self.place.tab,
+        );
+        let focus = composer.clone();
+        window.defer(cx, move |window, cx| {
+            // The focused pane's tab only: a split's other unstarted tab must not take it.
+            let focused = nav.upgrade().is_some_and(|n| {
+                (n.read(cx).current_tabs())
+                    .filter(|(shown, _)| *shown == ws)
+                    .and_then(|(_, tabs)| tabs.active_tab())
+                    .is_some_and(|t| t.id == tab)
+            });
+            if focused {
+                focus.update(cx, |c, cx| c.focus(window, cx));
+            }
+        });
         self.pending = Some(composer);
         cx.notify();
     }
 
-    /// The tab holds the session it started, and opens it once the row is listed.
-    fn started(&mut self, row: &ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
-        self.place.spec.key = Some(row.session.id.clone());
+    fn dismiss_nudge(&mut self, cx: &mut Context<Self>) {
+        self.place.spec.handoff_nudge_dismissed = true;
         let update = TabUpdate {
-            key: Some(row.session.id.clone()),
+            nudge_dismissed: Some(true),
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
+    }
+
+    /// The tab holds the session it started, and opens it once the row is listed.
+    /// `onSessionStarted`: a new session may be nudged again.
+    fn started(&mut self, row: &ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
+        self.place.spec.key = Some(row.session.id.clone());
+        self.place.spec.handoff_nudge_dismissed = false;
+        let update = TabUpdate {
+            key: Some(row.session.id.clone()),
+            nudge_dismissed: Some(false),
+            ..Default::default()
+        };
+        kinds::update(&self.place, update, cx);
+        self.attached = None;
+        kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
+        // `seenWithoutPlan`: it had none before its first turn, though its first read may hold one.
+        if let Some(nav) = self.shared.navigation.upgrade() {
+            let id = row.session.id.clone();
+            nav.update(cx, |n, _| n.plan_seen_without.insert(id));
+        }
         self.shared.sessions.update(cx, |q, cx| q.invalidate(cx));
-        self.open(row.clone(), window, cx);
+        self.open(row.clone(), true, window, cx);
     }
 
     /// Opens the model once the row is listed; a model whose open failed is replaced, so the
-    /// list's next read retries it.
-    fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// list's next read retries it. `focus` is false for a tab out of sight, which a late open
+    /// must not take focus from.
+    fn build(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let failed = self
             .model
             .as_ref()
@@ -476,21 +624,74 @@ impl SessionTab {
         let Some(id) = self.place.spec.key.clone() else {
             return self.pend(window, cx);
         };
-        let Some(row) = self
-            .shared
-            .sessions
-            .read(cx)
-            .current(cx)
-            .and_then(|rows| rows.iter().find(|a| a.session.id == id))
-            .cloned()
+        let Some(rows) = self.shared.sessions.read(cx).current(cx) else {
+            return;
+        };
+        match rows.iter().find(|a| a.session.id == id).cloned() {
+            Some(row) => self.open(row, focus, window, cx),
+            None => self.restore(id, window, cx),
+        }
+    }
+
+    fn shown(&self, cx: &App) -> bool {
+        (self.shared.navigation.upgrade())
+            .is_some_and(|n| n.read(cx).shows(&self.place.workstream, self.place.tab))
+    }
+
+    /// `restoreSessionIfNeeded`: a session the server no longer runs opens from its log. Not a
+    /// starting row: it can miss the live list, and a model opened unlisted stays so. A restart
+    /// or a lost harness leaves a dead row idle.
+    fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = (self.restoring.is_none())
+            .then(|| self.shared.connection.read(cx).client())
+            .flatten()
         else {
             return;
         };
-        self.open(row, window, cx);
+        let ws = self.place.workstream.clone();
+        let reply = self
+            .shared
+            .io
+            .spawn(async move { client.list_sessions(ws).await });
+        self.restoring = Some(cx.spawn_in(window, async move |this, cx| {
+            let ended = (reply
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+                .into_iter())
+            .find(|s| s.id == id && (is_terminal(s.state) || s.state == SessionState::Idle));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.restoring = None;
+                let workstream = (this.shared.workstreams.read(cx).current(cx))
+                    .and_then(|list| list.iter().find(|w| w.item.id == this.place.workstream))
+                    .map(|w| w.item.clone());
+                let unopened = (this.model.as_ref())
+                    .is_none_or(|m| m.read(cx).entry().is_none() && m.read(cx).error().is_some());
+                if let (true, Some(session), Some(workstream)) = (unopened, ended, workstream) {
+                    let focus = this.shown(cx);
+                    this.open(
+                        ActiveSession {
+                            session,
+                            workstream,
+                        },
+                        focus,
+                        window,
+                        cx,
+                    );
+                }
+            });
+        }));
     }
 
     /// `unsentFromLastLoad`: the model starts from the sends saved for its session.
-    fn open(&mut self, row: ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(
+        &mut self,
+        row: ActiveSession,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.origin = Some(row.session.origin);
         // Kept on the tab, so closing it later never has to guess (`markAgentTabSeen`).
         if self.place.spec.origin != self.origin {
@@ -525,15 +726,28 @@ impl SessionTab {
         self.follow(&composer, window, cx);
         let transcript = view.read(cx).transcript.clone();
         self._model = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, _, cx| {
+                this.attach_handoff(cx);
+                cx.notify()
+            }),
+            // The index can prove a shell write after the model last changed.
+            cx.observe_global::<super::written::Written>(|this, cx| this.attach_handoff(cx)),
             cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
-                if let TranscriptEvent::OpenSettings(harness) = event {
-                    let harness = harness.map(HarnessTab::from);
-                    if let Some(nav) = this.shared.navigation.upgrade() {
+                let Some(nav) = this.shared.navigation.upgrade() else {
+                    return;
+                };
+                match event {
+                    TranscriptEvent::OpenSettings(harness) => {
+                        let harness = harness.map(HarnessTab::from);
                         cx.defer(move |cx| {
                             nav.update(cx, |n, cx| n.open_settings(Section::Harnesses, harness, cx))
                         });
                     }
+                    TranscriptEvent::OpenSender(id) => {
+                        let id = id.clone();
+                        cx.defer(move |cx| open_sender(nav, id, cx));
+                    }
+                    TranscriptEvent::Preview(_) => {}
                 }
             }),
             cx.subscribe_in(
@@ -542,9 +756,10 @@ impl SessionTab {
                 move |this, _, notice, window, cx| match notice {
                     SessionNotice::NeedsYou => this.needs_you(&row, window, cx),
                     SessionNotice::Rewind { text, first } => this.rewound(text, *first, window, cx),
-                    SessionNotice::Toast { title, body } => {
+                    SessionNotice::Toast { title, body, tone } => {
                         if let Some(nav) = this.shared.navigation.upgrade() {
-                            nav.update(cx, |n, cx| n.note(format!("{title}. {body}"), cx));
+                            let toast = Toast::new(*title, *tone).body(body.clone());
+                            nav.update(cx, |n, cx| n.show_toast(toast, cx));
                         }
                     }
                     SessionNotice::Returned => {}
@@ -558,9 +773,11 @@ impl SessionTab {
             }),
         ];
         // Built while the shell renders, so the focus waits for the frame.
-        window.defer(cx, move |window, cx| {
-            composer.update(cx, |c, cx| c.focus(window, cx))
-        });
+        if focus {
+            window.defer(cx, move |window, cx| {
+                composer.update(cx, |c, cx| c.focus(window, cx))
+            });
+        }
         self.model = Some(model);
         self.view = Some(view);
         cx.notify();
@@ -576,12 +793,11 @@ impl SessionTab {
             return;
         }
         let settings = nav.read(cx).services.settings.read(cx).view();
-        let title = format!("{} needs you", row.workstream.title);
-        let body = format!(
-            "Agent paused in {} . Waiting for your input.",
-            row.session.stage.as_str()
-        );
-        notifications::dispatch(settings.as_ref(), title, body, Some(ws.clone()), cx);
+        let from = notifications::Source {
+            id: ws,
+            title: &row.workstream.title,
+        };
+        notifications::needs_attention(settings.as_ref(), from, row.session.stage.as_str(), cx);
     }
 
     pub fn stop_active(&mut self, cx: &mut Context<Self>) {
@@ -673,4 +889,85 @@ impl Render for SessionTab {
             .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
             .child(body)
     }
+}
+
+/// `openSender`: the live session's tab, else a tab here holding its PTY, else the running
+/// terminal agent's, else an ended session's in its workstream; a warn toast when none is found.
+fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
+    let live = nav.read(cx).sessions.read(cx).last().and_then(|rows| {
+        rows.iter()
+            .find(|a| a.session.id == id)
+            .map(|a| (a.workstream.clone(), a.session.stage))
+    });
+    if let Some((ws, stage)) = live {
+        return nav.update(cx, |n, cx| {
+            n.go(Route::workstream(&ws.project_path, &ws.id), cx);
+            n.select_agent_tab(&ws.id, &id, stage.as_str(), cx);
+        });
+    }
+    let holds = |k: &str| k.rsplit_once('@').is_some_and(|(_, t)| t == id);
+    let held = nav.read(cx).state.tabs.iter().find_map(|(ws, tabs)| {
+        (tabs.tabs.iter())
+            .find(|t| t.spec.key.as_deref().is_some_and(holds))
+            .map(|t| (ws.clone(), t.spec.clone()))
+    });
+    if let Some((ws, spec)) = held {
+        return nav.update(cx, |n, cx| {
+            n.reveal_tab(&ws, spec, cx);
+        });
+    }
+    let services = nav.read(cx).services.clone();
+    let Some(client) = services.connection.read(cx).client() else {
+        return;
+    };
+    let workstreams: Vec<String> = (services.workstreams.read(cx).current(cx))
+        .map(|list| list.iter().map(|w| w.item.id.clone()).collect())
+        .unwrap_or_default();
+    let sender = services.io.spawn(async move {
+        let agent = (client.list_pty_agents(None).await.ok())
+            .and_then(|list| list.into_iter().find(|a| a.terminal_id == id));
+        if let Some(agent) = agent {
+            return Some(Sender::Pty(agent));
+        }
+        for ws in workstreams {
+            let ended =
+                (client.list_sessions(ws).await.ok().into_iter().flatten()).find(|s| s.id == id);
+            if let Some(session) = ended {
+                return Some(Sender::Ended(session));
+            }
+        }
+        None
+    });
+    cx.spawn(async move |cx| {
+        let sender = sender.await.ok().flatten();
+        nav.update(cx, |n, cx| match sender {
+            Some(Sender::Pty(agent)) => {
+                let spec = TabSpec {
+                    kind: TERMINAL.into(),
+                    key: Some(format!("attach@{}", agent.terminal_id)),
+                    title: agent.engine_id.clone(),
+                    adopted: true,
+                    ..Default::default()
+                };
+                n.reveal_tab(&agent.workstream_id, spec, cx);
+            }
+            Some(Sender::Ended(session)) => {
+                if let Some(ws) = n.workstream(&session.workstream_id, cx) {
+                    n.go(Route::workstream(&ws.item.project_path, &ws.item.id), cx);
+                    n.select_agent_tab(&ws.item.id, &session.id, session.stage.as_str(), cx);
+                }
+            }
+            None => n.show_toast(
+                Toast::new("Agent not found", Tone::Warn)
+                    .body("It has ended, or its workstream is archived."),
+                cx,
+            ),
+        });
+    })
+    .detach();
+}
+
+enum Sender {
+    Pty(PtyAgent),
+    Ended(Session),
 }

@@ -2,27 +2,29 @@
 //! one scrolled container, so a selection spans every mounted row (`markdown/tests.rs`). It follows
 //! the tail while the user hasn't scrolled up, and "Show earlier" grows the window by a page.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, point, px, relative, AnyElement, App, ClickEvent, Context, Entity, EventEmitter,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollEvent,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Subscription, Window,
+    canvas, div, img, relative, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
+    Context, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, ScrollEvent, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::hover_card::HoverCard;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ItemKind, ToolResult};
 use hyprlayer_core::Harness;
 use hyprlayer_models::{Goal, GoalCheckOutcome, GoalIteration, Workstream};
-use hyprlayer_ui::button::{button, sm, web_button, Look, Scale, Variant};
-use hyprlayer_ui::icon::{icon, spinner, Key, Size};
+use hyprlayer_proto::WireError;
+use hyprlayer_ui::button::{button, sm, web_button, web_button_state, Look, Scale, Variant};
+use hyprlayer_ui::icon::{icon, shimmer, spinner, stream_cursor, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -34,27 +36,37 @@ use hyprlayer_core::models::session::ExitOutcome;
 
 use super::model::SessionModel;
 use super::ready::{self, Card, Ready};
-use super::rows::{self, Ask, Body, Built, Permission, Plan, Row, Status, Tool, User};
-use super::store::{self, QueuedMessage};
+use super::rows::{
+    self, Ask, Body, Built, Incoming, IncomingKind, IncomingLink, Permission, Plan, Row, Status,
+    Tool, User,
+};
+use super::store::{self, Link, QueuedMessage};
 use super::sync::SyncPhase;
 use super::tools::{base_name, DiffKind, DiffLine, EditDiff, Naming};
+use crate::connection::Connection;
+use crate::effects;
 use crate::features::goals::aside::check_ticks;
 use crate::features::goals::display::iteration_spend;
 use crate::features::goals::session_goal::SessionGoal;
 use crate::features::review::handoff::{self, GoalCard};
-use crate::features::{changes, review};
+use crate::features::{changes, plan as plans, review};
 use crate::format::elapsed;
 use crate::format::relative_time;
+use crate::io::Io;
 use crate::keymap;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
+/// `useCopyFeedback`'s 1200ms.
+const COPIED: Duration = Duration::from_millis(1200);
 
 pub enum TranscriptEvent {
     /// A plan card asked for its preview beside the transcript (Decision 4).
     Preview(Plan),
     /// The sign-in card's "Open {harness} settings".
     OpenSettings(Option<Harness>),
+    /// An incoming message's link to the session, terminal or agent that sent it.
+    OpenSender(String),
 }
 
 impl EventEmitter<TranscriptEvent> for Transcript {}
@@ -77,6 +89,8 @@ pub struct Transcript {
     divider: Option<(usize, String)>,
     /// Another device's turns are held: a placeholder shows where they will land.
     held: bool,
+    /// A pull is reading them: the placeholder shimmers.
+    syncing: bool,
     stuck: bool,
     /// Last frame's scroll offset: a move up from any source (wheel, scrollbar, keys) lets go.
     last_offset: f32,
@@ -84,18 +98,43 @@ pub struct Transcript {
     away: Option<(u64, Option<i64>)>,
     local_rev: u64,
     divider_seq: Option<i64>,
+    /// The divider has been in view: leaving through the top now reads it past.
+    divider_seen: Rc<Cell<bool>>,
+    /// `useFreshFromSeq`: rows from the divider on glide in until then.
+    fresh_until: Option<Instant>,
     open: HashSet<String>,
     /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
     sent_at: HashMap<String, f64>,
     /// The row that should keep its place on screen: after "Show earlier", or after a jump.
     anchor: Option<String>,
-    /// The scroller child to bring to its top on the next prepaint. The rows sit in a column
-    /// inside the scroller, not among its own children, so `scroll_to_top_of_item` cannot see them.
-    jump: Rc<Cell<Option<usize>>>,
+    /// The column child to bring to the top on the next prepaint: `scroll_to_top_of_item` only
+    /// sees the scroller's own children, and the rows sit in a column inside it.
+    anchor_at: Rc<Cell<Option<usize>>>,
     /// Bumped per rebuild; `painted` is the one the last frame drew.
     built_at: u64,
     painted: u64,
+    /// A row `scroll_to_tool` brings into view on the next frame.
+    jump: Option<String>,
+    /// The user item whose copy button says "Copied", until its timer ends.
+    copied: Option<(String, Task<()>)>,
+    /// The plan card whose preview is open beside the transcript, by tool use id.
+    previewing: Option<String>,
+    /// Each plan card's title, phases and mtime: inline plans by tool use id, docs by key once read.
+    plan_facts: HashMap<String, PlanFacts>,
+    /// Whether each plan card's content box fit its hint last frame, by tool use id.
+    plan_wide: Rc<RefCell<HashMap<String, bool>>>,
+    connection: Entity<Connection>,
+    io: Io,
     _subscriptions: Vec<Subscription>,
+}
+
+const PLAN_ICON: Key = Key::DocText;
+
+#[derive(Clone, Debug, Default)]
+struct PlanFacts {
+    title: Option<String>,
+    phases: usize,
+    mtime: Option<f64>,
 }
 
 pub fn harness_label(harness: Option<Harness>) -> &'static str {
@@ -113,6 +152,7 @@ impl Transcript {
         ready: Entity<Ready>,
         goal: Option<Entity<GoalCard>>,
         cwd: String,
+        (connection, io): (Entity<Connection>, Io),
         cx: &mut Context<Self>,
     ) -> Self {
         let mut subscriptions = vec![
@@ -132,22 +172,32 @@ impl Transcript {
             cwd,
             store: markdown::Store::default(),
             scroll: ScrollHandle::new(),
-            jump: Rc::new(Cell::new(None)),
+            anchor_at: Rc::default(),
             built: Built::default(),
             queued: Vec::new(),
             can_withdraw: true,
             divider: None,
             held: false,
+            syncing: false,
             stuck: true,
             last_offset: 0.,
             away: None,
             local_rev: 0,
             divider_seq: None,
+            divider_seen: Rc::default(),
+            fresh_until: None,
             open: HashSet::new(),
             sent_at: HashMap::new(),
             anchor: None,
             built_at: 0,
             painted: 0,
+            jump: None,
+            copied: None,
+            previewing: None,
+            plan_facts: HashMap::new(),
+            plan_wide: Rc::default(),
+            connection,
+            io,
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
@@ -182,6 +232,10 @@ impl Transcript {
                 && s.working_device.is_none()
                 && (s.remote_rev > s.local_rev || !s.pending_turns.is_empty())
         });
+        self.syncing = entry
+            .sync
+            .as_ref()
+            .is_some_and(|s| s.phase == SyncPhase::Syncing);
         self.sent_at = entry
             .view
             .items
@@ -195,7 +249,12 @@ impl Transcript {
             })
             .collect();
         self.local_rev = entry.sync.as_ref().map_or(0, |s| s.local_rev);
-        self.divider_seq = entry.divider.as_ref().map(|d| d.seq);
+        let divider_seq = entry.divider.as_ref().map(|d| d.seq);
+        if divider_seq != self.divider_seq {
+            self.divider_seen.set(false);
+            self.fresh_until = divider_seq.map(|_| Instant::now() + FRESH);
+        }
+        self.divider_seq = divider_seq;
         self.queued = entry.queued.clone();
         self.can_withdraw = entry.harness != Some(Harness::Codex);
         let mounted = rows::mounted_ids(&built.rows);
@@ -205,6 +264,7 @@ impl Transcript {
         });
         self.built = built;
         self.built_at += 1;
+        self.read_plans(cx);
         self.place_ready(cx);
         self.place_goal(cx);
     }
@@ -232,6 +292,164 @@ impl Transcript {
         cx.notify();
     }
 
+    /// `usePlan`'s phases and mtime for each card: an inline plan parsed once, a doc read once.
+    fn read_plans(&mut self, cx: &mut Context<Self>) {
+        let plans: Vec<Plan> = (self.built.rows.iter())
+            .filter_map(|r| match &r.body {
+                Body::Plan(plan) => Some(plan.clone()),
+                _ => None,
+            })
+            .collect();
+        for plan in plans {
+            let inline = plan.key == rows::INLINE_PLAN_KEY;
+            let key = if inline {
+                plan.tool_use_id.clone()
+            } else {
+                plan.key.clone()
+            };
+            if self.plan_facts.contains_key(&key) {
+                continue;
+            }
+            let doc = plan.text.as_deref().map(|text| plans::doc::parse(text, ""));
+            let facts = PlanFacts {
+                phases: doc.as_ref().map_or(0, |d| d.phases.len()),
+                title: doc.map(|d| d.title),
+                mtime: None,
+            };
+            self.plan_facts.insert(key.clone(), facts);
+            if !inline {
+                self.read_plan(key, cx);
+            }
+        }
+    }
+
+    fn read_plan(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        let path = key.clone();
+        let doc = self.io.spawn(async move { client.get_doc(path).await });
+        cx.spawn(async move |this, cx| {
+            let doc = doc
+                .await
+                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
+            let Ok(doc) = doc else {
+                return;
+            };
+            let parsed = plans::doc::parse(&doc.content, &key);
+            let facts = PlanFacts {
+                phases: parsed.phases.len(),
+                title: Some(parsed.title),
+                mtime: Some(doc.mtime_ms),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.plan_facts.insert(key, facts);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn plan_facts(&self, plan: &Plan) -> Option<&PlanFacts> {
+        let key = match plan.key == rows::INLINE_PLAN_KEY {
+            true => &plan.tool_use_id,
+            false => &plan.key,
+        };
+        self.plan_facts.get(key)
+    }
+
+    /// `PlanCard`'s title: the doc's own, once read.
+    fn plan_title(&self, plan: &Plan) -> String {
+        self.plan_facts(plan)
+            .and_then(|f| f.title.clone())
+            .unwrap_or_else(|| plan.title.clone())
+    }
+
+    /// `PlanCard`'s meta line.
+    fn plan_meta(&self, plan: &Plan) -> String {
+        if plan.superseded {
+            return "Plan · superseded".into();
+        }
+        let facts = self.plan_facts(plan).cloned().unwrap_or_default();
+        let phases = (facts.phases > 0).then(|| match facts.phases {
+            1 => "1 phase".to_string(),
+            n => format!("{n} phases"),
+        });
+        std::iter::once("Plan".to_string())
+            .chain(phases)
+            .chain(facts.mtime.map(relative_time))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    /// The plan card whose preview the session view shows.
+    pub fn set_previewing(&mut self, tool_use_id: Option<String>, cx: &mut Context<Self>) {
+        self.previewing = tool_use_id;
+        cx.notify();
+    }
+
+    /// `scrollToTool`: shows the row holding a tool call, mounting older rows and opening its
+    /// group first; the next frame centres it.
+    pub fn scroll_to_tool(&mut self, tool: &str, cx: &mut Context<Self>) {
+        let target = {
+            let Some(entry) = self.model.read(cx).entry() else {
+                return;
+            };
+            let items = &entry.view.items;
+            let Some(top) = rows::top_level_of(items, tool) else {
+                return;
+            };
+            let shown = (items.iter())
+                .filter(|it| rows::is_top_level(it))
+                .position(|it| it.id == top.id)
+                .is_some_and(|at| at >= self.built.start);
+            (top.id.clone(), shown)
+        };
+        let (item, shown) = target;
+        if !shown {
+            self.built.first = Some(item.clone());
+            self.rebuild(cx);
+        }
+        let Some(row) = (self.built.rows.iter())
+            .find(|r| rows::mounted_ids(std::slice::from_ref(r)).contains(&item))
+        else {
+            return;
+        };
+        if matches!(row.body, Body::Group { .. }) {
+            self.open.insert(row.id.clone());
+        }
+        self.jump = Some(row.id.clone());
+        self.stuck = false;
+        self.away = Some((self.local_rev, self.divider_seq));
+        cx.notify();
+    }
+
+    fn copy(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
+        crate::effects::run(
+            crate::effects::Effect::Copy {
+                text: text.to_string(),
+            },
+            cx,
+        );
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((id.to_string(), timer));
+        cx.notify();
+    }
+
+    /// The sign-in card's Retry is relaunching the harness.
+    fn retrying(&self, cx: &App) -> bool {
+        self.model
+            .read(cx)
+            .entry()
+            .is_some_and(|e| e.link == Link::Resuming)
+    }
+
     /// Follows the tail again, as a send does.
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.stuck = true;
@@ -241,40 +459,6 @@ impl Transcript {
 
     pub fn model(&self) -> &Entity<SessionModel> {
         &self.model
-    }
-
-    /// `scrollToTool`: a panel beside the chat scrolls the transcript to the row a tool use sits
-    /// in, as `reveal` does, growing the window first when the row sits above it.
-    pub fn scroll_to_tool(&mut self, tool_use_id: &str, cx: &mut Context<Self>) {
-        let found = self.model.read(cx).entry().and_then(|entry| {
-            let items = &entry.view.items;
-            let id = items.iter().find_map(|it| match &it.kind {
-                ItemKind::Tool {
-                    tool_use_id: at, ..
-                } if at == tool_use_id => Some(it.id.clone()),
-                _ => None,
-            })?;
-            let above = items
-                .iter()
-                .filter(|it| rows::is_top_level(it))
-                .position(|it| it.id == id)
-                .is_some_and(|at| at < self.built.start);
-            Some((id, above))
-        });
-        let Some((id, above)) = found else {
-            return;
-        };
-        // Lets go of the tail, or the render scrolls back to the bottom over the anchor.
-        self.stuck = false;
-        self.away = Some((self.local_rev, self.divider_seq));
-        self.anchor = Some(id.clone());
-        match above {
-            true => {
-                self.built.first = Some(id);
-                self.rebuild(cx);
-            }
-            false => cx.notify(),
-        }
     }
 
     /// `newTurns`: another device's turns that landed since the user scrolled away.
@@ -327,11 +511,39 @@ impl Transcript {
                 let mut row = json!({ "kind": r.kind(), "id": r.id, "text": text });
                 if r.auth_prompt() {
                     row["auth"] = json!(true);
+                    if self.retrying(cx) {
+                        row["retrying"] = json!(true);
+                    }
                 }
                 if let Some(running) = r.running() {
                     row["running"] = json!(running);
                 }
+                match &r.body {
+                    Body::GoalIteration { client_message_id, .. } => {
+                        row["label"] = json!(self.iteration_label(client_message_id.as_deref(), cx));
+                    }
+                    Body::Plan(plan) => {
+                        row["meta"] = json!(self.plan_meta(plan));
+                        row["title"] = json!(self.plan_title(plan));
+                        row["icon"] = json!(format!("{PLAN_ICON:?}"));
+                        if self.previewing.as_deref() == Some(plan.tool_use_id.as_str()) {
+                            row["active"] = json!(true);
+                        }
+                    }
+                    Body::User(User { incoming: Some(incoming), .. }) => {
+                        row["incoming"] = json!({
+                            "kind": incoming.kind,
+                            "links": incoming.links.iter().map(IncomingLink::label).collect::<Vec<_>>(),
+                        });
+                    }
+                    _ => {}
+                }
                 row
+            }).collect::<Vec<_>>(),
+            "copied": self.copied.as_ref().map(|(id, _)| id),
+            "goalChecks": self.strips(cx).iter().map(|(_, it)| {
+                let failed = it.results.iter().any(|r| r.outcome != GoalCheckOutcome::Pass);
+                json!({ "n": it.n, "summary": strip_text(it), "failed": failed })
             }).collect::<Vec<_>>(),
             "window": {
                 "start": self.built.start,
@@ -340,7 +552,15 @@ impl Transcript {
             },
             "following": self.stuck,
             "painted": self.painted == self.built_at,
+            "divider": self.divider.as_ref().map(|(_, device)| device),
+            "held": self.held.then(|| json!({ "shimmer": self.syncing })),
+            "markdown": markdown::dump(cx),
         })
+    }
+
+    /// The session's goal is looping: its turns end by design, out of view or not.
+    pub fn goal_running(&self, cx: &App) -> bool {
+        self.goal.as_ref().is_some_and(|g| g.read(cx).running(cx))
     }
 
     fn show_earlier(&mut self, cx: &mut Context<Self>) {
@@ -383,10 +603,13 @@ impl Transcript {
 
     fn md(&mut self, key: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
         let state = self.store.sync(key, text, cx);
+        // A column, so the view's pull-up shortens the row instead of collapsing through it.
         div()
             .w_full()
             .min_w_0()
-            .child(markdown::view(&state, cx))
+            .flex()
+            .flex_col()
+            .child(markdown::view(&state, cx).mt(-markdown::lead(text)))
             .into_any_element()
     }
 
@@ -607,19 +830,7 @@ impl Transcript {
         }
         if !user.text.is_empty() {
             let body = if let Some(incoming) = &user.incoming {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(4.))
-                    .child(
-                        div()
-                            .typed(Type::Ui)
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(t.ink)
-                            .child(incoming.title.clone()),
-                    )
-                    .child(self.plain(id, &incoming.body, Type::Body, cx))
-                    .into_any_element()
+                self.incoming(id, incoming, cx)
             } else if let (Some(review), Some(_)) = (&user.review, &user.prompt) {
                 self.review(id, review, cx)
             } else if let Some(name) = &user.prompt {
@@ -647,6 +858,84 @@ impl Transcript {
             .into_any_element()
     }
 
+    /// `IncomingMessageCard`: the sender's kind, title and links over the body.
+    fn incoming(&mut self, id: &str, incoming: &Incoming, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let glyph = match incoming.kind {
+            IncomingKind::Wake => Key::Wake,
+            IncomingKind::Agent => Key::Agents,
+            IncomingKind::Hyprlayer => Key::Server,
+        };
+        let ids = incoming.ids.join("\n");
+        let title = div()
+            .id(SharedString::from(format!("{id}#sender")))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(zpx(6.))
+            .when(!ids.is_empty(), |el| {
+                el.tooltip(move |window, cx| Tooltip::new(ids.clone()).build(window, cx))
+            })
+            .child(icon(glyph, Size::Xs).flex_shrink_0().text_color(t.ink_dim))
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(t.ink)
+                    .child(incoming.title.clone()),
+            );
+        let links = incoming.links.iter().enumerate().map(|(i, link)| {
+            let tracker = format!("row:{id}:link:{i}");
+            let (glyph, tip) = match link {
+                IncomingLink::Pr { url, .. } => (Key::External, url.clone()),
+                IncomingLink::Agent { id, .. } => (Key::ArrowRight, id.clone()),
+            };
+            let (label, link) = (link.label().to_string(), link.clone());
+            tracked(
+                tracker.clone(),
+                div()
+                    .id(SharedString::from(tracker))
+                    .relative()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(2.))
+                    .rounded(zpx(3.))
+                    .text_color(t.info)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| match &link {
+                        IncomingLink::Pr { url, .. } => effects::open_link(url.clone(), cx),
+                        IncomingLink::Agent { id, .. } => {
+                            cx.emit(TranscriptEvent::OpenSender(id.clone()))
+                        }
+                    }))
+                    .child(label)
+                    .child(icon(glyph, Size::Xs)),
+            )
+        });
+        let links: Vec<_> = links.collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(4.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .typed(Type::UiSm)
+                    .child(title)
+                    .children(links),
+            )
+            .when(!incoming.body.is_empty(), |el| {
+                el.child(self.plain(id, &incoming.body, Type::Body, cx))
+            })
+            .into_any_element()
+    }
+
     /// `UserMessageToolbar`: copy and rewind show on the message's hover; its time always shows.
     fn user_toolbar(
         &self,
@@ -657,7 +946,7 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = tokens(cx);
-        let button = |suffix: &str, key: Key| {
+        let button = |suffix: &str, key: Key, tip: &'static str| {
             let tracker = format!("row:{id}:{suffix}");
             let hover = group.clone();
             tracked(
@@ -674,10 +963,15 @@ impl Transcript {
                     .opacity(0.)
                     .group_hover(hover, |s| s.opacity(1.))
                     .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .child(icon(key, Size::Xs)),
             )
         };
-        let copied = text.to_string();
+        let copy_tip = match &self.copied {
+            Some((copied, _)) if copied == id => "Copied",
+            _ => "Copy prompt",
+        };
+        let (copied, owner) = (text.to_string(), id.to_string());
         let (model, item, prompt) = (self.model.clone(), id.to_string(), text.to_string());
         div()
             .mt(zpx(4.))
@@ -687,16 +981,15 @@ impl Transcript {
             .gap(zpx(4.))
             .typed(Type::UiSm)
             .text_color(t.ink_dim)
-            .child(button("copy", Key::Copy).on_click(move |_, _, cx| {
-                crate::effects::run(
-                    crate::effects::Effect::Copy {
-                        text: copied.clone(),
-                    },
-                    cx,
-                )
-            }))
+            .child(button("copy", Key::Copy, copy_tip).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    if !copied.is_empty() {
+                        this.copy(&owner, &copied, cx)
+                    }
+                },
+            )))
             .child(
-                button("rewind", Key::Rewind).on_click(move |_, _, cx| {
+                button("rewind", Key::Rewind, "Rewind to here").on_click(move |_, _, cx| {
                     model.update(cx, |m, cx| m.rewind(&item, &prompt, cx))
                 }),
             )
@@ -1071,14 +1364,26 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        if text.is_empty() && streaming {
-            return div()
+        if !streaming {
+            return self.md(id, text, cx);
+        }
+        let body = match text.is_empty() {
+            true => div()
                 .typed(Type::BodyLg)
                 .text_color(t.ink_dim)
                 .child("…")
-                .into_any_element();
-        }
-        self.md(id, text, cx)
+                .into_any_element(),
+            false => self.md(id, text, cx),
+        };
+        div()
+            .child(body)
+            .child(
+                div()
+                    .ml(zpx(2.))
+                    .pt(zpx(2.))
+                    .child(stream_cursor(t.ink_dim)),
+            )
+            .into_any_element()
     }
 
     fn thinking(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -1132,6 +1437,7 @@ impl Transcript {
         let open = self.open.contains(id);
         let chip = div()
             .id(SharedString::from(format!("{id}#toggle")))
+            .relative()
             .max_w_full()
             .flex()
             .items_center()
@@ -1146,8 +1452,19 @@ impl Transcript {
             .child(icon(Key::Skill, Size::Xs))
             .child(div().truncate().child(format!("{name} · skill")))
             .when(body.is_some(), |el| {
+                let tip = SharedString::from(format!("row:{id}:skill:tip"));
                 el.cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
+                    .tooltip(move |window, cx| {
+                        let tip = tip.clone();
+                        Tooltip::element(move |_, _| {
+                            tracked(
+                                tip.clone(),
+                                div().relative().child("Show skill instructions"),
+                            )
+                        })
+                        .build(window, cx)
+                    })
                     .on_click(self.toggler(id.to_string(), cx))
             });
         let expanded = body.filter(|_| open).map(|body| {
@@ -1163,7 +1480,7 @@ impl Transcript {
             .flex_col()
             .items_start()
             .typed(Type::Ui)
-            .child(chip)
+            .child(tracked(format!("row:{id}:skill"), chip))
             .when_some(expanded, |el, body| el.child(body))
             .into_any_element()
     }
@@ -1414,33 +1731,67 @@ impl Transcript {
     fn plan(&mut self, plan: &Plan, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let card_id = format!("plan:{}", plan.tool_use_id);
-        let meta = if plan.superseded {
-            "Plan · superseded"
-        } else {
-            "Plan"
-        };
+        let meta = self.plan_meta(plan);
+        let title = self.plan_title(plan);
+        let hint = format!("{card_id}:hint");
+        let active = self.previewing.as_deref() == Some(plan.tool_use_id.as_str());
+        let wide = self.plan_wide.clone();
+        let fits = wide
+            .borrow()
+            .get(&plan.tool_use_id)
+            .copied()
+            .unwrap_or(false);
+        let measured = plan.tool_use_id.clone();
+        let view = cx.entity_id();
         let clicked = plan.clone();
         tracked(
             card_id.clone(),
             div()
                 .id(SharedString::from(card_id))
                 .relative()
+                .w_full()
                 .max_w(zpx(420.))
                 .flex()
                 .items_center()
                 .gap(zpx(10.))
                 .rounded(zpx(5.))
                 .border_1()
-                .border_color(t.edge)
                 .bg(t.panel)
                 .px(zpx(13.))
                 .py(zpx(11.))
                 .cursor_pointer()
-                .hover(move |s| s.bg(t.panel_2))
+                .map(|el| match active {
+                    // `shadow-ring-active`: a 3px ring of ink at 13.3%.
+                    true => el.border_color(t.ink).shadow(vec![gpui::BoxShadow {
+                        color: t.ink.opacity(0.133),
+                        offset: gpui::point(gpui::px(0.), gpui::px(0.)),
+                        blur_radius: gpui::px(0.),
+                        spread_radius: gpui::px(3.),
+                        inset: false,
+                    }]),
+                    false => el.border_color(t.edge).hover(move |s| s.bg(t.panel_2)),
+                })
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(TranscriptEvent::Preview(clicked.clone()))
                 }))
-                .child(icon(Key::Doc, Size::Md).text_color(t.ink_dim))
+                // `@[340px]` measures the content box: the padding box less 13px each side.
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let rem = window.rem_size();
+                            let content = bounds.size.width - zpx(26.).to_pixels(rem);
+                            let fits = content >= zpx(340.).to_pixels(rem);
+                            // A refresh mid-draw is dropped: notify once the frame is done.
+                            if wide.borrow_mut().insert(measured.clone(), fits) != Some(fits) {
+                                cx.defer(move |cx| cx.notify(view));
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(icon(PLAN_ICON, Size::Md).text_color(t.ink_dim))
                 .child(
                     div()
                         .flex_1()
@@ -1453,16 +1804,28 @@ impl Transcript {
                                 .typed(Type::Body)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.ink)
-                                .child(plan.title.clone()),
+                                .child(title),
                         )
-                        .child(div().typed(Type::Meta).text_color(t.ink_4).child(meta)),
+                        .child(
+                            div()
+                                .truncate()
+                                .typed(Type::Meta)
+                                .tabular()
+                                .text_color(t.ink_4)
+                                .child(meta),
+                        ),
                 )
-                .child(
-                    div()
-                        .typed(Type::Meta)
-                        .text_color(t.ink_4)
-                        .child("click to preview →"),
-                ),
+                .when(!active && fits, |el| {
+                    el.child(tracked(
+                        hint,
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .typed(Type::Meta)
+                            .text_color(t.ink_4)
+                            .child("click to preview →"),
+                    ))
+                }),
         )
         .into_any_element()
     }
@@ -1606,6 +1969,7 @@ impl Transcript {
         let settings = format!("auth:{id}:settings");
         let model = self.model.clone();
         let harness = model.read(cx).entry().and_then(|e| e.harness);
+        let retrying = self.retrying(cx);
         div()
             .relative()
             .mt(zpx(10.))
@@ -1614,21 +1978,27 @@ impl Transcript {
             .gap(zpx(8.))
             .child(tracked(
                 settings.clone(),
-                web_button(
+                web_button_state(
                     settings,
                     format!("Open {} settings", harness_label(harness)),
                     Look::Primary,
                     Scale::Md,
+                    false,
+                    retrying,
                     cx,
                 )
-                .on_click(
-                    cx.listener(move |_, _, _, cx| cx.emit(TranscriptEvent::OpenSettings(harness))),
-                ),
+                .when(!retrying, |el| {
+                    el.on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TranscriptEvent::OpenSettings(harness))
+                    }))
+                }),
             ))
             .child(tracked(
                 retry.clone(),
-                web_button(retry, "Retry", Look::Ghost, Scale::Md, cx)
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry_auth(cx))),
+                web_button_state(retry, "Retry", Look::Ghost, Scale::Md, retrying, false, cx)
+                    .when(!retrying, |el| {
+                        el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry_auth(cx)))
+                    }),
             ))
     }
 
@@ -2382,32 +2752,67 @@ pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
         }))
 }
 
-fn held_placeholder(t: Tokens) -> impl IntoElement {
-    let bar = |w: gpui::DefiniteLength, h: f32| {
-        div()
-            .h(zpx(h))
-            .w(w)
-            .rounded(zpx(3.))
-            .bg(t.edge.opacity(0.6))
+/// `SyncSkeletonTail`: two rows, each an avatar beside its bars. While `column` (the bars' width
+/// from last frame's layout) is set they shimmer, else they sit still at 75%.
+fn held_placeholder(t: Tokens, column: Option<Pixels>, rem: Pixels) -> impl IntoElement {
+    let fill = t.edge.opacity(0.7);
+    // `w` is a share of the column, or else a fixed width.
+    let piece = move |w: Result<f32, f32>, h: f32| {
+        let base = div().flex_shrink_0().h(zpx(h)).rounded(zpx(3.)).bg(fill);
+        let base = match w {
+            Ok(share) => base.w(relative(share)),
+            Err(fixed) => base.w(zpx(fixed)),
+        };
+        match column {
+            Some(column) => {
+                let sweep = w.map_or_else(|fixed| zpx(fixed).to_pixels(rem), |s| column * s);
+                base.relative()
+                    .overflow_hidden()
+                    .child(shimmer(sweep, t.ink.opacity(0.1)))
+            }
+            None => base.opacity(0.75),
+        }
     };
-    div()
+    let row = move |i: usize, bars: Div| {
+        let avatar = piece(Err(22.), 22.).relative().rounded(zpx(6.));
+        div()
+            .flex()
+            .gap(zpx(10.))
+            .child(tracked(format!("transcript:held:avatar:{i}"), avatar))
+            .child(bars)
+    };
+    let bars = || div().min_w_0().flex_1().flex().flex_col().gap(zpx(6.));
+    tracked("transcript:held", div().relative())
         .mt(zpx(20.))
         .flex()
         .flex_col()
-        .gap(zpx(6.))
-        .child(bar(zpx(128.).into(), 12.))
-        .child(bar(relative(0.6), 10.))
-        .child(bar(relative(1.), 36.))
-        .child(bar(relative(0.9), 10.))
+        .gap(zpx(16.))
+        .child(row(
+            0,
+            bars()
+                .pt(zpx(4.))
+                .child(piece(Err(128.), 12.))
+                .child(piece(Ok(0.6), 10.)),
+        ))
+        .child(row(
+            1,
+            bars()
+                .child(piece(Ok(1.), 36.))
+                .child(piece(Ok(0.92), 10.))
+                .child(piece(Ok(0.5), 10.)),
+        ))
 }
 
 impl Render for Transcript {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let older = self.built.start > 0;
         self.follow();
         let overflows = f32::from(self.scroll.max_offset().y) > 0.;
         let strips = self.strips(cx);
+        let jump = self.jump.take();
+        let mut jump_at = None;
+        let mut divider_child = None;
         let rows = std::mem::take(&mut self.built.rows);
         let mut children: Vec<AnyElement> = Vec::with_capacity(rows.len() + 4);
         let mut anchored: Option<usize> = None;
@@ -2433,6 +2838,9 @@ impl Render for Transcript {
             );
         }
         let divider = self.divider.clone();
+        let fresh_from = (self.fresh_until)
+            .filter(|until| Instant::now() < *until)
+            .and(divider.as_ref().map(|(at, _)| *at));
         let card = self.ready.read(cx).shows(cx).then(|| self.ready.clone());
         let before = card.as_ref().and(self.ready_before.clone());
         let goal = self.goal.clone().filter(|g| g.read(cx).shown(cx).is_some());
@@ -2458,8 +2866,9 @@ impl Render for Transcript {
             }
             if let Some((at, device)) = divider.as_ref().filter(|(at, _)| *at == i) {
                 let _ = at;
+                divider_child = Some(children.len());
                 children.push(
-                    div()
+                    tracked("transcript:divider", div().relative())
                         .mt(zpx(if i > 0 { 20. } else { 0. }))
                         .child(boundary(
                             &format!("New from {device}"),
@@ -2471,24 +2880,32 @@ impl Render for Transcript {
                 );
             }
             let element = self.row(row, cx);
+            if jump.as_deref() == Some(row.id.as_str()) {
+                jump_at = Some(children.len());
+            }
             let tracker = format!("row:{}", row.id);
             if self.anchor.as_deref() == Some(row.id.as_str()) {
                 anchored = Some(children.len());
             }
-            children.push(
-                tracked(
-                    tracker,
-                    div()
-                        .relative()
-                        .mt(zpx(gap(i.checked_sub(1).map(|p| &rows[p]), row)))
-                        .child(element),
-                )
-                .into_any_element(),
+            let element = tracked(
+                tracker,
+                div()
+                    .relative()
+                    .mt(zpx(gap(i.checked_sub(1).map(|p| &rows[p]), row)))
+                    .child(element),
             );
+            children.push(match fresh_from.is_some_and(|at| i >= at) {
+                true => sync_in(&row.id, element),
+                false => element.into_any_element(),
+            });
         }
+        let last_row_at = children.len().checked_sub(1).filter(|_| !rows.is_empty());
+        let ends_on_reply = rows
+            .last()
+            .is_some_and(|r| matches!(r.body, Body::Assistant { .. }));
         if let Some(at) = anchored {
             self.anchor = None;
-            self.jump.set(Some(at));
+            self.anchor_at.set(Some(at));
         }
         for (_, it) in strips.iter().filter(|(before, _)| before.is_none()) {
             children.push(self.strip(it, cx));
@@ -2502,7 +2919,11 @@ impl Render for Transcript {
         self.built.rows = rows;
         self.painted = self.built_at;
         if self.held {
-            children.push(held_placeholder(t).into_any_element());
+            // The bars' column: the 90% content column less the avatar and its gap.
+            let pane = self.scroll.bounds().size.width - zpx(40.).to_pixels(window.rem_size());
+            let column = (pane * 0.9 - zpx(32.).to_pixels(window.rem_size())).max(gpui::px(0.));
+            let shimmer = (self.syncing && column > gpui::px(0.)).then_some(column);
+            children.push(held_placeholder(t, shimmer, window.rem_size()).into_any_element());
         }
         let queued = std::mem::take(&mut self.queued);
         for (i, message) in queued.iter().enumerate() {
@@ -2510,33 +2931,48 @@ impl Render for Transcript {
             children.push(div().mt(zpx(20.)).child(chip).into_any_element());
         }
         self.queued = queued;
+        // The reply's last paragraph keeps its 12px `my-3` in Tauri; markdown drops it in the row.
+        if ends_on_reply && last_row_at == children.len().checked_sub(1) {
+            children.push(div().h(zpx(12.)).into_any_element());
+        }
         if self.stuck {
             self.scroll.scroll_to_bottom();
         }
-        let (jump, scroll) = (self.jump.clone(), self.scroll.clone());
+        let (anchor_at, scroll) = (self.anchor_at.clone(), self.scroll.clone());
+        let (seen, model) = (self.divider_seen.clone(), self.model.clone());
         let this = cx.entity().downgrade();
-        // Only for the one frame a jump waits on: the listener makes gpui measure every child.
+        // Only on the frames that need it: the listener makes gpui measure every child.
+        let measure = anchor_at.get().is_some() || jump_at.is_some() || divider_child.is_some();
         let column = div()
             .mx_auto()
             .w(relative(0.9))
             .children(children)
-            // `scroll_to_top_of_item` only reaches the scroller's own children, so the jump sets
-            // the offset from the column's measured ones instead.
-            .when(jump.get().is_some(), |el| {
+            .when(measure, |el| {
                 el.on_children_prepainted(move |bounds, _, cx| {
-                    let Some(child) = jump.take().and_then(|at| bounds.get(at).copied()) else {
-                        return;
-                    };
-                    let offset = scroll.offset();
-                    scroll.set_offset(point(
-                        offset.x,
-                        offset.y + scroll.bounds().top() - child.top(),
-                    ));
-                    // The offset lands on the next frame, and `refresh` is a no-op mid-draw.
-                    let this = this.clone();
-                    cx.defer(move |cx| {
-                        let _ = this.update(cx, |_, cx| cx.notify());
-                    });
+                    if let Some(child) = anchor_at.take().and_then(|at| bounds.get(at).copied()) {
+                        let offset = scroll.offset();
+                        scroll.set_offset(gpui::point(
+                            offset.x,
+                            offset.y + scroll.bounds().top() - child.top(),
+                        ));
+                        // The offset lands on the next frame, and `refresh` is a no-op mid-draw.
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                    if let Some(at) = jump_at {
+                        center(&scroll, bounds.get(at));
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                    let divider = divider_child.and_then(|at| bounds.get(at));
+                    if read_past(divider, scroll.bounds(), &seen) {
+                        let model = model.clone();
+                        cx.defer(move |cx| model.update(cx, |m, cx| m.clear_divider(cx)));
+                    }
                 })
             });
         let fresh = self.new_turns();
@@ -2552,6 +2988,8 @@ impl Render for Transcript {
             .when(overflows, |el| el.pr(zpx(28.)))
             .text_color(t.ink)
             .child(column);
+        let rem = window.rem_size();
+        let len = move |v: f32| zpx(v).to_pixels(rem);
         // Tracked outside the scroller: its probe inside would add the padding to the content.
         tracked("transcript", div().relative().flex_1().min_h_0().w_full())
             .child(scroller)
@@ -2561,9 +2999,9 @@ impl Render for Transcript {
                     .styles(|s| {
                         // `::-webkit-scrollbar`: 8px, a 2px transparent border round the thumb.
                         let thumb = |s: ScrollbarThumbStyle, c| {
-                            s.bg(c).width(px(4.)).inset(px(2.)).radius(px(9999.))
+                            s.bg(c).width(len(4.)).inset(len(2.)).radius(len(9999.))
                         };
-                        s.track(|s| s.bg(gpui::transparent_black()).width(px(8.)))
+                        s.track(|s| s.bg(gpui::transparent_black()).width(len(8.)))
                             .thumb(|s| thumb(s, t.panel_2))
                             .thumb_hover(|s| thumb(s, t.edge))
                             .thumb_active(|s| thumb(s, t.edge))
@@ -2571,6 +3009,63 @@ impl Render for Transcript {
             )
             .when(fresh > 0, |el| el.child(latest_pill(fresh, cx)))
     }
+}
+
+const FRESH: Duration = Duration::from_millis(400);
+
+/// `animate-sync-in`: a one-shot rise and fade, eased as `cubic-bezier(0.16,1,0.3,1)`.
+fn sync_in(id: &str, row: impl IntoElement) -> AnyElement {
+    let ease = |t: f32| {
+        if t >= 1. {
+            1.
+        } else {
+            1. - 2f32.powf(-10. * t)
+        }
+    };
+    div()
+        .relative()
+        .child(row)
+        .with_animation(
+            SharedString::from(format!("sync-in:{id}")),
+            Animation::new(Duration::from_millis(280)).with_easing(ease),
+            |el, d| el.opacity(d).top(zpx(4. * (1. - d))),
+        )
+        .into_any_element()
+}
+
+/// `SyncDivider`'s observer: the divider was in `view`, then left it through the top. A pin to the
+/// bottom can carry it off before it ever showed; that isn't reading past it.
+fn read_past(divider: Option<&Bounds<Pixels>>, view: Bounds<Pixels>, seen: &Cell<bool>) -> bool {
+    let Some(divider) = divider else {
+        return false;
+    };
+    if divider.bottom() > view.top() && divider.top() < view.bottom() {
+        seen.set(true);
+        return false;
+    }
+    let passed = seen.get() && divider.bottom() < view.top();
+    if passed {
+        seen.set(false);
+    }
+    passed
+}
+
+/// `scrollIntoView({ block: "center" })`, or the top when the row is taller than the pane.
+fn center(scroll: &ScrollHandle, row: Option<&Bounds<Pixels>>) {
+    let Some(row) = row else {
+        return;
+    };
+    let (view, offset) = (scroll.bounds(), scroll.offset());
+    let room = view.size.height - row.size.height;
+    let top = view.top()
+        + if room > gpui::px(0.) {
+            room / 2.
+        } else {
+            gpui::px(0.)
+        };
+    let max = f32::from(scroll.max_offset().y);
+    let y = f32::from(offset.y + top - row.top()).clamp(-max, 0.);
+    scroll.set_offset(gpui::point(offset.x, gpui::px(y)));
 }
 
 /// The "N new turns" pill over the transcript's foot.

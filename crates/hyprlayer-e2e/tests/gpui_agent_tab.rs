@@ -1,20 +1,24 @@
 //! A workstream's Agent tab in the GPUI client: a fresh one starts a chat from its own composer
 //! with real typing, one with a live session adopts it, and with the multiplexer's CLI default it
-//! opens a terminal agent. Against `goal_stub`'s claude. Needs `--features gpui`.
+//! opens a terminal agent, whose model and effort the status bar's shared cluster drives. Against
+//! `goal_stub`'s claude, and `agent_stub`'s TUI claude for the terminal agent's model and effort.
+//! Needs `--features gpui`.
 #![cfg(unix)] // windows: the terminal step's PTY echo is a Unix tty's
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyLaunchSession};
+use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyAgentState, PtyLaunchSession};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
-use hyprlayer_e2e::agent_stub::set_level;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::agent_stub::{
+    install, launch_log, set_engine, set_level, type_line, update_settings, PTY_CLAUDE,
+};
+use hyprlayer_e2e::desktop::{notified, notified_since, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -60,6 +64,34 @@ fn under(dump: &Value, prefix: &str) -> Vec<String> {
         .filter(|p| p.starts_with(prefix))
         .map(str::to_string)
         .collect()
+}
+
+/// The first pane's shown tab, from the dump.
+fn shown_tab(dump: &Value) -> Option<&Value> {
+    let pane = &dump["shell"]["tabs"]["panes"][0];
+    pane["tabs"]
+        .as_array()?
+        .iter()
+        .find(|t| t["id"] == pane["active"])
+}
+
+/// The shown tab's dot, as its tone and whether it pulses.
+fn shown_dot(dump: &Value) -> (Option<String>, bool) {
+    let dot = shown_tab(dump).map(|t| &t["dot"]);
+    (
+        dot.and_then(|d| d["tone"].as_str()).map(str::to_string),
+        dot.is_some_and(|d| d["pulse"] == true),
+    )
+}
+
+/// Whether the shown terminal's screen has a row containing `text`.
+fn screen_has(dump: &Value, text: &str) -> bool {
+    shown_tab(dump)
+        .and_then(|t| t["view"]["screen"].as_array())
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r.as_str().is_some_and(|r| r.contains(text)))
+        })
 }
 
 /// The shown workstream's tabs as (kind, key).
@@ -219,6 +251,19 @@ fn start_with(
 fn open(shell: &mut Shell, ws: &str) -> bool {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
+}
+
+/// The probe's live catalog, whose default is Opus as claude's is: Haiku offers three tiers and
+/// Opus none below medium.
+const MODELS: &str = r#"[
+{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","supportedEffortLevels":["medium","high","xhigh","max"]},
+{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet","supportedEffortLevels":["low","medium","high","xhigh","max"]},
+{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku","supportedEffortLevels":["low","medium","high"]}
+]"#;
+
+/// `a` ends at or left of where `b` starts.
+fn left_of(a: Option<gpui::Bounds<gpui::Pixels>>, b: Option<gpui::Bounds<gpui::Pixels>>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| a.right() <= b.left())
 }
 
 /// A turn that writes `path`, the signal `useMostRecentDoc` reads a suggestion from.
@@ -430,6 +475,72 @@ fn gpui_agent_tab() {
         picked && badged,
         json!({ "badge": mode_badge(&d) }),
     );
+    // `ShellTab.mode`: the tab keeps its pick across a relaunch. Its state reaches disk on the io thread.
+    std::thread::sleep(Duration::from_secs(1));
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let reopened = open(&mut shell, &research);
+    let (kept, d) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:mode") && mode_badge(d).as_deref() == Some("research")
+    });
+    j.guard(
+        "a relaunch reopens the unstarted tab in the mode it picked",
+        reopened && kept,
+        json!({ "badge": mode_badge(&d) }),
+    );
+    // `MenuPanel`: the keys start on the checked mode, walk without wrapping, and Escape gives
+    // typing back to the composer.
+    let cursor =
+        |d: &Value| start_view(d).map_or(Value::Null, |v| v["composer"]["modeCursor"].clone());
+    let opened = shell.click("composer:mode")
+        && shell
+            .wait(SETTLE, |d| painted(d, "composer:mode:research"))
+            .0;
+    let mut walk = vec![cursor(&shell.dump())];
+    for key in ["down", "down", "down", "down", "end", "home", "up"] {
+        shell.key(key);
+        walk.push(cursor(&shell.dump()));
+    }
+    shell.key("escape");
+    let (dismissed, _) = shell.wait(SETTLE, |d| !painted(d, "composer:mode:research"));
+    shell.type_text("E2E_KEYS");
+    let typed = start_text(&shell.dump());
+    shell.clear_field();
+    let entered = shell.click("composer:mode")
+        && shell
+            .wait(SETTLE, |d| painted(d, "composer:mode:research"))
+            .0
+        && shell.key("down")
+        && shell.key("enter");
+    let (planned, _) = shell.wait(SETTLE, |d| mode_badge(d).as_deref() == Some("plan"));
+    let back = shell.click("composer:mode")
+        && shell.wait(SETTLE, |d| painted(d, "composer:mode:plan")).0
+        && shell.key("up")
+        && shell.key("enter");
+    let (restored, _) = shell.wait(SETTLE, |d| mode_badge(d).as_deref() == Some("research"));
+    let expected = json!([
+        "composer:mode:research",
+        "composer:mode:plan",
+        "composer:mode:implement",
+        "composer:mode:validate",
+        "composer:mode:validate",
+        "composer:mode:validate",
+        "composer:mode:general",
+        "composer:mode:general",
+    ]);
+    j.guard(
+        "the mode menu's keys start on the checked mode, Enter picks, and Escape leaves typing in the composer",
+        opened
+            && json!(walk) == expected
+            && dismissed
+            && typed.as_deref() == Some("E2E_KEYS")
+            && entered
+            && planned
+            && back
+            && restored,
+        json!({ "walk": walk, "typed": typed, "planned": planned, "restored": restored }),
+    );
     shell.type_text("Map the auth flow");
     let goal = shell.click("composer:goal");
     let (sheet, d) = shell.wait(SETTLE, |d| tabs(d).iter().any(|(kind, _)| kind == "goal"));
@@ -594,15 +705,17 @@ fn gpui_agent_tab() {
     let (pill, d) = shell.wait(START, |d| {
         d["extras"]["pty"]["permission"] == "default"
             && d["extras"]["pty"]["terminal"].is_string()
-            && painted(d, "pty-permission")
+            && painted(d, "status:permission")
     });
     let before = launches().len();
     let terminal = d["extras"]["pty"]["terminal"].clone();
-    let menu = shell.click("pty-permission")
+    let menu = shell.click("status:permission")
         && shell
-            .wait(SETTLE, |d| painted(d, "pty-permission:bypassPermissions"))
+            .wait(SETTLE, |d| {
+                painted(d, "status:permission:bypassPermissions")
+            })
             .0;
-    let picked = shell.click("pty-permission:bypassPermissions");
+    let picked = shell.click("status:permission:bypassPermissions");
     let relaunched = poll(START, || {
         let lines = launches();
         (lines.len() > before
@@ -624,6 +737,211 @@ fn gpui_agent_tab() {
         shown && pill && menu && picked && relaunched && bypassed,
         json!({ "relaunched": relaunched, "permission": d["extras"]["pty"]["permission"], "choices": d["extras"]["pty"]["choices"] }),
     );
+
+    j.step("an unhooked agent's dot reads its output: a prompt blocks it, output works it, quiet after work is done");
+    // `detectState`: launched with agent control off, nothing reports this agent's state.
+    let builtin = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings")
+        .multiplexer
+        .engines
+        .into_iter()
+        .find(|e| e.id == "claude-code")
+        .map(|e| (e.command, e.args))
+        .unwrap_or_default();
+    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    io.handle().block_on(async {
+        set_level(&mut j, &client, AgentControlLevel::Off).await;
+        set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
+    });
+    let unhooked = created(&mut j, "Unhooked CLI", "$WS_UNHOOKED");
+    let shown = open(&mut shell, &unhooked);
+    let (up, d) = shell.wait(START, |d| screen_has(d, "Try \"work\""));
+    let pty = shown_tab(&d)
+        .and_then(|t| t["view"]["terminalId"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let write = |text: &str| {
+        io.handle()
+            .block_on(client.terminal_write(pty.clone(), keystrokes(text)))
+            .is_ok()
+    };
+    let (launched, l) = shell.wait(SETTLE, |d| shown_dot(d).0.as_deref() == Some("ok"));
+    let asked = write("ask\n");
+    let (blocked, b) = shell.wait(SETTLE, |d| shown_dot(d).0.as_deref() == Some("warn"));
+    // A lone Esc closes the prompt once no arrow's bytes follow it.
+    let closed = write("\x1b") && shell.wait(SETTLE, |d| screen_has(d, "Try \"work\"")).0;
+    let streamed = write("stream\n");
+    let (working, w) = shell.wait(SETTLE, |d| shown_dot(d) == (Some("working".into()), true));
+    let (done, o) = shell.wait(SETTLE, |d| shown_dot(d).0.as_deref() == Some("ok"));
+    j.guard(
+        "quiet after its launch's output reads done",
+        shown && up && launched,
+        json!({ "tone": shown_dot(&l).0 }),
+    );
+    j.guard(
+        "a permission prompt reads blocked",
+        asked && blocked,
+        json!({ "tone": shown_dot(&b).0 }),
+    );
+    j.guard(
+        "streaming output reads working, pulsing",
+        closed && streamed && working,
+        json!({ "closed": closed, "tone": shown_dot(&w).0, "pulse": shown_dot(&w).1 }),
+    );
+    j.guard(
+        "quiet after the work reads done",
+        done,
+        json!({ "tone": shown_dot(&o).0 }),
+    );
+
+    j.step("an agent tab going blocked notifies only while the window is inactive");
+    // `maybeNotifyBlocked`: the regex's blocked edge, then a hooked agent's.
+    let paused = (
+        "Unhooked CLI needs you".to_string(),
+        "Agent paused in Claude Code . Waiting for your input.".to_string(),
+    );
+    let blocked_once = |shell: &mut Shell, write: &dyn Fn(&str) -> bool| {
+        let asked = write("ask\n");
+        let (blocked, _) = shell.wait(SETTLE, |d| shown_dot(d).0.as_deref() == Some("warn"));
+        asked && blocked
+    };
+    let close_prompt = |shell: &mut Shell, write: &dyn Fn(&str) -> bool| {
+        write("\x1b") && shell.wait(SETTLE, |d| screen_has(d, "Try \"work\"")).0
+    };
+    shell.set_active(true);
+    let from = notified(&shell.dump()).len();
+    let active_block = blocked_once(&mut shell, &write);
+    shell.next_frames(2);
+    let while_active = notified_since(&shell.dump(), from);
+    let reopened = close_prompt(&mut shell, &write);
+    shell.set_active(false);
+    let from = notified(&shell.dump()).len();
+    let inactive_block = blocked_once(&mut shell, &write);
+    let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
+    let while_inactive = notified_since(&d, from);
+    let closed = close_prompt(&mut shell, &write);
+    shell.set_active(true);
+    j.guard(
+        "blocked with the window active posts nothing; inactive it posts the workstream's needs-you once",
+        active_block
+            && reopened
+            && while_active.is_empty()
+            && inactive_block
+            && told
+            && closed
+            && while_inactive == [paused.clone()],
+        json!({ "active": while_active, "inactive": while_inactive }),
+    );
+    // Hooked: agent control on injects the hooks, so the server reports the block.
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Read));
+    let hooked = created(&mut j, "Hooked CLI", "$WS_HOOKED");
+    let shown = open(&mut shell, &hooked);
+    let (up, d) = shell.wait(START, |d| screen_has(d, "Try \"work\""));
+    let hooked_pty = shown_tab(&d)
+        .and_then(|t| t["view"]["terminalId"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let write_hooked = |text: &str| {
+        io.handle()
+            .block_on(client.terminal_write(hooked_pty.clone(), keystrokes(text)))
+            .is_ok()
+    };
+    shell.set_active(false);
+    let from = notified(&shell.dump()).len();
+    let hooked_block = blocked_once(&mut shell, &write_hooked);
+    let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
+    let posted = notified_since(&d, from);
+    let closed = close_prompt(&mut shell, &write_hooked);
+    shell.set_active(true);
+    j.guard(
+        "a hooked agent's report of a block posts its workstream's needs-you once",
+        shown
+            && up
+            && hooked_block
+            && told
+            && closed
+            && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
+        json!({ "posted": posted }),
+    );
+    // `reconcilePtyAgents`: a block reported while the link was down still posts on reconnect.
+    // Esc fires no hook, so a turn settles the last block first.
+    let worked = write_hooked("work\n")
+        && shell
+            .wait(SETTLE, |d| shown_dot(d).0.is_some_and(|dot| dot != "warn"))
+            .0;
+    let prior = io.handle().block_on(async {
+        (client
+            .list_pty_agents(None)
+            .await
+            .ok()
+            .into_iter()
+            .flatten())
+        .find(|a| a.terminal_id == hooked_pty)
+        .map(|a| format!("{:?}", a.state))
+    });
+    shell.set_active(false);
+    let from = notified(&shell.dump()).len();
+    shell.link().cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    let asked = write_hooked("ask\n");
+    let reported = io.handle().block_on(async {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let blocked = (client
+                .list_pty_agents(None)
+                .await
+                .ok()
+                .into_iter()
+                .flatten())
+            .any(|a| {
+                a.terminal_id == hooked_pty
+                    && matches!(
+                        a.state,
+                        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
+                    )
+            });
+            if blocked || Instant::now() > deadline {
+                return blocked;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    shell.link().cut(false);
+    let (told, d) = shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected" && notified(d).len() > from
+    });
+    shell.next_frames(2);
+    let posted = notified_since(&shell.dump(), from);
+    let closed = close_prompt(&mut shell, &write_hooked);
+    shell.set_active(true);
+    j.guard(
+        "a hooked agent that blocks while the link is down posts its needs-you once it reconnects",
+        worked
+            && lost
+            && asked
+            && reported
+            && told
+            && closed
+            && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
+        json!({ "prior": prior, "lost": lost, "reported": reported, "posted": posted, "state": d["connection"]["state"] }),
+    );
+    io.handle().block_on(async {
+        update_settings(&mut j, &client, |s| {
+            if let Some(e) = s
+                .multiplexer
+                .engines
+                .iter_mut()
+                .find(|e| e.id == "claude-code")
+            {
+                (e.command, e.args) = builtin;
+            }
+        })
+        .await;
+        set_level(&mut j, &client, AgentControlLevel::Read).await;
+    });
 
     j.step("a workstream with a running PTY agent attaches it, and does not launch another");
     let running = created(&mut j, "Running CLI", "$WS_PTY");
@@ -905,6 +1223,108 @@ fn gpui_agent_tab() {
         shown && seeded && !readopted && running,
         json!({ "seeded": seeded, "readopted": readopted, "running": running }),
     );
+
+    j.step("a terminal agent's model and effort go through the status bar's shared cluster, on its model's tiers");
+    let tui = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    io.handle().block_on(set_engine(
+        &mut j,
+        &client,
+        "claude-code",
+        &tui,
+        &["--stub-tui", "--stub-silent-switch"],
+    ));
+    goal_stub::control(&sandbox, "models", MODELS);
+    let _ = io.handle().block_on(client.redetect_binaries());
+    // The doc steps turned the CLI default off; a new workstream's tab is claude's terminal again.
+    let mut settings = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    settings.multiplexer.enabled = true;
+    io.handle()
+        .block_on(client.set_app_settings(settings))
+        .expect("set_app_settings");
+    // Full: the bar drives the agent only when the server may type into it.
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
+    let tiers = created(&mut j, "Model tiers", "$WS_TIERS");
+    let shown = open(&mut shell, &tiers);
+    let (launched, d) = shell.wait(START, |d| d["extras"]["pty"]["terminal"].is_string());
+    let terminal = text(&d, "/extras/pty/terminal");
+    j.alias(&terminal, "$TIERS_TERMINAL");
+    // Typed once its hooks run, so the line reaches the TUI; its statusLine reports Haiku 5.5 at low.
+    let hooks = launch_log(&sandbox, &terminal).join("hooks.log");
+    poll(START, || hooks.exists().then_some(()));
+    io.handle()
+        .block_on(type_line(&client, &terminal, "status"));
+    let (reported, d) = shell.wait(START, |d| {
+        d["extras"]["pty"]["model"] == "claude-haiku-5-5"
+            && d["extras"]["pty"]["efforts"] == json!(["low", "medium", "high"])
+    });
+    let ids = [
+        "status:permission",
+        "status:model",
+        "status:effort",
+        "status:restart",
+    ];
+    let (shared, _) = shell.wait(SETTLE, |d| ids.iter().all(|id| painted(d, id)));
+    let own = ["pty-permission", "pty-model", "pty-effort", "pty-restart"]
+        .iter()
+        .any(|id| painted(&shell.dump(), id));
+    let menu =
+        shell.click("status:effort") && shell.wait(SETTLE, |d| painted(d, "status:effort:high")).0;
+    let rows: Vec<&str> = ["low", "medium", "high", "xhigh", "max", "ultracode"]
+        .into_iter()
+        .filter(|k| painted(&shell.dump(), &format!("status:effort:{k}")))
+        .collect();
+    shell.key("escape");
+    let bar = [
+        "status:model",
+        "status:effort",
+        "status:restart",
+        "scripts-button",
+    ]
+    .map(|id| shell.bounds_of(id));
+    j.guard(
+        "the bar draws the agent's controls with the chat cluster's ids, and its effort menu lists Haiku's three tiers",
+        shown && launched && reported && shared && !own && menu && rows == ["low", "medium", "high"],
+        json!({ "pty": d["extras"]["pty"], "shared": shared, "own": own, "rows": rows }),
+    );
+    j.guard(
+        "model, effort, restart and the scripts button sit side by side",
+        bar.windows(2).all(|w| left_of(w[0], w[1])),
+        // Each pair's order, not its pixels, so the golden holds across fonts and platforms.
+        json!({ "ordered": bar.windows(2).map(|w| left_of(w[0], w[1])).collect::<Vec<_>>() }),
+    );
+
+    j.step("a model pick claude can't confirm relaunches on it, dropping an effort the model doesn't offer");
+    let picked = shell.click("status:model")
+        && shell
+            .wait(SETTLE, |d| painted(d, "status:model:claude:opus"))
+            .0
+        && shell.click("status:model:claude:opus");
+    let (relaunched, d) = shell.wait(START, |d| {
+        d["extras"]["pty"]["terminal"].is_string()
+            && d["extras"]["pty"]["terminal"] != terminal.as_str()
+    });
+    let again = text(&d, "/extras/pty/terminal");
+    j.alias(&again, "$TIERS_RELAUNCH");
+    let argv_file = launch_log(&sandbox, &again).join("argv");
+    let argv = poll(START, || {
+        let argv = std::fs::read_to_string(&argv_file).ok()?;
+        Some(argv.lines().map(str::to_string).collect::<Vec<_>>()).filter(|a| !a.is_empty())
+    })
+    .unwrap_or_default();
+    let model = argv.windows(2).any(|w| w == ["--model", "claude-opus-5-5"]);
+    let effort = argv.iter().any(|a| a == "--effort");
+    j.guard(
+        "the relaunch runs Opus with no --effort, since Opus offers no low",
+        picked && relaunched && model && !effort,
+        json!({ "picked": picked, "relaunched": relaunched, "model": model, "effort": effort }),
+    );
+    goal_stub::clear(&sandbox, "models");
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Read));
 
     shell.quit();
     j.finish();

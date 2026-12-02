@@ -4,6 +4,7 @@
 //! `--features gpui`.
 #![cfg(unix)] // windows: not yet ported
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, Stage};
@@ -11,12 +12,28 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::plans::shared_thoughts;
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const STUB_RECAP: &str = "You asked for a count, and the counter is now 2.";
 const SHOWCASE: &str = include_str!("../fixtures/transcript-showcase.jsonl");
+const PLAN_DOC: &str = "# Saturating counter\n\n## Phase 1: Count\n\n- [ ] Raise it\n";
+const PLAN_TURN: &str = concat!(
+    r##"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t-plan","name":"ExitPlanMode","input":{"plan":"# Ship plan\n\n## Phase 1: Count\n\n- [ ] Raise it\n\n## Phase 2: Ship\n\n- [ ] Tag it\n"}}]},"session_id":"{sid}"}"##,
+    "\n",
+    r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-plan","content":"ok","is_error":false}]},"session_id":"{sid}"}"#,
+);
+/// A Skill tool call, its launch result, and the instructions claude injects after it.
+const SKILL_TURN: &str = concat!(
+    r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t-skill","name":"Skill","input":{"skill":"review"}}]},"session_id":"{sid}"}"#,
+    "\n",
+    r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-skill","content":"Launching skill: review","is_error":false}]},"session_id":"{sid}"}"#,
+    "\n",
+    r#"{"type":"user","isSynthetic":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /skills/review\n\n# Review\n\nRead the diff first."}]},"session_id":"{sid}"}"#,
+);
 
 fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) -> String {
     let (session, _, stream, events) = io
@@ -57,6 +74,26 @@ fn row_id(dump: &Value, kind: &str, text: &str) -> Option<String> {
         .into_iter()
         .find(|r| r["kind"] == kind && r["text"].as_str().is_some_and(|t| t.contains(text)))
         .and_then(|r| r["id"].as_str().map(str::to_string))
+}
+
+fn row_of<'a>(dump: &'a Value, id: &str) -> &'a Value {
+    dump["session"]["rows"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == id))
+        .unwrap_or(&Value::Null)
+}
+
+fn last_row(dump: &Value) -> Option<String> {
+    rows(dump)
+        .last()
+        .and_then(|r| r["id"].as_str().map(str::to_string))
+}
+
+/// The transcript's bottom less the last row's: what is left under the final message.
+fn space_under(shell: &mut Shell, dump: &Value) -> Option<f32> {
+    let row = shell.bounds_of(&format!("row:{}", last_row(dump)?))?;
+    let list = shell.bounds_of("transcript")?;
+    Some(f32::from(list.bottom()) - f32::from(row.bottom()))
 }
 
 fn running(dump: &Value, id: &str) -> Option<bool> {
@@ -154,6 +191,13 @@ fn gpui_transcript() {
         toolbar && copied,
         json!({ "toolbar": toolbar, "copied": copied }),
     );
+    let feedback = shell.dump()["session"]["copied"] == first.as_str();
+    let (reverted, _) = shell.wait(SETTLE, |d| d["session"]["copied"].is_null());
+    j.guard(
+        "the copy button says Copied, then goes back after 1.2s",
+        copied && feedback && reverted,
+        json!({ "feedback": feedback, "reverted": reverted }),
+    );
 
     j.step("a turn of every kind: the subagent runs in the background until its task ends");
     goal_stub::control(&sandbox, "script", SHOWCASE);
@@ -161,6 +205,21 @@ fn gpui_transcript() {
     j.alias(&showcase, "$SHOWCASE_SESSION");
     let (opened, d) = open(&mut shell, &shown, "counter is");
     goal_stub::clear(&sandbox, "script");
+    // Measured now, while the reply's tail sits whole above the composer; guarded below.
+    let headings = row_id(&d, "assistant", "# Heading one").unwrap_or_default();
+    let notes = row_id(&d, "assistant", "Notes on").unwrap_or_default();
+    let (_, m) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("row:{headings}")) && painted(d, &format!("row:{notes}"))
+    });
+    let heading_row = bounds(&mut shell, &format!("row:{headings}")).unwrap_or_default();
+    let notes_row = bounds(&mut shell, &format!("row:{notes}")).unwrap_or_default();
+    // The table's last body row: the notes row ends on it.
+    shell.move_to(gpui::point(
+        gpui::px(notes_row[0] + 24.),
+        gpui::px(notes_row[1] + notes_row[3] - 8.),
+    ));
+    let hovered_table = shell.dump()["session"]["markdown"].clone();
+    let prose = m["session"]["markdown"].clone();
     let explore = row_id(&d, "subagent", "Explore").unwrap_or_default();
     let before = running(&d, &explore);
     // Within this step: a step of its own here would take the Explore guard below as its own.
@@ -187,6 +246,38 @@ fn gpui_transcript() {
         "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
         asked == 0,
         json!({ "settling": settling, "redraws": asked }),
+    );
+    let explore_row = format!("row:{explore}");
+    let jump = "composer:background:t-task";
+    // A shorter window puts Explore above the tail; failing that, the top of the list leaves it below.
+    shell.resize(1400., 620.);
+    let middle = shell
+        .bounds_of("transcript")
+        .map(|b| b.center())
+        .unwrap_or_default();
+    let hidden = shell
+        .wait(Duration::from_secs(2), |d| !painted(d, &explore_row))
+        .0
+        || {
+            shell.scroll(middle, 400.);
+            shell.wait(SETTLE, |d| !painted(d, &explore_row)).0
+        };
+    let listed = shell.click("composer:background") && shell.wait(SETTLE, |d| painted(d, jump)).0;
+    let picked = shell.click(jump);
+    let (revealed, r) = shell.wait(SETTLE, |d| painted(d, &explore_row) && !painted(d, jump));
+    shell.resize(1400., 860.);
+    shell.scroll(middle, -4000.);
+    let (following, _) = shell.wait(SETTLE, |d| d["session"]["following"] == true);
+    j.guard(
+        "with Explore scrolled out of view, its row in the composer's background list closes the list and brings Explore into view",
+        hidden && listed && picked && revealed && following,
+        json!({
+            "hidden": hidden,
+            "listed": listed,
+            "shown": painted(&r, &explore_row),
+            "listOpen": painted(&r, jump),
+            "following": following,
+        }),
     );
     goal_stub::control_for(
         &sandbox,
@@ -216,6 +307,27 @@ fn gpui_transcript() {
         "the Explore subagent shows running after its launch ack, and stops once its task ends",
         opened && before == Some(true) && sent && ended,
         json!({ "before": before, "after": running(&d, &explore) }),
+    );
+
+    j.step("an assistant reply's markdown keeps Tauri's .md metrics");
+    // h1 26 + 4 + 1px rule + 12, then p 23 + 12, h2 12 + 23 + 12, h3 4 + 19 + 12, h4 4 + 18 + 12:
+    // index.css's margins collapsed (a heading's gap is max(prev mb, mt); p is my-3) on whole-pixel
+    // line boxes, BodyLg's 23px lines, the first heading flush and the last line's margin dropped.
+    let expected = 43. + 35. + 47. + 35. + 35. + 35. + 34. + 23.;
+    j.guard(
+        "a row of h1-h4, each over a one-line paragraph, is as tall as Tauri lays it out",
+        (heading_row[3] - expected).abs() <= 1.,
+        json!({ "height": heading_row[3], "expected": expected }),
+    );
+    j.guard(
+        "hovering a table's body row lights nothing: Tauri's table has no row hover",
+        notes_row[3] > 0. && hovered_table["tableRowHover"] == false,
+        json!({ "markdown": hovered_table }),
+    );
+    j.guard(
+        "streamed prose shows whole, without Claude's word fade",
+        prose["streamFade"] == false,
+        json!({ "markdown": prose }),
     );
 
     j.step("an Edit's file card shows its diff on hover");
@@ -288,7 +400,8 @@ fn gpui_transcript() {
                 && s["state"] != "starting"
         });
         let draft = d["session"]["composer"]["text"].clone();
-        let toast = d["shell"]["toast"]["message"].clone();
+        let shown_toast = d["shell"]["toast"].clone();
+        let toast = shown_toast["message"].clone();
         let stdin = sandbox
             .root
             .join("goal-control")
@@ -319,7 +432,518 @@ fn gpui_transcript() {
                 "after": users(&after),
             }),
         );
+        j.guard(
+            "the rewind's warning is a warn toast with Tauri's title and body",
+            shown_toast["message"] == "Rewound the transcript only"
+                && shown_toast["tone"] == "warn"
+                && shown_toast["body"]
+                    == "The agent still remembers the removed turns. Its memory couldn't be truncated in place.",
+            json!({
+                "message": shown_toast["message"],
+                "tone": shown_toast["tone"],
+                "body": shown_toast["body"],
+            }),
+        );
+
+        j.step("a send a rewind cuts before its echo arrived is not kept for the next launch");
+        let stored = sandbox.root.join("desktop/config/native-unsent.json");
+        let holds = |text: &str| std::fs::read_to_string(&stored).is_ok_and(|s| s.contains(text));
+        let stdin = sandbox
+            .root
+            .join("goal-control")
+            .join(&showcase)
+            .join("stdin.log");
+        let reads = |text: &str| {
+            std::fs::read_to_string(&stdin)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains(text))
+                .count()
+        };
+        // The server's half held: the send goes out, its echo never comes back.
+        shell.link().stalled.store(true, Relaxed);
+        let typed = shell.click("composer:input");
+        shell.clear_field();
+        shell.type_text("E2E_CUT");
+        let sent = shell.click("composer:send");
+        let (kept, _) = shell.wait(SETTLE, |_| holds("E2E_CUT"));
+        let target = row_id(&shell.dump(), "user", "E2E_REWIND_A").unwrap_or_default();
+        let hovered = shell.hover(&format!("row:{target}"));
+        let clicked = shell.click(&format!("row:{target}:rewind"));
+        shell.link().stalled.store(false, Relaxed);
+        let (settled, d) = shell.wait(SETTLE, |d| {
+            !users(d)
+                .iter()
+                .any(|t| t.contains("E2E_REWIND") || t.contains("E2E_CUT"))
+                && d["session"]["phase"] == "inSync"
+                && d["session"]["state"] != "starting"
+        });
+        let (dropped, _) = shell.wait(SETTLE, |_| !holds("E2E_CUT"));
+        // Long enough for a send handed back to go out again.
+        shell.wait(Duration::from_secs(3), |_| false);
+        let once = reads("E2E_CUT");
+        j.guard(
+            "the saved copy held the unechoed send, the rewind cuts it, and the copy drops it without sending it again",
+            typed && sent && kept && hovered && clicked && settled && dropped && once == 1,
+            json!({
+                "kept": kept,
+                "settled": settled,
+                "rewound": users(&d),
+                "dropped": dropped,
+                "reads": once,
+            }),
+        );
     }
+
+    j.step("a plan card names its phases, and a second click closes the preview it opened");
+    goal_stub::control_for(&sandbox, &showcase, "script", PLAN_TURN);
+    let asked = io
+        .handle()
+        .block_on(client.send_user_message(
+            showcase.clone(),
+            "E2E_PLAN".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let card = "plan:t-plan";
+    let (planned, d) = shell.wait(SETTLE, |d| painted(d, card));
+    goal_stub::control_for(&sandbox, &showcase, "script", "");
+    let plan = rows(&d)
+        .into_iter()
+        .find(|r| r["kind"] == "plan")
+        .and_then(|r| r["id"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let meta = row_of(&d, &plan)["meta"].clone();
+    shell.click(card);
+    let (opened, o) = shell.wait(SETTLE, |d| {
+        d["session"]["preview"]["toolUseId"] == "t-plan" && row_of(d, &plan)["active"] == true
+    });
+    shell.click(card);
+    let (closed, c) = shell.wait(SETTLE, |d| {
+        d["session"]["preview"].is_null() && row_of(d, &plan)["active"].is_null()
+    });
+    j.guard(
+        "the card's meta reads Plan · 2 phases; a click opens its preview and marks it active, another closes both",
+        asked && planned && meta == "Plan · 2 phases" && opened && closed,
+        json!({
+            "meta": meta,
+            "opened": { "preview": o["session"]["preview"]["toolUseId"], "active": row_of(&o, &plan)["active"] },
+            "closed": { "preview": c["session"]["preview"], "active": row_of(&c, &plan)["active"] },
+        }),
+    );
+
+    j.step("a skill chip's hover says what a click shows");
+    goal_stub::control_for(&sandbox, &showcase, "script", SKILL_TURN);
+    let asked = io
+        .handle()
+        .block_on(client.send_user_message(
+            showcase.clone(),
+            "E2E_SKILL".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (listed, d) = shell.wait(SETTLE, |d| rows(d).iter().any(|r| r["kind"] == "skill"));
+    goal_stub::control_for(&sandbox, &showcase, "script", "");
+    let skill = rows(&d)
+        .into_iter()
+        .find(|r| r["kind"] == "skill")
+        .and_then(|r| r["id"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let chip = format!("row:{skill}:skill");
+    let hovered = shell.wait(SETTLE, |d| painted(d, &chip)).0 && shell.hover(&chip);
+    let tip = format!("{chip}:tip");
+    let (tipped, _) = shell.wait(Duration::from_secs(5), |d| painted(d, &tip));
+    j.guard(
+        "hovering the chip shows its tooltip",
+        asked && listed && hovered && tipped,
+        json!({ "listed": listed, "hovered": hovered, "tooltip": tipped }),
+    );
+
+    j.step("a written plan doc's card takes the doc's heading and the doc-with-lines icon");
+    let shared = io
+        .handle()
+        .block_on(shared_thoughts(&mut j, &client, &project));
+    let doc = shared.join("plans").join("saturating-counter.md");
+    std::fs::create_dir_all(doc.parent().expect("a plans dir")).expect("create the plans dir");
+    std::fs::write(&doc, PLAN_DOC).expect("write the plan");
+    let write = json!({
+        "type": "assistant",
+        "message": { "role": "assistant", "content": [{
+            "type": "tool_use", "id": "t-plan-doc", "name": "Write",
+            "input": { "file_path": doc.display().to_string(), "content": PLAN_DOC },
+        }]},
+        "session_id": "{sid}",
+    });
+    let done = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-plan-doc","content":"ok","is_error":false}]},"session_id":"{sid}"}"#;
+    goal_stub::control_for(&sandbox, &showcase, "script", &format!("{write}\n{done}"));
+    let asked = io
+        .handle()
+        .block_on(client.send_user_message(
+            showcase.clone(),
+            "E2E_PLAN_DOC".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let card = "plan:t-plan-doc";
+    let doc_card = |d: &Value| {
+        rows(d)
+            .into_iter()
+            .rev()
+            .find(|r| r["kind"] == "plan")
+            .unwrap_or(Value::Null)
+    };
+    // The meta's time arrives with the doc's read, and so does the title.
+    let (read, d) = shell.wait(SETTLE, |d| {
+        painted(d, card)
+            && doc_card(d)["meta"]
+                .as_str()
+                .is_some_and(|m| m.split(" · ").count() == 3)
+            && row_id(d, "assistant", "counter is").is_some()
+            && last_row(d).is_some_and(|id| row_of(d, &id)["kind"] == "assistant")
+    });
+    goal_stub::control_for(&sandbox, &showcase, "script", "");
+    let titled = doc_card(&d);
+    j.guard(
+        "the card reads Saturating counter, not the file name, beside the docText icon",
+        asked && read && titled["title"] == "Saturating counter" && titled["icon"] == "DocText",
+        json!({ "read": read, "title": titled["title"], "icon": titled["icon"] }),
+    );
+
+    j.step("a plan card's click to preview hint needs 340px of content, as Tauri's @container measures it");
+    let hint = format!("{card}:hint");
+    let measure = |shell: &mut Shell| {
+        shell.next_frames(2);
+        let width = shell
+            .bounds_of(card)
+            .map_or(0., |b| f32::from(b.size.width));
+        let shown = painted(&shell.dump(), &hint);
+        // The probe fills the padding box; the content box is 13px in each side.
+        (width, shown, width - 26. >= 340.)
+    };
+    let (wide_card, wide_hint, wide_fits) = measure(&mut shell);
+    shell.resize(1180., 860.);
+    let (narrow_card, narrow_hint, narrow_fits) = measure(&mut shell);
+    shell.resize(1400., 860.);
+    shell.wait(SETTLE, |d| d["session"]["following"] == true);
+    j.guard(
+        "the hint shows on the wide card and hides on the narrow one, each by its content width",
+        wide_fits && !narrow_fits && wide_hint == wide_fits && narrow_hint == narrow_fits,
+        json!({
+            "wide": { "card": wide_card, "hint": wide_hint },
+            "narrow": { "card": narrow_card, "hint": narrow_hint },
+        }),
+    );
+
+    j.step("a final assistant message leaves Tauri's 12px more under it than a final user message");
+    let (_, d) = shell.wait(SETTLE, |d| d["session"]["following"] == true);
+    let assistant_space = space_under(&mut shell, &d);
+    goal_stub::control_for(&sandbox, &showcase, "hold", "");
+    let held = io
+        .handle()
+        .block_on(client.send_user_message(
+            showcase.clone(),
+            "E2E_HELD_GAP".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (user_last, d) = shell.wait(SETTLE, |d| {
+        d["session"]["following"] == true
+            && last_row(d).is_some_and(|id| {
+                row_of(d, &id)["kind"] == "user"
+                    && row_of(d, &id)["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("E2E_HELD_GAP"))
+            })
+    });
+    shell.next_frames(2);
+    let user_space = space_under(&mut shell, &d);
+    let _ = std::fs::remove_file(
+        sandbox
+            .root
+            .join("goal-control")
+            .join(&showcase)
+            .join("hold"),
+    );
+    goal_stub::control(&sandbox, "release", "");
+    let (replied, _) = shell.wait(SETTLE, |d| {
+        last_row(d).is_some_and(|id| row_of(d, &id)["kind"] == "assistant")
+            && d["session"]["streaming"] != true
+    });
+    j.guard(
+        "under the final reply sits 12px more than under the final user message",
+        held && user_last
+            && replied
+            && assistant_space
+                .zip(user_space)
+                .is_some_and(|(a, u)| (a - u - 12.).abs() <= 1.),
+        json!({
+            "held": held,
+            "userLast": user_last,
+            "replied": replied,
+            "assistant": assistant_space,
+            "user": user_space,
+        }),
+    );
+
+    j.step("a message from another agent shows its kind, and Open agent opens that agent's tab");
+    let from = format!("[from agent \"Scout\" · {quiet}]\nE2E_INCOMING");
+    let delivered = io
+        .handle()
+        .block_on(client.send_user_message(showcase.clone(), from, Vec::new(), None, None, None))
+        .is_ok();
+    let (arrived, d) = shell.wait(SETTLE, |d| {
+        rows(d)
+            .iter()
+            .any(|r| r["kind"] == "user" && r["incoming"].is_object())
+    });
+    let incoming = rows(&d)
+        .into_iter()
+        .find(|r| r["kind"] == "user" && r["incoming"].is_object())
+        .unwrap_or_default();
+    let link = format!("row:{}:link:0", incoming["id"].as_str().unwrap_or_default());
+    let linked = shell.click(&link);
+    let (reached, r) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == short.as_str() && d["session"]["id"] == quiet.as_str()
+    });
+    j.guard(
+        "the row carries the agent kind and its Open agent link, which shows the sender's workstream and tab",
+        delivered
+            && arrived
+            && incoming["incoming"]["kind"] == "agent"
+            && incoming["incoming"]["links"] == json!(["Open agent"])
+            && linked
+            && reached,
+        json!({
+            "incoming": incoming["incoming"],
+            "linked": linked,
+            "reached": reached,
+            "route": r["shell"]["route"]["workstream"],
+        }),
+    );
+
+    j.step("Open agent on a sender that has ended opens its tab from its workstream's sessions, not a not-found toast");
+    let gone = start(&io, &mut j, &client, &shown, "E2E_GONE");
+    j.alias(&gone, "$GONE_SESSION");
+    let ended = io.handle().block_on(async {
+        let killed = client.kill_session(gone.clone()).await.is_ok();
+        let deadline = std::time::Instant::now() + SETTLE;
+        loop {
+            let listed = (client.list_active_sessions().await.ok())
+                .is_none_or(|rows| rows.iter().any(|a| a.session.id == gone));
+            if !listed || std::time::Instant::now() > deadline {
+                return killed && !listed;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let from = format!("[from agent \"Ghost\" · {gone}]\nE2E_FROM_GONE");
+    let delivered = io
+        .handle()
+        .block_on(client.send_user_message(quiet.clone(), from, Vec::new(), None, None, None))
+        .is_ok();
+    let from_gone = |d: &Value| {
+        rows(d)
+            .into_iter()
+            .find(|r| r["kind"] == "user" && r["incoming"].is_object())
+    };
+    let (arrived, d) = shell.wait(SETTLE, |d| from_gone(d).is_some());
+    let link = format!(
+        "row:{}:link:0",
+        from_gone(&d)
+            .and_then(|r| r["id"].as_str().map(str::to_string))
+            .unwrap_or_default()
+    );
+    let linked = shell.click(&link);
+    let active = |d: &Value| {
+        let pane = &d["shell"]["tabs"]["panes"][0];
+        (pane["tabs"].as_array().into_iter().flatten())
+            .find(|t| t["id"] == pane["active"])
+            .and_then(|t| t["key"].as_str().map(str::to_string))
+    };
+    let (reached, r) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == shown.as_str()
+            && active(d).as_deref() == Some(gone.as_str())
+    });
+    j.guard(
+        "the ended sender's tab opens in its workstream",
+        ended
+            && delivered
+            && arrived
+            && linked
+            && reached
+            && r["shell"]["toast"]["message"] != "Agent not found",
+        json!({
+            "ended": ended,
+            "arrived": arrived,
+            "linked": linked,
+            "route": r["shell"]["route"]["workstream"],
+            "active": active(&r),
+        }),
+    );
+    let back = format!("workstreams:{short}");
+    shell.click(&back);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == short.as_str() && d["session"]["id"] == quiet.as_str()
+    });
+
+    j.step("a turn that ends with the window in the background gets a recap line; one that ends in view doesn't");
+    let activity = |d: &Value| d["session"]["composer"]["activity"].clone();
+    let send = |text: &str| {
+        io.handle()
+            .block_on(client.send_user_message(
+                quiet.clone(),
+                text.into(),
+                Vec::new(),
+                None,
+                None,
+                None,
+            ))
+            .is_ok()
+    };
+    let ended = |d: &Value, prompt: &str| {
+        rows(d)
+            .iter()
+            .skip_while(|r| {
+                r["kind"] != "user" || !r["text"].as_str().is_some_and(|t| t.contains(prompt))
+            })
+            .any(|r| r["kind"] == "assistant")
+            && activity(d)["detail"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("done "))
+    };
+    shell.set_active(false);
+    let away = send("E2E_AWAY");
+    let (recapped, a) = shell.wait(SETTLE, |d| activity(d)["recap"] == STUB_RECAP);
+    shell.set_active(true);
+    j.guard(
+        "the turn that ended while the window was inactive shows the recap",
+        away && recapped,
+        json!({ "recap": activity(&a)["recap"] }),
+    );
+    let here = send("E2E_HERE");
+    let (done, _) = shell.wait(SETTLE, |d| ended(d, "E2E_HERE"));
+    // Long enough for a recap the in-view turn should not have asked for to land.
+    let (_, h) = shell.wait(Duration::from_secs(3), |_| false);
+    j.guard(
+        "the next turn, which ends in view, clears it and asks for none",
+        here && done && activity(&h)["recap"].is_null(),
+        json!({ "done": done, "recap": activity(&h)["recap"] }),
+    );
+
+    j.step("another device's turn: a skeleton holds its place until it's pulled");
+    let oracle = io.handle().block_on(async {
+        let oracle = server.connect().await;
+        oracle
+            .announce_client("e2e-oracle".into(), "Oracle".into(), Vec::new())
+            .await
+            .expect("announce the oracle");
+        oracle
+    });
+    shell.resize(1400., 620.);
+    let lines: Vec<String> = (1..=40).map(|n| format!("Foreign line {n}.")).collect();
+    let foreign = json!({
+        "type": "assistant",
+        "message": { "role": "assistant", "content": [{ "type": "text", "text": lines.join("\n\n") }] },
+        "session_id": "{sid}",
+    });
+    goal_stub::control_for(&sandbox, &quiet, "script", &foreign.to_string());
+    let sent = io
+        .handle()
+        .block_on(oracle.send_user_message(
+            quiet.clone(),
+            "E2E_FOREIGN".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (behind, b) = shell.wait(SETTLE, |d| {
+        d["session"]["phase"] == "behind" && painted(d, "transcript:held")
+    });
+    let avatars: Vec<[f32; 4]> = (0..2)
+        .filter_map(|i| bounds(&mut shell, &format!("transcript:held:avatar:{i}")))
+        .collect();
+    let rows_apart = avatars
+        .get(1)
+        .zip(avatars.first())
+        .map(|(second, first)| second[1] - first[1]);
+    j.guard(
+        "while behind, the skeleton shows two rows, each a 22px avatar beside its bars, static",
+        sent && behind
+            && avatars.len() == 2
+            && avatars.iter().all(|a| near(a[2], 22.) && near(a[3], 22.))
+            && b["session"]["held"]["shimmer"] == false,
+        json!({
+            "behind": behind,
+            "avatars": avatars.iter().map(|a| [a[2], a[3]]).collect::<Vec<_>>(),
+            "rowsApart": rows_apart,
+            "held": b["session"]["held"],
+        }),
+    );
+    // A pull applies the held items in one step, so `syncing` never lasts a frame here.
+    let pulled = shell.click("composer:pull");
+
+    j.step("the New from line stays until it's read past through the top of the transcript");
+    let (landed, l) = shell.wait(SETTLE, |d| {
+        pulled && d["session"]["phase"] == "inSync" && d["session"]["divider"].is_string()
+    });
+    let unseen = landed && !painted(&l, "transcript:divider");
+    let middle = shell
+        .bounds_of("transcript")
+        .map(|b| b.center())
+        .unwrap_or_default();
+    let seen = (0..60).any(|_| {
+        shell.scroll(middle, 2.);
+        painted(&shell.dump(), "transcript:divider")
+    });
+    let kept = shell.dump()["session"]["divider"].is_string();
+    shell.scroll(middle, -4000.);
+    let (cleared, c) = shell.wait(SETTLE, |d| d["session"]["divider"].is_null());
+    j.guard(
+        "carried off by the pin it stays, seen it stays, and scrolled past the top it goes",
+        unseen && seen && kept && cleared,
+        json!({
+            "divider": l["session"]["divider"],
+            "unseen": unseen,
+            "seen": seen,
+            "kept": kept,
+            "after": c["session"]["divider"],
+        }),
+    );
+
+    j.step("the slash menu's row under the pointer is its active row, as Tauri's onMouseEnter makes it");
+    let typed = shell.click("composer:input");
+    shell.type_text("/");
+    let (listed, _) = shell.wait(SETTLE, |d| {
+        d["session"]["composer"]["menu"]["rows"]
+            .as_array()
+            .is_some_and(|r| r.len() >= 2)
+            && painted(d, "composer:suggestion:1")
+    });
+    let hovered = shell.hover("composer:suggestion:1");
+    let (followed, m) = shell.wait(Duration::from_secs(2), |d| {
+        d["session"]["composer"]["menu"]["active"] == 1
+    });
+    shell.key("escape");
+    shell.clear_field();
+    j.guard(
+        "hovering the second row makes it the active one",
+        typed && listed && hovered && followed,
+        json!({ "listed": listed, "active": m["session"]["composer"]["menu"]["active"] }),
+    );
 
     shell.quit();
     j.finish();

@@ -208,6 +208,12 @@ impl PtyAgents {
         Ok(path)
     }
 
+    /// A fresh dir under the launch root, so a relaunch never shares one with the exit it follows.
+    pub(crate) fn chat_launch_dir(&self) -> PathBuf {
+        self.launch_root
+            .join(format!("chat-{}", uuid::Uuid::new_v4()))
+    }
+
     pub(crate) fn remove_launch_dir(&self, terminal_id: &str) {
         let dir = self.launch_root.join(terminal_id);
         if let Err(e) = std::fs::remove_dir_all(&dir) {

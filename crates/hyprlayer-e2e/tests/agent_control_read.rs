@@ -189,7 +189,8 @@ async fn agent_control_read() {
     );
     let mcp_config: Value = flag_values(&argv, "--mcp-config")
         .first()
-        .and_then(|raw| serde_json::from_str(raw).ok())
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or(Value::Null);
     let entry = &mcp_config["mcpServers"]["hyprlayer"];
     let mcp_env_keys: Vec<String> = entry["env"]
