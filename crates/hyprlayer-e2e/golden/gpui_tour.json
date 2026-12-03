@@ -5,7 +5,7 @@
       "step": "Help › Take the tour starts first run at its intro",
       "guards": [
         {
-          "guard": "the intro shows unanchored over the scrim, and the what's-new card closes",
+          "guard": "the intro shows unanchored over the scrim, with no card open",
           "ok": true,
           "evidence": {
             "active": {
@@ -117,6 +117,13 @@
           "evidence": {
             "tryIt": "done",
             "toast": null
+          }
+        },
+        {
+          "guard": "the dock stays shut under the coach mark, rather than expanding on the send",
+          "ok": true,
+          "evidence": {
+            "dock": "closed"
           }
         },
         {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { compareVersions, launchPlan, pathSteps, seenThrough, whatsNewSteps } from "./selection";
+import { compareVersions, owesFirstRun, pathSteps, seenThrough, startsOwedFirstRun, whatsNewSteps } from "./selection";
 import { PRE_TOUR_VERSION, STEPS, type TourStep } from "./steps";
 
 const step = (id: string, since: string, feature = id): TourStep => ({
@@ -45,28 +45,21 @@ describe("whatsNewSteps", () => {
   });
 });
 
-describe("launchPlan", () => {
-  const base = { stored: true, lastSeen: null, seen: [], hasProjects: true, firstRunStatus: "new" };
-
-  it("opens first run on a new install with no projects", () => {
-    expect(launchPlan({ ...base, stored: false, hasProjects: false })).toEqual({ path: "firstRun" });
+describe("first run", () => {
+  it("is owed to a new install with no projects", () => {
+    expect(owesFirstRun({ stored: false, hasProjects: false })).toBe(true);
   });
 
-  it("treats an upgrade from before the tour as having seen the last pre-tour release", () => {
-    const plan = launchPlan({ ...base, stored: false });
-    expect(plan?.path).toBe("whatsNew");
-    expect(plan && "steps" in plan && plan.steps.map((s) => s.id)).toEqual(
-      whatsNewSteps(PRE_TOUR_VERSION, []).map((s) => s.id),
-    );
+  it("isn't owed to an upgrade, or an install with projects", () => {
+    expect(owesFirstRun({ stored: true, hasProjects: false })).toBe(false);
+    expect(owesFirstRun({ stored: false, hasProjects: true })).toBe(false);
   });
 
-  it("offers nothing once this version's steps are seen", () => {
-    const latest = seenThrough("0.8.24", pathSteps("whatsNew"));
-    expect(launchPlan({ ...base, lastSeen: latest })).toBeNull();
-  });
-
-  it("leaves a first run that is under way alone", () => {
-    expect(launchPlan({ ...base, firstRunStatus: "paused" })).toBeNull();
+  it("starts only once a project exists, and not after Help ran it", () => {
+    expect(startsOwedFirstRun({ owed: true, hasProjects: false, status: "new" })).toBe(false);
+    expect(startsOwedFirstRun({ owed: true, hasProjects: true, status: "new" })).toBe(true);
+    expect(startsOwedFirstRun({ owed: true, hasProjects: true, status: "skipped" })).toBe(false);
+    expect(startsOwedFirstRun({ owed: false, hasProjects: true, status: "new" })).toBe(false);
   });
 });
 

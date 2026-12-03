@@ -186,6 +186,11 @@ export const commands = {
 	 */
 	readAttachment: (path: string) => typedError<string, AppError>(__TAURI_INVOKE("read_attachment", { path })),
 	setBinaryOverride: (kind: BinaryKind, path: string | null) => typedError<BinaryStatus[], AppError>(__TAURI_INVOKE("set_binary_override", { kind, path })),
+	/**
+	 *  Empty when the server can't read the changelog or predates `release_notes`;
+	 *  the webview then fetches it itself.
+	 */
+	getReleaseNotes: () => typedError<ReleaseNotes[], AppError>(__TAURI_INVOKE("get_release_notes")),
 	setTrafficLightInset: (x: number | null, y: number | null) => typedError<null, AppError>(__TAURI_INVOKE("set_traffic_light_inset", { x, y })),
 	redetectBinaries: () => typedError<BinaryStatus[], AppError>(__TAURI_INVOKE("redetect_binaries")),
 	detectCliInstallMethods: () => typedError<CliInstallMethod[], AppError>(__TAURI_INVOKE("detect_cli_install_methods")),
@@ -1868,6 +1873,14 @@ export type RelatedLink = {
 export type RelatedTarget = { kind: "doc"; id: string; title: string; docType: string | null; relPath: string } | { kind: "external"; url: string } | { kind: "unresolved"; ambiguous: boolean };
 
 export type RelaunchReason = "providerSettings";
+
+/**  One release's entry in the published `changelog.json`. */
+export type ReleaseNotes = {
+	version: string,
+	date: string,
+	summary: string,
+	notes: string[],
+};
 
 export type RepoPathStatus = "missing" | "nonGit" | "bare" | "unborn" | "ready";
 

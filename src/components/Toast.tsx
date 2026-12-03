@@ -24,7 +24,7 @@ function ToastIcon({ tone }: { tone: ToastTone }) {
 }
 
 export function Toast() {
-  const { visible, shown, title, message, tone, action, timed, hide } = useToast();
+  const { visible, shown, title, message, link, tone, action, timed, hide } = useToast();
   const dismissRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const unmountRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -107,16 +107,23 @@ export function Toast() {
         <div className="min-w-0">
           <p className="text-body font-semibold text-ink">{title}</p>
           {message && <p className="mt-0.5 text-ui text-ink-dim">{message}</p>}
-          {action && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => void runAction()}
-              disabled={acting}
-              className="mt-2.5"
-            >
-              {acting ? (action.busyLabel ?? action.label) : action.label}
-            </Button>
+          {(action || link) && (
+            <div className="mt-2.5 flex items-center gap-3">
+              {action && (
+                <Button variant="primary" size="sm" onClick={() => void runAction()} disabled={acting}>
+                  {acting ? (action.busyLabel ?? action.label) : action.label}
+                </Button>
+              )}
+              {link && (
+                <button
+                  type="button"
+                  onClick={() => void link.onClick()}
+                  className="text-ui text-ink-2 hover:text-ink hover:underline focus-visible:underline focus:outline-none"
+                >
+                  {link.label}
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>

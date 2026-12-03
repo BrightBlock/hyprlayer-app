@@ -4,8 +4,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    div, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::OmarchyStatus;
@@ -310,19 +310,24 @@ impl Desktop {
     pub fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (services, bootstrap) = (self.services.clone(), self.bootstrap.clone());
         let wizard = cx.new(|cx| Onboarding::new(services, bootstrap, window, cx));
-        let closed = cx.subscribe(&wizard, |this, _, _: &onboarding::Close, cx| {
-            this.close_setup(cx)
-        });
+        let closed = cx.subscribe_in(
+            &wizard,
+            window,
+            |this, _, _: &onboarding::Close, window, cx| this.close_setup(window, cx),
+        );
         self.setup = Setup::Shown(wizard, closed);
         self.tour.update(cx, |t, cx| t.set_suspended(true, cx));
         cx.notify();
     }
 
     /// Every way out lands on Home, as `Onboarding.tsx` navigates to `/`.
-    fn close_setup(&mut self, cx: &mut Context<Self>) {
+    fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = Setup::Hidden;
         self.setup_dismissed = true;
         self.navigation.update(cx, |n, cx| n.go(Route::Home, cx));
+        // The wizard held focus; without it the shell's chords and Help reach nothing.
+        let shell = self.navigation.focus_handle(cx);
+        window.focus(&shell, cx);
         self.tour.update(cx, |t, cx| t.set_suspended(false, cx));
         cx.notify();
     }

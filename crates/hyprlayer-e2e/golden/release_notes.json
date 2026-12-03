@@ -1,0 +1,61 @@
+{
+  "scenario": "release_notes",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "release_notes": true
+          },
+          "guard": "the hello lists release_notes",
+          "ok": true
+        }
+      ],
+      "step": "the server says in its hello that it answers release notes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": [
+            {
+              "date": "2026-12-02",
+              "notes": [
+                "One.",
+                "Two."
+              ],
+              "summary": "Update notices say what changed.",
+              "version": "0.9.3"
+            },
+            {
+              "date": "2026-12-01",
+              "notes": [],
+              "summary": "Older.",
+              "version": "0.9.2"
+            }
+          ],
+          "guard": "the newest release comes first with its summary and notes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "redirects": 1,
+            "served": 1
+          },
+          "guard": "the fetch followed the redirect to the file",
+          "ok": true
+        }
+      ],
+      "step": "the changelog is read through its redirect"
+    },
+    {
+      "guards": [
+        {
+          "evidence": [],
+          "guard": "an unreadable changelog is an empty list, not an error",
+          "ok": true
+        }
+      ],
+      "step": "a changelog the server can't read answers empty, so the desktop falls back"
+    }
+  ]
+}

@@ -1,12 +1,12 @@
-//! The what's-new card: once per version on its own, Later settling it, a replay from Help,
-//! and Show me starting the tour at its step. Needs `--features gpui`.
+//! What's new: the release notes card once per update, its notes under Settings › General, and
+//! the tour's card from Help, with Show me starting the tour at its step. Needs `--features gpui`.
 
 use std::time::Duration;
 
 use gpui::AppContext as _;
-use hyprlayer_desktop::features::tour::APP_VERSION;
+use hyprlayer_desktop::features::tour::{release_notes, APP_VERSION};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{page, painted, Shell, RELEASE_NOTES_FILE};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 use hyprlayer_ui::track::Tracker;
@@ -15,6 +15,18 @@ const SETTLE: Duration = Duration::from_secs(30);
 
 fn tour(d: &Value) -> &Value {
     &d["tour"]
+}
+
+fn notes(d: &Value) -> &Value {
+    &d["tour"]["releaseNotes"]
+}
+
+/// The settings chord's All settings, as a user reaches General.
+fn open_settings(shell: &mut Shell) -> bool {
+    let (_, handled) = shell.chord("nav.settings");
+    let link = "quick-settings:link:all-settings";
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, link));
+    handled && shown && shell.click(link)
 }
 
 /// The highlight is the tracked control grown by 2px on every side, as far as the window shows.
@@ -93,83 +105,146 @@ fn gpui_whats_new() {
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
     let mut shell = Shell::open_fresh(&io, &sandbox);
 
-    j.step("an upgrade with projects and no tour store gets the card once");
-    let (opened, d) = shell.wait(SETTLE, |d| {
-        connected(d) && tour(d)["decided"] == json!(true) && painted(d, "whats-new")
+    let entry = release_notes::bundled().expect("changelog.json has this version");
+
+    j.step("a fresh install with projects settles this version without a card");
+    let (decided, d) = shell.wait(SETTLE, |d| {
+        connected(d) && tour(d)["decided"] == json!(true)
+    });
+    let disk = on_disk_at(&shell.release_notes_file(), |v| {
+        v["seenVersion"] == json!(APP_VERSION)
     });
     j.guard(
-        "the card opens on its own, for what shipped since the last release before the tour",
-        opened
-            && tour(&d)["card"]["since"] == json!("0.8.24")
-            && tour(&d)["card"]["replay"] == json!(false),
-        json!({ "card": tour(&d)["card"] }),
+        "nothing opens on its own, and this version is recorded as seen",
+        decided
+            && !painted(&d, "release-notes")
+            && !painted(&d, "whats-new")
+            && tour(&d)["cardOpen"] == json!(false)
+            && notes(&d)["seenVersion"] == json!(APP_VERSION)
+            && disk["seenVersion"] == json!(APP_VERSION),
+        json!({ "seenVersion": notes(&d)["seenVersion"], "onDisk": disk["seenVersion"] }),
     );
     j.guard(
         "first run does not start for a profile that has projects",
         tour(&d)["firstRun"]["status"] == json!("new") && tour(&d)["active"].is_null(),
         json!({ "firstRun": tour(&d)["firstRun"]["status"] }),
     );
-    let rows = ["wn.resume", "wn.server"].map(|id| format!("whats-new-show:{id}"));
     j.guard(
-        "it lists only the steps this client can run, with the walkthrough on top",
-        rows.iter().all(|r| painted(&d, r))
-            && !painted(&d, "whats-new-show:wn.remote")
-            && painted(&d, "whats-new-walkthrough"),
-        json!({ "rows": rows }),
-    );
-    j.guard(
-        "the store was written at launch, so a relaunch counts as stored",
+        "the tour store was written at launch, so a relaunch counts as stored",
         tour(&d)["storedAtLaunch"] == json!(false) && shell.tour_file().is_file(),
         json!({ "storedAtLaunch": tour(&d)["storedAtLaunch"] }),
     );
 
-    j.step("Later settles this version");
-    shell.click("whats-new-later");
-    let (closed, d) = shell.wait(SETTLE, |d| tour(d)["cardOpen"] == json!(false));
-    let disk = on_disk(&shell, |v| v["lastSeenVersion"] == json!(APP_VERSION));
+    j.step("the first launch of an update shows its notes once");
+    let mut shell = shell.reopen_after(&io, &sandbox, |dir| {
+        std::fs::remove_file(dir.join(RELEASE_NOTES_FILE)).expect("drop the notes store");
+    });
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        connected(d) && tour(d)["decided"] == json!(true) && painted(d, "release-notes")
+    });
+    let shown = &notes(&d)["shown"];
+    let more = entry.notes.len() > release_notes::SHOWN_NOTES;
     j.guard(
-        "the card closes and records this version as seen, in memory and on disk",
-        closed
-            && !painted(&d, "whats-new")
-            && tour(&d)["lastSeenVersion"] == json!(APP_VERSION)
-            && disk["lastSeenVersion"] == json!(APP_VERSION),
-        json!({ "lastSeenVersion": tour(&d)["lastSeenVersion"], "onDisk": disk["lastSeenVersion"] }),
+        "the card shows this version's summary and at most three of its notes",
+        opened
+            && shown["label"] == json!(format!("WHAT’S NEW IN V{APP_VERSION}"))
+            && shown["summary"] == json!(entry.summary)
+            && shown["notes"]
+                == json!(entry
+                    .notes
+                    .iter()
+                    .take(release_notes::SHOWN_NOTES)
+                    .collect::<Vec<_>>()),
+        json!({ "opened": opened }),
+    );
+    j.guard(
+        "See all changes shows only when there are more notes than that",
+        shown["seeAll"] == json!(more) && painted(&d, "release-notes-all") == more,
+        json!({}),
+    );
+    j.guard(
+        "the tour's own card stays closed",
+        tour(&d)["cardOpen"] == json!(false) && !painted(&d, "whats-new"),
+        json!({ "cardOpen": tour(&d)["cardOpen"] }),
     );
 
-    j.step("a relaunch shows no card");
+    j.step("its ✕ settles this version, and a relaunch shows no card");
+    shell.click("release-notes-dismiss");
+    let (closed, d) = shell.wait(SETTLE, |d| !painted(d, "release-notes"));
+    let disk = on_disk_at(&shell.release_notes_file(), |v| {
+        v["seenVersion"] == json!(APP_VERSION)
+    });
+    j.guard(
+        "the card closes and records this version, in memory and on disk",
+        closed && notes(&d)["open"].is_null() && disk["seenVersion"] == json!(APP_VERSION),
+        json!({ "onDisk": disk["seenVersion"] }),
+    );
     let mut shell = shell.reopen(&io, &sandbox);
     let (decided, d) = shell.wait(SETTLE, |d| {
         connected(d) && tour(d)["decided"] == json!(true)
     });
     j.guard(
-        "the stored store keeps the card closed",
-        decided
-            && tour(&d)["cardOpen"] == json!(false)
-            && tour(&d)["storedAtLaunch"] == json!(true),
-        json!({ "cardOpen": tour(&d)["cardOpen"], "storedAtLaunch": tour(&d)["storedAtLaunch"] }),
+        "the relaunch keeps it closed",
+        decided && notes(&d)["open"].is_null() && !painted(&d, "release-notes"),
+        json!({ "open": notes(&d)["open"] }),
     );
 
-    j.step("a store set back to the release before brings the card back, once");
-    let file = shell.tour_file();
+    j.step("this version's notes are all under Settings › General");
+    let file = shell.release_notes_file();
     let mut shell = shell.reopen_after(&io, &sandbox, |_| {
-        let mut stored = on_disk_at(&file, |v| v["lastSeenVersion"] == json!(APP_VERSION));
-        stored["lastSeenVersion"] = json!("0.8.24");
-        std::fs::write(&file, stored.to_string()).expect("set the store back");
+        std::fs::write(&file, json!({ "seenVersion": "0.0.1" }).to_string())
+            .expect("set the notes store back");
     });
-    let (again, d) = shell.wait(SETTLE, |d| {
-        connected(d) && tour(d)["decided"] == json!(true) && painted(d, "whats-new")
+    let (again, _) = shell.wait(SETTLE, |d| connected(d) && painted(d, "release-notes"));
+    let opened = if more {
+        shell.click("release-notes-all")
+    } else {
+        shell.click("release-notes-dismiss") && open_settings(&mut shell)
+    };
+    let (listed, d) = shell.wait(SETTLE, |d| {
+        page(d) == "settings" && painted(d, "settings-release-notes")
     });
     j.guard(
-        "the card opens again for the same steps",
-        again && tour(&d)["card"]["since"] == json!("0.8.24"),
-        json!({ "since": tour(&d)["card"]["since"], "rows": tour(&d)["card"]["rows"] }),
+        "an older seen version brings the card back, and it leads to every note in General",
+        again
+            && opened
+            && listed
+            && d["shell"]["settings"]["section"] == json!("general")
+            && d["shell"]["settings"]["page"]["releaseNotes"]["notes"] == json!(entry.notes.len())
+            && !painted(&d, "release-notes"),
+        json!({ "section": d["shell"]["settings"]["section"] }),
     );
-    shell.click("whats-new-dismiss");
-    let (dismissed, d) = shell.wait(SETTLE, |d| tour(d)["cardOpen"] == json!(false));
     j.guard(
-        "its ✕ settles the version as Later does",
-        dismissed && tour(&d)["lastSeenVersion"] == json!(APP_VERSION),
-        json!({ "lastSeenVersion": tour(&d)["lastSeenVersion"] }),
+        "leaving the card that way settles the version too",
+        notes(&d)["seenVersion"] == json!(APP_VERSION),
+        json!({ "seenVersion": notes(&d)["seenVersion"] }),
+    );
+
+    j.step("Help › What's new opens the tour's card with what shipped since the tour");
+    let picked = help(&mut shell, "What's New", "help.whatsNew");
+    let (opened, d) = shell.wait(SETTLE, |d| painted(d, "whats-new"));
+    let rows = ["wn.resume", "wn.server"].map(|id| format!("whats-new-show:{id}"));
+    j.guard(
+        "it lists only the steps this client can run, with the walkthrough on top",
+        picked
+            && opened
+            && tour(&d)["card"]["since"] == json!("0.8.24")
+            && tour(&d)["card"]["replay"] == json!(false)
+            && rows.iter().all(|r| painted(&d, r))
+            && !painted(&d, "whats-new-show:wn.remote")
+            && painted(&d, "whats-new-walkthrough"),
+        json!({ "card": tour(&d)["card"] }),
+    );
+    shell.click("whats-new-later");
+    let (closed, d) = shell.wait(SETTLE, |d| tour(d)["cardOpen"] == json!(false));
+    let disk = on_disk(&shell, |v| v["lastSeenVersion"] == json!(APP_VERSION));
+    j.guard(
+        "Later closes it and records this version as seen, in memory and on disk",
+        closed
+            && !painted(&d, "whats-new")
+            && tour(&d)["lastSeenVersion"] == json!(APP_VERSION)
+            && disk["lastSeenVersion"] == json!(APP_VERSION),
+        json!({ "lastSeenVersion": tour(&d)["lastSeenVersion"], "onDisk": disk["lastSeenVersion"] }),
     );
 
     j.step("Help › What's new replays the newest version once nothing is new");
