@@ -22,9 +22,9 @@ use super::seams;
 use super::steps::ValidateStep;
 use super::widgets::{self, Btn};
 use super::Review;
-use crate::error::UiError;
 use crate::features::goals::display::{self, end_label, goal_spent, pause_label, Control};
 use crate::features::goals::session_goal::SessionGoal;
+use crate::navigation::toast::{self, Toast, Tone};
 use crate::tabs::kinds::TabPlace;
 
 /// `goalOwnsNextStep`: the ready card steps aside while a met goal offers the next step.
@@ -128,7 +128,6 @@ pub struct GoalCard {
     pending: bool,
     /// Take over's collapse, by goal, status and pause reason, so a new state shows again.
     collapsed_for: Option<String>,
-    error: Option<UiError>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -158,7 +157,6 @@ impl GoalCard {
             validating: false,
             pending: false,
             collapsed_for: None,
-            error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -402,7 +400,6 @@ impl GoalCard {
             return;
         }
         self.validating = true;
-        self.error = None;
         cx.notify();
         let (ws, from, parent) = (
             self.place.workstream.clone(),
@@ -426,12 +423,10 @@ impl GoalCard {
                             .update(cx, |s, cx| s.set_step(&session, step, cx));
                         open_session(&this.place, &validate, "Validate", cx);
                     }
-                    Err(e) => {
-                        this.error = Some(UiError {
-                            message: format!("Validation didn't start: {}", e.message),
-                            ..e
-                        })
-                    }
+                    Err(e) => toast::show(
+                        Toast::new("Validation didn't start", Tone::Bad).body(e.message),
+                        cx,
+                    ),
                 }
                 cx.notify();
             },
@@ -544,13 +539,6 @@ impl Render for GoalCard {
                     .children(children)
             })
         };
-        let error = self.error.as_ref().map(|e| {
-            div()
-                .mt(zpx(6.0))
-                .typed(Type::Ui)
-                .text_color(t.bad_ink)
-                .child(e.message.clone())
-        });
         tracked("goal-card", div().relative())
             .mt(zpx(20.0))
             .p(zpx(14.0))
@@ -588,7 +576,6 @@ impl Render for GoalCard {
             }))
             .children(row("goal-card-buttons", buttons))
             .children(row("goal-card-actions", handoff))
-            .children(error)
             .shadow(hyprlayer_ui::elevation::card(cx))
     }
 }
