@@ -213,6 +213,20 @@
           }
         }
       ]
+    },
+    {
+      "step": "a workstream first opened with an agent-spawned PTY running opens on that PTY's tab, attached, as `adoptSpawned` does",
+      "guards": [
+        {
+          "guard": "its one tab attaches the spawned PTY, and no second agent launches",
+          "ok": true,
+          "evidence": {
+            "keys": 1,
+            "attached": true,
+            "agents": 1
+          }
+        }
+      ]
     }
   ]
 }

@@ -3,7 +3,8 @@
 //! expanded Lead chat's status bar carries the Lead's session controls, sessions and scripts, Send
 //! anyway past another client's Lead turn leaves no New from line, a card opens a tab only for a
 //! working session, a restore and a first open get Tauri's first tabs, a waiting Lead gets its
-//! own card, and a card weighs its PTY agents as `useFleet` does.
+//! own card, a card weighs its PTY agents as `useFleet` does, and a first open attaches an
+//! agent-spawned PTY.
 //! Needs `--features gpui`.
 
 use std::time::{Duration, Instant};
@@ -13,12 +14,13 @@ use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{
-    appears, install, launch_log, launch_pty, set_engine, set_level, PTY_CLAUDE,
+    agent_env, appears, env_var, install, launch_log, launch_pty, set_engine, set_level, tool_text,
+    update_settings, McpDriver, PTY_CLAUDE,
 };
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{eventually, json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -326,7 +328,7 @@ fn gpui_board_lead() {
     let foreign = io
         .handle()
         .block_on(oracle.send_user_message(
-            lead_session,
+            lead_session.clone(),
             "E2E_ORACLE".into(),
             Vec::new(),
             None,
@@ -571,6 +573,45 @@ fn gpui_board_lead() {
     );
     std::fs::write(sandbox.root.join("goal-control").join("release"), "")
         .expect("release the turn");
+
+    j.step("a workstream first opened with an agent-spawned PTY running opens on that PTY's tab, attached, as `adoptSpawned` does");
+    let spawned_ws = workstream(&io, &mut j, &client, &project, "Spawned PTY");
+    j.alias(&spawned_ws, "$SPAWNED_WS");
+    let spawned = io.handle().block_on(async {
+        update_settings(&mut j, &client, |s| s.multiplexer.enabled = true).await;
+        let token =
+            || !env_var(&agent_env(&sandbox, &lead_session), "HYPRLAYER_AGENT_TOKEN").is_empty();
+        eventually(SETTLE, token).await;
+        let mut mcp = McpDriver::start(&agent_env(&sandbox, &lead_session), false);
+        mcp.initialize("2025-06-18").await;
+        let args =
+            json!({ "prompt": "E2E_SPAWNED", "title": "Spawned", "workstream_id": spawned_ws });
+        let reply: Value = serde_json::from_str(&tool_text(&mcp.call("spawn_agent", args).await))
+            .unwrap_or_default();
+        reply["terminalId"].as_str().unwrap_or_default().to_string()
+    });
+    j.alias(&spawned, "$SPAWNED_PTY");
+    let attach = format!("attach@{spawned}");
+    let spawned_row = format!("workstreams:{spawned_ws}");
+    let (rowed, _) = shell.wait(SETTLE, |d| painted(d, &spawned_row));
+    let clicked = !spawned.is_empty() && rowed && shell.click(&spawned_row);
+    let (attached, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(spawned_ws)
+            && tab_set(d)
+                .iter()
+                .any(|(key, _)| key.as_deref() == Some(attach.as_str()))
+    });
+    let keys: Vec<Option<String>> = tab_set(&d).into_iter().map(|(key, _)| key).collect();
+    let agents = io
+        .handle()
+        .block_on(client.list_pty_agents(Some(spawned_ws.clone())))
+        .map(|list| list.len())
+        .unwrap_or_default();
+    j.guard(
+        "its one tab attaches the spawned PTY, and no second agent launches",
+        clicked && attached && keys == [Some(attach.clone())] && agents == 1,
+        json!({ "keys": keys.len(), "attached": attached, "agents": agents }),
+    );
 
     j.finish();
 }
