@@ -29,11 +29,9 @@ git fetch -q origin main --tags || die "could not fetch origin"
 
 NEWEST="$(git tag -l 'v*' | sed 's/^v//' | "$V" newest)"
 NEW="$("$V" next "$BUMP" "$NEWEST")" || die "cannot cut '$BUMP' after v$NEWEST"
-if grep -qE '^version = ' "$DESKTOP_TOML"; then
-  CUR="$("$V" current)"
-  [[ $CUR == "$NEWEST" || $CUR == "$NEW" ]] \
-    || die "$DESKTOP_TOML says $CUR, but the newest tag is v$NEWEST: tag or fix the version by hand first"
-fi
+CUR="$("$V" current)"
+[[ $CUR == "$NEWEST" || $CUR == "$NEW" ]] \
+  || die "$DESKTOP_TOML says $CUR, but the newest tag is v$NEWEST: tag or fix the version by hand first"
 say "Cutting v$NEW (the newest tag is v$NEWEST)"
 
 if [[ $BUMP == promote ]]; then
@@ -111,7 +109,7 @@ fi
 
 say "Setting the desktop version to $NEW"
 # awk, not sed -i: this runs on macOS too. The first version line is the [package] one.
-awk -v v="$NEW" '!done && /^version(\.workspace)? *=/ { print "version = \"" v "\""; done = 1; next } { print }' \
+awk -v v="$NEW" '!done && /^version = / { print "version = \"" v "\""; done = 1; next } { print }' \
   "$DESKTOP_TOML" >"$DESKTOP_TOML.new" && mv "$DESKTOP_TOML.new" "$DESKTOP_TOML"
 awk -v v="$NEW" 'prev == "name = \"hyprlayer-desktop\"" && /^version = / { $0 = "version = \"" v "\"" } { print; prev = $0 }' \
   Cargo.lock >Cargo.lock.new && mv Cargo.lock.new Cargo.lock

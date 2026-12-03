@@ -67,10 +67,6 @@ say "Publishing $PRODUCT_NAME $TAG$( ((IS_RC)) && echo " (release candidate)")$(
 TOOLS=(git docker node pnpm)
 ((DRY_RUN)) || TOOLS+=(gh curl ssh ruby)
 for tool in "${TOOLS[@]}"; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
-if ! grep -qE '^packaged *=' crates/hyprlayer-desktop/Cargo.toml; then
-  ((DRY_RUN)) || die "hyprlayer-desktop has no packaged feature: that build has no updater"
-  warn "hyprlayer-desktop has no packaged feature: these builds have no updater, so a real publish refuses them"
-fi
 if ((DRY_RUN)); then
   [[ -z "$(git status --porcelain)" ]] \
     || warn "uncommitted changes: the Linux and Windows legs build HEAD, a macOS leg builds the working tree"
