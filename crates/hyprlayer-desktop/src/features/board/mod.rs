@@ -737,9 +737,11 @@ impl Navigation {
                 )
             })
             .collect();
-        let blank = self.project_workstreams(project, cx).is_empty();
+        let active = self.project_workstreams(project, cx).len();
+        let blank = active == 0;
         json!({
             "view": self.state.board_view,
+            "branches": (!blank).then(|| format!("{active} branches active")),
             "columns": columns,
             "blank": blank.then(|| self.blank_dump(project, cx)),
             "picker": self.picker_dump(project),
