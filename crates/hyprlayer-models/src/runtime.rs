@@ -126,6 +126,8 @@ pub enum RuntimeEvent {
     },
     /// Re-read `account_status`; carries no identity or token.
     AccountChanged,
+    /// App settings changed; re-read them.
+    SettingsChanged,
     PtyAgentChanged {
         terminal_id: String,
         workstream_id: String,

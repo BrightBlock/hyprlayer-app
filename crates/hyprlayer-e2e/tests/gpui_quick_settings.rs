@@ -1,7 +1,7 @@
 //! Quick settings (`SettingsButton`, `SettingsPopover`) through the GPUI title bar: the gear and
 //! ⌘, open it, Escape and an outside press close it, appearance restyles, the machine toggles
 //! survive a relaunch, the server-backed rows land on an independent client, a failed save shows
-//! its note until dismissed, links navigate or open the tour, and a dropped server closes
+//! its note until dismissed, another client's write shows up, links navigate or open the tour, and a dropped server closes
 //! it for good. Needs `--features gpui`.
 
 use std::path::Path;
@@ -334,6 +334,20 @@ fn gpui_quick_settings() {
         "Dismiss clears it and the popover stays open",
         dismissed && open(&d),
         json!({ "error": qs(&d)["error"] }),
+    );
+
+    j.step("another client's write reaches the open popover");
+    // The config poll's reload of onboarding's write re-reads the store too; let it land first.
+    std::thread::sleep(Duration::from_secs(3));
+    shell.dump();
+    io.handle()
+        .block_on(j.call(&client, Request::SetQuitConfirm { confirm: true }))
+        .expect("set_quit_confirm");
+    let (followed, d) = shell.wait(SETTLE, |d| qs(d)["server"]["confirmQuit"] == json!(true));
+    j.guard(
+        "the row reads the new value with no re-read of its own",
+        followed && open(&d),
+        json!({ "confirmQuit": qs(&d)["server"]["confirmQuit"] }),
     );
 
     j.step("links navigate and close the popover");

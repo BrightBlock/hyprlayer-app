@@ -34,6 +34,7 @@ vi.mock("./bindings", () => ({
     serverDisconnected: stub("serverDisconnected"),
     eventsMissed: stub("eventsMissed"),
     accountChanged: stub("accountChanged"),
+    settingsChanged: stub("settingsChanged"),
     goalChanged: stub("goalChanged"),
   },
 }));
@@ -276,5 +277,29 @@ describe("workstreamArchiving", () => {
     archiving("ws-b", true);
     listeners.get("eventsMissed")?.({});
     expect(useArchiving.getState().ids.size).toBe(0);
+  });
+});
+
+describe("settingsChanged", () => {
+  beforeEach(() => {
+    listeners.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("re-reads bootstrap, which carries the settings", () => {
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
+    attachEventListeners();
+    listeners.get("settingsChanged")?.({});
+
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["bootstrap"] });
+  });
+
+  it("leaves bootstrap to a settings write in flight, whose optimistic value a re-read would undo", () => {
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
+    vi.spyOn(queryClient, "isMutating").mockReturnValue(1);
+    attachEventListeners();
+    listeners.get("settingsChanged")?.({});
+
+    expect(invalidate).not.toHaveBeenCalled();
   });
 });

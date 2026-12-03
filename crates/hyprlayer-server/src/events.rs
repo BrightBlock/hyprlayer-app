@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use crate::outbound::{EventPush, EventScope, Outbound};
 
 /// Kinds a released desktop cannot decode; a connection gets one only if it announced it.
-pub const TARGETED_EVENTS: [&str; 13] = [
+pub const TARGETED_EVENTS: [&str; 14] = [
     "SessionRevised",
     "SessionReset",
     "SessionViewers",
@@ -25,6 +25,7 @@ pub const TARGETED_EVENTS: [&str; 13] = [
     "LeadQueueChanged",
     "SessionWorking",
     "WorkstreamArchiving",
+    "SettingsChanged",
     // Session rows, not runtime events.
     "permissionResolved",
     "questionAnswered",
@@ -448,6 +449,7 @@ fn audience(event: &RuntimeEvent) -> Audience {
         RuntimeEvent::LeadQueueChanged { .. } => Audience::Announced("LeadQueueChanged"),
         RuntimeEvent::SessionWorking { .. } => Audience::Announced("SessionWorking"),
         RuntimeEvent::WorkstreamArchiving { .. } => Audience::Announced("WorkstreamArchiving"),
+        RuntimeEvent::SettingsChanged => Audience::Announced("SettingsChanged"),
         RuntimeEvent::WorktreeChanged { workstream_id } => {
             Audience::Worktree(workstream_id.clone())
         }
@@ -494,6 +496,7 @@ fn event_kind(event: &hyprlayer_core::models::RuntimeEvent) -> &'static str {
         E::SessionViewers { .. } => "SessionViewers",
         E::SessionWorking { .. } => "SessionWorking",
         E::WorkstreamArchiving { .. } => "WorkstreamArchiving",
+        E::SettingsChanged => "SettingsChanged",
         E::ScriptRunChanged { .. } => "ScriptRunChanged",
         E::ProjectCreateProgress { .. } => "ProjectCreateProgress",
         E::AccountChanged => "AccountChanged",

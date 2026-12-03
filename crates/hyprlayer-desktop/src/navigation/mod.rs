@@ -204,7 +204,7 @@ pub struct Navigation {
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
-    /// For a new tab's engine; no event marks a change, so each seed re-reads it.
+    /// For a new tab's engine.
     pub settings: Entity<Query<(), AppSettings>>,
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
@@ -418,7 +418,7 @@ impl Navigation {
             cx,
         );
         let settings = list(
-            &[Topic::Bootstrap],
+            &[Topic::Bootstrap, Topic::Settings],
             fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
             &connection,
             &io,

@@ -49,6 +49,8 @@ pub struct Query<K, T> {
     io: Io,
     /// With the connection generation it was read on.
     value: Option<(u64, T)>,
+    /// Which of `fetches` read `value`.
+    value_read: u64,
     read_at: Option<Instant>,
     error: Option<UiError>,
     read: Read,
@@ -82,6 +84,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             connection,
             io,
             value: None,
+            value_read: 0,
             read_at: None,
             error: None,
             read: Read::Stale,
@@ -120,10 +123,16 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         self.fetches
     }
 
+    /// The `fetches` count when the read that gave the value started.
+    pub fn value_read(&self) -> u64 {
+        self.value_read
+    }
+
     /// `setQueryData`: a mutation's answer stands in until the next read; dropped while offline.
     pub fn set(&mut self, value: T, cx: &mut Context<Self>) {
         if let Some(generation) = self.connection.read(cx).live_generation() {
             self.value = Some((generation, value));
+            self.value_read = self.fetches;
             self.error = None;
             cx.notify();
         }
@@ -156,6 +165,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         };
         self.read = Read::InFlight { again: false };
         self.fetches += 1;
+        let read = self.fetches;
         let landed = self.io.spawn((self.fetch)(client, self.key.clone()));
         cx.spawn(async move |this, cx| {
             let result = landed.await;
@@ -165,6 +175,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
                 match result {
                     Ok(Ok(value)) => {
                         this.value = Some((generation, value));
+                        this.value_read = read;
                         this.read_at = Some(Instant::now());
                         this.error = None;
                     }

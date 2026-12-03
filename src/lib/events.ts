@@ -127,6 +127,11 @@ export function attachEventListeners(): () => void {
     events.accountChanged.listen(() => {
       void queryClient.invalidateQueries({ queryKey: ["account"] });
     }),
+    // A settings write in flight re-reads on settle; reading now would undo its optimistic value.
+    events.settingsChanged.listen(() => {
+      if (queryClient.isMutating({ predicate: (m) => m.options.scope?.id === "app-settings" }) > 0) return;
+      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+    }),
     events.omarchyThemeChanged.listen(() => {
       void refreshOmarchyTheme();
     }),

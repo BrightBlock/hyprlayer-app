@@ -113,6 +113,9 @@ fn map(handle: &AppHandle, event: RuntimeEvent) {
         RuntimeEvent::WorkstreamsChanged { project_path } => {
             let _ = events::WorkstreamsChanged { project_path }.emit(handle);
         }
+        RuntimeEvent::SettingsChanged => {
+            let _ = events::SettingsChanged.emit(handle);
+        }
         RuntimeEvent::WorkstreamArchiving {
             workstream_id,
             project_path,
