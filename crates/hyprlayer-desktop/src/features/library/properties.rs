@@ -734,6 +734,8 @@ impl DocDetail {
                 .into_any_element();
         }
         let blocked = self.fm.draft().is_some_and(|d| !d.is_empty());
+        // A block kept from before the last save would write over it; the re-read lifts this.
+        let stale = self.head(cx).is_some_and(|h| h.stale);
         let start = raw.unwrap_or_default();
         let button = div()
             .id("fm-raw-edit")
@@ -750,7 +752,7 @@ impl DocDetail {
                 .child("Frontmatter couldn't be parsed · Edit raw"),
             None => button.text_color(t.ink_dim).child("Edit raw"),
         };
-        let enabled = !saving && (error.is_some() || !blocked);
+        let enabled = !saving && !stale && (error.is_some() || !blocked);
         let button = tracked(
             "fm-raw-edit",
             button

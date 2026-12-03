@@ -43,7 +43,7 @@ use crate::features::archive::ArchivePanel;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::lead::phase::{DockEvent, DockPhase};
-use crate::features::library::Library;
+use crate::features::library::{Leave, Library};
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::projects::settings::ProjectSettings;
@@ -118,7 +118,7 @@ impl Route {
         }
     }
 
-    fn dump(&self) -> Value {
+    pub(crate) fn dump(&self) -> Value {
         match self {
             Self::Home => json!({ "page": "home" }),
             Self::Library => json!({ "page": "library" }),
@@ -772,6 +772,14 @@ impl Navigation {
     }
 
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
+        if route == self.route || self.hold_leave(Leave::Go(route.clone()), cx) {
+            return;
+        }
+        self.go_now(route, cx);
+    }
+
+    /// `go` past the Library's unsaved-changes prompt.
+    pub(crate) fn go_now(&mut self, route: Route, cx: &mut Context<Self>) {
         if route == self.route {
             return;
         }
@@ -791,6 +799,14 @@ impl Navigation {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        let leaving = self.back.last().is_some_and(|r| *r != Route::Library);
+        if leaving && self.hold_leave(Leave::Back, cx) {
+            return;
+        }
+        self.back_now(cx);
+    }
+
+    pub(crate) fn back_now(&mut self, cx: &mut Context<Self>) {
         if let Some(mut route) = self.back.pop() {
             // A workstream archived since shows its board instead.
             if let Route::Project {

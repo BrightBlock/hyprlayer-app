@@ -294,7 +294,7 @@ impl Navigation {
                                 if let Some(p) = first {
                                     n.go(Route::project(&p.path), cx);
                                     // Compact, the panel is a drawer, so the button opens that.
-                                    if n.compact() {
+                                    if n.compact() && n.route.project_path().is_some() {
                                         n.set_drawer(Some(Drawer::Project));
                                     }
                                 }
