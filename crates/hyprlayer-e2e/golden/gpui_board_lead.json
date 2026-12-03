@@ -66,6 +66,21 @@
       ]
     },
     {
+      "step": "another client's Lead turn waits behind Load, and Send anyway leaves no New from line, as `handleSendAnyway`'s send clears it",
+      "guards": [
+        {
+          "guard": "the turn is held, then pulled in ahead of the draft with no New from line",
+          "ok": true,
+          "evidence": {
+            "held": true,
+            "guarded": true,
+            "sent": true,
+            "divider": false
+          }
+        }
+      ]
+    },
+    {
       "step": "a card's session opens in a tab titled as its row is, which takes the server's title",
       "guards": [
         {

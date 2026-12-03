@@ -212,9 +212,20 @@ fn gpui_board_lead() {
             .into_iter()
             .collect::<std::collections::BTreeMap<_, _>>()),
     );
+    let lead_session = text(lead(&d), "/session");
+    shell.click("lead-dock-minimize");
+    let (down, d) = shell.wait(SETTLE, |d| {
+        lead(d)["dock"] == "closed" && bar.iter().all(|id| !painted(d, id))
+    });
+    j.guard(
+        "minimized, the bar shows none of them, as the board alone has no focused session",
+        down,
+        json!({ "dock": lead(&d)["dock"] }),
+    );
 
     j.step("another client's Lead turn waits behind Load, and Send anyway leaves no New from line, as `handleSendAnyway`'s send clears it");
-    let lead_session = text(lead(&d), "/session");
+    shell.click("lead-dock-expand");
+    shell.wait(SETTLE, |d| lead(d)["dock"] == "open");
     let oracle = io.handle().block_on(async {
         let oracle = server.connect().await;
         oracle
@@ -266,14 +277,7 @@ fn gpui_board_lead() {
         }),
     );
     shell.click("lead-dock-minimize");
-    let (down, d) = shell.wait(SETTLE, |d| {
-        lead(d)["dock"] == "closed" && bar.iter().all(|id| !painted(d, id))
-    });
-    j.guard(
-        "minimized, the bar shows none of them, as the board alone has no focused session",
-        down,
-        json!({ "dock": lead(&d)["dock"] }),
-    );
+    shell.wait(SETTLE, |d| lead(d)["dock"] == "closed");
 
     j.step("a card's session opens in a tab titled as its row is, which takes the server's title");
     let card = workstream(&io, &mut j, &client, &project, "Card");
