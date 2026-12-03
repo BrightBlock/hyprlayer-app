@@ -132,6 +132,9 @@ fn gpui_project_remove() {
     }
     io.handle()
         .block_on(create_workstream(&mut j, &client, &a, "Ship it"));
+    // A project with no workstreams shows the blank board, which has no title.
+    io.handle()
+        .block_on(create_workstream(&mut j, &client, &l, "Long"));
     let parked = io
         .handle()
         .block_on(create_workstream(&mut j, &client, &b, "Parked"));

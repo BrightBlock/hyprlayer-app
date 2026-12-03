@@ -601,7 +601,9 @@ fn gpui_workstream_dialogs() {
         .into_iter()
         .flatten()
         .filter_map(|id| id.as_str())
-        .filter(|id| id.starts_with("create-base:") && !id.ends_with(":scrollbar"))
+        .filter(|id| {
+            id.starts_with("create-base:") && !id.ends_with(":scrollbar") && !id.ends_with(":list")
+        })
         .filter_map(|id| shell.bounds_of(id).map(|b| f32::from(b.bottom())))
         .fold(f32::MIN, f32::max);
     let gap = list(&d).map(|[_, _, _, bottom]| bottom - last);
@@ -613,8 +615,9 @@ fn gpui_workstream_dialogs() {
     sandbox.git(&repo, &["branch", "-D", &long_branch]);
     shell.resize(1440.0, 1100.0);
     j.guard(
-        "scrolled to the end, the last row sits Tauri's 4px padding and 1px border above the list's bottom",
-        opened && at_end && gap.is_some_and(|g| (g - 5.0).abs() <= 0.5),
+        // The tracked box sits inside the list's 1px border.
+        "scrolled to the end, the last row sits Tauri's 4px padding above the list's bottom",
+        opened && at_end && gap.is_some_and(|g| (g - 4.0).abs() <= 0.5),
         json!({ "atEnd": at_end, "gap": gap.map(|g| (g * 2.0).round() / 2.0) }),
     );
     j.guard(

@@ -207,7 +207,8 @@ fn gpui_workspace_extras() {
     });
     j.guard(
         "while held the panel follows the pointer and nothing is saved; the release saves it",
-        held.is_some() && held_saved == before && (held_shown - (before + 60.0)).abs() < 1.0 && saved,
+        // The tracked box sits inside the panel's 1px left border.
+        held.is_some() && held_saved == before && (held_shown + 1.0 - (before + 60.0)).abs() < 0.5 && saved,
         json!({ "before": before, "heldSaved": held_saved, "heldShown": held_shown.round(), "after": lead(&d)["width"] }),
     );
 
@@ -317,7 +318,8 @@ fn gpui_workspace_extras() {
         ("scripts-dock:minimize", &["Minimize to sidebar"]),
         ("scripts-dock:position", &["Dock to right sidebar"]),
         ("scripts-dock:new-terminal", &["New terminal"]),
-        ("scripts-dock:clear", &["Clear output"]),
+        // Disabled with no output: Tauri's `disabled:pointer-events-none` shows no title.
+        ("scripts-dock:clear", &[]),
         ("scripts-dock:run", &[]),
         ("scripts-dock:options", &["Script options"]),
     ];
@@ -326,6 +328,13 @@ fn gpui_workspace_extras() {
             .iter()
             .zip(want_bottom)
             .all(|((_, got), (_, want))| got == want);
+    shell.click("scripts-dock:run");
+    let (ran, _) = shell.wait(SETTLE, |d| {
+        scripts(d)["dock"]["tab"] == json!("run")
+            && scripts(d)["dock"]["running"] == json!(false)
+            && !scripts(d)["dock"]["view"]["exited"].is_null()
+    });
+    let clear = hover_tips(&mut shell, "scripts-dock:clear");
     shell.click("scripts-dock:position");
     let (right, _) = shell.wait(SETTLE, |d| scripts(d)["position"] == json!("right"));
     let position = hover_tips(&mut shell, "scripts-dock:position");
@@ -344,6 +353,8 @@ fn gpui_workspace_extras() {
     j.guard(
         "minimize, position, new terminal, clear, Run and options read as Tauri's",
         bottom_ok
+            && ran
+            && clear == ["Clear output"]
             && right
             && position == ["Dock to bottom"]
             && collapse == ["Collapse"]
@@ -352,6 +363,7 @@ fn gpui_workspace_extras() {
             && expand == ["Expand"],
         json!({
             "bottom": bottom.iter().map(|(id, t)| json!({ "id": id, "tips": t })).collect::<Vec<_>>(),
+            "afterRun": { "clear": clear },
             "right": { "position": position, "minimize": collapse, "runIsLabelAndKey": run_titled, "unset": unset, "folded": expand },
         }),
     );
