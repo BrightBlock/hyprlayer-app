@@ -57,6 +57,8 @@ use crate::keymap;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
+/// Top-level items past `TAIL_ITEMS` a followed window takes on before it re-tails.
+const FOLLOW_SLACK: usize = 30;
 /// `useCopyFeedback`'s 1200ms.
 const COPIED: Duration = Duration::from_millis(1200);
 
@@ -157,7 +159,10 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut subscriptions = vec![
-            cx.observe(&model, |this, _, cx| this.rebuild(cx)),
+            cx.observe(&model, |this, _, cx| {
+                this.retail();
+                this.rebuild(cx);
+            }),
             cx.observe(&ready, |this, _, cx| this.place_ready(cx)),
         ];
         subscriptions.extend(
@@ -468,6 +473,15 @@ impl Transcript {
         self.away
             .filter(|(_, divider)| self.divider_seq.is_some() && self.divider_seq != *divider)
             .map_or(0, |(rev, _)| self.local_rev.saturating_sub(rev))
+    }
+
+    /// While following, drop rows scrolled off the top, else an open session redraws all it ever showed.
+    fn retail(&mut self) {
+        let gap = f32::from(self.scroll.max_offset().y + self.scroll.offset().y);
+        let mounted = self.built.top_level - self.built.start;
+        if self.stuck && gap <= 2. && mounted > rows::TAIL_ITEMS + FOLLOW_SLACK {
+            self.built.first = None;
+        }
     }
 
     /// `onScroll`: up more than 1px with a gap over 2px lets go; back within `RESTICK` follows.
