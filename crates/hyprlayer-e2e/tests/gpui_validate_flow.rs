@@ -376,6 +376,12 @@ fn gpui_validate_flow() {
                 ],
         json!({ "stage": l["stage"], "badge": l["badge"], "buttons": buttons(&d) }),
     );
+    let (reviewed, d) = shell.wait(SETTLE, |d| row_dot(d) == "review");
+    j.guard(
+        "with the finished turn's tab open, the row's dot reads ready for review",
+        reviewed,
+        json!({ "dot": row_dot(&d) }),
+    );
 
     j.step("Implement until validated, reached by Tab and pressed with Space, opens the goal sheet with a validation check");
     let pressed = press_by_keys(&mut shell, "goal-implement-until-validated");
