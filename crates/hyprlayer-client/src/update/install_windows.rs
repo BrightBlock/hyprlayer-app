@@ -27,7 +27,8 @@ pub fn spawn(setup: &Path) -> Result<(), UpdateError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallerResult {
     Installed(String),
-    /// The installer step that failed.
+    /// The installer step that failed: `stop-app`, `park-server`, `files`, `registry` or
+    /// `shortcuts`.
     Failed(String),
 }
 

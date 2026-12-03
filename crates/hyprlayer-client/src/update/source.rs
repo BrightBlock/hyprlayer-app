@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use super::manifest::{DARWIN_AARCH64, LINUX_DEB, LINUX_RPM, WINDOWS_X86_64};
-use super::names::{AUR_PACKAGE, AUR_RC_PACKAGE};
+use super::names::{AUR_RC, AUR_STABLE};
 use super::ReleaseChannel;
 
 const FILE: &str = "install-source";
@@ -92,8 +92,8 @@ impl InstallSource {
 
     pub fn aur_package(self) -> Option<&'static str> {
         match self {
-            Self::Aur => Some(AUR_PACKAGE),
-            Self::AurRc => Some(AUR_RC_PACKAGE),
+            Self::Aur => Some(AUR_STABLE),
+            Self::AurRc => Some(AUR_RC),
             _ => None,
         }
     }
@@ -101,8 +101,8 @@ impl InstallSource {
     /// Installs the other channel's package; paru asks to replace this one, and the answer is y.
     pub fn aur_switch_line(self) -> Option<String> {
         let other = match self {
-            Self::Aur => AUR_RC_PACKAGE,
-            Self::AurRc => AUR_PACKAGE,
+            Self::Aur => AUR_RC,
+            Self::AurRc => AUR_STABLE,
             _ => return None,
         };
         Some(format!("paru -S {other}"))
