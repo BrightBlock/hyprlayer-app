@@ -20,8 +20,7 @@
           "guard": "its box is in place on the first frame",
           "ok": true,
           "evidence": {
-            "first": 455.0,
-            "settled": 455.0
+            "moved": 0.0
           }
         },
         {

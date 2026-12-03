@@ -92,7 +92,7 @@ fn gpui_dialog_motion() {
     j.guard(
         "its box is in place on the first frame",
         menu && first.is_some() && first == settled,
-        json!({ "first": first, "settled": settled }),
+        json!({ "moved": first.zip(settled).map(|(a, b)| b - a) }),
     );
     let idle = idle_frames(&mut shell);
     j.guard(
@@ -107,8 +107,8 @@ fn gpui_dialog_motion() {
     );
 
     j.step("Project settings opens");
-    // Its sections load after the first frame and grow the box, in Tauri too, so the first frame
-    // is held to Tauri's placement: centred on the window for its own height.
+    // Its sections load after the first frame and grow the box, so the first frame is held to
+    // Tauri's placement: centred on the window for its own height.
     let path = project.clone();
     shell.nav(move |n, window, cx| n.project_settings(&path, window, cx));
     let first = shell.bounds_of("psettings");
