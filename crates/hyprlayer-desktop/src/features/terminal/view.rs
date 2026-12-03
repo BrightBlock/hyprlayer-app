@@ -114,6 +114,14 @@ impl Kind {
         }
     }
 
+    /// The PTY agent an attached tab shows.
+    pub(super) fn attached(&self) -> Option<&str> {
+        match self {
+            Self::Attach { terminal } => Some(terminal),
+            _ => None,
+        }
+    }
+
     /// A shell or agent PTY is the tab's own, so closing the tab ends it.
     pub(super) fn owns_pty(&self) -> bool {
         matches!(
@@ -368,9 +376,15 @@ impl TerminalView {
         ) else {
             return;
         };
-        let owned = self.kind.owns_pty();
+        let (owned, attached) = (
+            self.kind.owns_pty(),
+            self.kind.attached().map(str::to_string),
+        );
         self.io.handle().spawn(async move {
             end(&client, stream, terminal.filter(|_| owned)).await;
+            if let Some(terminal) = attached {
+                close_if_stopped(&client, terminal).await;
+            }
         });
     }
 
@@ -1473,6 +1487,17 @@ async fn end(client: &RpcClient, stream: Option<u64>, terminal: Option<String>) 
         let _ = client.cancel_stream(stream).await;
     }
     if let Some(terminal) = terminal {
+        let _ = client.terminal_close(terminal).await;
+    }
+}
+
+/// An attached agent that isn't running is closed too, so its spawner can't resume it into the
+/// tab a person closed; an unreadable list leaves it.
+pub(super) async fn close_if_stopped(client: &RpcClient, terminal: String) {
+    let running = (client.list_pty_agents(None).await)
+        .map(|agents| agents.iter().any(|a| a.terminal_id == terminal))
+        .unwrap_or(true);
+    if !running {
         let _ = client.terminal_close(terminal).await;
     }
 }

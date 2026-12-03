@@ -774,7 +774,7 @@ export function ProjectPage() {
     for (const s of closing) {
       endOrDetach(s);
       if (s.terminalView?.terminalId) void commands.terminalClose(s.terminalView.terminalId);
-      if (s.ptyAgent && wsId) closeAgent(wsId, s.id, s.ptyAgent.adopted);
+      if (s.ptyAgent && wsId) void closeAgent(wsId, s.id, s.ptyAgent.adopted, s.ptyAgent.terminalId);
     }
     updateTabs((current) => closePaneState(current, paneId));
     for (const s of closing) if (s.sessionId) dropSession(s.sessionId);
@@ -808,7 +808,8 @@ export function ProjectPage() {
     if (isLastTab(tabs, shellId)) return;
     endOrDetach(shell);
     if (shell.terminalView?.terminalId) void commands.terminalClose(shell.terminalView.terminalId);
-    if (shell.ptyAgent && wsId) closeAgent(wsId, shellId, shell.ptyAgent.adopted);
+    if (shell.ptyAgent && wsId)
+      void closeAgent(wsId, shellId, shell.ptyAgent.adopted, shell.ptyAgent.terminalId);
     updateTabs((current) => removeShellState(current, shellId));
     if (shell.sessionId) dropSession(shell.sessionId);
   };

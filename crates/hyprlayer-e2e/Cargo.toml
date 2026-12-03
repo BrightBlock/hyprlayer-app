@@ -203,6 +203,10 @@ name = "gpui_agent_tab"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_pty_close"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_workshop"
 required-features = ["gpui"]
 
