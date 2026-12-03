@@ -11,6 +11,8 @@ esac
 shift
 cmd="cargo test -p hyprlayer-core --features test-support --test $test --$(printf ' %q' "$@") --ignored"
 if [[ $(uname -s) != Darwin || ${SMOKE_HOST:-} == local ]]; then
+  . "$root/scripts/zig.sh"
+  hl_zig "$root"
   cd "$root" && eval "$cmd"
   exit
 fi

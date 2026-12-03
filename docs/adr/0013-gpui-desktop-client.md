@@ -13,6 +13,8 @@ the server (ADR-0009). Until the cutover the binary is `hyprlayer-native`, a dev
 - `gpui-component =0.11.0` is the component library. It is built against exactly
   `gpui-pre =0.3.14`, and a window also needs `gpui-pre-platform =0.3.14`. The three are pinned
   together with `=`, in `hyprlayer-ui` and `hyprlayer-desktop`, and move together in one PR.
+  `hyprlayer-ui` also names `gpui-base` at gpui-component's own version (`=0.11.0`), for the rich
+  text view under gpui-component's; it moves with gpui-component.
   The E2E crate's `gpui` feature pins `gpui-pre-platform` and, on macOS, `gpui-pre-apple` to the
   same version: `gpui_fonts` measures with the real text system, and the Mac platform only builds
   on the main thread.

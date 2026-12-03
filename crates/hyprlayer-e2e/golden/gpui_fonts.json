@@ -73,6 +73,23 @@
           }
         },
         {
+          "guard": "HyprlayerInter-Italic.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Inter",
+            "weight": 400.0,
+            "italic": true,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 1522,
+              "m": 1794,
+              "o": 1228,
+              "0": 1292
+            }
+          }
+        },
+        {
           "guard": "HyprlayerInterM20-Bold.ttf resolves",
           "ok": true,
           "evidence": {
@@ -147,6 +164,23 @@
             "family": "Hyprlayer JetBrains Mono",
             "weight": 600.0,
             "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 600,
+              "m": 600,
+              "o": 600,
+              "0": 600
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerJetBrainsMono-Italic.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer JetBrains Mono",
+            "weight": 400.0,
+            "italic": true,
             "listed": true,
             "fallback": false,
             "advance": {
@@ -775,6 +809,29 @@
             "face": "HyprlayerJetBrainsMonoP20-SemiBold.ttf",
             "tracking": 20,
             "fallback": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "italic prose and a recap's italic meta resolve to a slanted face, as WebKit slants them",
+      "guards": [
+        {
+          "guard": "Hyprlayer Inter italic",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Inter",
+            "slanted": true,
+            "face": "HyprlayerInter-Italic.ttf"
+          }
+        },
+        {
+          "guard": "Hyprlayer JetBrains Mono italic",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer JetBrains Mono",
+            "slanted": true,
+            "face": "HyprlayerJetBrainsMono-Italic.ttf"
           }
         }
       ]

@@ -156,6 +156,36 @@ fn wait_goal(
     }
 }
 
+/// `wait_goal` with the desktop running: a reply's resume goes out once the desktop sees it land.
+fn wait_goal_live(
+    shell: &mut Shell,
+    io: &Io,
+    client: &RpcClient,
+    goal: &str,
+    done: impl Fn(&Goal) -> bool,
+) -> Option<Goal> {
+    let read = || {
+        io.handle()
+            .block_on(client.get_goal(goal.to_string()))
+            .ok()
+            .map(|d: GoalDetail| d.goal)
+    };
+    shell.wait(GOAL_WAIT, |_| read().as_ref().is_some_and(&done));
+    read()
+}
+
+/// Brings the session watch's next poll forward; its timer runs on the io thread's wall clock.
+fn poll_now(shell: &mut Shell) {
+    let desktop = shell.desktop.clone();
+    shell.cx.update(|cx| {
+        desktop
+            .read(cx)
+            .watch
+            .clone()
+            .update(cx, |w, _| w.schedule())
+    });
+}
+
 /// Opens or focuses a session's tab from the status bar's sessions popover.
 fn open_session(shell: &mut Shell, id: &str) -> bool {
     let row = format!("sessions:{id}");
@@ -348,9 +378,19 @@ fn gpui_goal_card() {
             .filter(|l| l.as_str() == "E2E_REPLY requeued")
             .count()
     };
-    // The requeued reply goes out again on the session's own flush.
-    let (resent, _) = shell.wait(SETTLE, |_| reply() == 1);
-    let met = wait_goal(&io, &client, &requeue.id, |g| g.status == GoalStatus::Met);
+    // The requeued reply goes out again on the session's own flush, which only a watch poll's
+    // reply runs; its timer backs off to a minute, so each round brings the poll forward.
+    let deadline = Instant::now() + SETTLE;
+    let resent = loop {
+        poll_now(&mut shell);
+        let (sent, _) = shell.wait(Duration::from_secs(1), |_| reply() == 1);
+        if sent || Instant::now() >= deadline {
+            break sent;
+        }
+    };
+    let met = wait_goal_live(&mut shell, &io, &client, &requeue.id, |g| {
+        g.status == GoalStatus::Met
+    });
     let (resumed, d) = shell.wait(SETTLE, |d| {
         card(d, &requeue.session_id)["status"] == "met"
             && session(d, &requeue.session_id)["queued"]

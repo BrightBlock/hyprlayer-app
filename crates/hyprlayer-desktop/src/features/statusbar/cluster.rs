@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, AnyElement, App, Context, Div, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, relative, Anchor, AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
@@ -16,8 +16,9 @@ use gpui_component::WindowExt as _;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
+use hyprlayer_core::process::binaries::{BinaryKind, BinaryState};
 use hyprlayer_core::{PermissionMode, Stage};
-use hyprlayer_ui::brand::mark;
+use hyprlayer_ui::brand::{mark, Brand};
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -29,15 +30,16 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::controls::{
-    self, permission_items, permission_short, Choice, Confirm, ContextUse, Facts, Group, Item, Op,
-    Permission, Pick, Picks, Plan, Resolved, Sources,
+    self, permission_items, permission_short, Choice, Confirm, ContextUse, Controls, Facts, Item,
+    Op, Permission, Pick, Picks, Plan, Resolved, Sources,
 };
 use super::goal_chip::GoalChip;
 use crate::catalog;
 use crate::error::UiError;
 use crate::features::goals::permission_label;
-use crate::features::session::composer::LaunchFor;
+use crate::features::session::composer::{Composer, LaunchFor};
 use crate::features::session::tab::SessionTab;
+use crate::features::session_extras::pty;
 use crate::features::settings::Section;
 use crate::features::workstreams::footer;
 use crate::navigation::Navigation;
@@ -56,23 +58,169 @@ pub enum Menu {
 pub struct ControlsState {
     open: Option<Menu>,
     expanded: HashSet<&'static str>,
+    /// The row the keys moved to; `None` sits on the checked row, unhighlighted.
+    cursor: Option<String>,
+    /// The open menu still owes its first scroll to the checked row.
+    fresh: bool,
+    scroll: ScrollHandle,
+    focus: Option<FocusHandle>,
     claude: Option<Entity<Query<(), ClaudeProbe>>>,
     codex: Option<Entity<Query<(), CodexProbe>>>,
     opencode: Option<Entity<Query<(), OpencodeCatalog>>>,
+    /// The chat tab or terminal agent the open menu belongs to.
+    owner: Option<String>,
 }
 
 impl ControlsState {
     pub fn close(&mut self) {
         self.open = None;
+        self.cursor = None;
     }
+}
+
+/// Whose controls the cluster shows: a chat tab's, or the focused terminal agent's.
+#[derive(Clone)]
+enum Target {
+    Chat(Entity<SessionTab>),
+    Pty,
+}
+
+/// What a menu row does, picked by a click or by Enter.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Pick(Pick),
+    More(&'static str),
+    Harnesses,
+}
+
+/// One row of a keyboard menu, each a direct child of its panel so the cursor can scroll to it.
+#[derive(Clone, Debug)]
+enum Row {
+    Heading(&'static str, Brand),
+    /// The line above the group it names.
+    Separator(&'static str),
+    Item {
+        id: String,
+        item: Item,
+        act: Act,
+        active: bool,
+        grouped: bool,
+    },
+    More {
+        key: &'static str,
+        count: usize,
+        open: bool,
+    },
+    Harnesses,
+}
+
+impl Row {
+    /// `MenuPanel`'s `ITEM`: where the keys can land, and what Enter does there.
+    fn stop(&self) -> Option<(String, Act)> {
+        match self {
+            Self::Item { id, item, act, .. } if item.disabled.is_none() => {
+                Some((id.clone(), act.clone()))
+            }
+            Self::More { key, .. } => Some((format!("status:model:more:{key}"), Act::More(key))),
+            Self::Harnesses => Some(("status:model:harnesses".into(), Act::Harnesses)),
+            _ => None,
+        }
+    }
+
+    fn checked(&self) -> bool {
+        matches!(self, Self::Item { item, active: true, .. } if item.disabled.is_none())
+    }
+}
+
+/// A menu's rows, as `OptionMenuList` lays them out.
+fn rows(menu: Menu, c: &Controls, expanded: &HashSet<&'static str>) -> Vec<Row> {
+    match menu {
+        Menu::Permission => {
+            let mode = c.permission.map(|p| match p.planning {
+                true => PermissionMode::Plan,
+                false => p.mode,
+            });
+            permission_items()
+                .into_iter()
+                .filter(|(m, _)| c.choices.as_ref().is_none_or(|ch| ch.contains(m)))
+                .map(|(m, item)| Row::Item {
+                    id: format!("status:permission:{}", m.as_str()),
+                    item,
+                    act: Act::Pick(Pick::Permission(m)),
+                    active: Some(m) == mode,
+                    grouped: false,
+                })
+                .collect()
+        }
+        Menu::Effort => (c.effort.iter())
+            .flat_map(|(choice, items)| {
+                items.iter().map(|item| Row::Item {
+                    id: format!("status:effort:{}", item.key),
+                    item: item.clone(),
+                    act: Act::Pick(Pick::Effort(item.key.clone())),
+                    active: item.key == choice.active,
+                    grouped: false,
+                })
+            })
+            .collect(),
+        Menu::Model => {
+            let active = c.model.as_ref().map_or("", |m| m.active.as_str());
+            let item = |item: &Item| Row::Item {
+                id: format!("status:model:{}", item.key),
+                item: item.clone(),
+                act: Act::Pick(Pick::Model(item.key.clone())),
+                active: item.key == active,
+                grouped: true,
+            };
+            let groups = c.groups.iter().enumerate().flat_map(|(i, g)| {
+                let open = expanded.contains(g.key) || g.more.iter().any(|m| m.key == active);
+                let more = (!g.more.is_empty()).then_some(Row::More {
+                    key: g.key,
+                    count: g.more.len(),
+                    open,
+                });
+                (i > 0)
+                    .then_some(Row::Separator(g.key))
+                    .into_iter()
+                    .chain([Row::Heading(g.label, g.brand)])
+                    .chain(g.items.iter().map(&item))
+                    .chain(more)
+                    .chain(g.more.iter().filter(|_| open).map(&item))
+                    .collect::<Vec<_>>()
+            });
+            groups
+                .chain([Row::Separator("harnesses"), Row::Harnesses])
+                .collect()
+        }
+        Menu::Context => Vec::new(),
+    }
+}
+
+/// `MenuPanel`: the keys start on the checked row, else the first.
+fn cursor_at(rows: &[Row], cursor: Option<&str>) -> Option<usize> {
+    let stops: Vec<(usize, String, bool)> = (rows.iter().enumerate())
+        .filter_map(|(i, r)| r.stop().map(|(id, _)| (i, id, r.checked())))
+        .collect();
+    popover::roving_start(&stops, |(_, id, _)| Some(id.as_str()) == cursor, |s| s.2)
+        .map(|k| stops[k].0)
 }
 
 fn divider(t: Tokens) -> Div {
     div().h(zpx(16.)).w(zpx(1.)).flex_none().bg(t.edge)
 }
 
+/// The popover's trigger box, which otherwise holds a `min-w-0 shrink` button at its label's width.
+/// Floored at the button's 12px padding: CSS stops there, taffy shrinks it to nothing.
+pub(super) fn shrinks() -> gpui::StyleRefinement {
+    gpui::StyleRefinement::default()
+        .flex()
+        .min_w(zpx(12.))
+        .flex_shrink_1()
+}
+
+/// `MenuSeparator`; held at 1px, since a scrolling column would shrink an empty row to nothing.
 fn separator(t: Tokens) -> Div {
-    div().my(zpx(4.)).h(zpx(1.)).bg(t.edge)
+    div().flex_none().my(zpx(4.)).h(zpx(1.)).bg(t.edge)
 }
 
 fn dot(color: gpui::Hsla) -> Div {
@@ -92,7 +240,7 @@ pub(super) fn shrinking() -> gpui::StyleRefinement {
 }
 
 /// `BAR_BUTTON`: 24px, 6px apart and padded, `hover` behind it, half opacity when disabled.
-fn bar_button(id: &'static str, enabled: bool, hover: gpui::Hsla) -> Stateful<Div> {
+pub(super) fn bar_button(id: &'static str, enabled: bool, hover: gpui::Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
@@ -118,8 +266,49 @@ pub(super) fn meter_colors(percent: u32, t: Tokens) -> (gpui::Hsla, gpui::Hsla, 
     }
 }
 
-/// `MenuItem` inside `OptionMenuList`: the current option is ink with a check, not a highlight.
-fn item_row(id: String, item: &Item, active: bool, grouped: bool, t: Tokens) -> Stateful<Div> {
+/// `UsageMeter`: a label, a 34px bar and the percent.
+pub(super) fn usage_meter(label: &'static str, percent: u32, t: Tokens) -> Div {
+    let (fill, ink, weight) = meter_colors(percent, t);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(zpx(6.))
+        .child(div().typed(Type::UiSm).text_color(t.ink_4).child(label))
+        .child(
+            div()
+                .h(zpx(4.))
+                .w(zpx(34.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(t.edge)
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(percent.min(100) as f32 / 100.))
+                        .rounded_full()
+                        .bg(fill),
+                ),
+        )
+        .child(
+            div()
+                .typed(Type::UiSm)
+                .font_weight(weight)
+                .text_color(ink)
+                .child(format!("{percent}%")),
+        )
+}
+
+/// `MenuItem` inside `OptionMenuList`: the current option is ink with a check, not a highlight;
+/// `focused` is `focus-visible`, the keys' row.
+fn item_row(
+    id: String,
+    item: &Item,
+    active: bool,
+    grouped: bool,
+    focused: bool,
+    t: Tokens,
+) -> Stateful<Div> {
     let enabled = item.disabled.is_none();
     let ink = match (enabled, item.danger, item.accent, active) {
         (false, ..) => t.ink_dim.opacity(0.4),
@@ -162,6 +351,7 @@ fn item_row(id: String, item: &Item, active: bool, grouped: bool, t: Tokens) -> 
             .when(enabled, |el| {
                 el.cursor_pointer().hover(move |s| s.bg(hover))
             })
+            .when(focused, |el| el.bg(hover))
             .when(!enabled, |el| el.opacity(0.5).cursor_not_allowed())
             .when_some(item.disabled.clone(), |el, why| el.tooltip(tip(why)))
             .children(
@@ -181,7 +371,7 @@ fn stage_of(tab: &Entity<SessionTab>, cx: &App) -> Stage {
     (tab.read(cx).composer(cx)).map_or(Stage::General, |c| c.read(cx).stage())
 }
 
-fn heading(group: &Group, t: Tokens) -> Div {
+fn heading(label: &'static str, brand: Brand, t: Tokens) -> Div {
     div()
         .flex()
         .items_center()
@@ -191,8 +381,144 @@ fn heading(group: &Group, t: Tokens) -> Div {
         .typed(Type::UiSm)
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.ink_dim.opacity(0.7))
-        .child(div().flex_none().child(mark(group.brand, Size::Sm)))
-        .child(group.label)
+        .child(div().flex_none().child(mark(brand, Size::Sm)))
+        .child(label)
+}
+
+/// A row that toggles or navigates rather than picks: "More models" and "Harnesses".
+fn nav_row(id: String, focused: bool, t: Tokens) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .relative()
+        .flex()
+        .items_center()
+        .gap(zpx(8.))
+        .px(zpx(10.))
+        .py(zpx(6.))
+        .rounded(zpx(3.))
+        .typed(Type::Body)
+        .text_color(t.ink_dim)
+        .cursor_pointer()
+        .when(focused, |el| el.bg(t.panel_2))
+}
+
+type Nav = WeakEntity<Navigation>;
+
+fn on_act(nav: &Nav, tab: &Target, act: Act) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) {
+    let (nav, tab) = (nav.clone(), tab.clone());
+    move |_, window, cx| {
+        let _ = nav.update(cx, |this, cx| this.act(&tab, act.clone(), window, cx));
+    }
+}
+
+fn row_element(row: &Row, focused: bool, nav: &Nav, tab: &Target, t: Tokens) -> AnyElement {
+    match row {
+        Row::Heading(label, brand) => heading(label, *brand, t).into_any_element(),
+        Row::Separator(above) => {
+            tracked(format!("status:model:separator:{above}"), separator(t)).into_any_element()
+        }
+        Row::Item {
+            id,
+            item,
+            act,
+            active,
+            grouped,
+        } => item_row(id.clone(), item, *active, *grouped, focused, t)
+            .when(item.disabled.is_none(), |el| {
+                el.on_click(on_act(nav, tab, act.clone()))
+            })
+            .into_any_element(),
+        Row::More { key, count, open } => {
+            let id = format!("status:model:more:{key}");
+            tracked(
+                id.clone(),
+                nav_row(id, focused, t)
+                    .hover(move |s| s.bg(t.panel_2))
+                    .on_click(on_act(nav, tab, Act::More(key)))
+                    .child(icon(
+                        if *open {
+                            Key::ChevronDown
+                        } else {
+                            Key::ChevronRight
+                        },
+                        Size::Sm,
+                    ))
+                    .child(div().flex_1().min_w_0().truncate().child("More models"))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .typed(Type::UiSm)
+                            .text_color(t.ink_dim.opacity(0.7))
+                            .child(count.to_string()),
+                    ),
+            )
+            .into_any_element()
+        }
+        Row::Harnesses => tracked(
+            "status:model:harnesses",
+            nav_row("status:model:harnesses".into(), focused, t)
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                .on_click(on_act(nav, tab, Act::Harnesses))
+                .child("Harnesses")
+                .child(div().ml_auto().child(icon(Key::ChevronRight, Size::Sm))),
+        )
+        .into_any_element(),
+    }
+}
+
+/// What a keyboard menu's panel needs, captured when the cluster renders.
+struct Panel {
+    menu: Menu,
+    id: &'static str,
+    rows: Vec<Row>,
+    cursor: Option<String>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    nav: Nav,
+    tab: Target,
+}
+
+impl Panel {
+    /// `MenuPanel` in a `Popover` panel: it holds focus, and its keys move the cursor and pick.
+    fn render(&self, max_h: Option<Pixels>, cx: &App) -> Stateful<Div> {
+        let t = tokens(cx);
+        let children = self.rows.iter().map(|row| {
+            let focused = (row.stop()).is_some_and(|(id, _)| Some(&id) == self.cursor.as_ref());
+            row_element(row, focused, &self.nav, &self.tab, t)
+        });
+        let (nav, tab, menu) = (self.nav.clone(), self.tab.clone(), self.menu);
+        // The classic scrollbar's 8px gutter, while the rows overflow.
+        let gutter = self.scroll.max_offset().y > Pixels::ZERO;
+        tracked(
+            format!("{}:menu", self.id),
+            popover::panel(cx)
+                .id(SharedString::from(format!("{}:menu", self.id)))
+                .relative()
+                .track_focus(&self.focus)
+                .track_scroll(&self.scroll)
+                .overflow_y_scroll()
+                .when_some(max_h, |el, h| el.max_h(h))
+                .when(gutter, |el| el.pr(zpx(12.)))
+                // Bottom padding isn't scrolled to, so a spacer holds it. GPUI's extent counts the
+                // top padding twice (the probe starts above it) and the 2px border not at all: 2px nets 4.
+                .pb_0()
+                .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                    let m = e.keystroke.modifiers;
+                    if m.control || m.platform || m.alt {
+                        return;
+                    }
+                    let key = e.keystroke.key.as_str();
+                    let handled = nav
+                        .update(cx, |this, cx| this.menu_key(&tab, menu, key, window, cx))
+                        .unwrap_or(false);
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                })
+                .children(children)
+                .child(div().flex_none().h(zpx(2.))),
+        )
+    }
 }
 
 impl Navigation {
@@ -209,7 +535,12 @@ impl Navigation {
         if self.controls.claude.is_none() {
             self.controls.claude = Some(catalog::claude_probe(&self.connection, &self.io, cx));
         }
-        if self.controls.codex.is_none() {
+        // `useCodexProbe(codexInstalled)`: no probe until the bootstrap finds codex.
+        let codex = (self.services.settings.read(cx).bootstrap.read(cx).last()).is_some_and(|b| {
+            (b.binaries.iter())
+                .any(|b| b.kind == BinaryKind::Codex && matches!(b.state, BinaryState::Ok))
+        });
+        if codex && self.controls.codex.is_none() {
             self.controls.codex = Some(catalog::codex_probe(&self.connection, &self.io, cx));
         }
         let opencode = (self.settings.read(cx).last())
@@ -253,11 +584,50 @@ impl Navigation {
             codex,
             opencode,
         };
-        f(&t.picks, facts, sources)
+        f(t.picks(), facts, sources)
     }
 
     fn resolve_for(&self, tab: &Entity<SessionTab>, cx: &App) -> Resolved {
         self.with_facts(tab, stage_of(tab, cx), cx, controls::resolve)
+    }
+
+    /// The focused chat tab, else the focused terminal agent.
+    fn target(&self, cx: &App) -> Option<(Target, String)> {
+        match self.focused_session() {
+            Some(tab) => Some((
+                Target::Chat(tab.clone()),
+                format!("chat:{}", tab.entity_id()),
+            )),
+            None => pty::focused(self, cx).map(|f| (Target::Pty, f.key())),
+        }
+    }
+
+    fn claude_catalog(&self, cx: &App) -> Vec<catalog::ModelOption> {
+        let probe = (self.controls.claude.as_ref()).and_then(|q| q.read(cx).last());
+        catalog::claude_models(probe.map(|p| p.models.as_slice()))
+    }
+
+    /// `PtySessionControls`' snapshot, over the catalogs the chat cluster reads.
+    pub fn pty_controls(&self, f: &pty::Focused, cx: &App) -> Controls {
+        let claude = self.claude_catalog(cx);
+        let codex = (self.controls.codex.as_ref())
+            .and_then(|q| q.read(cx).last())
+            .map_or(&[][..], |p| p.models.as_slice());
+        let providers = self.settings.read(cx).last().map(|s| &s.providers);
+        let catalogs = pty::Catalogs {
+            claude: &claude,
+            visible: providers.and_then(|p| p.claude.visible_models.as_deref()),
+            codex,
+            selected_codex: providers.map_or(&[][..], |p| p.codex.selected_models.as_slice()),
+        };
+        pty::controls(f, catalogs)
+    }
+
+    fn controls_for(&self, target: &Target, cx: &App) -> Option<Controls> {
+        match target {
+            Target::Chat(tab) => Some(self.resolve_for(tab, cx).controls),
+            Target::Pty => pty::focused(self, cx).map(|f| self.pty_controls(&f, cx)),
+        }
     }
 
     /// The goal chip, while the focused session has a goal.
@@ -268,11 +638,31 @@ impl Navigation {
     }
 
     pub fn controls_dump(&self, cx: &App) -> Value {
-        let Some(tab) = self.focused_session() else {
+        let Some((target, _)) = self.target(cx) else {
             return Value::Null;
         };
-        let mut dump = self.resolve_for(&tab, cx).controls.dump();
+        let Some(c) = self.controls_for(&target, cx) else {
+            return Value::Null;
+        };
+        let mut dump = c.dump();
         dump["open"] = json!(self.controls.open.map(|m| format!("{m:?}").to_lowercase()));
+        dump["cursor"] = json!(self.controls.open.and_then(|m| {
+            let rows = rows(m, &c, &self.controls.expanded);
+            let at = cursor_at(&rows, self.controls.cursor.as_deref())?;
+            rows[at].stop().map(|(id, _)| id)
+        }));
+        let probes = [
+            ("claude", self.controls.claude.is_some()),
+            ("codex", self.controls.codex.is_some()),
+            ("opencode", self.controls.opencode.is_some()),
+        ];
+        dump["probes"] = json!(probes
+            .iter()
+            .filter_map(|(name, read)| read.then_some(*name))
+            .collect::<Vec<_>>());
+        let Target::Chat(tab) = target else {
+            return dump;
+        };
         dump["goal"] = self
             .goal_chip(&tab, cx)
             .map_or(Value::Null, |c| c.read(cx).dump(cx));
@@ -280,22 +670,58 @@ impl Navigation {
     }
 
     pub fn render_session_controls(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tab = self.focused_session()?;
-        self.want_catalogs(cx);
-        let c = self.resolve_for(&tab, cx).controls;
+        let Some((target, owner)) = self.target(cx) else {
+            self.controls.owner = None;
+            return None;
+        };
+        if self.controls.owner.as_ref() != Some(&owner) {
+            self.controls.close();
+            self.controls.owner = Some(owner);
+        }
+        if self.controls.focus.is_none() {
+            self.controls.focus = Some(cx.focus_handle());
+        }
+        let goal = match &target {
+            Target::Chat(tab) => {
+                self.want_catalogs(cx);
+                // A relaunched tab's picks are on its spec; its start reads them through the launch.
+                let (unpicked, composer) =
+                    (tab.read(cx).picks().is_empty(), tab.read(cx).composer(cx));
+                if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
+                    self.wire_launch(tab, &composer, cx);
+                }
+                self.goal_chip(tab, cx)
+            }
+            Target::Pty => {
+                let reporting = pty::focused(self, cx).and_then(|f| f.reporting());
+                self.want_pty_catalog(reporting, cx);
+                None
+            }
+        };
+        let c = self.controls_for(&target, cx)?;
         // `useMenuOpen`: a menu whose button is disabled closes for good.
-        if !c.interactive && self.controls.open.is_some_and(|m| m != Menu::Context) {
-            self.controls.open = None;
+        let enabled = |m: Menu| match m {
+            Menu::Context => true,
+            Menu::Permission => c.interactive || c.choices.is_some(),
+            Menu::Model | Menu::Effort => c.interactive,
+        };
+        if self.controls.open.is_some_and(|m| !enabled(m)) {
+            self.controls.close();
+        }
+        if let Some(menu) = self.controls.open.filter(|_| self.controls.fresh) {
+            let rows = rows(menu, &c, &self.controls.expanded);
+            if let Some(at) = cursor_at(&rows, None) {
+                self.controls.scroll.scroll_to_item(at);
+            }
+            self.controls.fresh = false;
         }
         let t = tokens(cx);
         let context = c.context.map(|u| self.context_meter(u, cx));
-        let permission = c
-            .permission
-            .map(|p| self.permission_pill(p, c.interactive, &tab, cx));
-        let model = self.model_picker(&c.model, &c.groups, c.interactive, &tab, cx);
-        let effort = (c.effort.as_ref())
-            .map(|(choice, items)| self.effort_picker(choice, items, c.interactive, &tab, cx));
-        let goal = self.goal_chip(&tab, cx);
+        let permission = (c.permission).map(|p| self.permission_pill(p, &c, &target, cx));
+        let model = (c.model.as_ref()).map(|m| self.model_picker(m, &c, &target, cx));
+        let effort =
+            (c.effort.as_ref()).map(|(choice, _)| self.effort_picker(choice, &c, &target, cx));
+        let restart = c.restart.then(|| self.restart_button(cx));
         Some(
             div()
                 .flex()
@@ -305,45 +731,191 @@ impl Navigation {
                 .when_some(context, |el, meter| el.child(meter).child(divider(t)))
                 .children(permission)
                 // Model and effort read as one setting, so they sit closer than the cluster's gap.
-                .child(
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .items_center()
-                        .child(model)
-                        .children(effort),
-                )
+                .when(model.is_some(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .children(model)
+                            .children(effort),
+                    )
+                })
                 .when_some(goal, |el, chip| el.child(divider(t)).child(chip))
+                .when_some(restart, |el, b| el.child(divider(t)).child(b))
                 .into_any_element(),
         )
     }
 
-    fn menu(
+    /// `useClaudeProbe(reports && claude)`, `useCodexProbe(reports && codex)`.
+    fn want_pty_catalog(
+        &mut self,
+        harness: Option<hyprlayer_core::Harness>,
+        cx: &mut Context<Self>,
+    ) {
+        match harness {
+            Some(hyprlayer_core::Harness::Claude) if self.controls.claude.is_none() => {
+                self.controls.claude = Some(catalog::claude_probe(&self.connection, &self.io, cx));
+            }
+            Some(hyprlayer_core::Harness::Codex) if self.controls.codex.is_none() => {
+                self.controls.codex = Some(catalog::codex_probe(&self.connection, &self.io, cx));
+            }
+            _ => {}
+        }
+    }
+
+    /// `RestartButton`: a terminal agent's relaunch, keeping what it reported.
+    fn restart_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        tracked(
+            "status:restart",
+            // `enabled:hover:bg-panel-2` and `hover:text-ink` in one style, since a div takes one hover.
+            bar_button("status:restart", false, t.panel_2)
+                .opacity(1.)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                .w(zpx(26.))
+                .px_0()
+                .justify_center()
+                .text_color(t.ink_dim)
+                .tooltip(tip("Restart".into()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(f) = pty::focused(this, cx) {
+                        pty::restart(&f, cx);
+                    }
+                }))
+                .child(icon(Key::Retry, Size::Sm)),
+        )
+        .into_any_element()
+    }
+
+    /// The content draws its own `popover::panel`, so the panel's border box is what the menu caps.
+    pub(super) fn menu(
         &self,
         menu: Menu,
         id: &'static str,
         trigger: Stateful<Div>,
+        focus: Option<&FocusHandle>,
         cx: &Context<Self>,
     ) -> Popover {
         let nav = cx.weak_entity();
         popover(SharedString::from(format!("{id}:popover")))
             .anchor(Anchor::BottomRight)
+            .appearance(false)
             .open(self.controls.open == Some(menu))
             .on_open_change(move |open, _, cx| {
                 let _ = nav.update(cx, |this, cx| {
+                    this.controls.close();
                     this.controls.open = open.then_some(menu);
+                    this.controls.fresh = *open;
+                    if *open {
+                        this.controls.scroll = ScrollHandle::new();
+                    }
                     cx.notify();
                 });
             })
-            .p(zpx(4.))
-            .rounded(zpx(5.))
+            .when_some(focus, |p, focus| p.track_focus(focus))
             .trigger(popover::trigger(trigger))
+    }
+
+    fn menu_panel(
+        &self,
+        menu: Menu,
+        id: &'static str,
+        c: &Controls,
+        tab: &Target,
+        cx: &Context<Self>,
+    ) -> Panel {
+        Panel {
+            menu,
+            id,
+            rows: rows(menu, c, &self.controls.expanded),
+            cursor: self.controls.cursor.clone(),
+            focus: (self.controls.focus.clone()).unwrap_or_else(|| cx.focus_handle()),
+            scroll: self.controls.scroll.clone(),
+            nav: cx.weak_entity(),
+            tab: tab.clone(),
+        }
+    }
+
+    fn act(&mut self, target: &Target, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match (act, target) {
+            (Act::Pick(pick), Target::Chat(tab)) => self.pick(tab, pick, window, cx),
+            (Act::Pick(pick), Target::Pty) => self.pty_pick(pick, window, cx),
+            (Act::More(key), _) => {
+                if !self.controls.expanded.remove(key) {
+                    self.controls.expanded.insert(key);
+                }
+                cx.notify();
+            }
+            (Act::Harnesses, Target::Chat(_)) => {
+                self.controls.close();
+                self.open_settings(Section::Harnesses, None, cx);
+            }
+            // `openHarnessSettings` is a no-op for a terminal agent; the menu only closes.
+            (Act::Harnesses, Target::Pty) => {
+                self.controls.close();
+                cx.notify();
+            }
+        }
+    }
+
+    fn pty_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        self.controls.close();
+        cx.notify();
+        let Some(f) = pty::focused(self, cx) else {
+            return;
+        };
+        f.refocus(window, cx);
+        let catalog = self.claude_catalog(cx);
+        pty::pick(&f, pick, &catalog, cx);
+    }
+
+    /// `MenuPanel`'s keys: arrows move without wrapping, Home and End jump, Enter and Space pick.
+    fn menu_key(
+        &mut self,
+        tab: &Target,
+        menu: Menu,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(c) = self.controls_for(tab, cx) else {
+            return false;
+        };
+        let rows = rows(menu, &c, &self.controls.expanded);
+        let Some(at) = cursor_at(&rows, self.controls.cursor.as_deref()) else {
+            return false;
+        };
+        let stops: Vec<usize> = (0..rows.len())
+            .filter(|&i| rows[i].stop().is_some())
+            .collect();
+        let from = stops.iter().position(|&i| i == at).unwrap_or_default();
+        if matches!(key, "enter" | "space") {
+            if let Some((id, act)) = rows[at].stop() {
+                self.controls.cursor = Some(id);
+                self.act(tab, act, window, cx);
+            }
+            return true;
+        }
+        let Some(to) = popover::roving_step(from, stops.len(), key) else {
+            return false;
+        };
+        self.controls.cursor = rows[stops[to]].stop().map(|(id, _)| id);
+        // Home and End show the panel's 4px padding past the first and last rows.
+        match key {
+            "home" => self.controls.scroll.set_offset(gpui::Point::default()),
+            "end" => self.controls.scroll.scroll_to_bottom(),
+            _ => self.controls.scroll.scroll_to_item(stops[to]),
+        }
+        cx.notify();
+        true
     }
 
     fn context_meter(&self, usage: ContextUse, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let percent = usage.percent();
-        let (fill, ink, weight) = meter_colors(percent, t);
+        let (fill, ..) = meter_colors(percent, t);
         let tokens_label = format!(
             "{} / {}",
             crate::features::session::rows::format_tokens(usage.tokens),
@@ -356,36 +928,7 @@ impl Navigation {
                 .when(self.controls.open != Some(Menu::Context), |el| {
                     el.tooltip(tip(format!("Context {tokens_label}")))
                 })
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(zpx(6.))
-                        .child(div().typed(Type::UiSm).text_color(t.ink_4).child("ctx"))
-                        .child(
-                            div()
-                                .h(zpx(4.))
-                                .w(zpx(34.))
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(t.edge)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(percent as f32 / 100.))
-                                        .rounded_full()
-                                        .bg(fill),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .typed(Type::UiSm)
-                                .font_weight(weight)
-                                .text_color(ink)
-                                .child(format!("{percent}%")),
-                        ),
-                ),
+                .child(usage_meter("ctx", percent, t)),
         );
         let used = usage.used();
         let line = move |label: &'static str, value: String| {
@@ -395,16 +938,14 @@ impl Navigation {
                 .child(div().text_color(t.ink_dim).child(label))
                 .child(div().text_color(t.ink).child(value))
         };
-        self.menu(Menu::Context, "status:ctx", trigger, cx)
-            .w(zpx(256.))
-            .p(zpx(12.))
-            .content(move |_, _, _| {
+        self.menu(Menu::Context, "status:ctx", trigger, None, cx)
+            .content(move |_, _, cx| {
                 tracked(
                     "status:ctx:popover",
-                    div()
+                    popover::panel(cx)
                         .relative()
-                        .flex()
-                        .flex_col()
+                        .w(zpx(256.))
+                        .p(zpx(12.))
                         .child(
                             div()
                                 .flex()
@@ -451,8 +992,8 @@ impl Navigation {
     fn permission_pill(
         &self,
         permission: Permission,
-        interactive: bool,
-        tab: &Entity<SessionTab>,
+        c: &Controls,
+        tab: &Target,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -461,7 +1002,7 @@ impl Navigation {
         } else {
             permission.mode
         };
-        let enabled = interactive && !permission.planning;
+        let enabled = (c.interactive || c.choices.is_some()) && !permission.planning;
         let name = format!("Permission mode: {}", permission_label(mode));
         let title = if permission.planning {
             format!("{name}, until the agent finishes planning")
@@ -485,43 +1026,34 @@ impl Navigation {
         if !enabled {
             return trigger.into_any_element();
         }
-        let (nav, tab) = (cx.weak_entity(), tab.clone());
-        self.menu(Menu::Permission, "status:permission", trigger, cx)
-            .min_w(zpx(176.))
-            .content(move |_, _, cx| {
-                let rows = permission_items().into_iter().map(|(m, item)| {
-                    let (nav, tab) = (nav.clone(), tab.clone());
-                    let id = format!("status:permission:{}", m.as_str());
-                    item_row(id, &item, m == mode, false, tokens(cx)).on_click(
-                        move |_, window, cx| {
-                            let _ = nav.update(cx, |this, cx| {
-                                this.pick(&tab, Pick::Permission(m), window, cx)
-                            });
-                        },
-                    )
-                });
-                tracked(
-                    "status:permission:menu",
-                    div().relative().flex().flex_col().children(rows),
-                )
-            })
-            .into_any_element()
+        let panel = self.menu_panel(Menu::Permission, "status:permission", c, tab, cx);
+        self.menu(
+            Menu::Permission,
+            "status:permission",
+            trigger,
+            Some(&panel.focus),
+            cx,
+        )
+        .min_w(zpx(176.))
+        .content(move |_, _, cx| panel.render(None, cx))
+        .into_any_element()
     }
 
     fn model_picker(
         &self,
         model: &Choice,
-        groups: &[Group],
-        interactive: bool,
-        tab: &Entity<SessionTab>,
+        c: &Controls,
+        tab: &Target,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
         let trigger = tracked(
             "status:model",
-            bar_button("status:model", interactive, t.panel_2)
+            bar_button("status:model", c.interactive, t.panel_2)
                 .min_w_0()
                 .flex_shrink_1()
+                // `compact && "max-w-32"`: below 640 the bar gives the model 128px.
+                .when(self.compact(), |el| el.max_w(zpx(128.)))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink)
                 .when(self.controls.open != Some(Menu::Model), |el| {
@@ -535,125 +1067,17 @@ impl Navigation {
                         .child(icon(Key::ChevronDown, Size::Xs)),
                 ),
         );
-        if !interactive {
+        if !c.interactive {
             return trigger.into_any_element();
         }
-        let (nav, tab) = (cx.weak_entity(), tab.clone());
-        let (groups, active) = (groups.to_vec(), model.active.clone());
-        let expanded = self.controls.expanded.clone();
-        self.menu(Menu::Model, "status:model", trigger, cx)
-            .trigger_style(shrinking())
+        let panel = self.menu_panel(Menu::Model, "status:model", c, tab, cx);
+        self.menu(Menu::Model, "status:model", trigger, Some(&panel.focus), cx)
+            .trigger_style(shrinks())
             .min_w(zpx(176.))
             .max_w(zpx(352.))
+            // `max-h-[60vh]` on the panel's border box, which scrolls whole.
             .content(move |_, window, cx| {
-                let t = tokens(cx);
-                let row = |item: &Item| {
-                    let (nav, tab, key) = (nav.clone(), tab.clone(), item.key.clone());
-                    let id = format!("status:model:{}", item.key);
-                    item_row(id, item, item.key == active, true, t).when(
-                        item.disabled.is_none(),
-                        |el| {
-                            el.on_click(move |_, window, cx| {
-                                let _ = nav.update(cx, |this, cx| {
-                                    this.pick(&tab, Pick::Model(key.clone()), window, cx)
-                                });
-                            })
-                        },
-                    )
-                };
-                let sections = groups.iter().enumerate().map(|(i, g)| {
-                    let open = expanded.contains(g.key) || g.more.iter().any(|m| m.key == active);
-                    let more = (!g.more.is_empty()).then(|| {
-                        let (nav, key) = (nav.clone(), g.key);
-                        let id = format!("status:model:more:{key}");
-                        tracked(
-                            id.clone(),
-                            div()
-                                .id(SharedString::from(id))
-                                .relative()
-                                .flex()
-                                .items_center()
-                                .gap(zpx(8.))
-                                .px(zpx(10.))
-                                .py(zpx(6.))
-                                .rounded(zpx(3.))
-                                .typed(Type::Body)
-                                .text_color(t.ink_dim)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(t.panel_2))
-                                .on_click(move |_, _, cx| {
-                                    let _ = nav.update(cx, |this, cx| {
-                                        if !this.controls.expanded.remove(key) {
-                                            this.controls.expanded.insert(key);
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .child(icon(
-                                    if open {
-                                        Key::ChevronDown
-                                    } else {
-                                        Key::ChevronRight
-                                    },
-                                    Size::Sm,
-                                ))
-                                .child(div().flex_1().min_w_0().truncate().child("More models"))
-                                .child(
-                                    div()
-                                        .ml_auto()
-                                        .typed(Type::UiSm)
-                                        .text_color(t.ink_dim.opacity(0.7))
-                                        .child(g.more.len().to_string()),
-                                ),
-                        )
-                    });
-                    div()
-                        .when(i > 0, |el| el.child(separator(t)))
-                        .child(heading(g, t))
-                        .children(g.items.iter().map(&row))
-                        .children(more)
-                        .when(open, |el| el.children(g.more.iter().map(&row)))
-                });
-                let harnesses = {
-                    let nav = nav.clone();
-                    tracked(
-                        "status:model:harnesses",
-                        div()
-                            .id("status:model:harnesses")
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(8.))
-                            .px(zpx(10.))
-                            .py(zpx(6.))
-                            .rounded(zpx(3.))
-                            .typed(Type::Body)
-                            .text_color(t.ink_dim)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                            .on_click(move |_, _, cx| {
-                                let _ = nav.update(cx, |this, cx| {
-                                    this.controls.open = None;
-                                    this.open_settings(Section::Harnesses, None, cx);
-                                });
-                            })
-                            .child("Harnesses")
-                            .child(div().ml_auto().child(icon(Key::ChevronRight, Size::Sm))),
-                    )
-                };
-                tracked(
-                    "status:model:menu",
-                    div()
-                        .id("status:model:menu")
-                        .relative()
-                        .max_h(window.viewport_size().height * 0.6)
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .children(sections)
-                        .child(separator(t))
-                        .child(harnesses),
-                )
+                panel.render(Some(window.viewport_size().height * 0.6), cx)
             })
             .into_any_element()
     }
@@ -661,15 +1085,14 @@ impl Navigation {
     fn effort_picker(
         &self,
         effort: &Choice,
-        items: &[Item],
-        interactive: bool,
-        tab: &Entity<SessionTab>,
+        c: &Controls,
+        tab: &Target,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
         let trigger = tracked(
             "status:effort",
-            bar_button("status:effort", interactive, t.panel_2)
+            bar_button("status:effort", c.interactive, t.panel_2)
                 .pl(zpx(4.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink)
@@ -690,35 +1113,20 @@ impl Navigation {
                         .child(icon(Key::ChevronDown, Size::Xs)),
                 ),
         );
-        if !interactive {
+        if !c.interactive {
             return trigger.into_any_element();
         }
-        let (nav, tab) = (cx.weak_entity(), tab.clone());
-        let (items, active) = (items.to_vec(), effort.active.clone());
-        self.menu(Menu::Effort, "status:effort", trigger, cx)
-            .min_w(zpx(160.))
-            .content(move |_, _, cx| {
-                let t = tokens(cx);
-                let rows = items.iter().map(|item| {
-                    let (nav, tab, key) = (nav.clone(), tab.clone(), item.key.clone());
-                    let id = format!("status:effort:{}", item.key);
-                    item_row(id, item, item.key == active, false, t).when(
-                        item.disabled.is_none(),
-                        |el| {
-                            el.on_click(move |_, window, cx| {
-                                let _ = nav.update(cx, |this, cx| {
-                                    this.pick(&tab, Pick::Effort(key.clone()), window, cx)
-                                });
-                            })
-                        },
-                    )
-                });
-                tracked(
-                    "status:effort:menu",
-                    div().relative().flex().flex_col().children(rows),
-                )
-            })
-            .into_any_element()
+        let panel = self.menu_panel(Menu::Effort, "status:effort", c, tab, cx);
+        self.menu(
+            Menu::Effort,
+            "status:effort",
+            trigger,
+            Some(&panel.focus),
+            cx,
+        )
+        .min_w(zpx(160.))
+        .content(move |_, _, cx| panel.render(None, cx))
+        .into_any_element()
     }
 
     fn pick(
@@ -728,7 +1136,7 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.controls.open = None;
+        self.controls.close();
         cx.notify();
         // The menu took focus with it; the tab's composer gets it back, and a confirm returns it there.
         if let Some(composer) = tab.read(cx).composer(cx) {
@@ -788,24 +1196,14 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tab.update(cx, |t, _| t.picks = plan.picks);
+        tab.update(cx, |t, cx| t.set_picks(plan.picks, cx));
         let (model, composer, id) = {
             let t = tab.read(cx);
             let id = t.session_id().map(str::to_string);
             (t.model().cloned(), t.composer(cx), id)
         };
-        // The tab's next start, now or after a clear, runs on its picks as they are then.
         if let Some(composer) = composer {
-            let (nav, weak) = (cx.weak_entity(), tab.downgrade());
-            let launch: LaunchFor = Rc::new(move |stage, cx: &App| {
-                let tab = weak.upgrade()?;
-                let nav = nav.upgrade()?;
-                let launch = nav
-                    .read(cx)
-                    .with_facts(&tab, stage, cx, |p, f, s| controls::resolve(p, f, s).launch);
-                Some(launch)
-            });
-            composer.update(cx, |c, _| c.set_launch(launch));
+            self.wire_launch(tab, &composer, cx);
         }
         match (plan.op, id, model) {
             (Some(Op::Permission { mode, in_place }), _, Some(model)) => {
@@ -829,6 +1227,25 @@ impl Navigation {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// The tab's next start, now or after a clear, runs on its picks as they are then.
+    fn wire_launch(
+        &self,
+        tab: &Entity<SessionTab>,
+        composer: &Entity<Composer>,
+        cx: &mut Context<Self>,
+    ) {
+        let (nav, weak) = (cx.weak_entity(), tab.downgrade());
+        let launch: LaunchFor = Rc::new(move |stage, cx: &App| {
+            let tab = weak.upgrade()?;
+            let nav = nav.upgrade()?;
+            let launch = nav
+                .read(cx)
+                .with_facts(&tab, stage, cx, |p, f, s| controls::resolve(p, f, s).launch);
+            Some(launch)
+        });
+        composer.update(cx, |c, _| c.set_launch(launch));
     }
 
     fn wrote(&mut self, result: Result<(), UiError>, _: &mut Window, cx: &mut Context<Self>) {

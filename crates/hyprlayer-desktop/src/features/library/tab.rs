@@ -594,9 +594,10 @@ impl DocPreviewTab {
                 .child(frontmatter_card(&doc.meta, cx))
                 .child(tracked(
                     "doc-tab-body",
-                    div()
-                        .relative()
-                        .child(hyprlayer_ui::markdown::view(&self.preview, cx).stream_fade(false)),
+                    div().relative().flex().flex_col().child(
+                        hyprlayer_ui::markdown::view(&self.preview, cx)
+                            .mt(-hyprlayer_ui::markdown::lead(&doc.body)),
+                    ),
                 ))
                 .into_any_element(),
             (None, Some(e)) => error_note(e.message, e.remedy, cx).into_any_element(),

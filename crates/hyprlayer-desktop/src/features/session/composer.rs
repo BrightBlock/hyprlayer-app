@@ -11,9 +11,10 @@ use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity,
-    EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task as GpuiTask, WeakEntity, Window,
+    EventEmitter, FocusHandle, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task as GpuiTask, WeakEntity,
+    Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
@@ -22,6 +23,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::session::transcript::{is_terminal, Attachment, AttachmentKind};
+use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
@@ -45,6 +47,7 @@ use super::activity::{self, Activity, Clock};
 use super::background::{Task, TaskStatus};
 use super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
 use super::drafts::{self, Drafts};
+use super::handoff;
 use super::history::{self, Nav, Recall, Shown};
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
@@ -57,6 +60,7 @@ use crate::connection::Connection;
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 use crate::format;
 use crate::io::Io;
+use crate::tabs::tree::HANDOFF;
 
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
 pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
@@ -102,38 +106,42 @@ pub(crate) fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
 fn menu_rows(
     which: Popup,
     stage: Stage,
+    cursor: Option<Stage>,
     library: bool,
     weak: &WeakEntity<Composer>,
     cx: &App,
 ) -> Vec<gpui::AnyElement> {
     let t = tokens(cx);
-    let row = |id: String, key: Key, label: &'static str, tone: Hsla, current: bool| {
-        tracked(
-            id.clone(),
-            div()
-                .id(SharedString::from(id))
-                .relative()
-                .h(zpx(30.))
-                .rounded(zpx(3.))
-                .flex()
-                .items_center()
-                .gap(zpx(8.))
-                .px(zpx(10.))
-                .cursor_pointer()
-                .text_color(if current { t.ink } else { t.ink_dim })
-                .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                .child(div().text_color(tone).child(icon(key, Size::Sm)))
-                .child(label)
-                .when(current, |el| {
-                    el.child(
-                        div()
-                            .ml_auto()
-                            .text_color(t.ink)
-                            .child(icon(Key::Check, Size::Sm)),
-                    )
-                }),
-        )
-    };
+    let row =
+        |id: String, key: Key, label: &'static str, tone: Hsla, current: bool, focused: bool| {
+            tracked(
+                id.clone(),
+                div()
+                    .id(SharedString::from(id))
+                    .relative()
+                    .h(zpx(30.))
+                    .rounded(zpx(3.))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.))
+                    .px(zpx(10.))
+                    .cursor_pointer()
+                    .text_color(if current { t.ink } else { t.ink_dim })
+                    // `MenuItem`: hover and focus tint the row and keep its ink.
+                    .hover(move |s| s.bg(t.panel_2))
+                    .when(focused, |el| el.bg(t.panel_2))
+                    .child(div().text_color(tone).child(icon(key, Size::Sm)))
+                    .child(label)
+                    .when(current, |el| {
+                        el.child(
+                            div()
+                                .ml_auto()
+                                .text_color(t.ink)
+                                .child(icon(Key::Check, Size::Sm)),
+                        )
+                    }),
+            )
+        };
     match which {
         Popup::None | Popup::Background => Vec::new(),
         Popup::Mode => MODES
@@ -146,6 +154,7 @@ fn menu_rows(
                     stage_label(mode),
                     mode_tone(mode, &t).1,
                     mode == stage,
+                    cursor == Some(mode),
                 )
                 .on_click(move |_, window, cx| {
                     let _ = weak.update(cx, |this, cx| this.pick_mode(mode, window, cx));
@@ -162,6 +171,7 @@ fn menu_rows(
                     Key::Library,
                     "Attach from library",
                     t.ink_dim,
+                    false,
                     false,
                 )
                 .on_click(move |_, _, cx| {
@@ -187,6 +197,7 @@ fn menu_rows(
                     label,
                     t.ink_dim,
                     false,
+                    false,
                 )
                 .on_click(move |_, _, cx| {
                     let _ = weak.update(cx, |this, cx| this.pick_files(images, cx));
@@ -211,6 +222,8 @@ pub enum ComposerEvent {
     Sent,
     /// `openGoalFromDraft`: the goal sheet, with the draft as its objective.
     Goal(Box<StartRequest>),
+    /// An unstarted tab's mode pick, which its tab keeps.
+    Mode(Stage),
     /// The first send started this session; the tab opens it from this row.
     Started(Box<ActiveSession>),
     /// `handleClear`: end this session and start over in the same tab.
@@ -221,6 +234,14 @@ pub enum ComposerEvent {
     OpenDoc(String),
     /// A doc chip's ✕: detach it from this tab, dismissing a suggestion for good.
     DetachDoc(String),
+    /// A background task's row: the transcript shows its tool, by tool use id.
+    JumpTo(String),
+    /// A turn ended here, at this time: the tab asks for its recap if it ended out of view.
+    TurnEnded(f64),
+    /// `onDismissHandoffNudge`: the tab keeps the nudge away until its next session.
+    DismissNudge,
+    /// `handleClearAndResume`: clear with no confirm, then draft `/resume_handoff`.
+    ClearAndResume,
 }
 
 /// One `AttachedDoc` as its chip shows it.
@@ -238,10 +259,10 @@ pub struct DocChip {
 pub type DocSource = Rc<dyn Fn(Stage, &App) -> Vec<DocChip>>;
 
 /// `suggestedDocKind`: the doc kind a mode suggests the last of, or `None` for no suggestion.
-pub fn suggested_doc_kind(stage: Stage) -> Option<&'static str> {
+pub fn suggested_doc_kind(stage: Stage) -> Option<DocType> {
     match stage {
-        Stage::Plan => Some("research"),
-        Stage::Implement | Stage::Validate => Some("plan"),
+        Stage::Plan => Some(DocType::Research),
+        Stage::Implement | Stage::Validate => Some(DocType::Plan),
         _ => None,
     }
 }
@@ -346,6 +367,9 @@ pub struct Composer {
     launch: Option<LaunchFor>,
     starting: bool,
     open: Popup,
+    /// The mode menu's keys; `None` sits on the checked mode, unhighlighted.
+    mode_cursor: Option<Stage>,
+    mode_focus: FocusHandle,
     connection: Entity<Connection>,
     io: Io,
     drafts: Entity<Drafts>,
@@ -363,6 +387,8 @@ pub struct Composer {
     /// The remote rev a dismissed "new turns" strip covered.
     dismissed: Option<u64>,
     docs: Option<DocSource>,
+    /// The tab's `handoffNudgeDismissed`.
+    nudge_dismissed: bool,
     /// The prompt walk, the text it put in, and the stack bar under the pointer.
     walk: Nav,
     recalled: Option<String>,
@@ -415,6 +441,8 @@ impl Composer {
             launch: None,
             starting: false,
             open: Popup::None,
+            mode_cursor: None,
+            mode_focus: cx.focus_handle(),
             connection,
             io,
             drafts,
@@ -430,6 +458,7 @@ impl Composer {
             error: None,
             dismissed: None,
             docs: None,
+            nudge_dismissed: false,
             walk: Nav::default(),
             recalled: None,
             hovered: None,
@@ -557,6 +586,10 @@ impl Composer {
         self.recall(recall, window, cx);
     }
 
+    pub fn walking(&self) -> bool {
+        self.walk.index.is_some()
+    }
+
     /// `session.historyNext`: only while walking.
     pub fn history_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let recall = history::next(&self.prompts(cx), &self.walk);
@@ -667,14 +700,39 @@ impl Composer {
         if self.history(cx).is_none() {
             self.hovered = None;
         }
-        self.clock = self
+        let next = self
             .entry(cx)
             .map_or_else(Clock::default, |e| self.clock.next(e, format::now_ms()));
+        let ended = self
+            .entry(cx)
+            .and_then(|e| self.clock.recap_wanted(&next, e));
+        self.clock = next;
+        if let Some(at) = ended {
+            cx.emit(ComposerEvent::TurnEnded(at));
+        }
         if self.open == Popup::Background && self.background(cx).is_empty() {
             self.open = Popup::None;
         }
         self.retick(cx);
         cx.notify();
+    }
+
+    /// `recapIfAway`'s call: a recap of the turn that ended at `ended_at`, kept only while that turn
+    /// is still the last. Errors (an older server, recaps off) just leave none.
+    pub fn recap(&mut self, ended_at: f64, cx: &mut Context<Self>) {
+        let Some(id) = self.session.as_ref().map(|m| m.read(cx).id().to_string()) else {
+            return;
+        };
+        self.rpc(
+            cx,
+            move |c| Box::pin(async move { c.recap_session(id).await }),
+            move |this, result, cx| {
+                let text = result.ok().flatten().filter(|t| !t.trim().is_empty());
+                if text.is_some_and(|text| this.clock.set_recap(text, ended_at)) {
+                    cx.notify();
+                }
+            },
+        );
     }
 
     fn activity(&self, cx: &App) -> Option<Activity> {
@@ -721,7 +779,7 @@ impl Composer {
         }
     }
 
-    fn text(&self, cx: &App) -> String {
+    pub fn text(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
     }
 
@@ -1097,6 +1155,10 @@ impl Composer {
         self.launch = Some(launch);
     }
 
+    pub fn has_launch(&self) -> bool {
+        self.launch.is_some()
+    }
+
     /// `handleStart`: the text and attachments stay until the start succeeds.
     fn start(
         &mut self,
@@ -1145,11 +1207,13 @@ impl Composer {
         cx.notify();
     }
 
-    fn interrupt(&mut self, cx: &mut Context<Self>) {
+    /// Whether there was a turn to interrupt.
+    fn interrupt(&mut self, cx: &mut Context<Self>) -> bool {
         let busy = self.entry(cx).is_some_and(|e| store::is_busy(&e.view));
         if busy {
             self.update_session(cx, |m, cx| m.interrupt(cx));
         }
+        busy
     }
 
     /// The paste hook: images and copied files attach; text falls through to the input.
@@ -1307,9 +1371,32 @@ impl Composer {
         cx.notify();
     }
 
+    /// `MenuPanel`'s cursor over `MODES`.
+    fn mode_at(&self) -> usize {
+        let checked = |m: &Stage| *m == self.stage;
+        popover::roving_start(&MODES, |m| Some(*m) == self.mode_cursor, checked).unwrap_or_default()
+    }
+
+    fn mode_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let at = self.mode_at();
+        if matches!(key, "enter" | "space") {
+            self.pick_mode(MODES[at], window, cx);
+            return true;
+        }
+        let Some(to) = popover::roving_step(at, MODES.len(), key) else {
+            return false;
+        };
+        self.mode_cursor = Some(MODES[to]);
+        cx.notify();
+        true
+    }
+
     fn pick_mode(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = stage;
         self.open = Popup::None;
+        if self.session.is_none() {
+            cx.emit(ComposerEvent::Mode(stage));
+        }
         self.focus(window, cx);
         cx.notify();
     }
@@ -1348,15 +1435,20 @@ impl Composer {
         anchor: Anchor,
         cx: &mut Context<Self>,
     ) -> Popover {
-        let (weak, stage) = (cx.weak_entity(), self.stage);
+        let (weak, stage, cursor) = (cx.weak_entity(), self.stage, self.mode_cursor);
         let library = self.workstream.worktree_mode != WorktreeMode::Folder;
         let close = weak.clone();
+        let keys = weak.clone();
+        // `MenuPanel`: the mode menu takes focus, so its keys walk it; Escape hands focus back.
+        let focus = (which == Popup::Mode).then(|| self.mode_focus.clone());
         popover(SharedString::from(format!("composer:menu:{which:?}")))
             .anchor(anchor)
             .open(self.open == which)
+            .when_some(focus.clone(), |p, focus| p.track_focus(&focus))
             .on_open_change(move |open, _, cx| {
                 let _ = close.update(cx, |this, cx| {
                     this.open = if *open { which } else { Popup::None };
+                    this.mode_cursor = None;
                     cx.notify();
                 });
             })
@@ -1373,7 +1465,24 @@ impl Composer {
                         Popup::Attach => Type::Body,
                         _ => Type::Ui,
                     })
-                    .children(menu_rows(which, stage, library, &weak, cx))
+                    .when_some(focus.clone(), |el, focus| {
+                        let keys = keys.clone();
+                        el.track_focus(&focus)
+                            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                                let m = e.keystroke.modifiers;
+                                if m.control || m.platform || m.alt {
+                                    return;
+                                }
+                                let key = e.keystroke.key.as_str();
+                                let handled = (keys
+                                    .update(cx, |this, cx| this.mode_key(key, window, cx)))
+                                .unwrap_or(false);
+                                if handled {
+                                    cx.stop_propagation();
+                                }
+                            })
+                    })
+                    .children(menu_rows(which, stage, cursor, library, &weak, cx))
             })
     }
 
@@ -1405,7 +1514,11 @@ impl Composer {
                 .text_color(t.tints.background)
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(work_pulse(Key::Terminal, Size::Xs, t.tints.background))
+                .child(work_pulse(
+                    Key::Terminal,
+                    Size::Xs,
+                    Some(t.tints.background),
+                ))
                 .child(div().typed(Type::Meta).child(tasks.len().to_string())),
         );
         let rows: Vec<(Task, String)> = tasks
@@ -1437,7 +1550,7 @@ impl Composer {
                 let items = rows.iter().map(|(task, elapsed)| {
                     let id = format!("composer:background:{}", task.tool_use_id);
                     let awaiting = task.status == TaskStatus::Awaiting;
-                    let close = close.clone();
+                    let (close, tool) = (close.clone(), task.tool_use_id.clone());
                     tracked(
                         id.clone(),
                         div()
@@ -1452,10 +1565,14 @@ impl Composer {
                             .py(zpx(6.))
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.edge.opacity(0.4)))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Jump to transcript").build(window, cx)
+                            })
                             .on_click(move |_, _, cx| {
                                 let _ = close.update(cx, |this, cx| {
                                     this.open = Popup::None;
                                     this.retick(cx);
+                                    cx.emit(ComposerEvent::JumpTo(tool.clone()));
                                     cx.notify();
                                 });
                             })
@@ -1494,10 +1611,60 @@ impl Composer {
                             .pt(zpx(2.))
                             .typed(Type::Label)
                             .text_color(t.ink_dim.opacity(0.6))
-                            .child(count.clone()),
+                            .child(count.to_uppercase()),
                     )
                     .children(items)
             })
+    }
+
+    pub fn set_nudge_dismissed(&mut self, dismissed: bool, cx: &mut Context<Self>) {
+        self.nudge_dismissed = dismissed;
+        cx.notify();
+    }
+
+    /// `handoffDoc`: the tab's attached handoff, which a started session reads too.
+    pub fn handoff_doc(&self, cx: &App) -> Option<String> {
+        let docs = self.docs.as_ref()?(self.stage, cx);
+        (docs.into_iter())
+            .find(|d| d.role == HANDOFF && !d.suggested)
+            .map(|d| d.path)
+    }
+
+    fn handoff(&self, cx: &App) -> Option<handoff::Banner> {
+        self.session.as_ref()?;
+        handoff::banner(self.entry(cx)?, self.handoff_doc(cx), self.nudge_dismissed)
+    }
+
+    fn handoff_view(&self, banner: handoff::Banner, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let act: handoff::Handler = match &banner {
+            handoff::Banner::Ready(_) => {
+                Box::new(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
+                    cx.emit(ComposerEvent::ClearAndResume)
+                }))
+            }
+            handoff::Banner::Suggest { .. } => {
+                let model = self.session.clone();
+                Box::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    if let Some(model) = &model {
+                        model.update(cx, |m, cx| {
+                            m.send_message(handoff::COMMAND.into(), Vec::new(), None, false, cx)
+                        });
+                    }
+                })
+            }
+        };
+        let ready = match &banner {
+            handoff::Banner::Ready(path) => Some(path.clone()),
+            handoff::Banner::Suggest { .. } => None,
+        };
+        let dismiss = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| match &ready {
+            Some(path) => cx.emit(ComposerEvent::DetachDoc(path.clone())),
+            None => {
+                this.set_nudge_dismissed(true, cx);
+                cx.emit(ComposerEvent::DismissNudge);
+            }
+        });
+        handoff::view(&banner, act, Box::new(dismiss), tokens(cx)).into_any_element()
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -1521,11 +1688,16 @@ impl Composer {
             })),
             "notice": notice.as_ref().map(Notice::kind),
             "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
+            "handoff": self.handoff(cx).map(|b| b.dump()),
             "error": self.error,
             "history": { "prompts": self.prompts(cx).len(), "active": self.walk.index },
             "activity": self.activity(cx),
             "background": self.background(cx).iter().map(|(t, _)| &t.label).collect::<Vec<_>>(),
         });
+        if let (Popup::Mode, Some(fields)) = (self.open, dump.as_object_mut()) {
+            let at = MODES[self.mode_at()].as_str();
+            fields.insert("modeCursor".into(), format!("composer:mode:{at}").into());
+        }
         // Only a tab that carries docs says so, so every other composer's dump reads as before.
         let docs = self.chips(cx);
         if let (false, Some(fields)) = (docs.is_empty(), dump.as_object_mut()) {
@@ -1764,6 +1936,7 @@ impl Render for Composer {
             .as_ref()
             .filter(|_| behind)
             .map(|n| self.notice_view(n, cx));
+        let banner = self.handoff(cx).map(|b| self.handoff_view(b, cx));
         let dropdown = menu.map(|(trigger, rows)| {
             let active = self.menu.active;
             let title = match trigger.kind {
@@ -1787,8 +1960,16 @@ impl Render for Composer {
                         .px(zpx(12.))
                         .py(zpx(6.))
                         .cursor_pointer()
-                        .when(i == active, |el| el.bg(t.accent.opacity(0.15)))
-                        .hover(move |s| s.bg(t.edge.opacity(0.5)))
+                        .map(|el| match i == active {
+                            true => el.bg(t.accent.opacity(0.15)),
+                            false => el.hover(move |s| s.bg(t.edge.opacity(0.5))),
+                        })
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered && this.menu.active != i {
+                                this.menu.active = i;
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, window, cx| this.apply(i, window, cx)))
                         .child(div().flex_shrink_0().text_color(t.ink).child(label))
                         .when(!s.detail.is_empty(), |el| {
@@ -1810,7 +1991,7 @@ impl Render for Composer {
                                     .px(zpx(4.))
                                     .typed(Type::Label)
                                     .text_color(t.ink_dim)
-                                    .child(badge),
+                                    .child(badge.to_uppercase()),
                             )
                         }),
                 )
@@ -1994,14 +2175,25 @@ impl Render for Composer {
                 .on_click(cx.listener(|this, _, window, cx| this.goal(window, cx)))
                 .child(icon(Key::Goal, Size::Md)),
         );
+        let ready = matches!(self.handoff(cx), Some(handoff::Banner::Ready(_)));
         let clear = started.then(|| {
+            let tip = match ready {
+                true => "Clear context and resume from the handoff doc",
+                false => "Clear context, ending this conversation to start fresh",
+            };
+            let button = match ready {
+                true => tile("composer:clear")
+                    .cursor_pointer()
+                    .text_color(t.warn_ink)
+                    .border_1()
+                    .border_color(t.warn.opacity(0.5))
+                    .hover(move |s| s.bg(t.warn.opacity(0.1))),
+                false => ghost("composer:clear"),
+            };
             tracked(
                 "composer:clear",
-                ghost("composer:clear")
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Clear context, ending this conversation to start fresh")
-                            .build(window, cx)
-                    })
+                button
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Clear)))
                     .child(icon(Key::Clear, Size::Md)),
             )
@@ -2071,6 +2263,7 @@ impl Render for Composer {
                 .when_some(self.error.clone(), |el, e| {
                     el.child(div().mb(zpx(8.)).typed(Type::Ui).text_color(t.bad).child(e))
                 })
+                .when_some(banner, |el, b| el.child(b))
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
                 .children(crate::features::session_extras::above_composer(
@@ -2134,7 +2327,12 @@ impl Render for Composer {
                             cx.stop_propagation();
                             cx.notify();
                         }))
-                        .on_action(cx.listener(|this, _: &Escape, _, cx| this.interrupt(cx)))
+                        // With no turn to stop, Esc goes on to `Dismiss`, as `LeadDock`'s minimize hears it.
+                        .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                            if !this.interrupt(cx) {
+                                cx.propagate();
+                            }
+                        }))
                         .when_some(strip, |el, s| el.child(s))
                         .when_some(dropdown, |el, d| el.child(d))
                         .when_some(staged, |el, c| el.child(c))

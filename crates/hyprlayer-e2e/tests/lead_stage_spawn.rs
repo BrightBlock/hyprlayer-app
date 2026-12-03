@@ -22,6 +22,10 @@ use hyprlayer_server::client::RpcClient;
 
 const IO: Duration = Duration::from_secs(30);
 
+/// Half cmd.exe's 8191-char cap, which claude's npm shim runs under on Windows: batch quoting
+/// doubles every `"`.
+const ARGV_BOUND: usize = 4096;
+
 const PLAN: &str = "---\ntitle: Stage plan\ntype: plan\nstatus: draft\nauthor: e2e\n---\n\n\
 # Stage plan\n\n## Phase 1\n\n- [ ] Raise the counter\n";
 
@@ -74,6 +78,14 @@ async fn lead_stage_spawn() {
     first_turn_done(&c, &lead).await;
     let lead_env = env_of(&sandbox, &lead).await;
     j.alias(env_var(&lead_env, "HYPRLAYER_AGENT_TOKEN"), "$LEAD_TOKEN");
+    let launch = first_launch(&sandbox, &lead).await;
+    let agents = std::fs::read_to_string(flag(&launch, "--agents")).unwrap_or_default();
+    j.note("leadArgvChars", json!(launch.len()));
+    j.guard(
+        "the Lead's argv stays far under cmd.exe's cap, its prompt in the file --agents names",
+        launch.len() < ARGV_BOUND && agents.contains("You are the Lead Engineer"),
+        json!({ "underBound": launch.len() < ARGV_BOUND, "promptInFile": agents.contains("You are the Lead Engineer") }),
+    );
     let mut mcp = McpDriver::start(&lead_env, false);
     mcp.initialize("2025-06-18").await;
     let who = parsed(&mcp.call("whoami", json!({})).await);

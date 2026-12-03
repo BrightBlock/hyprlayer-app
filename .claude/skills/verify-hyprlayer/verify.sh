@@ -140,6 +140,8 @@ EOF
   mkdir -p "$evidence"
   # --no-watch: an edit elsewhere in the tree would rebuild and restart the app mid-recipe.
   # exec, with every fd redirected outside the subshell, so a caller's `| tail` isn't held open.
+  . "$REPO/scripts/zig.sh"
+  hl_zig "$REPO"
   (cd "$REPO" && exec "${CLEAN_ENV[@]}" ${extra[@]+"${extra[@]}"} nohup pnpm exec tauri dev --no-watch --config "$conf") > "$run/dev.log" 2>&1 < /dev/null &
   echo $! > "$run/pid"
   printf 'MODE=%s\nIDENTIFIER=%s\nVITE_PORT=%s\nBRIDGE_PORT=%s\nPID=%s\nEVIDENCE=%s\nSEED=%s\nBOX=%s\nOWNS_BOX=%s\n' \

@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, point, px, AnyElement, App, BoxShadow, Context, FontWeight,
+    anchored, deferred, div, point, AnyElement, App, BoxShadow, Context, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
@@ -20,9 +20,9 @@ fn pop(cx: &App) -> Vec<BoxShadow> {
     let dark = gpui_component::Theme::global(cx).is_dark();
     vec![BoxShadow {
         color: gpui::black().opacity(if dark { 0.6 } else { 0.12 }),
-        offset: point(px(0.0), px(8.0)),
-        blur_radius: px(20.0),
-        spread_radius: px(0.0),
+        offset: point(gpui::px(0.0), gpui::px(8.0)),
+        blur_radius: gpui::px(20.0),
+        spread_radius: gpui::px(0.0),
         inset: false,
     }]
 }
@@ -78,17 +78,19 @@ impl Navigation {
             let viewport = window.viewport_size();
             // `Popover`'s modal backdrop: a click anywhere outside the panel closes it.
             let backdrop = deferred(
-                anchored().position(point(px(0.0), px(0.0))).child(
-                    div()
-                        .id("project-picker-backdrop")
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .occlude()
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.close_picker(cx)),
-                        ),
-                ),
+                anchored()
+                    .position(point(gpui::px(0.0), gpui::px(0.0)))
+                    .child(
+                        div()
+                            .id("project-picker-backdrop")
+                            .w(viewport.width)
+                            .h(viewport.height)
+                            .occlude()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.close_picker(cx)),
+                            ),
+                    ),
             )
             .with_priority(1);
             let panel = deferred(tracked(

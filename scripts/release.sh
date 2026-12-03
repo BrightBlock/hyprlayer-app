@@ -21,7 +21,7 @@ if [[ "${RELEASE_SKIP_CHECKS:-}" != "1" ]]; then
   echo "→ Verification gate (one cargo nextest run with local and container E2E, library targets, typecheck, lint, vitest)…"
   step() { local start=$SECONDS; "$@"; echo "  ⏱ $*: $((SECONDS - start))s"; }
   if [[ "$(uname -s)" == Darwin && "${GATE_HOST:-}" != local ]]; then
-    # The Mac has no Docker and the container tier needs one: the Rust half runs on the Linux test host, and its bindings.ts comes back.
+    # The container tier runs on the test host's Docker: the Rust half runs there, and its bindings.ts comes back.
     echo "  the Rust tests run on the Linux test host (GATE_HOST=local runs them here)"
     step scripts/remote-host.sh run 'bash scripts/gate-tests.sh'
     scripts/remote-host.sh fetch src/lib/bindings.ts src/lib/bindings.ts
