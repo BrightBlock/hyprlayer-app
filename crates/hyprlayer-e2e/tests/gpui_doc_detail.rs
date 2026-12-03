@@ -1,6 +1,7 @@
 //! `DocDetail` through the GPUI Library: a doc's rendered preview and contents, mark-read on open,
 //! raw frontmatter, property and related edits saved with `save_doc_parts`, the body edited in the
-//! shared text editor, an mtime conflict and Reload, the unsaved-changes prompt, and the selected
+//! shared text editor, an mtime conflict and Reload, the unsaved-changes prompt (on switching docs
+//! and on leaving the Library), and the selected
 //! doc remembered across a relaunch. Needs `--features gpui`.
 
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use hyprlayer_core::docs::parts::split;
 use hyprlayer_core::index::indexer::{SortKey, ThoughtQuery};
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{mac, painted, Shell};
+use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
@@ -426,6 +427,31 @@ fn gpui_doc_detail() {
         json!({ "title": fm.as_ref().map(|f| &f.title), "status": fm.as_ref().map(|f| &f.status) }),
     );
 
+    j.step("a save whose read-back fails still hands Edit raw the block it wrote");
+    let armed = shell.ask(json!({ "op": "fail", "savedReads": 1 }));
+    shell.fill("fm-project", "unread");
+    shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
+    shell.click("doc-rail-save");
+    let (saved, _) = shell.wait(SETTLE, |d| {
+        clean(d) && detail(d)["edited"] == json!([]) && detail(d)["stale"] != json!(true)
+    });
+    let written = read(&path);
+    shell.click("fm-raw-edit");
+    let (raw, d) = shell.wait(SETTLE, |d| detail(d)["frontmatter"] == json!("raw"));
+    j.guard(
+        "the raw editor holds the saved block, not the one read before the save",
+        armed["ok"] == json!(true)
+            && saved
+            && raw
+            && written.contains("project: unread")
+            && detail(&d)["raw"].as_str().map(str::to_string) == block(&written),
+        json!({ "raw": detail(&d)["raw"], "armed": armed }),
+    );
+    shell.click("fm-raw-cancel");
+    shell.wait(SETTLE, |d| {
+        detail(d)["frontmatter"] == json!("fields") && painted(d, "fm-title")
+    });
+
     j.step("the related field resolves its links, and the picker links another thought");
     let (resolved, d) = shell.wait(SETTLE, |d| {
         related(d, "linked-doc")["kind"] == json!("doc")
@@ -613,6 +639,37 @@ fn gpui_doc_detail() {
     shell.click(&doc_row);
     shell.wait(SETTLE, |d| showing(d, &doc));
 
+    j.step("a save the prompt starts that fails shows why and lets you choose again");
+    shell.fill("fm-project", "refused");
+    shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
+    distinct_mtime();
+    let outside = read(&path).replace("Outside words.", "Refused words.");
+    std::fs::write(&path, &outside).expect("write from outside");
+    shell.click(&linked_row);
+    shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    shell.click("doc-unsaved-save");
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        painted(d, "doc-unsaved-error") && detail(d)["saving"] == json!(false)
+    });
+    j.guard(
+        "the prompt stays up with the conflict, asking again rather than saving",
+        failed
+            && painted(&d, "doc-unsaved")
+            && library(&d)["prompt"]["state"] == json!("asking")
+            && showing(&d, &doc)
+            && detail(&d)["error"]["code"] == json!("doc_conflict"),
+        json!({ "prompt": library(&d)["prompt"], "error": detail(&d)["error"] }),
+    );
+    shell.click("doc-unsaved-discard");
+    let (switched, d) = shell.wait(SETTLE, |d| showing(d, &linked_id));
+    j.guard(
+        "Discard still answers it, and the file keeps the outside write",
+        switched && !painted(&d, "doc-unsaved") && read(&path) == outside,
+        json!({ "selected": library(&d)["selected"] }),
+    );
+    shell.click(&doc_row);
+    shell.wait(SETTLE, |d| showing(d, &doc));
+
     j.step("an edit made while the next doc reads asks before the doc is dropped");
     let raced = shell.click_then_type(&linked_row, "fm-project", "racing");
     let (asked, d) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
@@ -671,7 +728,7 @@ fn gpui_doc_detail() {
     shell.click(&doc_row);
     shell.wait(SETTLE, |d| showing(d, &doc));
 
-    j.step("arriving from elsewhere on another doc with unsaved changes asks first");
+    j.step("leaving the Library with unsaved changes asks first");
     // demo remembers the linked doc; "all" holds the edited one.
     pick(&mut shell, Some("demo"));
     shell.wait(SETTLE, |d| library(d)["scope"] == json!("demo"));
@@ -681,26 +738,73 @@ fn gpui_doc_detail() {
     shell.wait(SETTLE, |d| library(d)["scope"].is_null());
     shell.click(&doc_row);
     shell.wait(SETTLE, |d| showing(d, &doc));
-    shell.fill("fm-project", "arriving");
+    shell.fill("fm-project", "leaving");
     shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
-    let project_row = format!("projects:{project}");
     shell.click("rail-projects");
-    shell.wait(SETTLE, |d| painted(d, &project_row));
-    shell.click(&project_row);
-    shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
-    shell.chord("nav.projectDocs");
     let (asked, d) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
     j.guard(
-        "the project's remembered doc asks before it replaces the edited one",
-        asked && showing(&d, &doc) && detail(&d)["dirty"] == json!(true),
-        json!({ "asked": asked, "shown": detail(&d)["id"], "dirty": detail(&d)["dirty"] }),
+        "the prompt holds the Library and the edited doc",
+        asked
+            && page(&d) == "library"
+            && showing(&d, &doc)
+            && detail(&d)["dirty"] == json!(true)
+            && library(&d)["prompt"]["target"]["leave"]["page"] == json!("board"),
+        json!({ "page": page(&d), "prompt": library(&d)["prompt"] }),
+    );
+    shell.key("escape");
+    let (stayed, d) = shell.wait(SETTLE, |d| !painted(d, "doc-unsaved"));
+    j.guard(
+        "Cancel stays in the Library with the edit",
+        stayed && page(&d) == "library" && detail(&d)["dirty"] == json!(true),
+        json!({ "page": page(&d), "dirty": detail(&d)["dirty"] }),
+    );
+    shell.click("rail-projects");
+    shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    shell.click("doc-unsaved-save");
+    let (left, d) = shell.wait(SETTLE, |d| page(d) == "board");
+    j.guard(
+        "Save writes the edit, then leaves",
+        left && !painted(&d, "doc-unsaved") && read(&path).contains("project: leaving"),
+        json!({ "page": page(&d) }),
+    );
+    shell.chord("nav.projectDocs");
+    let (arrived, d) = shell.wait(SETTLE, |d| page(d) == "library" && showing(d, &linked_id));
+    j.guard(
+        "the project's remembered doc opens without asking",
+        arrived && !painted(&d, "doc-unsaved"),
+        json!({ "selected": library(&d)["selected"] }),
+    );
+
+    j.step("going back from the Library asks too, and Discard leaves the file as saved");
+    pick(&mut shell, None);
+    shell.wait(SETTLE, |d| library(d)["scope"].is_null());
+    shell.click(&doc_row);
+    shell.wait(SETTLE, |d| showing(d, &doc));
+    shell.fill("fm-project", "dropped");
+    shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
+    shell.chord("nav.back");
+    let (asked, d) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    j.guard(
+        "Go Back holds for the prompt",
+        asked && page(&d) == "library" && library(&d)["prompt"]["target"]["leave"] == json!("back"),
+        json!({ "page": page(&d), "prompt": library(&d)["prompt"] }),
     );
     shell.click("doc-unsaved-discard");
-    let (switched, d) = shell.wait(SETTLE, |d| showing(d, &linked_id));
+    let (back, d) = shell.wait(SETTLE, |d| page(d) == "board");
+    let on_disk = read(&path);
     j.guard(
-        "Discard opens the remembered doc and leaves the file alone",
-        switched && !painted(&d, "doc-unsaved") && !read(&path).contains("arriving"),
-        json!({ "selected": library(&d)["selected"] }),
+        "Discard goes back, and the file keeps the saved edit",
+        back && !painted(&d, "doc-unsaved")
+            && on_disk.contains("project: leaving")
+            && !on_disk.contains("dropped"),
+        json!({ "page": page(&d) }),
+    );
+    shell.click("rail-library");
+    let (returned, d) = shell.wait(SETTLE, |d| page(d) == "library" && showing(d, &doc));
+    j.guard(
+        "back in the Library the doc reads from disk, clean",
+        returned && clean(&d) && field(&d, "project") == &json!("leaving"),
+        json!({ "dirty": detail(&d)["dirty"], "project": field(&d, "project") }),
     );
     pick(&mut shell, scope.as_deref());
     shell.wait(SETTLE, |d| library(d)["scope"] == json!(scope));

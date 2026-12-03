@@ -2,7 +2,8 @@
 //! from the changes sidebar in its preview, edited, typed into and saved with the chord, an
 //! outside write met as a conflict that keeps the buffer, Reload, an outside edit adopted while
 //! clean, a dirty buffer kept across its tab closing, and Done back to the preview while the
-//! buffer waits for the next Edit. Needs `--features gpui`.
+//! buffer waits for the next Edit. The Library's own editor leaves that buffer alone, as Tauri's
+//! `useDocSave` does. Needs `--features gpui`.
 
 use std::path::Path;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use hyprlayer_core::docs::parts::split;
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
@@ -316,6 +318,41 @@ fn gpui_docs() {
         kept && shown_text(&d) == format!("{}GPUI_KEPT", body(&edited))
             && doc_view(&d)["dirty"] == json!(true),
         json!({ "status": doc_view(&d)["status"] }),
+    );
+
+    j.step("the Library opens the doc from disk and leaves the closed tab's buffer to the tab");
+    let (_, closed) = shell.chord("tab.close");
+    shell.wait(SETTLE, |d| active(d).0 != "doc");
+    shell.click("rail-library");
+    let doc_row = format!("library-row:{id}");
+    shell.wait(SETTLE, |d| painted(d, &doc_row));
+    shell.click(&doc_row);
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        let detail = &d["shell"]["library"]["detail"];
+        detail["id"] == json!(id) && detail["loaded"] == json!(true)
+    });
+    let detail = &d["shell"]["library"]["detail"];
+    j.guard(
+        "the Library's detail shows the file, clean",
+        closed
+            && shown
+            && detail["dirty"] == json!(false)
+            && detail["text"]
+                .as_str()
+                .is_some_and(|t| !t.contains("GPUI_KEPT")),
+        json!({ "dirty": detail["dirty"] }),
+    );
+    shell.nav(|n, _, cx| n.go(Route::workstream(&project, &ws), cx));
+    shell.wait(SETTLE, |d| page(d) == "workstream" && painted(d, &card));
+    shell.click(&card);
+    let (kept, d) = shell.wait(SETTLE, |d| {
+        mode(d) == json!("edit") && doc_view(d)["loaded"] == json!(true)
+    });
+    j.guard(
+        "reopening the tab still restores the unsaved edit",
+        kept && shown_text(&d) == format!("{}GPUI_KEPT", body(&edited))
+            && doc_view(&d)["dirty"] == json!(true),
+        json!({ "mode": mode(&d), "dirty": doc_view(&d)["dirty"] }),
     );
 
     shell.quit();
