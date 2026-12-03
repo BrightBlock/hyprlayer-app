@@ -310,6 +310,19 @@ impl LaunchAs {
 pub static FAIL_VALIDATE_STARTS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+fn validate_start_fails() -> bool {
+    use std::sync::atomic::Ordering;
+    FAIL_VALIDATE_STARTS
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_ok()
+}
+
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", feature = "test-support")))]
+fn validate_start_fails() -> bool {
+    false
+}
+
 /// `validatePlanInNewSession`: linked to `parent` on the row, so a desktop that never saw the click
 /// still pairs them.
 pub async fn start_validate(
@@ -319,6 +332,14 @@ pub async fn start_validate(
     from: LaunchAs,
     parent: String,
 ) -> Result<String, WireError> {
+    if validate_start_fails() {
+        return Err(WireError {
+            code: "start_refused".into(),
+            message: "The server refused the start.".into(),
+            remedy: None,
+            stale_transcript: None,
+        });
+    }
     let request = StreamRequest::StartStageSession {
         workstream_id: workstream,
         stage: Stage::Validate,
