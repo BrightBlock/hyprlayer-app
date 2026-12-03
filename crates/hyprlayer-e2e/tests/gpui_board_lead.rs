@@ -2,21 +2,23 @@
 //! own workstream stays off the board, the columns share the width as `PipelineBoard`'s do, the
 //! expanded Lead chat's status bar carries the Lead's session controls, sessions and scripts, Send
 //! anyway past another client's Lead turn leaves no New from line, a card opens a tab only for a
-//! working session, a restore and a first open get Tauri's first tabs, and a waiting Lead gets its
-//! own card.
+//! working session, a restore and a first open get Tauri's first tabs, a waiting Lead gets its
+//! own card, and a card weighs its PTY agents as `useFleet` does.
 //! Needs `--features gpui`.
 
 use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Focusable as _, Pixels};
-use hyprlayer_core::models::AgentControlLevel;
+use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::agent_stub::set_level;
+use hyprlayer_e2e::agent_stub::{
+    appears, install, launch_log, launch_pty, set_engine, set_level, PTY_CLAUDE,
+};
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -123,6 +125,22 @@ fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, stage: Stage) -
     let _ = io.handle().block_on(client.cancel_stream(stream));
     drop(events);
     session.id
+}
+
+/// Polls the server's PTY list until `terminal` reads `state`.
+async fn pty_reads(client: &RpcClient, terminal: &str, state: PtyAgentState) -> bool {
+    let deadline = Instant::now() + SETTLE;
+    while Instant::now() < deadline {
+        let listed = client.list_pty_agents(None).await.into_iter().flatten();
+        if listed
+            .into_iter()
+            .any(|a| a.terminal_id == terminal && a.state == state)
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
 }
 
 fn workstream(io: &Io, j: &mut Journey, client: &RpcClient, project: &str, title: &str) -> String {
@@ -496,6 +514,63 @@ fn gpui_board_lead() {
         json!({ "leadCard": d["shell"]["board"]["leadCard"], "waiting": column(&d, "waiting") }),
     );
     goal_stub::clear(&sandbox, "ask-question");
+
+    j.step("a card whose hooked PTY agent waits on a permission outranks its working session, as `useFleet` folds it");
+    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    io.handle()
+        .block_on(set_engine(&mut j, &client, "claude-code", &pty_claude, &[]));
+    let blocked = workstream(&io, &mut j, &client, &project, "PTY card");
+    j.alias(&blocked, "$PTY_CARD");
+    let blocked_session = start(&io, &mut j, &client, &blocked, Stage::Implement);
+    j.alias(&blocked_session, "$PTY_CARD_SESSION");
+    goal_stub::control_for(&sandbox, &blocked_session, "hold", "");
+    let sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            blocked_session.clone(),
+            "E2E_HOLD".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    // The Adopted step's `listed` shadows the helper.
+    let working = crate::listed(&mut shell, &blocked_session, true);
+    let (asked, terminal) = io.handle().block_on(async {
+        let (launched, _events) = launch_pty(&client, &blocked, "claude-code").await;
+        let terminal = launched.terminal_id;
+        appears(&launch_log(&sandbox, &terminal).join("hooks.log")).await;
+        let idle = pty_reads(&client, &terminal, PtyAgentState::Idle).await;
+        let wrote = client
+            .terminal_write(terminal.clone(), keystrokes("ask\n"))
+            .await
+            .is_ok();
+        let waits = pty_reads(&client, &terminal, PtyAgentState::AwaitingPermission).await;
+        (idle && wrote && waits, terminal)
+    });
+    j.alias(&terminal, "$PTY_CARD_AGENT");
+    let card_key = format!("card:{blocked}");
+    let (waiting, d) = shell.wait(SETTLE, |d| column(d, "waiting").contains(&blocked));
+    j.guard(
+        "its card sits in Waiting, as `PipelineBoard` reads the PTY's needs-you",
+        sent && working && asked && waiting,
+        json!({ "waiting": column(&d, "waiting").contains(&blocked), "implementing": column(&d, "implementing").contains(&blocked) }),
+    );
+    let clicked = painted(&d, &card_key) && shell.click(&card_key);
+    let (opened, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(blocked) && !tab_set(d).is_empty()
+    });
+    // A session tab would land with the route; frames after it would carry one.
+    shell.next_frames(4);
+    let d = shell.dump();
+    j.guard(
+        "the card opens no tab for the working session, as `openSession` gets no sessionId from a PTY's activity",
+        clicked && opened && tab_title(&d, &blocked_session).is_none(),
+        json!({ "sessionTab": tab_title(&d, &blocked_session) }),
+    );
+    std::fs::write(sandbox.root.join("goal-control").join("release"), "")
+        .expect("release the turn");
 
     j.finish();
 }
