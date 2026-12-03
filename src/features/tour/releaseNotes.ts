@@ -1,25 +1,8 @@
-import { create } from "zustand";
-import { persist } from "zustand/middleware";
-
 import type { ReleaseNotes } from "@/lib/bindings";
-import { debouncedJSONStorage, flushPersistedWrites } from "@/lib/persistedStorage";
 import { bundledReleaseNotes } from "@/lib/releaseNotes";
-import { compareVersions } from "./selection";
+import { RELEASE_NOTES_STORE_KEY, settleReleaseNotes, useReleaseNotesStore } from "@/lib/releaseNotesSeen";
+import { compareVersions } from "@/lib/version";
 import { TOUR_STORE_KEY } from "./tourStore";
-
-const STORE_KEY = "hyprlayer:release-notes";
-
-type Persisted = { seenVersion: string | null };
-type State = Persisted & { open: ReleaseNotes | null };
-
-export const useReleaseNotesStore = create<State>()(
-  persist((): State => ({ seenVersion: null, open: null }), {
-    name: STORE_KEY,
-    version: 1,
-    storage: debouncedJSONStorage<Persisted>(),
-    partialize: ({ seenVersion }): Persisted => ({ seenVersion }),
-  }),
-);
 
 function hasKey(key: string): boolean {
   try {
@@ -30,7 +13,7 @@ function hasKey(key: string): boolean {
 }
 
 /** Read at module load, before any store writes: an earlier launch left one of these. */
-export const STORED_AT_LAUNCH = [TOUR_STORE_KEY, "hyprlayer:updates", STORE_KEY].some(hasKey);
+export const STORED_AT_LAUNCH = [TOUR_STORE_KEY, "hyprlayer:updates", RELEASE_NOTES_STORE_KEY].some(hasKey);
 
 /** The update that first ships this has no seen version, so stored state from an earlier launch means an upgrade. */
 export function notesToShow({
@@ -55,15 +38,17 @@ export function decideReleaseNotes({
   const { seenVersion } = useReleaseNotesStore.getState();
   const shown = notesToShow({ entry, seen: seenVersion, storedBefore });
   if (shown) useReleaseNotesStore.setState({ open: shown });
-  else if (entry && seenVersion === null) settle(entry.version);
+  else if (entry && seenVersion === null) settleReleaseNotes(entry.version);
 }
 
-function settle(version: string): void {
-  useReleaseNotesStore.setState({ open: null, seenVersion: version });
-  flushPersistedWrites();
+export function seeAllReleaseNotes(): void {
+  const open = useReleaseNotesStore.getState().open;
+  if (!open) return;
+  settleReleaseNotes(open.version);
+  useReleaseNotesStore.setState({ reveal: open.version });
 }
 
 export function dismissReleaseNotes(): void {
   const open = useReleaseNotesStore.getState().open;
-  if (open) settle(open.version);
+  if (open) settleReleaseNotes(open.version);
 }
