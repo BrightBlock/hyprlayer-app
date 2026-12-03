@@ -74,6 +74,38 @@ impl From<CoreError> for AppError {
     }
 }
 
+impl From<crate::update::UpdateError> for AppError {
+    fn from(err: crate::update::UpdateError) -> Self {
+        use crate::update::UpdateError as E;
+        let (code, remedy) = match &err {
+            E::Fetch { .. } => (
+                "update_unreachable",
+                Some("Check your connection, then try again."),
+            ),
+            E::Manifest { .. } | E::Base(_) => ("update_manifest_invalid", None),
+            E::Unsigned | E::Signature(_) | E::CodeSign(_) => (
+                "update_signature_invalid",
+                Some("Nothing was installed. Try again later."),
+            ),
+            E::NotInApplications => (
+                "update_move_to_applications",
+                Some("Move Hyprlayer to Applications, then reopen it."),
+            ),
+            E::NotWritable(_) => (
+                "update_folder_not_writable",
+                Some("Move Hyprlayer to a folder you can write to, such as Applications."),
+            ),
+            E::Install(_) => ("update_install_failed", None),
+        };
+        Self {
+            code: code.into(),
+            message: err.to_string(),
+            remedy: remedy.map(str::to_string),
+            stale_transcript: None,
+        }
+    }
+}
+
 impl From<WireError> for AppError {
     fn from(err: WireError) -> Self {
         Self {
@@ -319,6 +351,16 @@ mod tests {
             entry["message"].as_str().unwrap().to_string(),
             entry["remedy"].as_str().map(str::to_string),
         )
+    }
+
+    #[test]
+    fn an_update_from_a_disk_image_says_to_move_the_app() {
+        let err = AppError::from(crate::update::UpdateError::NotInApplications);
+        assert_eq!(err.code, "update_move_to_applications");
+        assert_eq!(
+            err.remedy.as_deref(),
+            Some("Move Hyprlayer to Applications, then reopen it.")
+        );
     }
 
     #[test]
