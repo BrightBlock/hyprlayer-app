@@ -342,48 +342,9 @@ impl Render for SessionView {
 
 /// `SessionChat`'s drop target: files from the OS attach through the composer.
 pub(super) fn droppable(chat: Div, composer: Entity<Composer>, cx: &App) -> Div {
-    chat.child(drop_zone(cx))
+    chat.child(hyprlayer_ui::drop::zone(Key::Image, "Drop to attach", cx))
         .on_drop(move |dropped: &ExternalPaths, _, cx| {
             let paths = dropped.paths().to_vec();
             composer.update(cx, |c, cx| c.import(paths, cx));
         })
-}
-
-/// Painted only while files from the OS are over the chat.
-fn drop_zone(cx: &App) -> impl IntoElement {
-    let t = tokens(cx);
-    div()
-        .absolute()
-        .inset_0()
-        .p(zpx(8.))
-        .invisible()
-        .drag_over::<ExternalPaths>(|s, _, _, _| s.visible())
-        .child(
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(zpx(12.))
-                .border_2()
-                .border_dashed()
-                .border_color(t.accent)
-                .bg(t.accent.opacity(0.1))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(8.))
-                        .rounded(zpx(8.))
-                        .bg(t.panel)
-                        .px(zpx(14.))
-                        .py(zpx(8.))
-                        .shadow_lg()
-                        .typed(Type::Body)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(t.ink)
-                        .child(icon(Key::Image, Size::Sm))
-                        .child("Drop to attach"),
-                ),
-        )
 }
