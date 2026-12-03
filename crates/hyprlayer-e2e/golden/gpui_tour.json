@@ -120,6 +120,13 @@
           }
         },
         {
+          "guard": "the dock stays shut under the coach mark, rather than expanding on the send",
+          "ok": true,
+          "evidence": {
+            "dock": "closed"
+          }
+        },
+        {
           "guard": "Finish ends first run with each step's feature seen",
           "ok": true,
           "evidence": {

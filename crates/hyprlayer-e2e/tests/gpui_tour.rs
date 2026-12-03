@@ -182,6 +182,11 @@ fn gpui_tour() {
         sent && d["shell"]["toast"].is_null() && tour(&d)["view"]["canAdvance"] == json!(true),
         json!({ "tryIt": tour(&d)["active"]["tryIt"], "toast": d["shell"]["toast"] }),
     );
+    j.guard(
+        "the dock stays shut under the coach mark, rather than expanding on the send",
+        d["shell"]["lead"]["dock"] == json!("closed") && outlines(&mut shell, "lead-dock"),
+        json!({ "dock": d["shell"]["lead"]["dock"] }),
+    );
     shell.click("tour-next");
     let (finished, d) = shell.wait(SETTLE, |d| tour(d)["firstRun"]["status"] == json!("done"));
     j.guard(
