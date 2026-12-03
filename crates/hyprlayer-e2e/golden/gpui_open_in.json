@@ -181,6 +181,20 @@
       ]
     },
     {
+      "step": "app chords run while the menu holds focus, and its digits keep to bare keys",
+      "guards": [
+        {
+          "guard": "the sidebar and Dashboard chords each run with the menu open, and run no row",
+          "ok": true,
+          "evidence": {
+            "sidebar": true,
+            "dashboard": true,
+            "ranNothing": true
+          }
+        }
+      ]
+    },
+    {
       "step": "a workstream's page opens its worktree",
       "guards": [
         {
@@ -248,6 +262,20 @@
             "composers": [
               ""
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "after a chord lands on a page whose tab takes focus, Escape still closes the menu",
+      "guards": [
+        {
+          "guard": "Back runs with the menu open, the menu stays, and Escape closes it",
+          "ok": true,
+          "evidence": {
+            "back": true,
+            "held": true,
+            "closed": true
           }
         }
       ]

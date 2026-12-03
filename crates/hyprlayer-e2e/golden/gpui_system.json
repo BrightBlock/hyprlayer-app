@@ -196,6 +196,55 @@
       ]
     },
     {
+      "step": "an action toast's button waits on its action, as `busyLabel` does",
+      "guards": [
+        {
+          "guard": "it reads Updating… and takes no second click until the action settles, then reads as before",
+          "ok": true,
+          "evidence": {
+            "busy": {
+              "message": "Update available",
+              "bad": false,
+              "body": "",
+              "tone": "ok",
+              "action": "Updating…",
+              "sticky": true
+            },
+            "runs": 1,
+            "after": {
+              "message": "Update available",
+              "bad": false,
+              "body": "",
+              "tone": "ok",
+              "action": "Restart to update",
+              "sticky": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a timed action toast counts down like a plain one",
+      "guards": [
+        {
+          "guard": "it keeps its action, counts down from 5 and hides itself",
+          "ok": true,
+          "evidence": {
+            "toast": {
+              "message": "2 comments sent to Claude",
+              "bad": false,
+              "body": "",
+              "tone": "ok",
+              "action": "Back to chat",
+              "sticky": false
+            },
+            "counted": true,
+            "hidden": true
+          }
+        }
+      ]
+    },
+    {
       "step": "granted access clears the dismissed flag",
       "guards": [
         {
@@ -205,6 +254,25 @@
             "primed": true,
             "cleared": true,
             "toast": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "a dropped link's notice replaces the toast, as `showLost` does",
+      "guards": [
+        {
+          "guard": "the sticky toast is gone while the link is down and doesn't come back with it",
+          "ok": true,
+          "evidence": {
+            "up": true,
+            "during": {
+              "state": "lost",
+              "recovery": true,
+              "toast": null
+            },
+            "back": true,
+            "after": null
           }
         }
       ]

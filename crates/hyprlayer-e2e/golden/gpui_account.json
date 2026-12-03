@@ -38,6 +38,20 @@
       ]
     },
     {
+      "step": "app chords run while the popover holds focus, as Tauri's window listener does",
+      "guards": [
+        {
+          "guard": "the sidebar, Library and Dashboard chords each run with the popover open, and Escape still closes it",
+          "ok": true,
+          "evidence": {
+            "sidebar": true,
+            "library": true,
+            "dashboard": true
+          }
+        }
+      ]
+    },
+    {
       "step": "Sign in opens the browser once and waits for GitHub",
       "guards": [
         {

@@ -41,6 +41,7 @@ pub(super) fn register(cx: &mut App) {
 
 struct Controls {
     dont_ask: FocusHandle,
+    dismiss: FocusHandle,
     cancel: FocusHandle,
     confirm: FocusHandle,
 }
@@ -49,19 +50,35 @@ impl Controls {
     fn new(cx: &App) -> Self {
         Self {
             dont_ask: cx.focus_handle(),
+            dismiss: cx.focus_handle(),
             cancel: cx.focus_handle(),
             confirm: cx.focus_handle(),
         }
     }
 
-    fn cycle(&self, backward: bool, window: &mut Window, cx: &mut App) {
-        let order = [&self.dont_ask, &self.cancel, &self.confirm];
-        let at = order.iter().position(|h| h.is_focused(window));
-        let next = match (at, backward) {
-            (Some(i), false) => (i + 1) % order.len(),
-            (Some(i), true) => (i + order.len() - 1) % order.len(),
+    /// `useFocusTrap` over the tabbables in DOM order; the error note's Dismiss sits after the box.
+    fn cycle(
+        &self,
+        backward: bool,
+        error: bool,
+        autofocus: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let order: Vec<&FocusHandle> = [&self.dont_ask]
+            .into_iter()
+            .chain(error.then_some(&self.dismiss))
+            .chain([&self.cancel, &self.confirm])
+            .collect();
+        let len = order.len();
+        let next = match (order.iter().position(|h| h.is_focused(window)), backward) {
+            (Some(at), false) => (at + 1) % len,
+            (Some(at), true) => (at + len - 1) % len,
             (None, false) => 0,
-            (None, true) => order.len() - 1,
+            // The container stands in for Quit's `autoFocus`.
+            (None, true) if autofocus => len - 2,
+            // `at === -1`: nothing holds focus, so Shift-Tab re-enters at the end.
+            (None, true) => len - 1,
         };
         order[next].focus(window, cx);
     }
@@ -74,6 +91,8 @@ pub(super) struct Dialog {
     error: Option<UiError>,
     /// Set by a request; the next frame focuses the dialog container without a visible ring.
     focus_pending: bool,
+    /// The focused container stands for Quit, until a focused Dismiss unmounts and leaves nothing.
+    autofocus: bool,
     /// What held focus before, which gets it back on close, as `useFocusTrap` restores it.
     opener: Option<FocusHandle>,
     controls: Controls,
@@ -87,6 +106,7 @@ impl Dialog {
             busy: false,
             error: None,
             focus_pending: false,
+            autofocus: true,
             opener: None,
             controls: Controls::new(cx),
         }
@@ -98,6 +118,7 @@ impl Dialog {
         self.busy = false;
         self.error = None;
         self.focus_pending = true;
+        self.autofocus = true;
         self.opener = opener;
     }
 
@@ -148,6 +169,16 @@ impl System {
         let opener = self.quit.opener.take();
         self.quit.reset(opener);
         cx.activate(true);
+        cx.notify();
+    }
+
+    /// A focused Dismiss unmounts, so the container keeps the trap's keys with nothing to press.
+    fn clear_quit_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quit.error = None;
+        if self.quit.controls.dismiss.is_focused(window) {
+            self.quit.autofocus = false;
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -282,18 +313,21 @@ impl System {
             ))
             .child("Don't ask again");
         let error = self.quit.error.clone().map(|e| {
-            let this = this.clone();
-            ui::error_note(
-                "quit:error",
-                &e,
-                Some(click(move |_, cx| {
-                    this.update(cx, |s, cx| {
-                        s.quit.error = None;
-                        cx.notify();
-                    })
-                })),
-                cx,
-            )
+            let clear = {
+                let this = this.clone();
+                click(move |window, cx| this.update(cx, |s, cx| s.clear_quit_error(window, cx)))
+            };
+            let dismiss = ui::dismiss_error("quit:error:dismiss".into(), clear, cx)
+                .track_focus(&controls.dismiss)
+                .tab_index(0)
+                .focus(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                        this.clear_quit_error(window, cx);
+                        cx.stop_propagation();
+                    }
+                }));
+            ui::error_note_with("quit:error", &e, dismiss, cx)
         });
         let cancel = {
             let this = this.clone();
@@ -391,17 +425,21 @@ impl System {
                 .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.close_quit(cx)))
                 .on_action(cx.listener(|this, _: &TabNext, window, cx| {
                     if !this.quit.busy {
-                        this.quit.controls.cycle(false, window, cx);
+                        let (error, autofocus) = (this.quit.error.is_some(), this.quit.autofocus);
+                        this.quit
+                            .controls
+                            .cycle(false, error, autofocus, window, cx);
                     }
                 }))
                 .on_action(cx.listener(|this, _: &TabPrev, window, cx| {
                     if !this.quit.busy {
-                        this.quit.controls.cycle(true, window, cx);
+                        let (error, autofocus) = (this.quit.error.is_some(), this.quit.autofocus);
+                        this.quit.controls.cycle(true, error, autofocus, window, cx);
                     }
                 }))
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     let pressed = matches!(e.keystroke.key.as_str(), "enter" | "space");
-                    if pressed && this.focus.is_focused(window) {
+                    if pressed && this.quit.autofocus && this.focus.is_focused(window) {
                         this.confirm_quit(cx);
                         cx.stop_propagation();
                     }

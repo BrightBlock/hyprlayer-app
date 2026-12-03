@@ -409,9 +409,11 @@ impl Render for ArchivePanel {
                             .flex()
                             .gap(zpx(6.0))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.filter).typed(Type::Ui)),
+                                div().flex_1().child(
+                                    Input::new(&self.filter)
+                                        .placeholder_alpha(1.0)
+                                        .typed(Type::Ui),
+                                ),
                             )
                             .child(tracked(
                                 "archive-merged",

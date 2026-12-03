@@ -233,6 +233,9 @@ impl Desktop {
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
                 crate::features::system::notifications::set_window_active(active, cx);
+                if active {
+                    crate::notify::window_focused();
+                }
                 this.connection.update(cx, |c, cx| {
                     c.set_foreground(active);
                     if active {

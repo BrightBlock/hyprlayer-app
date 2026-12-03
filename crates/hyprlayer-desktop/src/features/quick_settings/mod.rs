@@ -542,12 +542,13 @@ impl QuickSettings {
             save(Box::new(move |a| a.quit.confirm = !confirm), cx)
         };
         let error = self.error(cx).map(|e| {
-            let settings = self.settings.clone();
+            let this = cx.entity().downgrade();
+            // `save.reset()`: only this popover's view of the failure; Settings pages show the store's.
             let dismiss = ui::click(move |_, cx| {
-                settings.update(cx, |s, cx| {
-                    s.error = None;
+                let _ = this.update(cx, |q, cx| {
+                    q.saved = false;
                     cx.notify();
-                })
+                });
             });
             div()
                 .px(zpx(8.0))

@@ -132,6 +132,7 @@ impl gpui::Render for LeadAsk {
                     .child(
                         Input::new(&self.input)
                             .appearance(false)
+                            .placeholder_alpha(1.0)
                             .typed(Type::Body)
                             .px(zpx(0.0)),
                     ),

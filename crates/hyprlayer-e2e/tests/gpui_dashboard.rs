@@ -38,6 +38,19 @@ const DOCS: [(&str, &str); 3] = [
     ),
 ];
 
+/// The tables `list_all_workstreams` and `query_docs` read, renamed away so both reads fail.
+fn hide_tables(db: &rusqlite::Connection, hidden: bool) {
+    for table in ["workstreams", "doc_agents"] {
+        let (from, to) = if hidden {
+            (table.to_string(), format!("{table}_e2e_hidden"))
+        } else {
+            (format!("{table}_e2e_hidden"), table.to_string())
+        };
+        db.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+            .expect("rename the table");
+    }
+}
+
 fn home(dump: &Value) -> &Value {
     &dump["shell"]["dashboard"]["home"]
 }
@@ -670,6 +683,31 @@ fn gpui_dashboard() {
         "with no pulse left, every frame drawn is a tick's",
         drawn == ticked && pulsed == 0,
         json!({ "untickedFrames": drawn.saturating_sub(ticked) }),
+    );
+
+    j.step("on a fresh launch whose workstreams and docs reads fail, Home reads them as empty");
+    let db = rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
+        .expect("open the profile db");
+    db.busy_timeout(SETTLE).expect("set the busy timeout");
+    hide_tables(&db, true);
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.resize(1280.0, 800.0);
+    let (settled, d) = shell.wait(SETTLE, |d| {
+        page(d) == "home"
+            && home(d)["status"]["text"] == json!("All quiet. No agents running")
+            && home(d)["panels"]["emptyHint"] == json!("Nothing running.")
+            && home(d)["noDocs"] == json!(true)
+            && painted(d, "dashboard:no-docs")
+    });
+    hide_tables(&db, false);
+    j.guard(
+        "the status and live panel read idle, not loading, and No documents yet shows",
+        settled,
+        json!({
+            "status": home(&d)["status"]["text"],
+            "emptyHint": home(&d)["panels"]["emptyHint"],
+            "noDocs": home(&d)["noDocs"],
+        }),
     );
 
     shell.quit();

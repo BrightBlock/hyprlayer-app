@@ -93,6 +93,22 @@ fn open_menu(shell: &mut Shell) -> (bool, Value) {
     shell.wait(PAINT, open)
 }
 
+fn sidebar(d: &Value) -> Option<bool> {
+    d["shell"]["sidebarCollapsed"].as_bool()
+}
+
+/// Opens the menu, which takes focus, presses the chord, and closes it again if still open.
+fn chord_while_open(shell: &mut Shell, id: &str, done: impl Fn(&Value) -> bool) -> bool {
+    let (shown, _) = open_menu(shell);
+    shell.chord(id);
+    let (ran, _) = shell.wait(PAINT, done);
+    if oi(&shell.dump())["open"] == json!(true) {
+        shell.key("escape");
+        shell.wait(PAINT, |d| oi(d)["open"] == json!(false));
+    }
+    shown && ran
+}
+
 /// Each tab's composer text on the shown workstream.
 fn composer_texts(d: &Value) -> Vec<String> {
     d["shell"]["tabs"]["panes"]
@@ -294,6 +310,24 @@ fn gpui_open_in() {
         json!({ "escape": gone, "trigger": toggled, "outside": outside, "effects": effects_of(&d).len() }),
     );
 
+    j.step("app chords run while the menu holds focus, and its digits keep to bare keys");
+    let before = sidebar(&shell.dump());
+    let sidebar_ran = chord_while_open(&mut shell, "view.toggleProjectSidebar", |d| {
+        sidebar(d) != before
+    });
+    let sidebar_back = chord_while_open(&mut shell, "view.toggleProjectSidebar", |d| {
+        sidebar(d) == before
+    });
+    let home = chord_while_open(&mut shell, "nav.dashboard", |d| page(d) == "home");
+    let ran_nothing = effects_of(&shell.dump()).len() == 3;
+    shell.click(&format!("projects:{project}"));
+    let (board, _) = shell.wait(SETTLE, |d| page(d) == "board" && closed(d));
+    j.guard(
+        "the sidebar and Dashboard chords each run with the menu open, and run no row",
+        sidebar_ran && sidebar_back && home && ran_nothing && board,
+        json!({ "sidebar": sidebar_ran && sidebar_back, "dashboard": home, "ranNothing": ran_nothing }),
+    );
+
     j.step("a workstream's page opens its worktree");
     let view = io
         .handle()
@@ -372,6 +406,23 @@ fn gpui_open_in() {
             && last == json!({ "op": "openPath", "path": fresh_dir, "app": "Cursor" })
             && typed.iter().all(String::is_empty),
         json!({ "focused": focused, "effect": last, "composers": typed }),
+    );
+
+    j.step("after a chord lands on a page whose tab takes focus, Escape still closes the menu");
+    shell.click(&format!("projects:{project}"));
+    let (board, _) = shell.wait(SETTLE, |d| page(d) == "board" && closed(d));
+    let (shown, _) = open_menu(&mut shell);
+    shell.chord("nav.back");
+    let (back, _) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && oi(d)["dir"] == json!(fresh_dir)
+    });
+    let held = oi(&shell.dump())["open"] == json!(true);
+    shell.key("escape");
+    let (gone, _) = shell.wait(PAINT, closed);
+    j.guard(
+        "Back runs with the menu open, the menu stays, and Escape closes it",
+        board && shown && back && held && gone,
+        json!({ "back": back, "held": held, "closed": gone }),
     );
 
     // The host's own apps vary, so this checks only what `detect` always lists.

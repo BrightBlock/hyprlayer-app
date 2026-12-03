@@ -310,7 +310,12 @@ impl Render for Question {
                     Some(input) => div()
                         .flex_1()
                         .min_w_0()
-                        .child(Input::new(&input).appearance(false).small())
+                        .child(
+                            Input::new(&input)
+                                .appearance(false)
+                                .placeholder_alpha(1.0)
+                                .small(),
+                        )
                         .into_any_element(),
                     None => div()
                         .id(SharedString::from(id("other:label")))

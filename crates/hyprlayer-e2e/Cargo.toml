@@ -131,6 +131,10 @@ name = "gpui_quit"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_placeholders"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_system"
 required-features = ["gpui"]
 
