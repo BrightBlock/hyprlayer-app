@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::replay::snapshot;
-use hyprlayer_client::session::transcript::{Attachment, ItemKind, TranscriptItem};
+use hyprlayer_client::session::transcript::{is_terminal, Attachment, ItemKind, TranscriptItem};
 use hyprlayer_core::models::{
     ClientRef, LogCursor, QuestionAnswers, Session, SessionRev, SessionTurns,
 };
@@ -163,6 +163,8 @@ enum Msg {
     StopDue,
     Reload(Result<bool, WireError>),
     Reattach(Result<bool, WireError>),
+    /// Whether the server runs a session that turned working while this tab was detached.
+    Followed(Result<bool, WireError>),
     RetryDue(u64),
     Unflash(String),
     AuthChecked(u64, Result<Logins, WireError>),
@@ -195,6 +197,8 @@ pub struct SessionModel {
     error: Option<UiError>,
     /// False once this connection's server refused a tail read.
     tail_reads: bool,
+    /// A detached tab's liveness check for a turn that started elsewhere is in flight.
+    following: bool,
     /// When the entry last read as working, for `activeWorkstreamIds`'s grace.
     worked_at: Option<Instant>,
     /// `armResumeAfterSend`: the goal the next composer send resumes.
@@ -270,6 +274,7 @@ impl SessionModel {
             kept_last: unsent,
             error: None,
             tail_reads: true,
+            following: false,
             worked_at: None,
             armed: None,
             tickets: 0,
@@ -825,6 +830,20 @@ impl SessionModel {
         }
     }
 
+    /// A session resumed by someone else while this tab was detached (a server restart's wake
+    /// lands just after the reconnect's own check): attach to it, as that check would have.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let detached = self
+            .entry
+            .as_ref()
+            .is_some_and(|e| e.link == Link::Detached);
+        if !detached || self.following {
+            return;
+        }
+        self.following = true;
+        self.liveness(Msg::Followed, cx);
+    }
+
     fn runtime(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
         match event {
             RuntimeEvent::SessionRevised {
@@ -834,9 +853,14 @@ impl SessionModel {
                 author,
                 working,
                 ..
-            } if *session_id == self.id => self.step(cx, |e, ctx| {
-                store::revised(e, *rev, turns, author.as_ref(), *working, ctx)
-            }),
+            } if *session_id == self.id => {
+                self.step(cx, |e, ctx| {
+                    store::revised(e, *rev, turns, author.as_ref(), *working, ctx)
+                });
+                if *working {
+                    self.follow(cx);
+                }
+            }
             RuntimeEvent::SessionReset {
                 session_id, rev, ..
             } if *session_id == self.id => self.step(cx, |e, ctx| store::reset(e, *rev, ctx)),
@@ -849,8 +873,13 @@ impl SessionModel {
             }
             RuntimeEvent::SessionLifecycle {
                 session_id, state, ..
-            } if *session_id == self.id && self.synced(cx) => {
-                self.step(cx, |e, ctx| store::lifecycle(e, *state, ctx))
+            } if *session_id == self.id => {
+                if !is_terminal(*state) {
+                    self.follow(cx);
+                }
+                if self.synced(cx) {
+                    self.step(cx, |e, ctx| store::lifecycle(e, *state, ctx));
+                }
             }
             RuntimeEvent::ThoughtsIndexUpdated { update, ids } => match update {
                 ThoughtsIndexUpdateKind::Updated => {
@@ -954,6 +983,18 @@ impl SessionModel {
             Msg::Reload(Ok(live)) => self.step(cx, |e, _| store::reload(e, live)),
             Msg::Reload(Err(error)) => self.step(cx, |e, ctx| store::reload_failed(e, error, ctx)),
             Msg::Reattach(Ok(live)) => self.step(cx, |e, _| store::resync(e, live, true)),
+            Msg::Followed(result) => {
+                self.following = false;
+                match result {
+                    Ok(true) => self.step(cx, |e, _| store::follow(e)),
+                    Ok(false) => {}
+                    Err(error) => log::warn!(
+                        "checking whether {} runs again failed: {}",
+                        self.id,
+                        error.message
+                    ),
+                }
+            }
             Msg::Reattach(Err(error)) => {
                 log::warn!(
                     "reattaching {} after a reconnect failed: {}",

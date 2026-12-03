@@ -1,0 +1,128 @@
+{
+  "scenario": "gpui_session_restart",
+  "steps": [
+    {
+      "step": "the desktop opens the session, attached to its harness",
+      "guards": [
+        {
+          "guard": "its tab rests on the first turn, attached",
+          "ok": true,
+          "evidence": {
+            "composer": {
+              "busy": false,
+              "state": "running",
+              "link": "attached",
+              "phase": "inSync",
+              "notice": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the server restarts with the session idle, and the tab settles detached",
+      "guards": [
+        {
+          "guard": "the reconnected tab rests detached, not busy and in sync",
+          "ok": true,
+          "evidence": {
+            "seen": [
+              {
+                "busy": false,
+                "state": "idle",
+                "link": "detached",
+                "phase": "inSync",
+                "notice": null
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "an unattributed turn resumes the session, as the restart's wake does",
+      "guards": [
+        {
+          "guard": "the tab attaches and shows the running turn as the server's own, with nothing to pull",
+          "ok": true,
+          "evidence": {
+            "composer": {
+              "busy": true,
+              "state": "running",
+              "link": "attached",
+              "phase": "inSync",
+              "notice": null
+            },
+            "seen": [
+              {
+                "busy": true,
+                "state": "running",
+                "link": "attached",
+                "phase": "inSync",
+                "notice": null
+              }
+            ],
+            "users": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "the turn ends and the composer rests",
+      "guards": [
+        {
+          "guard": "the composer is not busy once the turn ends, and stays in sync",
+          "ok": true,
+          "evidence": {
+            "seen": [
+              {
+                "busy": false,
+                "state": "running",
+                "link": "attached",
+                "phase": "inSync",
+                "notice": null
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the desktop's next send runs as its own turn",
+      "guards": [
+        {
+          "guard": "its turn runs and ends with no sync notice",
+          "ok": true,
+          "evidence": {
+            "composer": {
+              "busy": false,
+              "state": "running",
+              "link": "attached",
+              "phase": "inSync",
+              "notice": null
+            },
+            "seen": [
+              {
+                "busy": false,
+                "state": "running",
+                "link": "attached",
+                "phase": "inSync",
+                "notice": null
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "shutdown",
+      "guards": [
+        {
+          "guard": "shutdown stops the server cleanly",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    }
+  ]
+}

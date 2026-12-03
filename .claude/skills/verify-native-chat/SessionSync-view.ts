@@ -30,6 +30,10 @@ const labels: Record<string, string> = {
   Retire: "the idle actor retires",
   Lose: "the relay sends to a retired actor",
   Reopen: "you open the session again",
+  Cut: "the server restarts, and the tab stays open",
+  Reconnect: "the app reconnects and checks whether the server runs the session",
+  Revise: "the detached tab hears the session's new rows",
+  Follow: "the detached tab checks the session again and attaches",
 };
 
 export const step = (action: string) => labels[action] ?? action;

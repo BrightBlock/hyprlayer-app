@@ -71,9 +71,12 @@ the same) and the same rule names, so each rule is checked per provider.
   storing events under consecutive seqs, `LiveAttachment::deliver` and its
   `Lagged` slot, `forward_session`'s re-attach, and the desktop's
   `route`/hold/flush, `pullNow` pages, `mergeEntries` and `trimHeld` (in the
-  GPUI client `route`, `pull_page`, `merge_entries`, `trim_held`); and the
+  GPUI client `route`, `pull_page`, `merge_entries`, `trim_held`); the
   actor's lifetime: the harness ending and resuming, the desktop closing and
-  reopening the session, and an idle actor retiring.
+  reopening the session, and an idle actor retiring; and a server restart
+  with the tab left open: the reconnect's one check of whether the server runs
+  the session, the `SessionRevised` events a detached tab hears, and its
+  follow when one says a turn runs.
 
 ## The rules
 
@@ -103,6 +106,8 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `SessionSync.NoSkippedSeq` | The desktop never folds in a seq with an earlier one missing. | A turn silently missing from the transcript. |
 | `SessionSync.ReopenShowsTurn` | Once everything has landed, a desktop that has the session open, with nothing held, shows a turn working exactly when the actor has one open, including after a reopen whose replay carried no row. | A reloaded desktop shows a running turn as idle until it ends: no Stop, and a send goes out as a new prompt instead of queueing. |
 | `SessionSync.ClientsConverge` | Once the log stops and every frame and pull has landed, a desktop that has the session open holds every stored seq, or still holds another device's items behind the "behind" strip, including after it closed the session, its actor retired, and it opened the session again. | The desktop never catches up after a lag or a reopen, short of a reload. |
+| `SessionSync.FollowsTurn` | Once everything has landed, an open tab whose session runs a turn is attached to it, however the session came back: a restart's wake that lands just after the reconnect checked, an agent's message, another device. | The tab sits detached beside a running turn: no live rows, no Stop, and every turn reads as another device's. |
+| `SessionSync.NoPhantomDevice` | The "new from another device" strip shows only when another device stored a row; this desktop's own and unattributed rows (the server's, agents') are read without it. | After a server restart the composer says the session moved on from another client, and your next send stops at the guard. |
 | `SessionSync.NoLostEvent` | No event a live harness emits reaches an actor that has retired. | A turn's rows vanish: the relay's send to a retired actor fails and nothing stores them. |
 | `*.TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 
@@ -148,10 +153,11 @@ non-zero when they differ.
 
 Timing, all 62 rules: 29 min on the Mac with `TLC_WORKERS=12` (18 cores, load
 average 1 to 12 from other runs, at 785ce817; `OpenCodeTurns` 22 min,
-`SessionTurns` 4 min, `SessionSync` 1 min, the rest seconds).
+`SessionTurns` 4 min, `SessionSync` 1 min, the rest seconds). `SessionSync`'s
+restart config, added after that run, takes 3 min on the Linux test host.
 Distinct states in each model's passing run: `SessionTurns` 117.8 M,
 `CodexTurns` 2.28 M, `OpenCodeTurns` 365.7 M (`-stop` 3.25 M, `-death` 856),
-`SessionSync` 52.0 M, `RestartWake` 251, `PtyResume` 68.4 k. `OUT=dir` keeps the logs:
+`SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `PtyResume` 68.4 k. `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
 run every PASS shares. `check.sh CodexTurns` checks one model and skips the
 comparison.
@@ -512,6 +518,25 @@ is now a `PermissionAsk` named `mcp__<server>__<tool>`, answered `accept` or
 OpenCode 2 ask is answered under the session that owns it, a subagent's under
 the subagent's (`Ask.owner`); OpenCode answers 404 to a reply under another.
 
+31. **Fixed (reproduced live): `SessionSync.FollowsTurn`, `NoPhantomDevice`: a restart's wake read as another client's.**
+    A server restart ends every stream; on the reconnect a tab attaches only
+    if one `list_active_sessions` finds its session live. The restart's wake
+    (`wake_stopped`) waits for a client's environment overlay, which the
+    desktop sends as it reconnects, so the wake's resume lands moments after
+    the desktop's check: in the incident (dev profile, 2026-12-03 20:32 UTC)
+    the desktop reattached at 20:32:05.184 and the wake started claude at
+    .203. The tab stayed detached beside a running session, and `revised`
+    counted the wake's unattributed turn as another device's: "1 new from
+    another device", then the guard card ("This session moved on from another
+    client") on the next send. Path (8 steps): a cut, the reconnect finds no
+    harness, a resume, an unattributed `open` row, its revision, quiet.
+    Fixed in GPUI: an unattributed revision is `own` (pulled when detached,
+    as `route` applies it live when attached), and a working revision or a
+    non-terminal lifecycle makes a detached tab check again and attach
+    (`follow`). With either half undone the model fails the rule it covers.
+    e2e: `gpui_session_restart`, which fails its last three guards without
+    the fix. Tauri's `onRevised` and `reattachSessions` have the same gap.
+
 When one of these is fixed in the code, change the model to match, run
 `check.sh`, and change that rule's line in `expected.txt` to `PASS`.
 
@@ -710,6 +735,9 @@ ask, or what reports the server's death.
 | `PullRead`, `PullApply` | `pullNow`, sessionStore.ts:1776 → `list_turns`; `mergeEntries`, transcriptSync.ts:352; `trimHeld`, sessionStore.ts:446; GPUI: `pull_now`, store.rs:1504 → `pull_once`, 1541 (held items first, as TS) → `pull_page`, 1579 (pages from the cursor, which every page moves); `merge_entries`, hyprlayer-client's sync.rs:34; `trim_held`, store.rs:885 |
 | `End`, `Resume` | the relay ending at `Exited` and dropping its ingress sender; `launch_driver` → `spawn_relay` with `SessionActors::ingress`, which spawns an actor when none runs |
 | `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn; `showOpenTurn` applies it before the buffered replay. GPUI: the tab close of a session that was agent-spawned, adopted, or whose origin nothing names, `SessionTabs::close`, tab.rs:98, and the shell drops the tab's `SessionModel` (its `Drop`, model.rs:985, detaches); a close of a session with a known non-agent origin also ends it, which `Close` does not model. Either keeps the session's saved sends. A reopen is a new tab's `SessionTab::build`, 443: the whole log read back from its tail (`read_back`, model.rs:1179, its cursor the tail's end) and folded (`restore`, with the saved sends), then `attach`, 817, at that cursor; on `Msg::Attached`, 529, `attached` (store.rs:666) applies `show_open_turn` (722), then the frames `received` (model.rs:1038) already holds, then the flush and the deferred sends. A reconnect keeps the entry: `resync`, store.rs:742 |
+| `Cut`, `Reconnect` | a server restart: every stream ends without an `Exited` (`Msg::Ended` → `stream_lost`, model.rs, store.rs); `Notice::Connected` → `SessionModel::liveness` (`list_active_sessions`) → `Msg::Reattach` → `resync`, store.rs, which attaches a live session after a catch-up read and reads a dead one's log, leaving it detached (`read_landed`'s `Refresh`, `restored_view`). TS: `reattachSessions`, sessionStore.ts |
+| `Revise` | `RuntimeEvent::SessionRevised` → `revised`, store.rs: another device's rows raise `remote_rev` (the strip); this desktop's own and unattributed ones (`attributed` is `None`: the server's, an agent's) are `own`, which a detached tab pulls (`SyncInput::Remote`, sync.rs) |
+| `Follow` | a working `SessionRevised` or a non-terminal `SessionLifecycle` → `SessionModel::follow` (single-flight on `following`) → `list_active_sessions` → `Msg::Followed` → `store::follow`, which runs `resync`'s live branch for a tab still `Link::Detached` |
 | `Retire` | the actor's `ACTOR_IDLE` timer, 60 s after its last use (a desktop's `rev_state` poll is not a use: with no actor it is answered from the row) → `retire_idle` (sessions/mod.rs), which holds the registry lock while it sends `Control::Retire`; the actor agrees only when `idle` (no open attachment, counting one whose stream closed as gone; no reservation, pending write, open turn or kept stream; a workflow neither armed nor running; nothing queued; and no ingress sender but its handle's, its own and its workflow pump's), saves its `RevSnapshot` to `sessions.actor_state`, and stops; `ActorState::new` restores it when the row's `rev` still matches |
 | `Lose` | a relay's `ingress.send` to an actor that stopped (only reachable when `Retire` ignores a live relay) |
 
@@ -728,7 +756,10 @@ attachment together).
   more after a hand-back), one agent message, two ask ids, two claude
   processes (one exit and one resume), one interrupt. `RestartWake`:
   `MAX_RESTART_RESUMES = 3`, five restarts. `SessionSync`: five events, an
-  attachment queue of one plus the `Lagged` slot, pages of two rows, two lags.
+  attachment queue of one plus the `Lagged` slot, pages of two rows, two lags,
+  one reopen; `SessionSync-restart.cfg` trades the reopen for one server
+  restart (between turns: the model's harness only ends outside one, so a
+  restart mid-turn is `RestartWake`'s), since both in one run outgrow the disk.
 - Assumptions about claude 2.1.330 that the code relies on and the model takes
   as given: claude sends a `command_lifecycle` `started` frame for every
   message it takes in, including one read while idle (not checked); it keeps

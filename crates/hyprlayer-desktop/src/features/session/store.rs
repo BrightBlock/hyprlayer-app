@@ -848,6 +848,14 @@ fn adopt_running_mode(entry: &mut SessionEntry, running: Option<PermissionMode>)
     }
 }
 
+/// The server runs a session this tab holds detached: read past the cursor and attach.
+pub fn follow(entry: &mut SessionEntry) -> Vec<Effect> {
+    if entry.link != Link::Detached {
+        return Vec::new();
+    }
+    resync(entry, true, true)
+}
+
 /// `resync`: drop the stream, then re-read past the cursor (or all of it) and attach if live.
 pub fn resync(entry: &mut SessionEntry, live: bool, catch_up: bool) -> Vec<Effect> {
     // A resume in flight already reads and attaches; a reload waiting on this one finishes with it.
@@ -2185,7 +2193,9 @@ pub fn revised(
         // A turnless revision must not clear what the held buffer reported.
         flushable: !entry.held.is_empty() && held_summary(&entry.held).flushable,
         attached: entry.link != Link::Detached,
-        own: ctx.self_id.is_some() && author.map(|a| a.client_id.as_str()) == ctx.self_id,
+        // An unattributed turn (a restart's wake, an agent's message) applies live like this
+        // desktop's own (`route`), so it is never another device's to pull.
+        own: author.is_none_or(|a| Some(a.client_id.as_str()) == ctx.self_id),
     };
     let mut effects = sync_input(entry, input, ctx);
     if !working {
