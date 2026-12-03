@@ -274,6 +274,7 @@ hyprlayer_proto::commands! {
     InterruptSession: interrupt_session(session_id: String) -> ();
     CancelQueuedMessage: cancel_queued_message(session_id: String, client_message_id: String) -> bool;
     KillSession: kill_session(session_id: String) -> ();
+    ForceStopSession: force_stop_session(session_id: String) -> ();
     SetSessionModel: set_session_model(session_id: String, model: Option<String>) -> ();
     SetSessionEffort: set_session_effort(session_id: String, effort: Option<String>) -> ();
     SetSessionHarness: set_session_harness(session_id: String, harness: Harness, model: Option<String>, effort: Option<String>) -> ();

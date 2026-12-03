@@ -202,6 +202,12 @@ async fn wake_one(rt: &HyprlayerRuntime, wake: &Wake, text: &str) -> Result<bool
     let Some(session) = sessions.get(id).await? else {
         return Ok(false);
     };
+    // Under the op lock, which a person's resume (the mark's only clearer) also takes.
+    let (db, sid) = (rt.db.clone(), id.clone());
+    if blocking(move || db.session_person_stopped(&sid)).await? {
+        tracing::info!("session {id}: not woken: a person stopped it");
+        return Ok(false);
+    }
     if sessions
         .resume_if_exited_held(session, wake.project_path.clone(), &guard)
         .await?

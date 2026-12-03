@@ -364,6 +364,9 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX idx_pty_agents_workstream ON pty_agents(workstream_id);
     ",
+    "
+    ALTER TABLE sessions ADD COLUMN person_stopped_at REAL;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

@@ -41,6 +41,9 @@ pub const SIZE_OWNER: &str = "size_owner";
 /// A hello feature: the server fetches and caches GitHub owner avatars, and answers `get_repo_avatar`.
 pub const REPO_AVATARS: &str = "repo_avatars";
 
+/// A hello feature: the server takes `force_stop_session`, Stop's kill, which a person's stop mark leaves out.
+pub const FORCE_STOP: &str = "force_stop";
+
 /// A hello feature: the server reads the published changelog and answers `get_release_notes`.
 pub const RELEASE_NOTES: &str = "release_notes";
 
@@ -55,6 +58,7 @@ pub struct Features {
     pub screen_frames: bool,
     pub size_owner: bool,
     pub repo_avatars: bool,
+    pub force_stop: bool,
     pub release_notes: bool,
 }
 
@@ -68,6 +72,7 @@ impl Features {
         screen_frames: true,
         size_owner: true,
         repo_avatars: true,
+        force_stop: true,
         release_notes: true,
     };
 
@@ -83,6 +88,7 @@ impl Features {
             screen_frames: has(SCREEN_FRAMES),
             size_owner: has(SIZE_OWNER),
             repo_avatars: has(REPO_AVATARS),
+            force_stop: has(FORCE_STOP),
             release_notes: has(RELEASE_NOTES),
         }
     }
@@ -97,6 +103,7 @@ impl Features {
             (self.screen_frames, SCREEN_FRAMES),
             (self.size_owner, SIZE_OWNER),
             (self.repo_avatars, REPO_AVATARS),
+            (self.force_stop, FORCE_STOP),
             (self.release_notes, RELEASE_NOTES),
         ]
         .into_iter()
