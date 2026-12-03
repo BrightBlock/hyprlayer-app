@@ -100,6 +100,21 @@
       ]
     },
     {
+      "step": "a Validate in new agent the server refuses says so, and validation is still offered",
+      "guards": [
+        {
+          "guard": "the toast reads Validation didn't start, no validate session starts, and the choice stays",
+          "ok": true,
+          "evidence": {
+            "toast": "Validation didn't start",
+            "validations": 0,
+            "phase": "choosing",
+            "step": null
+          }
+        }
+      ]
+    },
+    {
       "step": "Validate in new agent starts a linked validate session",
       "guards": [
         {
