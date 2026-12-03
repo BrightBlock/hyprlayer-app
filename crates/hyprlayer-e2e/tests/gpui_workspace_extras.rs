@@ -299,6 +299,29 @@ fn gpui_workspace_extras() {
     );
     drop(other);
 
+    j.step("a session spawned into an open workstream takes its title in its tab");
+    let second = io.handle().block_on(async {
+        let mut mcp = McpDriver::start(&agent_env(&sandbox, &session), false);
+        mcp.initialize("2025-06-18").await;
+        let args = json!({ "prompt": "E2E_CHILD", "title": "Second child", "workstream_id": ws });
+        let spawned = mcp.call("spawn_agent", args).await;
+        let spawned: Value = serde_json::from_str(&tool_text(&spawned)).unwrap_or_default();
+        text(&spawned, "/sessionId")
+    });
+    j.alias(&second, "$SECOND");
+    let title = |d: &Value| {
+        (d["shell"]["tabs"]["panes"].as_array().into_iter().flatten())
+            .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+            .find(|t| t["key"] == json!(second))
+            .map(|t| t["title"].clone())
+    };
+    let (named, d) = shell.wait(SETTLE, |d| title(d) == Some(json!("Second child")));
+    j.guard(
+        "its background tab reads the title the spawn gave it, not Agent",
+        named,
+        json!({ "title": title(&d) }),
+    );
+
     j.step(
         "the scripts dock's buttons carry Tauri's titles, docked at the bottom and on the right",
     );

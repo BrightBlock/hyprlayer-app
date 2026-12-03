@@ -284,6 +284,19 @@ fn gpui_tour() {
         json!({ "tryIt": tour(&d)["active"]["tryIt"], "tourWorkstreamId": tour(&d)["tourWorkstreamId"] }),
     );
 
+    j.step("before the task agent runs, the agent step opens the task's workstream on an agent tab");
+    shell.click("tour-next");
+    let (fell_back, d) = shell.wait(SETTLE, |d| {
+        at(d, "fr.agent")
+            && d["shell"]["route"]["workstream"] == json!(task)
+            && active_tab(d).is_some_and(|(tab, _)| tab["kind"] == json!("session"))
+    });
+    j.guard(
+        "with no task agent found, it shows the task's workstream with an agent tab active",
+        fell_back,
+        json!({ "route": d["shell"]["route"], "tab": active_tab(&d).map(|(t, _)| t["kind"].clone()) }),
+    );
+
     j.step("the agent step opens the task agent's tab");
     let agent = io.handle().block_on(async {
         let (session, _, stream, events) = client
@@ -313,7 +326,6 @@ fn gpui_tour() {
         session.id
     });
     j.alias(&agent, "$AGENT");
-    shell.click("tour-next");
     let (shown, d) = shell.wait(SETTLE, |d| {
         shows(d, "fr.agent")
             && active_tab(d).is_some_and(|(tab, id)| {
@@ -327,6 +339,16 @@ fn gpui_tour() {
             && d["shell"]["route"]["workstream"] == json!(task)
             && outlines(&mut shell, &tab),
         json!({ "route": d["shell"]["route"], "active": active(&d), "tab": active_tab(&d).map(|(t, _)| t["key"].clone()) }),
+    );
+    // The stub's title model names every session this.
+    let named = |d: &Value| {
+        active_tab(d).is_some_and(|(tab, _)| tab["key"] == json!(agent) && tab["title"] == json!("Goal E2E"))
+    };
+    let (titled, d) = shell.wait(SETTLE, named);
+    j.guard(
+        "the agent's tab takes the title the server gave its session, as Tauri's does",
+        titled,
+        json!({ "title": active_tab(&d).map(|(t, _)| t["title"].clone()) }),
     );
 
     j.step("the stats step goes back to the board's open dock and points at the host's stats");
@@ -375,6 +397,20 @@ fn gpui_tour() {
         answered && tour(&d)["view"]["canAdvance"] == json!(true),
         json!({ "tryIt": tour(&d)["active"]["tryIt"] }),
     );
+
+    j.step("back on the agent step, an archived task says its agent already finished");
+    shell.click("tour-back");
+    let (notice, d) = shell.wait(SETTLE, |d| at(d, "fr.agent") && tour(d)["view"]["notice"].is_string());
+    j.guard(
+        "the step says the agent finished and its tab is closed, and points at nothing",
+        notice
+            && tour(&d)["view"]["notice"]
+                == json!("The agent has already finished, and the Lead archived its workstream, so its tab is closed.")
+            && !painted(&d, "tour-highlight"),
+        json!({ "notice": tour(&d)["view"]["notice"], "highlight": painted(&d, "tour-highlight") }),
+    );
+    shell.click("tour-next");
+    shell.wait(SETTLE, |d| at(d, "fr.report") && tour(d)["active"]["tryIt"] == json!("done"));
     shell.click("tour-next");
     let (finished, d) = shell.wait(SETTLE, |d| tour(d)["firstRun"]["status"] == json!("done"));
     j.guard(
