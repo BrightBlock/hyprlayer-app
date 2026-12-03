@@ -1,20 +1,23 @@
-# Cross-builds the Linux deb/rpm at native arm64 speed against a bookworm amd64
-# sysroot: no Rosetta, and the binaries need only glibc 2.34.
+# Builds the Linux deb/rpm against a bookworm amd64 sysroot, at native speed on either
+# host: arm64 cross-compiles with no Rosetta, and the binaries need only glibc 2.34.
 ARG RUST_VERSION=1.99.0
 FROM rust:${RUST_VERSION}-slim-bookworm
 
 ARG NODE_VERSION=24.21.0
 ARG PNPM_VERSION=12.8.1
+ARG NFPM_VERSION=2.48.0
 
+# On amd64 the native gcc is already x86_64-linux-gnu-gcc. rpm only reads the built rpm back.
 RUN apt-get update \
+ && cross="$([ "$(dpkg --print-architecture)" = amd64 ] || echo gcc-x86-64-linux-gnu)" \
  && apt-get install -y --no-install-recommends \
-      gcc-x86-64-linux-gnu pkg-config libarchive-tools mmdebstrap curl xz-utils \
+      $cross pkg-config libarchive-tools mmdebstrap curl xz-utils rpm \
  && rm -rf /var/lib/apt/lists/*
 
 # Extracted, never run, so the sysroot's amd64-only build tools need no
 # emulation. ld cannot follow its absolute symlinks out of /sysroot.
 RUN mmdebstrap --variant=extract --architectures=amd64 \
-      --include=libc6-dev,libwebkit2gtk-4.1-dev,libgtk-3-dev,librsvg2-dev \
+      --include=libc6-dev,libwebkit2gtk-4.1-dev,libgtk-3-dev,librsvg2-dev,libxcb1-dev,libxkbcommon-dev,libxkbcommon-x11-dev,libwayland-dev,libvulkan-dev,libfontconfig-dev,libfreetype-dev \
       bookworm /sysroot http://deb.debian.org/debian \
  && find /sysroot -type l -lname '/*' -exec sh -c 'ln -sfn "/sysroot$(readlink "$1")" "$1"' _ {} \;
 
@@ -41,6 +44,17 @@ RUN arch="$(uname -m)" \
  && rm "$file"
 ENV PATH=/opt/zig:$PATH
 
+# nfpm packages the GPUI desktop's deb and rpm.
+RUN case "$(uname -m)" in \
+      aarch64) arch=arm64 sha=a9a75213763783b7669719e505474c748c5ad7dc66591a195619deb50f85c2f4 ;; \
+      x86_64) arch=x86_64 sha=6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750 ;; \
+    esac \
+ && file="nfpm_${NFPM_VERSION}_Linux_$arch.tar.gz" \
+ && curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/$file" \
+ && echo "$sha  $file" | sha256sum -c - \
+ && tar -xzf "$file" -C /usr/local/bin nfpm \
+ && rm "$file"
+
 ENV PKG_CONFIG_ALLOW_CROSS=1 \
     PKG_CONFIG_SYSROOT_DIR=/sysroot \
     PKG_CONFIG_LIBDIR=/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:/sysroot/usr/share/pkgconfig \
@@ -52,4 +66,5 @@ ENV PKG_CONFIG_ALLOW_CROSS=1 \
 
 COPY build.sh /usr/local/bin/hyprlayer-build
 COPY build-server.sh /usr/local/bin/hyprlayer-build-server
+COPY build-desktop.sh /usr/local/bin/hyprlayer-build-desktop
 ENTRYPOINT ["bash", "/usr/local/bin/hyprlayer-build"]
