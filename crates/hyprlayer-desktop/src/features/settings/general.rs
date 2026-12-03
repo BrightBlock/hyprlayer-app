@@ -28,7 +28,7 @@ use super::ui::{self, click, pick};
 use super::{Ctx, Section, Tab, DEFAULT_HARNESSES};
 use crate::config::Editors;
 use crate::error::UiError;
-use crate::features::tour::release_notes;
+use crate::features::tour::Tour;
 use crate::navigation::{NavEvent, Route};
 use crate::query::Query;
 
@@ -115,14 +115,23 @@ impl General {
         }
     }
 
+    fn tour(&self, cx: &App) -> Option<Entity<Tour>> {
+        self.ctx.nav.upgrade()?.read(cx).tour.clone()?.upgrade()
+    }
+
+    fn release_notes(&self, cx: &App) -> Option<ReleaseNotes> {
+        self.tour(cx)?.read(cx).release_notes().cloned()
+    }
+
     /// Kept for the whole visit, so counting the notes as seen hides them only on the next one.
-    fn visit_notes(&mut self, cx: &mut Context<Self>) -> Option<&'static ReleaseNotes> {
-        let entry = release_notes::bundled()?;
-        let tour = self.ctx.nav.upgrade()?.read(cx).tour.clone()?.upgrade()?;
+    fn visit_notes(&mut self, cx: &mut Context<Self>) -> Option<ReleaseNotes> {
+        let tour = self.tour(cx)?;
+        let entry = tour.read(cx).release_notes()?.clone();
         if self.notes_shown.is_none() {
-            self.notes_shown = Some(tour.read(cx).release_notes_in_settings(entry));
+            self.notes_shown = Some(tour.read(cx).release_notes_in_settings(&entry));
+            let seen = entry.clone();
             cx.defer(move |cx| {
-                tour.update(cx, |t, cx| t.release_notes_seen_in_settings(entry, cx))
+                tour.update(cx, |t, cx| t.release_notes_seen_in_settings(&seen, cx))
             });
         }
         self.notes_shown.filter(|shown| *shown).map(|_| entry)
@@ -275,7 +284,7 @@ impl Render for General {
             .flex_col()
             .gap(zpx(14.0))
             .when_some(error, |el, e| el.child(ui::note(e.message, true, cx)))
-            .children(notes.map(|e| notes_card(e, cx)))
+            .children(notes.map(|e| notes_card(&e, cx)))
             .child(self.hyprlayer.clone())
             .child(
                 ui::card(cx)
@@ -455,7 +464,7 @@ impl Tab for General {
             "browsers": self.browser_choices().into_iter().map(|c| json!({ "value": c.value, "label": c.label })).collect::<Vec<_>>(),
             "error": store.error.as_ref().map(|e| &e.message),
             "hyprlayer": self.hyprlayer.read(cx).dump(cx),
-            "releaseNotes": self.notes_shown.filter(|shown| *shown).and(release_notes::bundled()).map(|e| json!({ "version": e.version, "notes": e.notes.len() })),
+            "releaseNotes": self.notes_shown.filter(|shown| *shown).and(self.release_notes(cx)).map(|e| json!({ "version": e.version, "notes": e.notes.len() })),
         })
     }
 }

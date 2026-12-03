@@ -111,6 +111,7 @@ impl Desktop {
         set_text_scale(look_as.text_size.scale());
         terminal::set_font_size(look_as.terminal_font_size, cx);
         let config_dir = config.paths.config.clone();
+        let release = config.release.clone();
         let setup_gate = config.setup_gate;
         let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
         let kept = cx.new(|_| Kept::load(&config_dir, io.clone()));
@@ -192,7 +193,7 @@ impl Desktop {
         );
         let tour = cx.new(|cx| {
             let (n, c, b) = (navigation.clone(), connection.clone(), bootstrap.clone());
-            Tour::new(&config_dir, &io, n, c, b, cx)
+            Tour::new(&config_dir, release, &io, n, c, b, cx)
         });
         navigation.update(cx, |n, _| n.tour = Some(tour.downgrade()));
         crate::features::system::notifications::set_window_active(window.is_window_active(), cx);

@@ -11,6 +11,8 @@ use hyprlayer_client::ssh::{Ssh, SshSetup};
 use hyprlayer_core::system::{self, FullDiskAccess};
 use hyprlayer_server::APP_IDENTIFIER;
 
+use crate::features::tour::release_notes::Release;
+
 /// The Tauri dev app's identifier: both dev clients share one profile until G14 (ADR-0013).
 pub fn default_identifier() -> String {
     format!("{APP_IDENTIFIER}.dev")
@@ -160,6 +162,8 @@ pub struct Config {
     pub home: Option<PathBuf>,
     /// `main` sets it, so a test never reads the machine's privacy database.
     pub disk_access: DiskAccess,
+    /// The running version and its release notes; a test brings its own.
+    pub release: Release,
 }
 
 impl Config {
@@ -186,6 +190,7 @@ impl Config {
             browsers: Editors::Fixed(Vec::new()),
             home: None,
             disk_access: DiskAccess::Fixed(FullDiskAccess::Unknown),
+            release: Release::bundled(),
             identifier,
             paths,
         })

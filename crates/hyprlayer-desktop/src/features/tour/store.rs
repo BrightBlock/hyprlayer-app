@@ -78,7 +78,7 @@ pub struct TourStore {
     pub card_open: bool,
     /// A readable store was there before this launch.
     pub stored_at_launch: bool,
-    version: &'static str,
+    version: String,
     writer: Writer,
 }
 
@@ -92,14 +92,14 @@ fn steps_of(p: &Progress) -> Vec<&'static Step> {
 impl TourStore {
     /// Written back at once, as the webview's store persists on every launch: a relaunch
     /// mid-setup then counts as stored.
-    pub fn load(config_dir: &Path, version: &'static str, io: &Io) -> Self {
+    pub fn load(config_dir: &Path, version: &str, io: &Io) -> Self {
         let path = config_dir.join(FILE);
         let (state, stored_at_launch) = persist::load(&path);
         let store = Self {
             state,
             card_open: false,
             stored_at_launch,
-            version,
+            version: version.to_string(),
             writer: Writer::new(path, io),
         };
         store.save();
@@ -207,7 +207,7 @@ impl TourStore {
         self.mark_seen(steps.iter().map(|s| s.feature));
         self.progress_mut(path).status = status;
         if path == TourPath::WhatsNew {
-            self.state.last_seen_version = Some(seen_through(self.version, &steps));
+            self.state.last_seen_version = Some(seen_through(&self.version, &steps));
         }
         self.save();
     }
@@ -279,7 +279,7 @@ impl TourStore {
     /// Later and ✕ both settle this version: the card won't come back on its own.
     pub fn dismiss_card(&mut self, shown: &[&Step]) {
         self.card_open = false;
-        self.state.last_seen_version = Some(seen_through(self.version, shown));
+        self.state.last_seen_version = Some(seen_through(&self.version, shown));
         self.save();
     }
 }
