@@ -68,7 +68,24 @@
           "ok": true,
           "evidence": {
             "spawned": true,
-            "devices": 2
+            "present": true,
+            "tips": [
+              "device-other, $DEVICE"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a watch reply the server read before another device joined does not take it off the badge",
+      "guards": [
+        {
+          "guard": "the badge keeps the third device once the older reply lands",
+          "ok": true,
+          "evidence": {
+            "parked": true,
+            "joined": true,
+            "after": 3
           }
         }
       ]

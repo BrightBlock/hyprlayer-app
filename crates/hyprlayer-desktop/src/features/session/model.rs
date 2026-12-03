@@ -49,6 +49,14 @@ const AUTH_POLL: Duration = Duration::from_secs(5);
 pub static HOLD_STOP_CHECKS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Set by a test that lands a `watch_sessions` reply late: each reply, read on the server, waits
+/// here until the test clears it, and `WATCH_REPLIES_HELD` counts the ones that waited.
+#[cfg(feature = "test-support")]
+pub static HOLD_WATCH_REPLIES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "test-support")]
+pub static WATCH_REPLIES_HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Error codes the next sends fail with, in order, before they reach the server.
 #[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
 pub static FAIL_SENDS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
@@ -179,7 +187,7 @@ pub struct SessionModel {
     io: Io,
     watch: Entity<Watch>,
     self_id: String,
-    viewers: Vec<ClientRef>,
+    viewers: Viewers,
     /// Bumped per attach and detach; frames from an older stream are dropped.
     epoch: u64,
     stream: Option<Stream>,
@@ -261,7 +269,7 @@ impl SessionModel {
             io,
             watch,
             self_id,
-            viewers: Vec::new(),
+            viewers: Viewers::default(),
             epoch: 0,
             stream: None,
             retry: 0,
@@ -302,7 +310,7 @@ impl SessionModel {
     }
 
     pub fn viewers(&self) -> &[ClientRef] {
-        &self.viewers
+        &self.viewers.list
     }
 
     pub fn error(&self) -> Option<&UiError> {
@@ -868,7 +876,7 @@ impl SessionModel {
                 session_id,
                 viewers,
             } if *session_id == self.id => {
-                self.viewers = viewers.clone();
+                self.viewers.heard(viewers);
                 cx.notify();
             }
             RuntimeEvent::SessionLifecycle {
@@ -1419,10 +1427,10 @@ impl SessionModel {
             || reply.reset_rev > sync.map_or(0, |s| s.reset_rev)
     }
 
-    fn polled(&mut self, reply: Option<&SessionRev>, cx: &mut Context<Self>) {
+    fn polled(&mut self, reply: Option<&SessionRev>, sent: u64, cx: &mut Context<Self>) {
         match reply {
             Some(reply) => {
-                self.viewers = reply.viewers.clone();
+                self.viewers.polled(&reply.viewers, sent);
                 self.step(cx, |e, ctx| store::polled(e, reply, ctx));
             }
             None => self.step(cx, store::gone),
@@ -1453,7 +1461,7 @@ impl SessionModel {
             "pendingPermission": view.pending_permission,
             "pendingQuestion": view.pending_question,
             "authSeen": self.auth.seen(),
-            "viewers": self.viewers.iter().map(|v| &v.client_id).collect::<Vec<_>>(),
+            "viewers": self.viewers.list.iter().map(|v| &v.client_id).collect::<Vec<_>>(),
             "error": self.error.as_ref().map(|e| &e.message),
         })
     }
@@ -1707,6 +1715,33 @@ enum Timer {
     Every(Duration),
 }
 
+/// Who has the session open. The server reads a `watch_sessions` reply's list before the reply
+/// leaves, so a `SessionViewers` heard after the call went out is the newer of the two.
+#[derive(Default)]
+struct Viewers {
+    list: Vec<ClientRef>,
+    heard: u64,
+}
+
+impl Viewers {
+    fn heard(&mut self, list: &[ClientRef]) {
+        self.list = list.to_vec();
+        self.heard += 1;
+    }
+
+    /// Taken as a `watch_sessions` call goes out, and handed back with its reply.
+    fn mark(&self) -> u64 {
+        self.heard
+    }
+
+    /// A reply's list recovers an event this client missed, unless one arrived after the call.
+    fn polled(&mut self, list: &[ClientRef], sent: u64) {
+        if sent == self.heard {
+            self.list = list.to_vec();
+        }
+    }
+}
+
 /// `syncStore`'s watch: one `watch_sessions` per connection for every open session, debounced,
 /// then polled; the server counts this client a viewer of each.
 pub struct Watch {
@@ -1777,8 +1812,13 @@ impl Watch {
         self.models.retain(|m| m.upgrade().is_some());
         let models: Vec<Entity<SessionModel>> =
             self.models.iter().filter_map(WeakEntity::upgrade).collect();
-        let sessions: Vec<WatchedSession> =
-            models.iter().filter_map(|m| m.read(cx).watched()).collect();
+        let (sessions, marks): (Vec<WatchedSession>, Vec<(String, u64)>) = models
+            .iter()
+            .filter_map(|m| {
+                let m = m.read(cx);
+                m.watched().map(|w| (w, (m.id.clone(), m.viewers.mark())))
+            })
+            .unzip();
         let connection = self.connection.read(cx);
         if (sessions.is_empty() && !self.serving) || !connection.transcript_sync() {
             return;
@@ -1788,10 +1828,17 @@ impl Watch {
         };
         self.sends += 1;
         let watched = !sessions.is_empty();
-        let ids: Vec<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
-        let replies = self
-            .io
-            .spawn(async move { client.watch_sessions(sessions).await });
+        let replies = self.io.spawn(async move {
+            let replies = client.watch_sessions(sessions).await;
+            #[cfg(feature = "test-support")]
+            if HOLD_WATCH_REPLIES.load(std::sync::atomic::Ordering::Relaxed) {
+                WATCH_REPLIES_HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                while HOLD_WATCH_REPLIES.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            replies
+        });
         cx.spawn(async move |this, cx| {
             let replies = match replies.await {
                 Ok(Ok(replies)) => replies,
@@ -1801,7 +1848,7 @@ impl Watch {
                 }
                 Err(_) => return,
             };
-            let _ = this.update(cx, |this, cx| this.replied(watched, &ids, &replies, cx));
+            let _ = this.update(cx, |this, cx| this.replied(watched, &marks, &replies, cx));
         })
         .detach();
     }
@@ -1809,7 +1856,7 @@ impl Watch {
     fn replied(
         &mut self,
         watched: bool,
-        ids: &[String],
+        marks: &[(String, u64)],
         replies: &[SessionRev],
         cx: &mut Context<Self>,
     ) {
@@ -1830,11 +1877,11 @@ impl Watch {
         let _ = self.timer.send(Timer::Every(self.every));
         for model in models {
             let id = model.read(cx).id().to_string();
-            if !ids.contains(&id) {
+            let Some(&(_, sent)) = marks.iter().find(|(m, _)| *m == id) else {
                 continue;
-            }
+            };
             let reply = replies.iter().find(|r| r.session_id == id);
-            model.update(cx, |m, cx| m.polled(reply, cx));
+            model.update(cx, |m, cx| m.polled(reply, sent, cx));
         }
     }
 }
@@ -1865,5 +1912,44 @@ async fn clock(mut timers: UnboundedReceiver<Timer>, tick: UnboundedSender<()>) 
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Viewers;
+    use hyprlayer_core::models::ClientRef;
+
+    fn on(devices: &[&str]) -> Vec<ClientRef> {
+        devices
+            .iter()
+            .map(|d| ClientRef {
+                client_id: d.to_string(),
+                device: d.to_string(),
+            })
+            .collect()
+    }
+
+    fn devices(v: &Viewers) -> Vec<&str> {
+        v.list.iter().map(|c| c.device.as_str()).collect()
+    }
+
+    #[test]
+    fn a_reply_read_before_a_newer_viewers_event_does_not_undo_it() {
+        let mut v = Viewers::default();
+        v.heard(&on(&["desk"]));
+        let sent = v.mark();
+        v.heard(&on(&["desk", "other"]));
+        v.polled(&on(&["desk"]), sent);
+        assert_eq!(devices(&v), ["desk", "other"]);
+    }
+
+    #[test]
+    fn a_reply_recovers_a_viewers_event_this_client_missed() {
+        let mut v = Viewers::default();
+        v.heard(&on(&["desk"]));
+        let sent = v.mark();
+        v.polled(&on(&["desk", "other"]), sent);
+        assert_eq!(devices(&v), ["desk", "other"]);
     }
 }
