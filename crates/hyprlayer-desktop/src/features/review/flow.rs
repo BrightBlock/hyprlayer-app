@@ -27,6 +27,7 @@ use crate::features::changes::{self, ship};
 use crate::features::plan::{doc, tracker};
 use crate::features::session::model::Ack;
 use crate::features::session::{live, rows, store};
+use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::navigation::toast::{self, Toast, Tone};
 use crate::query::{fetch, Query};
 use crate::services::Services;
@@ -939,10 +940,20 @@ impl ValidateFlow {
                 if !self.begin(Busy::Agent, cx) {
                     return;
                 }
+                let landing = self.landing(cx);
+                // A CLI agent has no session to pair, so no step: `validatePlanInNewSession`'s null.
+                let action = ActionAgent::new(Stage::Validate, "Validate").docs(vec![plan.clone()]);
+                if let Some(launched) = launch_in_cli(&self.workstream, action, cx) {
+                    cx.spawn(async move |_, cx| {
+                        launched.wait().await;
+                        cx.update(|cx| landing.end(None, None, cx));
+                    })
+                    .detach();
+                    return;
+                }
                 let (ws, parent, place) = (self.workstream.clone(), row.id.clone(), place.clone());
                 let from = LaunchAs::of(&row);
                 let carried = plan.clone();
-                let landing = self.landing(cx);
                 self.services.call_app(
                     move |c| start_validate(c, ws, plan, from, parent),
                     move |result, cx| match result {

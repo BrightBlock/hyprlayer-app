@@ -29,7 +29,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use super::detect::{self, AgentState, Tail};
 use crate::connection::{Connection, Notice};
@@ -188,6 +188,8 @@ pub struct TerminalView {
     kind: Kind,
     /// An agent's launch options; a relaunch replaces them.
     launch: PtyLaunchSession,
+    /// Whether an app action's launch took, for whoever started it; dropped unsent, it didn't.
+    launched: Option<oneshot::Sender<bool>>,
     /// The provider session its launch reported, which a relaunch resumes.
     session: Option<String>,
     /// The tab it fills, which learns the PTY's id; `None` in the scripts dock.
@@ -319,6 +321,7 @@ impl TerminalView {
         Self {
             kind,
             launch: PtyLaunchSession::default(),
+            launched: None,
             session: None,
             place,
             connection,
@@ -360,8 +363,13 @@ impl TerminalView {
     }
 
     /// An app action's launch, carrying its first prompt.
-    pub(super) fn with_launch(mut self, launch: PtyLaunchSession) -> Self {
+    pub(super) fn with_launch(
+        mut self,
+        launch: PtyLaunchSession,
+        launched: oneshot::Sender<bool>,
+    ) -> Self {
         self.launch = launch;
+        self.launched = Some(launched);
         self
     }
 
@@ -425,6 +433,14 @@ impl TerminalView {
         self.reported = None;
         self.start(cx);
         cx.notify();
+    }
+
+    /// A launch whose tab isn't shown starts at `DEFAULT_GRID`, as Tauri's does; its first fit resizes it.
+    pub(super) fn start_unseen(&mut self, cx: &mut Context<Self>) {
+        if !self.started && self.fit.is_none() {
+            self.fit = Some((120, 32));
+            self.start(cx);
+        }
     }
 
     /// Opens or attaches once the pane has a fit, so the PTY starts at the size it is shown at.
@@ -557,6 +573,9 @@ impl TerminalView {
                 cx.emit(Lifecycle::Opened(terminal.clone()));
                 self.terminal = Some(terminal);
                 self.launch.first_prompt = None;
+                if let Some(launched) = self.launched.take() {
+                    let _ = launched.send(true);
+                }
                 // A reattach comes on a new connection, so the old writer's client is gone.
                 self.link.writer = self.writer(cx);
                 if let Some((cols, rows)) = self.fit {
@@ -571,6 +590,9 @@ impl TerminalView {
                 self.error = Some(error);
                 cx.emit(Lifecycle::Failed);
                 if self.launch.first_prompt.take().is_some() {
+                    if let Some(launched) = self.launched.take() {
+                        let _ = launched.send(false);
+                    }
                     self.action_failed(cx);
                 }
             }

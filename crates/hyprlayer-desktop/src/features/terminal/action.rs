@@ -1,25 +1,87 @@
-//! `actionAgent.ts`: an app action (Commit, Ship) run in the default engine's agent tab.
+//! `actionAgent.ts`: an app action (a prompt, review, Commit, Implement, Validate, Ship or Revise)
+//! run in the default engine's agent tab.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, Global};
+use gpui::{App, Context, Global, Window};
 use hyprlayer_core::settings::{AppSettings, DEFAULT_ENGINE_ID};
 use hyprlayer_core::{RuntimeEvent, Stage};
 use hyprlayer_models::{PtyAgentState, PtyFirstPrompt, PtyLaunchSession};
+use tokio::sync::oneshot;
 
 use super::detect::AgentState;
 use super::kind::agent_tab;
-use crate::navigation::{Navigation, Route};
+use super::view::TerminalView;
+use crate::navigation::{Navigation, Route, Services};
 use crate::tabs::tree::{Tab, TabSpec};
 
 /// `PROMPT_WINDOW_MS`: the server waits this long for a TUI to take its first prompt.
 const PROMPT_WINDOW: Duration = Duration::from_secs(60);
 
+/// `ActionAgent`: what the action's first prompt carries, and its tab's title.
+pub struct ActionAgent {
+    pub stage: Stage,
+    pub input: String,
+    pub attached_docs: Vec<String>,
+    pub title: String,
+}
+
+impl ActionAgent {
+    pub fn new(stage: Stage, title: &str) -> Self {
+        Self {
+            stage,
+            input: String::new(),
+            attached_docs: Vec::new(),
+            title: title.to_string(),
+        }
+    }
+
+    pub fn input(self, input: String) -> Self {
+        Self { input, ..self }
+    }
+
+    pub fn docs(self, attached_docs: Vec<String>) -> Self {
+        Self {
+            attached_docs,
+            ..self
+        }
+    }
+}
+
+/// `launchActionInCli`'s promise: whether the action's agent launched.
+pub struct Launched(oneshot::Receiver<bool>);
+
+impl Launched {
+    fn now(launched: bool) -> Self {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(launched);
+        Self(rx)
+    }
+
+    /// False too when the tab closed before its launch replied.
+    pub async fn wait(self) -> bool {
+        self.0.await.unwrap_or(false)
+    }
+}
+
+/// `launchActionInCli` from outside the navigation; `None` leaves the action to a native chat.
+pub fn launch_in_cli(workstream: &str, action: ActionAgent, cx: &mut App) -> Option<Launched> {
+    let nav = cx.try_global::<Services>()?.nav.upgrade()?;
+    nav.update(cx, |n, cx| n.launch_action_in_cli(workstream, action, cx))
+}
+
+/// Whether Settings send `stage`'s action to the default engine, as `launchActionInCli` decides.
+pub fn runs_in_cli(stage: Stage, cx: &App) -> bool {
+    let nav = cx.try_global::<Services>().and_then(|s| s.nav.upgrade());
+    let settings = nav.and_then(|nav| nav.read(cx).services.settings.read(cx).view());
+    settings.is_some_and(|s| action_engine(&s, stage).is_some())
+}
+
 /// By (workstream, tab): the launch its view starts with, and when the action launched.
 #[derive(Default)]
 struct Launches {
-    pending: HashMap<(String, u32), PtyLaunchSession>,
+    pending: HashMap<(String, u32), (PtyLaunchSession, oneshot::Sender<bool>)>,
     at: HashMap<(String, u32), Instant>,
     /// Terminals a hooked agent reported working in: `ptyAgent.started`, which never unsets.
     started: HashSet<String>,
@@ -56,30 +118,36 @@ pub fn follow_started(event: &RuntimeEvent, cx: &mut App) {
     }
 }
 
-/// The first prompt a just-opened action tab launches with; taken once.
-pub(super) fn take_launch(workstream: &str, tab: u32, cx: &mut App) -> Option<PtyLaunchSession> {
+/// Whether an action tab still waits for its view to take its launch.
+pub fn launches_pending(cx: &App) -> bool {
+    cx.try_global::<Launches>()
+        .is_some_and(|l| !l.pending.is_empty())
+}
+
+/// The first prompt a just-opened action tab launches with, and where its outcome goes; taken once.
+pub(super) fn take_launch(
+    workstream: &str,
+    tab: u32,
+    cx: &mut App,
+) -> Option<(PtyLaunchSession, oneshot::Sender<bool>)> {
     let key = (workstream.to_string(), tab);
     cx.try_global::<Launches>()?;
     cx.global_mut::<Launches>().pending.remove(&key)
 }
 
 impl Navigation {
-    /// `launchActionInCli`: false leaves the action to a native chat.
+    /// `launchActionInCli`: `None` leaves the action to a native chat.
     pub fn launch_action_in_cli(
         &mut self,
         workstream: &str,
-        stage: Stage,
-        title: &str,
+        action: ActionAgent,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<Launched> {
         let settings = self.services.settings.read(cx).view();
-        let Some(engine) = settings.and_then(|s| action_engine(&s, stage)) else {
-            return false;
-        };
-        let Some(project) = self.workstream(workstream, cx).map(|w| w.item.project_path) else {
-            return false;
-        };
-        // Prompts are one-offs; a stage action has one run at a time, as its native tab does.
+        let engine = settings.and_then(|s| action_engine(&s, action.stage))?;
+        let project = self.workstream(workstream, cx)?.item.project_path;
+        let stage = action.stage;
+        // Prompts and reviews are one-offs; a stage action has one run at a time, as its native tab does.
         let keyed = stage != Stage::General;
         let running = (self.state.tabs.get(workstream))
             .and_then(|t| {
@@ -93,29 +161,51 @@ impl Navigation {
             self.go(Route::workstream(&project, workstream), cx);
             self.save();
             cx.notify();
-            return true;
+            return Some(Launched::now(true));
         }
         let spec = TabSpec {
             action: keyed.then_some(stage),
-            ..agent_tab(&engine, title.to_string())
+            title_locked: true,
+            ..agent_tab(&engine, action.title)
         };
-        let Some(tab) = self.open_tab(workstream, spec, cx) else {
-            return false;
-        };
+        let tab = self.open_tab(workstream, spec, cx)?;
         // Never saved, so a relaunch can't send it again.
         let launch = PtyLaunchSession {
             first_prompt: Some(PtyFirstPrompt {
                 stage,
-                input: String::new(),
-                attached_docs: Vec::new(),
+                input: action.input,
+                attached_docs: action.attached_docs,
             }),
             ..Default::default()
         };
+        let (tx, rx) = oneshot::channel();
         let launches = cx.default_global::<Launches>();
         let key = (workstream.to_string(), tab);
-        launches.pending.insert(key.clone(), launch);
+        launches.pending.insert(key.clone(), (launch, tx));
         launches.at.insert(key, Instant::now());
-        true
+        Some(Launched(rx))
+    }
+
+    /// `ensureAgent` launches mounted or not: an action tab the panes didn't paint (the review
+    /// covers them) starts unseen.
+    pub fn launch_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending: Vec<(String, u32)> = (cx.try_global::<Launches>())
+            .map(|l| l.pending.keys().cloned().collect())
+            .unwrap_or_default();
+        let tabs: Vec<(String, Tab)> = (pending.into_iter())
+            .filter_map(|(ws, id)| {
+                let tab = self.state.tabs.get(&ws)?.tabs.iter().find(|t| t.id == id)?;
+                Some((ws, tab.clone()))
+            })
+            .collect();
+        for (ws, tab) in tabs {
+            if let Ok(view) = self
+                .tab_view(&ws, &tab, window, cx)
+                .downcast::<TerminalView>()
+            {
+                view.update(cx, |v, cx| v.start_unseen(cx));
+            }
+        }
     }
 
     /// `busy`: working or blocked, or not yet started within the prompt window.

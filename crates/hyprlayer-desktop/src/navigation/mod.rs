@@ -1726,6 +1726,13 @@ impl Render for Navigation {
         self.follow_viewport(window);
         self.apply_tab_changes(cx);
         self.follow_goal(cx);
+        // After this frame paints, so a shown tab starts at its own fit.
+        if crate::features::terminal::launches_pending(cx) {
+            let nav = cx.entity();
+            window.defer(cx, move |window, cx| {
+                nav.update(cx, |n, cx| n.launch_unseen(window, cx))
+            });
+        }
         // Held while a dialog is up: closing it restores the focus it took, maybe the hidden field.
         let refocus = self.refocus && self.overlay.is_none() && !window.has_active_dialog(cx);
         if refocus {

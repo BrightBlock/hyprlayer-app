@@ -50,6 +50,7 @@ use crate::features::session::model::SessionModel;
 use crate::features::session::ready;
 use crate::features::session::rows::{self, Plan};
 use crate::features::session::transcript::Transcript;
+use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
@@ -682,6 +683,50 @@ impl PlanView {
         self.approving = true;
         self.error = None;
         cx.notify();
+        match runs_in_cli(Stage::Implement, cx) {
+            true => self.approve_in_cli(cx),
+            false => self.build(cx),
+        }
+    }
+
+    /// `approvePlan` with Settings' CLI default: the plan goes active, then an agent tab builds it.
+    fn approve_in_cli(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        self.services.call(
+            move |c| async move { activate(&c, &path).await },
+            |this, result, cx| match result {
+                Ok(()) => this.build_in_cli(cx),
+                Err(e) => {
+                    this.approving = false;
+                    this.error = Some(e);
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    fn build_in_cli(&mut self, cx: &mut Context<Self>) {
+        let action = ActionAgent::new(Stage::Implement, "Implement").docs(vec![self.path.clone()]);
+        let Some(launched) = launch_in_cli(&self.place.workstream, action, cx) else {
+            return self.build(cx);
+        };
+        cx.spawn(async move |this, cx| {
+            let started = launched.wait().await;
+            let _ = this.update(cx, |this, cx| {
+                this.approving = false;
+                if started {
+                    this.latch(cx);
+                }
+                this.reread(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `approvePlanAndBuild`'s native start: an implement session on the plan, which then goes active.
+    fn build(&mut self, cx: &mut Context<Self>) {
         let launch = self.launch(cx);
         let (ws, path) = (self.place.workstream.clone(), self.path.clone());
         self.services.call(

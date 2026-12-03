@@ -180,7 +180,7 @@ impl TabKind for TerminalKind {
         cx.new(|cx| {
             let view = TerminalView::new(kind, terminal, Some(at), connection, io, window, cx);
             match launch {
-                Some(launch) => view.with_launch(launch),
+                Some((launch, launched)) => view.with_launch(launch, launched),
                 None => view,
             }
         })

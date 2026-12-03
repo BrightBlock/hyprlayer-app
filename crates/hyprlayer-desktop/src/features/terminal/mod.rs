@@ -8,7 +8,10 @@ mod view;
 #[cfg(feature = "test-support")]
 pub use view::HOLD_USER_GESTURE;
 
-pub use action::{action_engine, follow_started};
+pub use action::{
+    action_engine, follow_started, launch_in_cli, launches_pending, runs_in_cli, ActionAgent,
+    Launched,
+};
 pub use detect::AgentState;
 pub use kind::{
     active, agent_tab, attached_tab, engine, font_size, glyph_engine, is_agent_tab, key, register,

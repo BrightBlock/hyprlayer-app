@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui::{App, Context, Global, Subscription};
+use gpui::{App, AsyncApp, Context, Global, Subscription};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::models::session::ExitOutcome;
@@ -20,6 +20,7 @@ use super::flow::{harness_label, newest_implement};
 use super::model;
 use super::ReviewTab;
 use crate::error::UiError;
+use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
 use crate::navigation::Services;
 
 const REVIEW_PROMPT: &str = "hyprlayer:review";
@@ -43,6 +44,8 @@ enum Prior {
     /// A Resend with no record of an attempt, as after a restart: the implement session may hold it.
     Unknown,
     At(Target),
+    /// A CLI agent took it, so a Resend only marks the round.
+    Handed,
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +80,16 @@ struct Outcome {
     /// The implement session's, which names the agent.
     harness: Option<Harness>,
     error: Option<UiError>,
+    /// The text no session took, left to a CLI agent tab, which the app opens.
+    cli: Option<String>,
+}
+
+/// Where `hand_over` left the text.
+enum Reached {
+    /// A session holds it, or may.
+    Session(Option<Target>, Result<(), UiError>),
+    /// None took it, so a new session must, under this message id.
+    Nothing(String),
 }
 
 /// Why a send into a session stopped short.
@@ -99,47 +112,45 @@ fn mint() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// The session the round last reached, else the implement session (resumed if it ended), else a
-/// new general one. Returns the session that may hold the text either way.
+/// The session the round last reached, else the implement session (resumed if it ended).
 async fn hand_over(
     c: &RpcClient,
-    ws: String,
-    implement: Option<Session>,
+    ws: &str,
+    implement: Option<&Session>,
     prior: Prior,
-    message: String,
-) -> (Option<Target>, Result<(), UiError>) {
-    let usable = implement
-        .as_ref()
-        .filter(|s| s.state != SessionState::SpawnFailed);
+    message: &str,
+) -> Reached {
+    let usable = implement.filter(|s| s.state != SessionState::SpawnFailed);
     match &prior {
         Prior::At(t) => {
-            if let Some(done) = retry(c, &ws, t, &message).await {
-                return done;
+            if let Some((target, sent)) = retry(c, ws, t, message).await {
+                return Reached::Session(target, sent);
             }
         }
         Prior::Unknown => {
             if let Some(s) = usable {
-                match logged(c, &s.id, None, &message).await {
-                    Ok(Logged::Holds) => return (Some(target(s, None)), Ok(())),
+                match logged(c, &s.id, None, message).await {
+                    Ok(Logged::Holds) => return Reached::Session(Some(target(s, None)), Ok(())),
                     Ok(_) => {}
-                    Err(e) => return (None, Err(e)),
+                    Err(e) => return Reached::Session(None, Err(e)),
                 }
             }
         }
+        Prior::Handed => return Reached::Session(None, Ok(())),
         Prior::None => {}
     }
     let id = mint();
     if let Some(s) = usable {
-        match send_to(c, s, &id, &message).await {
+        match send_to(c, s, &id, message).await {
             Err(Stop::Unresumable(e)) => log::warn!(
                 "resuming {} for a review failed, so a new session takes it: {}",
                 s.id,
                 e.message
             ),
-            sent => return (Some(target(s, Some(id))), sent.map_err(Stop::error)),
+            sent => return Reached::Session(Some(target(s, Some(id))), sent.map_err(Stop::error)),
         }
     }
-    fresh(c, ws, implement.as_ref(), id, message).await
+    Reached::Nothing(id)
 }
 
 fn target(s: &Session, message_id: Option<String>) -> Target {
@@ -412,22 +423,31 @@ pub fn deliver(
         .rounds
         .insert(key.clone(), Delivery::Sending);
     let unknown = matches!(prior, Prior::Unknown);
+    let cli = runs_in_cli(Stage::General, cx);
     let ws = ws.to_string();
     // On the io thread, so closing a surface never drops a launch or skips the mark.
     let landed = services.io.spawn(async move {
         let implement = match client.list_sessions(ws.clone()).await {
             Ok(sessions) => newest_implement(&sessions).cloned(),
-            Err(e) => {
+            Err(e) => return stopped(None, e.into()),
+        };
+        let harness = implement.as_ref().map(|s| s.harness);
+        let reached = hand_over(&client, &ws, implement.as_ref(), prior, &message).await;
+        let (target, handed) = match reached {
+            Reached::Session(target, handed) => (target, handed),
+            Reached::Nothing(_) if cli => {
                 return Outcome {
                     target: None,
                     handed: false,
-                    harness: None,
-                    error: Some(e.into()),
+                    harness,
+                    error: None,
+                    cli: Some(message),
                 }
             }
+            Reached::Nothing(id) => {
+                fresh(&client, ws.clone(), implement.as_ref(), id, message).await
+            }
         };
-        let harness = implement.as_ref().map(|s| s.harness);
-        let (target, handed) = hand_over(&client, ws.clone(), implement, prior, message).await;
         let (handed, error) = match handed {
             Ok(()) => {
                 let marked = client.mark_review_round_delivered(ws, number).await;
@@ -440,19 +460,17 @@ pub fn deliver(
             handed,
             harness,
             error,
+            cli: None,
         }
     });
     cx.spawn(async move |cx| {
-        let outcome = landed.await.unwrap_or(Outcome {
-            target: None,
-            handed: false,
-            harness: None,
-            error: Some(UiError {
-                code: "cancelled".into(),
-                message: "The call was cancelled.".into(),
-                remedy: None,
-            }),
-        });
+        let landed = landed
+            .await
+            .unwrap_or_else(|_| stopped(None, UiError::cancelled()));
+        let outcome = match landed.cli {
+            Some(message) => by_cli(&services, &key, message, landed.harness, cx).await,
+            None => landed,
+        };
         cx.update(|cx| {
             let deliveries = cx.default_global::<Deliveries>();
             deliveries.settled += 1;
@@ -466,7 +484,11 @@ pub fn deliver(
                         .insert(key.clone(), Delivery::Stopped(Prior::At(t.clone())));
                 }
                 (Some(_), None) => {
-                    let prior = if unknown { Prior::Unknown } else { Prior::None };
+                    let prior = match (outcome.handed, unknown) {
+                        (true, _) => Prior::Handed,
+                        (false, true) => Prior::Unknown,
+                        (false, false) => Prior::None,
+                    };
                     deliveries
                         .rounds
                         .insert(key.clone(), Delivery::Stopped(prior));
@@ -499,6 +521,58 @@ pub fn deliver(
         })
     })
     .detach();
+}
+
+fn stopped(harness: Option<Harness>, error: UiError) -> Outcome {
+    Outcome {
+        target: None,
+        handed: false,
+        harness,
+        error: Some(error),
+        cli: None,
+    }
+}
+
+/// `deliverReview`'s CLI fallback: a Review agent tab takes the text, then the round is marked.
+async fn by_cli(
+    services: &Services,
+    (ws, number): &(String, u32),
+    message: String,
+    harness: Option<Harness>,
+    cx: &mut AsyncApp,
+) -> Outcome {
+    let action = ActionAgent::new(Stage::General, "Review").input(message);
+    let launched = cx.update(|cx| launch_in_cli(ws, action, cx));
+    let started = match launched {
+        Some(launched) => launched.wait().await,
+        None => false,
+    };
+    if !started {
+        let error = UiError {
+            code: "agent_not_started".into(),
+            message: "The review agent didn't start.".into(),
+            remedy: None,
+        };
+        return stopped(harness, error);
+    }
+    let client = cx.update(|cx| services.connection.read(cx).client());
+    let (ws, number) = (ws.clone(), *number);
+    let marked = match client {
+        Some(c) => (services
+            .io
+            .spawn(async move { c.mark_review_round_delivered(ws, number).await }))
+        .await
+        .map_err(|_| UiError::cancelled())
+        .and_then(|marked| marked.map_err(UiError::from)),
+        None => Err(UiError::disconnected()),
+    };
+    Outcome {
+        target: None,
+        handed: true,
+        harness,
+        error: marked.err(),
+        cli: None,
+    }
 }
 
 /// Calls `reread` on `cx`'s view each time a delivery settles, since its round's mark changed.
