@@ -28,6 +28,18 @@ expect 1 cmp 0.10.0 0.9.9
 expect 1 cmp 0.10.0-rc.1 0.9.3
 expect -1 cmp 0.10.0 0.10.1-rc.1
 
+newest() { printf '%s\n' "$@" | "$V" newest 2>/dev/null || echo "<refused>"; }
+expect_newest() {
+  local want=$1 got
+  shift
+  got=$(newest "$@")
+  if [[ $got == "$want" ]]; then pass=$((pass + 1)); else echo "FAIL newest $*: got '$got', want '$want'"; fail=$((fail + 1)); fi
+}
+expect_newest 0.10.0-rc.2 0.9.3 0.10.0-rc.1 0.10.0-rc.2 0.9.10
+expect_newest 0.10.0 0.10.0-rc.10 0.10.0 0.10.0-rc.9
+expect_newest 0.9.3 0.9.3 0.9.3-beta nonsense 0.10
+expect_newest "<refused>" server-v1.0.0 0.10
+
 expect 0.10.0-rc.1 next rc 0.9.3
 expect 0.10.0-rc.2 next rc 0.10.0-rc.1
 expect 0.10.0 next promote 0.10.0-rc.2

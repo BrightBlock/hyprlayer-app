@@ -6,6 +6,7 @@
 #   version.sh pkgver <v>           AUR pkgver: 0.10.0-rc.1 -> 0.10.0rc1, which vercmp orders below 0.10.0
 #   version.sh numeric <v>          x.y.z, for NSIS's four-part VIProductVersion (x.y.z.0)
 #   version.sh cmp <a> <b>          -1, 0 or 1 by semver precedence
+#   version.sh newest               the greatest x.y.z[-rc.N] on stdin, one per line; other lines are skipped
 #   version.sh next <bump> <newest> what a cut of <bump> (rc|promote|patch|minor|major|x.y.z[-rc.N]) makes after <newest>
 #   version.sh asset <kind> <v>     a release asset's file name: dmg|app-tarball|setup|deb|rpm
 set -euo pipefail
@@ -36,6 +37,16 @@ cmp() {
   a=$(sort_key "$1")
   b=$(sort_key "$2")
   if [[ $a < $b ]]; then echo -1; elif [[ $a == "$b" ]]; then echo 0; else echo 1; fi
+}
+
+newest() {
+  local v best=
+  while IFS= read -r v; do
+    [[ $v =~ $SEMVER ]] || continue
+    if [[ -z $best || $(cmp "$v" "$best") == 1 ]]; then best=$v; fi
+  done
+  [[ -n $best ]] || die "no x.y.z or x.y.z-rc.N version on stdin"
+  echo "$best"
 }
 
 next() {
@@ -93,7 +104,8 @@ case $cmd in
   pkgver) parse "${1:-}"; echo "$MAJ.$MIN.$PAT${RC:+rc$RC}" ;;
   numeric) parse "${1:-}"; echo "$MAJ.$MIN.$PAT" ;;
   cmp) [[ $# == 2 ]] || die "usage: cmp <a> <b>"; cmp "$1" "$2" ;;
+  newest) newest ;;
   next) [[ $# == 2 ]] || die "usage: next <bump> <newest>"; next "$1" "$2" ;;
   asset) [[ $# == 2 ]] || die "usage: asset <kind> <version>"; asset "$1" "$2" ;;
-  *) sed -n '2,10p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,11p' "$0" >&2; exit 2 ;;
 esac
