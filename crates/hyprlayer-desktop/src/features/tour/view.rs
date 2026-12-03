@@ -70,9 +70,19 @@ pub(super) struct Shown {
     notice: Option<String>,
     fix: Option<Fix>,
     anchored: Option<Bounds<Pixels>>,
+    also: Option<Bounds<Pixels>>,
     placement: Option<Placement>,
     intro: bool,
     can_advance: bool,
+}
+
+pub(super) fn row_icon(id: &str) -> Key {
+    match id {
+        "wn.remote" => Key::LeadRemote,
+        "wn.resume" => Key::History,
+        "wn.server" => Key::Server,
+        _ => Key::Info,
+    }
 }
 
 pub(super) fn card_label(c: &super::selection::CardContent) -> String {
@@ -410,6 +420,7 @@ impl Tour {
             target,
             also_target,
             done,
+            finished,
         } = frame;
         let step = tour.step;
         let run = self.run.as_ref().expect("frame sets the run");
@@ -420,9 +431,13 @@ impl Tour {
             Search::Found(b) => Some(b),
             _ => None,
         };
-        let missing =
-            unmet.is_none() && !intro && search == Search::Missing && !step.anchor_optional;
+        let blocked = unmet.is_some() || finished;
+        let missing = !blocked && !intro && search == Search::Missing && !step.anchor_optional;
         let notice = match &unmet {
+            _ if finished => Some(
+                "The agent has already finished, and the Lead archived its workstream, so its tab is closed."
+                    .into(),
+            ),
             Some(Unmet {
                 need: Need::LeadPanel,
                 notice: base,
@@ -452,6 +467,7 @@ impl Tour {
             notice: notice.clone(),
             fix,
             anchored,
+            also: anchored.and(also_rect).filter(|_| step.also.is_some()),
             placement,
             intro,
             can_advance,
@@ -477,7 +493,7 @@ impl Tour {
             .absolute()
             .inset_0()
         };
-        if search == Search::Searching && unmet.is_none() && !intro {
+        if search == Search::Searching && !blocked && !intro {
             return Some(div().absolute().inset_0().child(probe).into_any_element());
         }
 
@@ -887,11 +903,7 @@ impl Tour {
             let id = step.id;
             let key = format!("whats-new-show:{id}");
             let all = shown.clone();
-            let glyph = match id {
-                "wn.resume" => Key::History,
-                "wn.server" => Key::Server,
-                _ => Key::Info,
-            };
+            let glyph = row_icon(id);
             div()
                 .flex()
                 .items_start()
@@ -1315,6 +1327,7 @@ pub(super) fn dump(tour: &Tour) -> Value {
             "notice": s.notice,
             "fix": s.fix.map(Fix::label),
             "anchored": s.anchored.map(rect),
+            "also": s.also.map(rect),
             "side": s.placement.map(|p| p.side.name()),
             "placed": s.placement.map(|p| [p.left, p.top]),
             "intro": s.intro,

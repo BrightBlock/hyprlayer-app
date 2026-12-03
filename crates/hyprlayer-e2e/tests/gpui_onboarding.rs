@@ -9,6 +9,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap::HelpTour;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_ui::input::focus_ring;
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// `ai status` links the seeded agent bundle on its first run.
@@ -78,6 +79,12 @@ fn gpui_onboarding() {
         "nothing has written the CLI config",
         !cli.exists(),
         json!({ "exists": cli.exists() }),
+    );
+    let ring = shell.cx.read(|cx| focus_ring("e.g. alice", cx));
+    j.guard(
+        "the name field takes `TextInput`'s focus border, not gpui-component's ring",
+        ring == Some(false),
+        json!({ "ring": ring }),
     );
 
     j.step("Enter in the name continues to the CLI step, which finds the sandbox's CLI");
@@ -245,7 +252,7 @@ fn gpui_onboarding() {
         "first run opens at its intro, and is no longer owed",
         started
             && project["path"].is_string()
-            && d["tour"]["active"]["total"] == json!(4)
+            && d["tour"]["active"]["total"] == json!(9)
             && d["tour"]["firstRunOwed"] == json!(false)
             && painted(&d, "tour-coach"),
         json!({ "active": { "step": d["tour"]["active"]["step"], "index": d["tour"]["active"]["index"], "total": d["tour"]["active"]["total"] } }),

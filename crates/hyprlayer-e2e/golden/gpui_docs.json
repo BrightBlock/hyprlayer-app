@@ -129,6 +129,26 @@
           }
         }
       ]
+    },
+    {
+      "step": "the Library opens the doc from disk and leaves the closed tab's buffer to the tab",
+      "guards": [
+        {
+          "guard": "the Library's detail shows the file, clean",
+          "ok": true,
+          "evidence": {
+            "dirty": false
+          }
+        },
+        {
+          "guard": "reopening the tab still restores the unsaved edit",
+          "ok": true,
+          "evidence": {
+            "mode": "edit",
+            "dirty": true
+          }
+        }
+      ]
     }
   ]
 }

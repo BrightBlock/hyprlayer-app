@@ -483,14 +483,15 @@ impl Onboarding {
             )
     }
 
-    fn name_step(&self, cx: &mut Context<Self>) -> Shell {
+    fn name_step(&self, window: &Window, cx: &mut Context<Self>) -> Shell {
         let t = tokens(cx);
         let enabled = self.can_continue(cx);
+        let name = crate::features::settings::ui::input(&self.name, window, cx);
         Shell {
             title: "Your name",
             lede: None,
             body: card(t)
-                .child(field("Name", t).child(div().w(zpx(320.0)).child(Input::new(&self.name))))
+                .child(field("Name", t).child(div().w(zpx(320.0)).child(name)))
                 .into_any_element(),
             back: false,
             next: Some(enabled),
@@ -1270,7 +1271,7 @@ impl Render for Onboarding {
         self.apply_pending(window, cx);
         let t = tokens(cx);
         let shell = match self.step {
-            Step::Name => self.name_step(cx),
+            Step::Name => self.name_step(window, cx),
             Step::Cli => self.cli_step(cx),
             Step::Agents => self.agents_step(cx),
             Step::Thoughts => self.thoughts_step(cx),

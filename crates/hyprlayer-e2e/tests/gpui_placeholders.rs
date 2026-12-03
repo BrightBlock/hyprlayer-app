@@ -135,7 +135,9 @@ fn gpui_placeholders() {
     j.guard("ink-dim at full", docked && full, evidence);
 
     j.step("the archive filter's is full ink-dim, as ArchivedWorktreesPopover's is");
-    shell.click("board-archived");
+    shell.click("quick-settings");
+    shell.wait(SETTLE, |d| painted(d, "quick-settings:link:archived"));
+    shell.click("quick-settings:link:archived");
     let (open, _) = shell.wait(SETTLE, |d| overlay(d)["kind"] == json!("archive"));
     let (full, evidence) = ink(&mut shell, ARCHIVE, 1.0);
     j.guard("ink-dim at full", open && full, evidence);

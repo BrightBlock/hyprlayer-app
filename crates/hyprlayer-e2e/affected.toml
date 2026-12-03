@@ -60,7 +60,7 @@
 "crates/hyprlayer-desktop/src/logging.rs" = ["gpui_system"]
 # hyprlayer-desktop: per feature
 "crates/hyprlayer-desktop/src/features/board/*" = ["@project_page"]
-"crates/hyprlayer-desktop/src/features/lead/*" = ["@project_page", "gpui_placeholders"]
+"crates/hyprlayer-desktop/src/features/lead/*" = ["@project_page", "gpui_placeholders", "gpui_tour", "gpui_whats_new"]
 "crates/hyprlayer-desktop/src/features/workstreams/*" = ["@window"]
 # the expanded Lead dock shows the Lead's session tab
 "crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_placeholders"]
@@ -86,7 +86,7 @@
 "crates/hyprlayer-desktop/src/features/files/*" = ["@editors", "gpui_doc_detail"]
 "crates/hyprlayer-desktop/src/features/library/*" = ["@editors", "gpui_library", "gpui_doc_detail", "gpui_doc_create", "gpui_thoughts_sync", "gpui_plan_library"]
 "crates/hyprlayer-desktop/src/features/review/*" = ["@editors", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_session", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore"]
-"crates/hyprlayer-desktop/src/features/quick_settings/*" = ["gpui_quick_settings", "gpui_settings"]
+"crates/hyprlayer-desktop/src/features/quick_settings/*" = ["gpui_archive", "gpui_placeholders", "gpui_quick_settings", "gpui_settings"]
 "crates/hyprlayer-desktop/src/features/account/*" = ["gpui_account"]
 "crates/hyprlayer-desktop/src/features/open_in/*" = ["gpui_open_in", "gpui_system_settings"]
 # Every window builds the hosts layer; its own scenarios drive it.

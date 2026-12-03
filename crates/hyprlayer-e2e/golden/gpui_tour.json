@@ -11,41 +11,27 @@
             "active": {
               "step": "fr.intro",
               "index": 0,
-              "total": 4
+              "total": 9
             },
             "anchored": null
           }
         },
         {
-          "guard": "first run is the four steps this client can run; the rest are listed with a reason",
+          "guard": "first run is Tauri's nine steps, with none skipped",
           "ok": true,
           "evidence": {
-            "skipped": [
-              {
-                "id": "fr.expand",
-                "reason": "the Lead dock has no expanded chat yet"
-              },
-              {
-                "id": "fr.handoff",
-                "reason": "the Lead panel has only its queue"
-              },
-              {
-                "id": "fr.agent",
-                "reason": "the tour can't open the task agent's tab yet"
-              },
-              {
-                "id": "fr.stats",
-                "reason": "the Lead panel has only its queue"
-              },
-              {
-                "id": "fr.report",
-                "reason": "the Lead panel has only its queue"
-              },
-              {
-                "id": "wn.remote",
-                "reason": "the Lead dock has no Remote Control yet"
-              }
-            ]
+            "stepIds": [
+              "fr.intro",
+              "fr.how",
+              "fr.open",
+              "fr.prompt",
+              "fr.expand",
+              "fr.handoff",
+              "fr.agent",
+              "fr.stats",
+              "fr.report"
+            ],
+            "skipped": []
           }
         }
       ]
@@ -70,7 +56,7 @@
             "active": {
               "step": "fr.open",
               "index": 2,
-              "total": 4
+              "total": 9
             },
             "side": "right"
           }
@@ -101,9 +87,16 @@
             "active": {
               "step": "fr.prompt",
               "index": 3,
-              "total": 4
+              "total": 9
             },
             "side": "top"
+          }
+        },
+        {
+          "guard": "its also chip outlines the dock's title line, which expands it",
+          "ok": true,
+          "evidence": {
+            "also": true
           }
         },
         {
@@ -112,7 +105,7 @@
           "evidence": {}
         },
         {
-          "guard": "sending it completes the step, and Finish is enabled",
+          "guard": "sending it completes the step, and Next is enabled",
           "ok": true,
           "evidence": {
             "tryIt": "done",
@@ -125,6 +118,130 @@
           "evidence": {
             "dock": "closed"
           }
+        }
+      ]
+    },
+    {
+      "step": "the expand step points at the dock's arrow and completes when the dock opens",
+      "guards": [
+        {
+          "guard": "it is anchored at the expand arrow, with the coach mark above it, waiting for a click",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.expand",
+              "index": 4,
+              "total": 9
+            },
+            "side": "top",
+            "tryIt": "waiting"
+          }
+        },
+        {
+          "guard": "a click on the arrow opens the dock and completes the step",
+          "ok": true,
+          "evidence": {
+            "dock": "open",
+            "tryIt": "done"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the handoff step points at the Running list and completes when the task's workstream appears",
+      "guards": [
+        {
+          "guard": "it is anchored at the Lead's Running list, with the coach mark to its left",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.handoff",
+              "index": 5,
+              "total": 9
+            },
+            "side": "left",
+            "tryIt": "waiting"
+          }
+        },
+        {
+          "guard": "the new workstream completes the step and becomes the tour's task",
+          "ok": true,
+          "evidence": {
+            "tryIt": "done",
+            "tourWorkstreamId": "$WS"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the agent step opens the task agent's tab",
+      "guards": [
+        {
+          "guard": "it opens the task's workstream with the agent's tab active, and outlines that tab",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workstream",
+              "project": "$SANDBOX/home/code/demo",
+              "workstream": "$WS"
+            },
+            "active": {
+              "step": "fr.agent",
+              "index": 6,
+              "total": 9
+            },
+            "tab": "$AGENT"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the stats step goes back to the board's open dock and points at the host's stats",
+      "guards": [
+        {
+          "guard": "it is anchored at the Lead's host stats, to their left, on the board with the dock open",
+          "ok": true,
+          "evidence": {
+            "page": "board",
+            "dock": "open",
+            "active": {
+              "step": "fr.stats",
+              "index": 7,
+              "total": 9
+            },
+            "side": "left"
+          }
+        },
+        {
+          "guard": "its also chip outlines the status bar's Server button",
+          "ok": true,
+          "evidence": {
+            "also": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the report step completes once the task's workstream is archived",
+      "guards": [
+        {
+          "guard": "it is anchored at the Running list and waits for the Lead's report",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.report",
+              "index": 8,
+              "total": 9
+            },
+            "tryIt": "waiting"
+          }
+        },
+        {
+          "guard": "archiving the task's workstream completes the step, and Finish is enabled",
+          "ok": true,
+          "evidence": {
+            "tryIt": "done"
+          }
         },
         {
           "guard": "Finish ends first run with each step's feature seen",
@@ -135,7 +252,12 @@
               "lead.intro",
               "lead.how",
               "lead.open",
-              "lead.prompt"
+              "lead.prompt",
+              "lead.expand",
+              "lead.panel.running",
+              "agent.tab",
+              "lead.panel.host",
+              "lead.report"
             ]
           }
         }
@@ -152,7 +274,7 @@
               "path": "firstRun",
               "step": "fr.how",
               "index": 1,
-              "total": 4
+              "total": 9
             }
           }
         },
@@ -163,7 +285,7 @@
             "active": {
               "step": "fr.how",
               "index": 1,
-              "total": 4
+              "total": 9
             }
           }
         }
@@ -179,7 +301,7 @@
             "active": {
               "step": "fr.intro",
               "index": 0,
-              "total": 4
+              "total": 9
             }
           }
         },

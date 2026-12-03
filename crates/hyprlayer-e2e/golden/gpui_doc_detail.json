@@ -163,6 +163,22 @@
       ]
     },
     {
+      "step": "a save whose read-back fails still hands Edit raw the block it wrote",
+      "guards": [
+        {
+          "guard": "the raw editor holds the saved block, not the one read before the save",
+          "ok": true,
+          "evidence": {
+            "raw": "title: Detail doc renamed\ntype: plan\nstatus: active\nproject: unread\nauthor: demo\ntags:\n  - gpui\nrelated:\n  - linked-doc\n  - https://example.com/spec\n  - missing-doc\n",
+            "armed": {
+              "ok": true,
+              "savedReads": 1
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "the related field resolves its links, and the picker links another thought",
       "guards": [
         {
@@ -349,6 +365,35 @@
       ]
     },
     {
+      "step": "a save the prompt starts that fails shows why and lets you choose again",
+      "guards": [
+        {
+          "guard": "the prompt stays up with the conflict, asking again rather than saving",
+          "ok": true,
+          "evidence": {
+            "prompt": {
+              "state": "asking",
+              "target": {
+                "doc": "$LINKED"
+              }
+            },
+            "error": {
+              "code": "doc_conflict",
+              "message": "The document changed on disk since you opened it.",
+              "remedy": "Reload the document to pick up the external changes, then re-apply yours."
+            }
+          }
+        },
+        {
+          "guard": "Discard still answers it, and the file keeps the outside write",
+          "ok": true,
+          "evidence": {
+            "selected": "$LINKED"
+          }
+        }
+      ]
+    },
+    {
       "step": "an edit made while the next doc reads asks before the doc is dropped",
       "guards": [
         {
@@ -400,22 +445,78 @@
       ]
     },
     {
-      "step": "arriving from elsewhere on another doc with unsaved changes asks first",
+      "step": "leaving the Library with unsaved changes asks first",
       "guards": [
         {
-          "guard": "the project's remembered doc asks before it replaces the edited one",
+          "guard": "the prompt holds the Library and the edited doc",
           "ok": true,
           "evidence": {
-            "asked": true,
-            "shown": "$DETAIL",
+            "page": "library",
+            "prompt": {
+              "state": "asking",
+              "target": {
+                "leave": {
+                  "page": "board",
+                  "project": "$SANDBOX/home/code/demo",
+                  "workstream": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "guard": "Cancel stays in the Library with the edit",
+          "ok": true,
+          "evidence": {
+            "page": "library",
             "dirty": true
           }
         },
         {
-          "guard": "Discard opens the remembered doc and leaves the file alone",
+          "guard": "Save writes the edit, then leaves",
+          "ok": true,
+          "evidence": {
+            "page": "board"
+          }
+        },
+        {
+          "guard": "the project's remembered doc opens without asking",
           "ok": true,
           "evidence": {
             "selected": "$LINKED"
+          }
+        }
+      ]
+    },
+    {
+      "step": "going back from the Library asks too, and Discard leaves the file as saved",
+      "guards": [
+        {
+          "guard": "Go Back holds for the prompt",
+          "ok": true,
+          "evidence": {
+            "page": "library",
+            "prompt": {
+              "state": "asking",
+              "target": {
+                "leave": "back"
+              }
+            }
+          }
+        },
+        {
+          "guard": "Discard goes back, and the file keeps the saved edit",
+          "ok": true,
+          "evidence": {
+            "page": "board"
+          }
+        },
+        {
+          "guard": "back in the Library the doc reads from disk, clean",
+          "ok": true,
+          "evidence": {
+            "dirty": false,
+            "project": "leaving"
           }
         }
       ]

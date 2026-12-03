@@ -62,6 +62,8 @@ pub struct Head {
     pub error: Option<String>,
     /// The keys the file itself holds, so an indexer-derived value never reads as written.
     pub keys: Vec<String>,
+    /// Kept from before a save whose read-back failed, so it may not be what the file holds.
+    pub stale: bool,
 }
 
 pub trait Source: 'static {
@@ -144,6 +146,7 @@ enum Phase {
 pub enum Edited {
     Opened,
     Saved,
+    SaveFailed,
     /// Reload or an adopted outside edit took the file, edits gone.
     Replaced,
 }
@@ -176,6 +179,8 @@ pub struct TextEditor {
     /// The read that should have opened the buffer failed.
     unreadable: Option<UiError>,
     preview: Option<Entity<TextViewState>>,
+    /// A tab's editor; the Library's leaves closed tabs' buffers alone, as `useDocSave` has none.
+    stashes: bool,
     _notices: Subscription,
     _edits: Option<Subscription>,
 }
@@ -203,11 +208,17 @@ impl TextEditor {
             flashes: 0,
             unreadable: None,
             preview: None,
+            stashes: true,
             _notices: notices,
             _edits: None,
         };
         this.read(Then::Open, window, cx);
         this
+    }
+
+    pub fn without_stash(mut self) -> Self {
+        self.stashes = false;
+        self
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -311,7 +322,9 @@ impl TextEditor {
                     (Ok(base), Then::Open) => this.open(base, window, cx),
                     (Ok(base), Then::Reload) => this.replace(base, window, cx),
                     (Ok(base), Then::Adopt) => {
-                        let moved = this.base.as_ref().is_some_and(|b| b.mtime != base.mtime);
+                        let moved = this.base.as_ref().is_some_and(|b| {
+                            b.mtime != base.mtime || b.head.as_ref().is_some_and(|h| h.stale)
+                        });
                         if moved && !this.dirty && !this.saving() {
                             this.replace(base, window, cx);
                         }
@@ -331,10 +344,10 @@ impl TextEditor {
     }
 
     fn open(&mut self, base: Base, window: &mut Window, cx: &mut Context<Self>) {
-        let restored = cx
-            .default_global::<Stash>()
-            .0
-            .remove(&base.id)
+        let restored = self
+            .stashes
+            .then(|| cx.default_global::<Stash>().0.remove(&base.id))
+            .flatten()
             .filter(|(edited_from, _)| *edited_from == base.text)
             .map(|(_, text)| text);
         let text = restored.as_deref().unwrap_or(&base.text);
@@ -437,6 +450,7 @@ impl TextEditor {
                     .into(),
                 remedy: Some("Reload it from disk, then save again.".into()),
             });
+            cx.emit(Edited::SaveFailed);
             cx.notify();
             return;
         }
@@ -455,9 +469,10 @@ impl TextEditor {
             self,
             &self.services.clone(),
             move |client| source.write(client, text, frontmatter, base),
-            move |this, result, _, cx| {
+            move |this, result, window, cx| {
                 match result {
                     Ok(base) => {
+                        let stale = base.head.as_ref().is_some_and(|h| h.stale);
                         this.base = Some(base);
                         if this.beside == sent {
                             this.beside = None;
@@ -465,8 +480,14 @@ impl TextEditor {
                         this.flash(cx);
                         this.edited(cx);
                         cx.emit(Edited::Saved);
+                        if stale {
+                            this.read(Then::Adopt, window, cx);
+                        }
                     }
-                    Err(e) => this.phase = Phase::Failed(e),
+                    Err(e) => {
+                        this.phase = Phase::Failed(e);
+                        cx.emit(Edited::SaveFailed);
+                    }
                 }
                 cx.notify();
             },

@@ -43,6 +43,8 @@ pub struct Scripts {
     io: Io,
     /// The height and pointer y a resize drag started from.
     resizing: Option<(f32, Pixels)>,
+    /// The workstream and position the dock last mounted at.
+    mounted: Option<(String, Position)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,6 +80,7 @@ impl Scripts {
             connection,
             io,
             resizing: None,
+            mounted: None,
             _subscriptions: subscriptions,
         };
         this.hydrate(cx);
@@ -202,10 +205,20 @@ impl Scripts {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.dock
+        let key = self
+            .dock
             .ws(ws)
             .open()
-            .then(|| self.view(ws, project, window, cx).into_any_element())
+            .then(|| (ws.to_string(), self.dock.position));
+        let fresh = key.is_some() && key != self.mounted;
+        self.mounted = key.clone();
+        key.map(|_| {
+            let view = self.view(ws, project, window, cx);
+            if fresh {
+                view.update(cx, |v, _| v.restart_strip());
+            }
+            view.into_any_element()
+        })
     }
 
     pub fn update_ws(

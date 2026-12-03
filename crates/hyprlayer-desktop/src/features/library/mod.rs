@@ -248,11 +248,31 @@ pub fn rail_toggle(nav: &Navigation, cx: &App) -> Option<AnyElement> {
 pub struct Library {
     pub page: Option<Entity<LibraryPage>>,
     arrival: Option<(Search, Option<String>, Option<String>)>,
+    /// The shown doc's editor, so `go` can tell a leave would drop edits without reading the page.
+    editor: Option<WeakEntity<TextEditor>>,
+    /// A leave held for the page's unsaved-changes prompt.
+    leaving: Option<Leave>,
     create: Option<WeakEntity<CreateDoc>>,
     /// `ThoughtsSyncStatus`'s, built on its first mount so nothing syncs until the bar shows it.
     status_sync: Option<Entity<ThoughtsSync>>,
     /// The open doc's web-URL read, watched so the title bar's action paints when it lands.
     web_url: Option<WebUrl>,
+}
+
+/// Leaving the Library: a route, or Go Back.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Leave {
+    Go(Route),
+    Back,
+}
+
+impl Leave {
+    pub(super) fn dump(&self) -> Value {
+        match self {
+            Self::Go(route) => route.dump(),
+            Self::Back => Value::from("back"),
+        }
+    }
 }
 
 /// The editor a doc or file tab types into: the file tab itself, or a doc tab while editing.
@@ -430,7 +450,38 @@ impl Navigation {
                 p.revisit = true;
             });
         }
+        self.library.editor = page.read(cx).editor(cx);
+        if let Some(leave) = self.library.leaving.take() {
+            let page = page.clone();
+            window.defer(cx, move |window, cx| {
+                page.update(cx, |p, cx| p.leave(leave, window, cx))
+            });
+        }
         page.into_any_element()
+    }
+
+    /// `useBlocker`: leaving the Library over unsaved edits waits for its prompt. `go`'s callers have
+    /// no window and may run inside the page, so the page's render asks.
+    pub(crate) fn hold_leave(&mut self, leave: Leave, cx: &mut Context<Self>) -> bool {
+        let dirty = self.route == Route::Library
+            && self
+                .library
+                .editor
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+                .is_some_and(|e| e.read(cx).is_dirty());
+        if dirty {
+            self.library.leaving = Some(leave);
+            cx.notify();
+        }
+        dirty
+    }
+
+    pub(crate) fn finish_leave(&mut self, leave: Leave, cx: &mut Context<Self>) {
+        match leave {
+            Leave::Go(route) => self.go_now(route, cx),
+            Leave::Back => self.back_now(cx),
+        }
     }
 
     /// `view.toggleProjectSidebar` on the Library folds its nav (`libraryCollapsed`).
@@ -473,6 +524,24 @@ pub fn register(cx: &mut App) {
     kinds::register(DOC, tab::Kind, cx);
 }
 
+/// How many reads after a save fail before they reach the server.
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+pub static FAIL_SAVED_READS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+fn saved_read_fails() -> bool {
+    use std::sync::atomic::Ordering;
+    FAIL_SAVED_READS
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_ok()
+}
+
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", feature = "test-support")))]
+fn saved_read_fails() -> bool {
+    false
+}
+
 /// Keyed by the id `get_doc` resolves: an indexed id or the doc's path.
 pub(crate) struct Doc {
     pub id: String,
@@ -484,6 +553,7 @@ fn base(doc: Document) -> Base {
         raw: doc.frontmatter,
         error: doc.fm_error,
         keys: doc.fm_keys,
+        stale: false,
     };
     Base {
         text: doc.body,
@@ -524,6 +594,7 @@ impl Source for Doc {
             let head = sent.head.as_ref().map(|h| {
                 Arc::new(Head {
                     meta: saved.clone(),
+                    stale: true,
                     ..Head::clone(h)
                 })
             });
@@ -533,7 +604,15 @@ impl Source for Doc {
                 head,
                 ..sent
             };
-            Ok(match client.get_doc(id).await {
+            let fresh = match saved_read_fails() {
+                true => Err(UiError {
+                    code: "read_failed".into(),
+                    message: "The read after the save failed.".into(),
+                    remedy: None,
+                }),
+                false => client.get_doc(id).await.map_err(UiError::from),
+            };
+            Ok(match fresh {
                 Ok(fresh) if (fresh.mtime_ms - saved.mtime_ms).abs() < 0.5 => base(fresh),
                 _ => ours,
             })

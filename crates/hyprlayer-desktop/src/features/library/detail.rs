@@ -63,6 +63,7 @@ pub enum DetailEvent {
     /// The first read landed or failed, so the page can swap this doc in.
     Ready,
     Saved,
+    SaveFailed,
 }
 
 impl EventEmitter<DetailEvent> for DocDetail {}
@@ -106,7 +107,8 @@ impl DocDetail {
     ) -> Self {
         let services = cx.global::<Services>().clone();
         let source = Rc::new(Doc { id: id.clone() });
-        let editor = cx.new(|cx| TextEditor::new(source, services.clone(), None, window, cx));
+        let editor = cx
+            .new(|cx| TextEditor::new(source, services.clone(), None, window, cx).without_stash());
         let preview = cx.new(|cx| TextViewState::markdown("", cx));
         let web_url = query(
             id.clone(),
@@ -247,6 +249,7 @@ impl DocDetail {
                 }
                 cx.emit(DetailEvent::Saved);
             }
+            Edited::SaveFailed => cx.emit(DetailEvent::SaveFailed),
         }
         cx.notify();
     }
@@ -868,6 +871,7 @@ impl DocDetail {
             "webUrl": self.web_url(cx),
             "dirty": editor.is_dirty(),
             "saving": editor.saving(),
+            "stale": editor.base().and_then(|b| b.head.as_ref()).is_some_and(|h| h.stale),
             "status": editor.status(),
             "error": editor.error().map(|e| json!({ "code": e.code, "message": e.message, "remedy": e.remedy })),
             "conflict": editor.conflict(),

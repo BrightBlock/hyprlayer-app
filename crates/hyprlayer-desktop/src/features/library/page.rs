@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    deferred, div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    deferred, div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render,
     ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
@@ -15,7 +15,7 @@ use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::runtime::projects::{ConfigSummary, ProjectView};
-use hyprlayer_ui::button::{web_button, Look, Scale};
+use hyprlayer_ui::button::{web_button_state, Look, Scale};
 use hyprlayer_ui::dialog::{sized, title, Size};
 use hyprlayer_ui::note::error_note;
 use hyprlayer_ui::scale::zpx;
@@ -25,6 +25,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use crate::events::Topic;
+use crate::features::files::editor::TextEditor;
 use crate::features::files::Save;
 use crate::features::settings::ui::Menus;
 use crate::navigation::{Drawer, Navigation, Services};
@@ -35,7 +36,7 @@ use super::model::{
     doc_title, Filters, Memory, Search, LIST_MAX, LIST_MIN, LIST_W, NAV_W, PAGE, SIDE_PANEL_MIN,
 };
 use super::sync::ThoughtsSync;
-use super::Anchors;
+use super::{Anchors, Leave};
 
 type ListQuery = Entity<Query<ThoughtQuery, QueryResult>>;
 type CountKey = (Option<String>, Option<ThoughtQuery>);
@@ -96,11 +97,27 @@ enum Prompt {
     Saving(Target),
 }
 
-/// Where the blocked navigation was going: another doc, or another project's Library.
+impl Prompt {
+    fn dump(&self) -> Value {
+        let (state, target) = match self {
+            Self::Asking(t) => ("asking", t),
+            Self::Saving(t) => ("saving", t),
+        };
+        let target = match target {
+            Target::Doc(id) => json!({ "doc": id }),
+            Target::Project(name) => json!({ "project": name }),
+            Target::Leave(leave) => json!({ "leave": leave.dump() }),
+        };
+        json!({ "state": state, "target": target })
+    }
+}
+
+/// Where the blocked navigation was going: another doc, another project's Library, or away.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Target {
     Doc(Option<String>),
     Project(Option<String>),
+    Leave(Leave),
 }
 
 pub struct LibraryPage {
@@ -293,6 +310,12 @@ impl LibraryPage {
         self.detail.as_ref().or(self.next.as_ref()).map(|(d, _)| d)
     }
 
+    pub(super) fn editor(&self, cx: &App) -> Option<WeakEntity<TextEditor>> {
+        self.detail
+            .as_ref()
+            .map(|(d, _)| d.read(cx).editor.downgrade())
+    }
+
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.detail
             .as_ref()
@@ -360,6 +383,11 @@ impl LibraryPage {
                     self.proceed(target, window, cx);
                 }
             }
+            DetailEvent::SaveFailed => {
+                if let Some(Prompt::Saving(target)) = self.pending.take() {
+                    self.pending = Some(Prompt::Asking(target));
+                }
+            }
             DetailEvent::Ready => {}
         }
         cx.notify();
@@ -419,7 +447,12 @@ impl LibraryPage {
                         .text_color(t.ink_dim)
                         .child("This document has unsaved changes."),
                 ))
-                .children(error.map(|e| error_note(e.message, e.remedy, cx)))
+                .children(error.map(|e| {
+                    tracked(
+                        "doc-unsaved-error",
+                        error_note(e.message, e.remedy, cx).relative(),
+                    )
+                }))
                 .footer(
                     div()
                         .w_full()
@@ -428,27 +461,42 @@ impl LibraryPage {
                         .gap(zpx(8.0))
                         .child(tracked(
                             "doc-unsaved-cancel",
-                            web_button("doc-unsaved-cancel", "Cancel", Look::Ghost, Scale::Md, cx)
-                                .when(!saving, |b| b.on_click(stay)),
+                            web_button_state(
+                                "doc-unsaved-cancel",
+                                "Cancel",
+                                Look::Ghost,
+                                Scale::Md,
+                                false,
+                                saving,
+                                cx,
+                            )
+                            .when(!saving, |b| b.on_click(stay)),
                         ))
                         .child(tracked(
                             "doc-unsaved-discard",
-                            web_button(
+                            web_button_state(
                                 "doc-unsaved-discard",
                                 "Discard",
                                 Look::Ghost,
                                 Scale::Md,
+                                false,
+                                saving,
                                 cx,
                             )
-                            .when(saving, |b| b.opacity(0.5))
                             .when(!saving, |b| b.on_click(go(true))),
                         ))
                         .child(tracked(
                             "doc-unsaved-save",
-                            web_button("doc-unsaved-save", "Save", Look::Primary, Scale::Md, cx)
-                                .font_weight(FontWeight::MEDIUM)
-                                .when(saving, |b| b.opacity(0.5))
-                                .when(!saving, |b| b.on_click(go(false))),
+                            web_button_state(
+                                "doc-unsaved-save",
+                                "Save",
+                                Look::Primary,
+                                Scale::Md,
+                                saving,
+                                false,
+                                cx,
+                            )
+                            .when(!saving, |b| b.on_click(go(false))),
                         )),
                 )
         });
@@ -489,6 +537,23 @@ impl LibraryPage {
         cx.notify();
     }
 
+    /// A leave `go` held: ask, or go on if the edits went meanwhile. A prompt already up keeps it.
+    pub(super) fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.pending.is_some(), self.dirty(cx)) {
+            (true, _) => {}
+            (false, true) => self.ask(Target::Leave(leave), window, cx),
+            (false, false) => self.go_on(leave, window, cx),
+        }
+    }
+
+    /// Leaving reads this page, so it waits for this update to end.
+    fn go_on(&self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        let nav = self.nav.clone();
+        window.defer(cx, move |_, cx| {
+            let _ = nav.update(cx, |n, cx| n.finish_leave(leave, cx));
+        });
+    }
+
     fn proceed(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Target::Doc(id) if id == self.selected && self.next.is_some() => {
@@ -498,6 +563,13 @@ impl LibraryPage {
             Target::Project(name) => {
                 self.detail = None;
                 self.update(cx, |s| s.project = name);
+            }
+            Target::Leave(leave) => {
+                // Discarded: the doc reads again from disk for the return.
+                if self.detail.is_none() {
+                    self.show(self.selected.clone(), false, window, cx);
+                }
+                self.go_on(leave, window, cx);
             }
         }
         cx.notify();
@@ -821,6 +893,7 @@ impl LibraryPage {
             "breadcrumb": self.breadcrumb(&self.projects(cx), cx).dump(),
             "detail": self.shown().map(|d| d.read(cx).dump(cx)),
             "sync": self.sync.read(cx).dump(cx),
+            "prompt": self.pending.as_ref().map(Prompt::dump),
         })
     }
 

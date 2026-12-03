@@ -239,6 +239,36 @@ fn icon_button(id: impl Into<SharedString>, active: bool, t: Tokens) -> gpui::St
 }
 
 impl Navigation {
+    /// The tour's `setLeadDockExpanded` on the project's board; the dock jumps there next render.
+    pub(crate) fn reveal_lead(&mut self, project: &str, expanded: bool, cx: &mut Context<Self>) {
+        if self.route.project_path() != Some(project) || self.route.item().is_some() {
+            self.go(crate::navigation::Route::project(project), cx);
+        }
+        self.state.lead.set_expanded(project, expanded);
+        self.save();
+        cx.notify();
+    }
+
+    /// `useLeadDockExpanded`, for a Lead with a session.
+    pub(crate) fn lead_expanded(&self, project: &str, lead: &LeadView) -> bool {
+        self.state.lead.expanded.contains(project) && lead.session_id.is_some()
+    }
+
+    /// The dock is up over the board, so its header and Remote Control are the panel's.
+    pub(crate) fn lead_dock_open(&self) -> bool {
+        self.lead.phase != DockPhase::Closed
+    }
+
+    /// The Lead's open question, docked or in its chat.
+    pub(crate) fn lead_asking(&self, cx: &App) -> bool {
+        self.lead.question.is_some()
+            || self.lead_model(cx).is_some_and(|m| {
+                m.read(cx)
+                    .entry()
+                    .is_some_and(|e| e.view.pending_question.is_some())
+            })
+    }
+
     /// The saved state rules a project shown afresh; a change from elsewhere jumps without motion.
     fn sync_lead_phase(&mut self, project: &str, lead: &LeadView) {
         let saved = self.state.lead.expanded.contains(project) && lead.session_id.is_some();

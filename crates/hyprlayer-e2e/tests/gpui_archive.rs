@@ -84,8 +84,19 @@ fn gpui_archive() {
         json!({ "workstreams": d["lists"]["workstreams"] }),
     );
 
-    j.step("the board's Archived button lists them");
-    shell.click("board-archived");
+    j.step("the board's header has no Archived button, as Tauri's; quick settings lists them");
+    let (board, d) = shell.wait(SETTLE, |d| page(d) == "board" && painted(d, "board-new"));
+    j.guard(
+        "with two archived, the header still carries no Archived button",
+        board && !painted(&d, "board-archived"),
+        json!({ "archived": painted(&d, "board-archived") }),
+    );
+    j.guard(
+        "the branch line counts the two left, pluralized",
+        d["shell"]["board"]["branches"] == json!("2 branches active"),
+        json!({ "branches": d["shell"]["board"]["branches"] }),
+    );
+    open_archive(&mut shell);
     let (open, d) = shell.wait(SETTLE, |d| {
         let r = rows(d);
         d["shell"]["overlay"]["kind"] == json!("archive")
@@ -245,9 +256,25 @@ fn gpui_archive() {
     );
     std::fs::remove_file(&hold).expect("release archives");
 
+    j.step("one branch left reads singular");
+    shell.nav(|n, window, cx| n.archive_workstream(&moved, false, window, cx));
+    let (one, d) = shell.wait(SETTLE, |d| !listed(d, &moved) && listed(d, &keep));
+    j.guard(
+        "the branch line reads 1 branch active",
+        one && d["shell"]["board"]["branches"] == json!("1 branch active"),
+        json!({ "branches": d["shell"]["board"]["branches"] }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();
+}
+
+/// Quick settings' Archived worktrees row, the archive's way in from a populated board.
+fn open_archive(shell: &mut Shell) {
+    shell.click("quick-settings");
+    shell.wait(SETTLE, |d| painted(d, "quick-settings:link:archived"));
+    shell.click("quick-settings:link:archived");
 }
 
 fn archiving(dump: &Value, id: &str) -> bool {

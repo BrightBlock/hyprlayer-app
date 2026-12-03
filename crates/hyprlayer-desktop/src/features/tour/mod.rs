@@ -6,6 +6,7 @@ pub mod release_notes;
 pub mod selection;
 pub mod steps;
 pub mod store;
+mod task;
 mod view;
 
 use std::path::Path;
@@ -65,6 +66,13 @@ struct Run {
     started_on_board: Option<bool>,
     clicked: bool,
     sent: bool,
+    saw_collapsed: bool,
+    /// The Lead asked a question during the step.
+    asked: bool,
+    /// The workstreams there when the step started, which no spawn made.
+    baseline: Option<Vec<String>>,
+    /// The task agent the last reveal opened; a new one reveals again.
+    revealed_agent: Option<String>,
     /// Once done, a step stays done.
     done: bool,
     _wait: Option<Task<()>>,
@@ -84,6 +92,10 @@ impl Run {
             started_on_board: None,
             clicked: false,
             sent: false,
+            saw_collapsed: false,
+            asked: false,
+            baseline: None,
+            revealed_agent: None,
             done: false,
             _wait: None,
         }
@@ -131,6 +143,8 @@ struct Frame {
     target: Option<String>,
     also_target: Option<String>,
     done: bool,
+    /// The task's agent finished and its workstream is archived, so its tab is gone.
+    finished: bool,
 }
 
 pub struct Tour {
@@ -329,7 +343,18 @@ impl Tour {
         let sending = self.store.active().is_some_and(|t| {
             t.step.try_it.as_ref().map(|t| t.signal) == Some(Signal::LeadMessageSent)
         });
-        if sending && matches!(event, NavEvent::LeadMessaged(_)) {
+        if let (true, NavEvent::LeadMessaged(path)) = (sending, event) {
+            let present = {
+                let nav = self.nav.read(cx);
+                let own = nav.lead_for(path, cx).and_then(|l| l.workstream_id);
+                nav.project_workstreams(path, cx)
+                    .into_iter()
+                    .map(|w| w.item.id)
+                    .filter(|id| Some(id) != own.as_ref())
+                    .collect()
+            };
+            self.store
+                .set_task_sent_at(crate::format::now_ms() as i64, present);
             self.nav.update(cx, |n, _| n.lead.expand_on_send = None);
         }
         cx.notify();
@@ -402,9 +427,60 @@ impl Tour {
             && nav.route.project_path() == project.as_deref()
             && nav.route.item().is_none();
         let server = matches!(self.connection.read(cx).status(), Link::Connected { .. });
-        let lead = project
+        let lead_view = project.as_deref().and_then(|p| nav.lead_for(p, cx));
+        let lead = lead_view.is_some();
+        let lead_expanded = project
             .as_deref()
-            .is_some_and(|p| nav.lead_for(p, cx).is_some());
+            .zip(lead_view.as_ref())
+            .is_some_and(|(p, l)| nav.lead_expanded(p, l));
+        let asking = nav.lead_asking(cx);
+        let own = lead_view.as_ref().and_then(|l| l.workstream_id.clone());
+        let listed = nav.workstreams.read(cx).last().is_some();
+        let workstreams: Vec<_> = project
+            .as_deref()
+            .map(|p| nav.project_workstreams(p, cx))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| Some(&w.item.id) != own.as_ref())
+            .collect();
+        let state = &self.store.state;
+        let tour_ws = state.tour_workstream_id.clone();
+        // `useTaskWorkstream`: adopted whichever step shows, as a fast Lead can archive it unseen.
+        let adopt = state
+            .task_sent_at
+            .filter(|_| tour.path == TourPath::FirstRun && tour_ws.is_none())
+            .and_then(|sent| {
+                let archived = nav.archived.read(cx).last();
+                let candidates = workstreams.iter().map(|w| &w.item).chain(
+                    archived
+                        .into_iter()
+                        .flatten()
+                        .map(|a| &a.item)
+                        .filter(|w| Some(w.project_path.as_str()) == project.as_deref()),
+                );
+                task::task_workstream(sent as f64, own.as_deref(), candidates, &state.task_exclude)
+            });
+        let tour_ws = tour_ws.or(adopt.clone());
+        let task_agent = state
+            .task_sent_at
+            .filter(|_| tour.step.reveal == Reveal::TourAgentTab)
+            .and_then(|sent| {
+                let sessions = nav.sessions.read(cx).last().map_or(&[][..], |s| &s[..]);
+                let lead_session = lead_view.as_ref().and_then(|l| l.session_id.as_deref());
+                task::task_agent(sent as f64, lead_session, sessions).map(|a| {
+                    let s = &a.session;
+                    (
+                        s.workstream_id.clone(),
+                        s.id.clone(),
+                        s.stage.as_str().to_string(),
+                    )
+                })
+            });
+        let task_gone = tour_ws
+            .as_ref()
+            .is_some_and(|id| listed && !workstreams.iter().any(|w| &w.item.id == id));
+        let finished =
+            tour.step.reveal == Reveal::TourAgentTab && task_gone && task_agent.is_none();
         let engine = has_engine(self.bootstrap.read(cx).last().map(|b| &b.binaries[..]));
         let lead_panel = !nav.state.lead_panel_hidden;
         let unmet = first_unmet(tour.step.needs, |need| match need {
@@ -422,26 +498,69 @@ impl Tour {
             .step
             .also
             .as_ref()
-            .filter(|a| a.anchor.built().is_ok())
             .and_then(|a| tracker_id(a.anchor, project.as_deref(), nav));
-        let blocked = unmet.is_some();
+        let blocked = unmet.is_some() || finished;
         let run = self.run.as_mut().expect("set above");
         let started_on_board = *run.started_on_board.get_or_insert(on_board);
-        run.done |= match tour.step.try_it.as_ref().map(|t| t.signal) {
+        run.saw_collapsed |= !lead_expanded;
+        run.asked |= asking;
+        if run.baseline.is_none() && (lead || listed) {
+            let driving = lead_view.iter().flat_map(|l| l.driving.iter().cloned());
+            run.baseline = Some(
+                driving
+                    .chain(workstreams.iter().map(|w| w.item.id.clone()))
+                    .collect(),
+            );
+        }
+        let signal = tour.step.try_it.as_ref().map(|t| t.signal);
+        let spawned = run
+            .baseline
+            .as_ref()
+            .filter(|_| signal == Some(Signal::AgentSpawned))
+            .and_then(|b| {
+                task::agent_spawned(b, lead_view.as_ref(), &workstreams, tour_ws.as_deref())
+            });
+        run.done |= match signal {
             Some(Signal::LeadOpened) => run.clicked || (!started_on_board && on_board),
             Some(Signal::LeadMessageSent) => run.sent,
-            _ => false,
+            Some(Signal::LeadExpanded) => run.saw_collapsed && lead_expanded,
+            Some(Signal::AgentSpawned) => spawned.is_some(),
+            Some(Signal::LeadAnswered) => task::lead_answered(
+                run.asked,
+                asking,
+                tour_ws.as_deref(),
+                listed.then_some(&workstreams[..]),
+            ),
+            Some(Signal::ProjectAdded | Signal::LeadPanelAdjusted) | None => false,
         };
         let done = run.done;
-        let reveal = !blocked && run.revealed != Some(run.attempt);
+        let agent = task_agent.as_ref().map(|(_, session, _)| session.clone());
+        let reveal = !blocked && (run.revealed != Some(run.attempt) || run.revealed_agent != agent);
         run.revealed = (!blocked).then_some(run.attempt);
-        if let (true, Reveal::ProjectBoard, Some(path), false) =
-            (reveal, tour.step.reveal, project.clone(), on_board)
-        {
+        run.revealed_agent = agent;
+        if let (true, Some(path)) = (reveal, project.clone()) {
             let nav = self.nav.clone();
-            window.defer(cx, move |_, cx| {
-                nav.update(cx, |n, cx| n.go(Route::project(&path), cx))
-            });
+            let workstream = tour_ws.clone();
+            match tour.step.reveal {
+                Reveal::ProjectBoard | Reveal::LeadExpanded => {
+                    let expanded = tour.step.reveal == Reveal::LeadExpanded;
+                    window.defer(cx, move |_, cx| {
+                        nav.update(cx, |n, cx| n.reveal_lead(&path, expanded, cx))
+                    });
+                }
+                Reveal::TourAgentTab => window.defer(cx, move |_, cx| {
+                    nav.update(cx, |n, cx| {
+                        reveal_agent(n, &path, task_agent, workstream, cx)
+                    })
+                }),
+                Reveal::None => {}
+            }
+        }
+        if let Some(id) = spawned
+            .or(adopt)
+            .filter(|id| self.store.state.tour_workstream_id.as_ref() != Some(id))
+        {
+            self.store.set_tour_workstream(id);
         }
         let wanted =
             (!blocked && tour.step.anchor.is_some()).then(|| (run.attempt, target.clone()));
@@ -474,6 +593,7 @@ impl Tour {
             target,
             also_target,
             done,
+            finished,
         })
     }
 
@@ -526,6 +646,7 @@ impl Tour {
                     "id": s.id,
                     "title": steps::card_title(s.id).unwrap_or(s.title),
                     "line": steps::card_line(s.id),
+                    "icon": format!("{:?}", view::row_icon(s.id)),
                 })).collect::<Vec<_>>(),
                 "also": steps::also_new(first),
             })
@@ -536,6 +657,8 @@ impl Tour {
             "lastSeenVersion": s.last_seen_version,
             "seen": s.seen,
             "projectPath": s.project_path,
+            "tourWorkstreamId": s.tour_workstream_id,
+            "taskSent": s.task_sent_at.is_some(),
             "cardOpen": self.store.card_open,
             "card": card,
             "active": active,
@@ -598,20 +721,74 @@ fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation) -> Option
             let (_, tabs) = nav.current_tabs()?;
             let pane = tabs.focused;
             let tab = tabs.active_tab()?;
-            let agent = tab.spec.kind == crate::features::terminal::TERMINAL
-                && tab
-                    .spec
-                    .key
-                    .as_deref()
-                    .is_some_and(|k| k.starts_with("agent:"));
-            agent.then(|| format!("tab:{pane}:{}", tab.id))
+            agent_tab(tab).then(|| format!("tab:{pane}:{}", tab.id))
         }
-        Anchor::LeadDockHeader
-        | Anchor::LeadDockExpand
-        | Anchor::LeadDockRemote
-        | Anchor::LeadPanelRunning
-        | Anchor::LeadPanelHost
-        | Anchor::LeadPanelEdge => None,
+        Anchor::LeadDockHeader => Some(format!("{}-header", dock_prefix(nav))),
+        Anchor::LeadDockExpand => Some("lead-dock-expand".into()),
+        Anchor::LeadDockRemote => Some(format!("{}-remote", dock_prefix(nav))),
+        Anchor::LeadPanelRunning => Some("lead-panel-running".into()),
+        Anchor::LeadPanelHost => Some("lead-panel-host".into()),
+        Anchor::LeadPanelEdge => Some("lead-panel-edge".into()),
+    }
+}
+
+fn dock_prefix(nav: &Navigation) -> &'static str {
+    if nav.lead_dock_open() {
+        "lead-dock-panel"
+    } else {
+        "lead-dock"
+    }
+}
+
+/// `ProjectPage`'s `agent.tab`: a PTY agent's tab or a session's.
+fn agent_tab(tab: &crate::tabs::tree::Tab) -> bool {
+    let key = tab.spec.key.as_deref();
+    match tab.spec.kind.as_str() {
+        crate::features::terminal::TERMINAL => key.is_some_and(|k| k.starts_with("agent:")),
+        crate::tabs::tree::SESSION => key.is_some(),
+        _ => false,
+    }
+}
+
+/// `reveal("tourAgentTab")`: the task agent's tab, else an agent tab in the task's workstream.
+fn reveal_agent(
+    nav: &mut Navigation,
+    project: &str,
+    agent: Option<(String, String, String)>,
+    workstream: Option<String>,
+    cx: &mut Context<Navigation>,
+) {
+    if let Some((ws, session, title)) = agent {
+        nav.go(Route::workstream(project, &ws), cx);
+        nav.select_agent_tab(&ws, &session, &title, cx);
+        return;
+    }
+    let Some(ws) = workstream else {
+        return;
+    };
+    nav.go(Route::workstream(project, &ws), cx);
+    let shown = nav
+        .state
+        .tabs
+        .get(&ws)
+        .and_then(|t| t.tabs.iter().find(|tab| agent_tab(tab)))
+        .map(|tab| tab.id);
+    let newest = || {
+        let sessions = nav.sessions.read(cx).last()?;
+        sessions
+            .iter()
+            .filter(|a| a.session.workstream_id == ws)
+            .max_by(|a, b| a.session.started_at.total_cmp(&b.session.started_at))
+            .map(|a| (a.session.id.clone(), a.session.stage.as_str().to_string()))
+    };
+    match (shown, shown.is_none().then(newest).flatten()) {
+        (Some(tab), _) => {
+            nav.tabs(&ws).focus_tab(tab);
+            nav.save();
+            cx.notify();
+        }
+        (None, Some((session, title))) => nav.select_agent_tab(&ws, &session, &title, cx),
+        (None, None) => {}
     }
 }
 

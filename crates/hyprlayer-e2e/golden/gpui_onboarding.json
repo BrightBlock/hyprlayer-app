@@ -33,6 +33,13 @@
           "evidence": {
             "exists": false
           }
+        },
+        {
+          "guard": "the name field takes `TextInput`'s focus border, not gpui-component's ring",
+          "ok": true,
+          "evidence": {
+            "ring": false
+          }
         }
       ]
     },
@@ -175,7 +182,7 @@
             "active": {
               "step": "fr.intro",
               "index": 0,
-              "total": 4
+              "total": 9
             }
           }
         }

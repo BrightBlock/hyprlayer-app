@@ -27,6 +27,16 @@ pub fn placeholder_ink(text: &str, cx: &App) -> Option<Hsla> {
     cx.try_global::<PlaceholderInks>()?.0.get(text).copied()
 }
 
+/// Whether each input, by its placeholder, draws gpui-component's focus ring, as last rendered.
+#[derive(Default)]
+struct FocusRings(HashMap<SharedString, bool>);
+
+impl Global for FocusRings {}
+
+pub fn focus_ring(text: &str, cx: &App) -> Option<bool> {
+    cx.try_global::<FocusRings>()?.0.get(text).copied()
+}
+
 /// `ui.tsx`'s `placeholder:text-ink-dim/70`.
 const PLACEHOLDER_ALPHA: f32 = 0.7;
 
@@ -175,8 +185,12 @@ impl Styled for Input {
 
 impl RenderOnce for Input {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let placeholder = self.state.read(cx).presentation().placeholder().clone();
+        cx.default_global::<FocusRings>()
+            .0
+            .insert(placeholder.clone(), self.inner.is_focus_ring_enabled());
         PlaceholderScope {
-            placeholder: self.state.read(cx).presentation().placeholder().clone(),
+            placeholder,
             el: self.inner.into_any_element(),
             alpha: self.alpha,
         }

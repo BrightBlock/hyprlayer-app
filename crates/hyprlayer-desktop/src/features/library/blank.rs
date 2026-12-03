@@ -61,10 +61,13 @@ impl LibraryPage {
                         format!("library-blank:{command}"),
                         cta(format!("library-blank:{command}"), false, t)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                let path = path.clone();
-                                let _ = this.nav.update(cx, |n, cx| {
-                                    n.go(Route::project(&path), cx);
-                                    n.new_workstream(window, cx);
+                                let (nav, path) = (this.nav.clone(), path.clone());
+                                // Leaving reads this page, so it waits for this update to end.
+                                window.defer(cx, move |window, cx| {
+                                    let _ = nav.update(cx, |n, cx| {
+                                        n.go(Route::project(&path), cx);
+                                        n.new_workstream(window, cx);
+                                    });
                                 });
                             }))
                             .child(

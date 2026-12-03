@@ -23,8 +23,22 @@
       ]
     },
     {
-      "step": "the board's Archived button lists them",
+      "step": "the board's header has no Archived button, as Tauri's; quick settings lists them",
       "guards": [
+        {
+          "guard": "with two archived, the header still carries no Archived button",
+          "ok": true,
+          "evidence": {
+            "archived": false
+          }
+        },
+        {
+          "guard": "the branch line counts the two left, pluralized",
+          "ok": true,
+          "evidence": {
+            "branches": "2 branches active"
+          }
+        },
         {
           "guard": "the panel shows both archives",
           "ok": true,
@@ -144,6 +158,18 @@
           "evidence": {
             "archived": true,
             "archiving": []
+          }
+        }
+      ]
+    },
+    {
+      "step": "one branch left reads singular",
+      "guards": [
+        {
+          "guard": "the branch line reads 1 branch active",
+          "ok": true,
+          "evidence": {
+            "branches": "1 branch active"
           }
         }
       ]
