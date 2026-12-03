@@ -381,6 +381,20 @@
           }
         }
       ]
+    },
+    {
+      "step": "a send refused as not found goes out again once the watch sees the session, not after its backoff",
+      "guards": [
+        {
+          "guard": "the refused message reaches the harness once, within 5 s of the refusal",
+          "ok": true,
+          "evidence": {
+            "polled": true,
+            "landed": 1,
+            "queued": []
+          }
+        }
+      ]
     }
   ]
 }

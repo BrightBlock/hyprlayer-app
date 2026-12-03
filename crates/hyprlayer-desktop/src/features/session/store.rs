@@ -1432,7 +1432,8 @@ pub fn send_failed(
                 entry.queued.splice(0..0, back);
                 unsent_turn(entry, base, ctx.self_id);
                 stamp(entry, ctx.now);
-                return effects;
+                // The watch's reply that finds the session flushes it; asked now, not after its backoff.
+                return vec![Effect::Watch];
             }
             entry.view.items.retain(|it| it.id != item_id);
             entry.unechoed.retain(|m| !m.is(&id));
