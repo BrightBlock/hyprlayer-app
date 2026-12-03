@@ -16,12 +16,6 @@ vi.mock("@xterm/xterm", () => ({
   },
 }));
 
-vi.mock("@xterm/addon-fit", () => ({
-  FitAddon: class FitAddon {
-    fit() {}
-  },
-}));
-
 if (!globalThis.localStorage) {
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {

@@ -105,41 +105,7 @@ class FakeTerminal {
   }
 }
 
-class FakeFitAddon {
-  terminal: FakeTerminal | null = null;
-  activate(t: FakeTerminal) {
-    this.terminal = t;
-  }
-  // @xterm/addon-fit 0.11's: the parent less a 14px scrollbar whenever there is scrollback, floored.
-  proposeDimensions() {
-    const parent = this.terminal?.element?.parentElement;
-    const cell = this.terminal?._core._renderService.dimensions.css.cell;
-    if (!parent || !cell?.width || !cell.height) return undefined;
-    return {
-      cols: Math.max(2, Math.floor((parent.clientWidth - 14) / cell.width)),
-      rows: Math.max(1, Math.floor(parent.clientHeight / cell.height)),
-    };
-  }
-  fit() {
-    const d = this.proposeDimensions();
-    if (!d) throw new Error("renderer not ready");
-    this.terminal?.resize(d.cols, d.rows);
-  }
-  dispose() {}
-}
-
-const fitAddons: FakeFitAddon[] = [];
-
 vi.mock("@xterm/xterm", () => ({ Terminal: FakeTerminal }));
-vi.mock("@xterm/addon-fit", () => ({
-  FitAddon: class {
-    constructor() {
-      const a = new FakeFitAddon();
-      fitAddons.push(a);
-      return a as unknown as this;
-    }
-  },
-}));
 vi.mock("@xterm/addon-web-links", () => ({
   WebLinksAddon: class {
     dispose() {}
@@ -164,7 +130,7 @@ function newEngine() {
   return createTerminalEngine({ fontSize: 12, fontFamily: "monospace", theme: {} });
 }
 
-// dispose() drops the engine's Terminal and FitAddon references,
+// dispose() drops the engine's Terminal reference,
 // so reach into them directly — that release is the contract under test, not an
 // incidental detail.
 // A mounted engine in a pane of `pane` pixels, its cells `cell` big.
@@ -186,14 +152,13 @@ function mountedIn(pane: { width: number; height: number }, cell = { width: 10, 
 const offset = (screen: HTMLElement) => [screen.style.left || "0px", screen.style.top || "0px"];
 
 function refs(engine: unknown) {
-  const e = engine as { term: unknown; fitAddon: unknown };
-  return { term: e.term, fitAddon: e.fitAddon };
+  const e = engine as { term: unknown };
+  return { term: e.term };
 }
 
 beforeEach(() => {
   writes.length = 0;
   disposeCalls.length = 0;
-  fitAddons.length = 0;
   terminals.length = 0;
   parsed.length = 0;
   queued = [];
@@ -212,15 +177,13 @@ describe("XtermEngine disposal", () => {
     expect(writes).toEqual(["before"]);
   });
 
-  it("releases the terminal and the fit addon on dispose", () => {
+  it("releases the terminal on dispose", () => {
     const engine = newEngine();
     expect(refs(engine).term).toBeInstanceOf(FakeTerminal);
-    expect(refs(engine).fitAddon).not.toBeNull();
 
     engine.dispose();
 
     expect(refs(engine).term).toBeNull();
-    expect(refs(engine).fitAddon).toBeNull();
     expect(disposeCalls).toContain("terminal");
   });
 
@@ -309,7 +272,7 @@ describe("XtermEngine following the pty's size", () => {
 // - the program's cursor scrolls out of sight while the user isn't looking elsewhere;
 // - the view drags the user back to the cursor while they read another part of the grid;
 // - it never goes back to the cursor once they scroll back to it or type;
-// - a grid that fits, or a terminal fitted to its own pane, scrolls or moves off the top left.
+// - a grid that fits, or a terminal fitted to its own pane, scrolls or sits off centre.
 describe("XtermEngine showing a followed grid", () => {
   const mounted = (pane: { width: number; height: number }) => mountedIn(pane);
 
