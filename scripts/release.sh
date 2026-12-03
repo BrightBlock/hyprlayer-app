@@ -3,6 +3,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 BUMP="${1:-patch}"
+DESKTOP_NEWEST="$(git tag -l 'v*' | sed 's/^v//' | scripts/desktop/version.sh newest)"
+[[ "$(scripts/desktop/version.sh cmp "$DESKTOP_NEWEST" 0.10.0)" == -1 ]] || { echo "✗ v$DESKTOP_NEWEST is a GPUI desktop release, which owns updates/latest.json: release with scripts/desktop/release.sh"; exit 1; }
 
 if [[ -n "$(git status --porcelain | grep -v ' changelog\.json$' || true)" ]]; then
   echo "✗ working tree dirty (other than changelog.json) — commit or stash first"
