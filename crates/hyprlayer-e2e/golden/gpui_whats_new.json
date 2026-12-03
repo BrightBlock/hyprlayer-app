@@ -72,17 +72,30 @@
       ]
     },
     {
-      "step": "this version's notes are all under Settings › General",
+      "step": "this version's notes are all under Settings › General until a visit there sees them",
       "guards": [
         {
-          "guard": "an older seen version brings the card back, and it leads to every note in General",
+          "guard": "an older seen version lists every note in General, and they stay up once the visit counts as seen",
           "ok": true,
           "evidence": {
-            "section": "general"
+            "section": "general",
+            "seenVersion": "$VERSION"
           }
         },
         {
-          "guard": "leaving the card that way settles the version too",
+          "guard": "the next visit leaves them out",
+          "ok": true,
+          "evidence": {
+            "releaseNotes": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "See all changes lists the seen notes in General once more",
+      "guards": [
+        {
+          "guard": "the card closes, and with more notes than it shows, General lists them all",
           "ok": true,
           "evidence": {
             "seenVersion": "$VERSION"
