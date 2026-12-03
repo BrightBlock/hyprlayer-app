@@ -2,6 +2,7 @@
 //! status bar's Resume. One entity, owned by the desktop and drawn over the shell.
 
 pub mod place;
+pub mod release_notes;
 pub mod selection;
 pub mod steps;
 pub mod store;
@@ -19,7 +20,8 @@ use crate::connection::{Connection, Status as Link};
 use crate::io::Io;
 use crate::navigation::{NavEvent, Navigation, Route};
 use crate::query::Query;
-use selection::{card_content, launch_plan, path_steps, Launch};
+use release_notes::ReleaseNotesStore;
+use selection::{card_content, owes_first_run, path_steps, starts_owed_first_run};
 use steps::{Anchor, Need, Reveal, Signal, Step, TourPath};
 use store::{ActiveTour, Status, TourStore};
 
@@ -133,6 +135,7 @@ struct Frame {
 
 pub struct Tour {
     store: TourStore,
+    notes: ReleaseNotesStore,
     nav: Entity<Navigation>,
     connection: Entity<Connection>,
     bootstrap: Entity<Query<(), BootstrapResult>>,
@@ -157,7 +160,10 @@ impl Tour {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.observe(&nav, |_, _, cx| cx.notify()),
+            cx.observe(&nav, |this, _, cx| {
+                this.start_owed_first_run(cx);
+                cx.notify();
+            }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&bootstrap, |this, _, cx| {
                 this.launch(cx);
@@ -167,6 +173,7 @@ impl Tour {
         ];
         Self {
             store: TourStore::load(config_dir, APP_VERSION, io),
+            notes: ReleaseNotesStore::load(config_dir, io),
             nav,
             connection,
             bootstrap,
@@ -188,7 +195,8 @@ impl Tour {
         }
     }
 
-    /// After the first live read with the CLI configured: first run starts, or the card opens.
+    /// After the first live read with the CLI configured: the release notes card decides, and a new
+    /// install's first run waits for a project.
     fn launch(&mut self, cx: &mut Context<Self>) {
         if self.decided || self.suspended {
             return;
@@ -200,21 +208,40 @@ impl Tour {
             return;
         }
         self.decided = true;
-        let s = &self.store.state;
-        let plan = launch_plan(
-            self.store.stored_at_launch,
-            s.last_seen_version.as_deref(),
-            &s.seen,
-            !bootstrap.projects.is_empty(),
-            s.first_run.status,
-        );
-        let under_way = matches!(s.whats_new.status, Status::Active | Status::Paused);
-        match plan {
-            Some(Launch::FirstRun) => self.take_the_tour(cx),
-            Some(Launch::WhatsNew) if !under_way => self.store.open_card(),
-            _ => {}
+        let stored = self.store.stored_at_launch;
+        if owes_first_run(stored, !bootstrap.projects.is_empty()) {
+            self.store.owe_first_run(true);
         }
+        self.notes.decide(release_notes::bundled(), stored);
+        self.start_owed_first_run(cx);
         cx.notify();
+    }
+
+    fn start_owed_first_run(&mut self, cx: &mut Context<Self>) {
+        if !self.decided || self.suspended || !self.store.state.first_run_owed {
+            return;
+        }
+        let listed = self
+            .nav
+            .read(cx)
+            .projects
+            .read(cx)
+            .last()
+            .map(|p| !p.is_empty());
+        let has_projects = listed.unwrap_or_else(|| {
+            self.bootstrap
+                .read(cx)
+                .last()
+                .is_some_and(|b| !b.projects.is_empty())
+        });
+        if !has_projects {
+            return;
+        }
+        let start = starts_owed_first_run(true, has_projects, self.store.state.first_run.status);
+        self.store.owe_first_run(false);
+        if start {
+            self.take_the_tour(cx);
+        }
     }
 
     pub fn active_step(&self) -> bool {
@@ -231,6 +258,17 @@ impl Tour {
     /// Help › What's new: the card, replaying the newest version's steps once nothing is new.
     pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
         self.update_store(cx, |s| s.open_card());
+    }
+
+    fn dismiss_release_notes(&mut self, cx: &mut Context<Self>) {
+        self.notes.dismiss();
+        cx.notify();
+    }
+
+    /// The card waits while the tour or its card is up.
+    fn release_notes_shown(&self) -> Option<&hyprlayer_models::ReleaseNotes> {
+        let busy = self.suspended || self.store.card_open || self.store.active().is_some();
+        self.notes.open.as_ref().filter(|_| !busy)
     }
 
     pub fn resume(&mut self, cx: &mut Context<Self>) {
@@ -268,6 +306,13 @@ impl Tour {
             NavEvent::ProjectClicked(path) if Some(path) == project.as_ref() => run.clicked = true,
             NavEvent::LeadMessaged(path) if Some(path) == project.as_ref() => run.sent = true,
             _ => return,
+        }
+        // The send step's coach mark sits on the dock, so its send leaves the chat shut.
+        let sending = self.store.active().is_some_and(|t| {
+            t.step.try_it.as_ref().map(|t| t.signal) == Some(Signal::LeadMessageSent)
+        });
+        if sending && matches!(event, NavEvent::LeadMessaged(_)) {
+            self.nav.update(cx, |n, _| n.lead.expand_on_send = None);
         }
         cx.notify();
     }
@@ -483,6 +528,17 @@ impl Tour {
                 steps::skipped(s).map(|reason| json!({ "id": s.id, "reason": reason }))
             }).collect::<Vec<_>>(),
             "storedAtLaunch": self.store.stored_at_launch,
+            "firstRunOwed": s.first_run_owed,
+            "releaseNotes": {
+                "seenVersion": self.notes.seen_version(),
+                "open": self.notes.open.as_ref().map(|e| e.version.clone()),
+                "shown": self.release_notes_shown().map(|e| json!({
+                    "label": view::release_label(e),
+                    "summary": e.summary,
+                    "notes": e.notes.iter().take(release_notes::SHOWN_NOTES).collect::<Vec<_>>(),
+                    "seeAll": e.notes.len() > release_notes::SHOWN_NOTES,
+                })),
+            },
             "decided": self.decided,
             "suspended": self.suspended,
         })
