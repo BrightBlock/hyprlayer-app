@@ -338,6 +338,14 @@ amendment's "`ProviderHttp` … cannot carry a binary" no longer holds, so the
 provisioning is SSH-to-another-machine and lives in the shell by construction. The
 grown surface is one method on one port, for a concern core does own.)*
 
+*(Amended 2026-12-03 — a third named exception: `hyprlayer_client::update`, the GPUI desktop's
+own updater, fetches the release manifests and the installer by shelling out to `curl`, as
+provisioning does. It updates the client, not the server, so it belongs to no core service and
+cannot go through `ProviderHttp`: the server may be remote, and a client that needs its server
+to update itself cannot recover from a broken server. It takes https only, plus http to a
+loopback test server when a debug or `drive-bridge` build points it at one, and it trusts
+nothing it downloads until `minisign-verify` checks it against the Tauri updater's key.)*
+
 **Core.** No `tauri::` or `tauri_specta::` imports in `hyprlayer-core` or
 `hyprlayer-models` — move the Tauri type into `src-tauri` and convert at the
 boundary. Core modules outside `runtime/` do not import `crate::runtime`; they take
