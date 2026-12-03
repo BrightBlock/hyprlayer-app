@@ -1,17 +1,17 @@
 //! The debug-only drive bridge: newline JSON over a Unix socket or a named pipe so a script can
-//! find, click, right-click and key tracked elements, type into and paste into the composer, read
-//! the state dump, capture the window and post a notification. Each line is `{"op": …}`; each
-//! answer is one line with `"ok"`. Ops are listed in `answer`. Release builds have it only with
-//! the `drive-bridge` feature.
+//! find, click, right-click and key tracked elements, type into, paste into and drop files on the
+//! composer, read the state dump, capture the window and post a notification. Each line is
+//! `{"op": …}`; each answer is one line with `"ok"`. Ops are listed in `answer`. Release builds
+//! have it only with the `drive-bridge` feature.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, ClipboardEntry, ClipboardItem, Entity, Global, Image, ImageFormat,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    OperatingSystem, PlatformInput, Window,
+    AnyWindowHandle, App, ClipboardEntry, ClipboardItem, Entity, ExternalPaths, FileDropEvent,
+    Global, Image, ImageFormat, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, OperatingSystem, PlatformInput, Window,
 };
 use hyprlayer_ui::theme::Tokens;
 use hyprlayer_ui::track::Tracker;
@@ -135,7 +135,7 @@ fn answer(
     // still reports visible, draws no frame on its own.
     if matches!(
         op,
-        "ids" | "find" | "click" | "right_click" | "hover" | "state"
+        "ids" | "find" | "click" | "right_click" | "hover" | "drop" | "state"
     ) {
         let _ = window.update(cx, |_, window, cx| frame(window, cx));
     }
@@ -184,6 +184,25 @@ fn answer(
             }
             None => failed(&format!("{id} is not painted")),
         },
+        // What a Finder or Explorer drop does: `paths` dropped on the tracked element `id`.
+        "drop" => {
+            let paths: Vec<std::path::PathBuf> = request
+                .get("paths")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(Into::into).collect())
+                .unwrap_or_default();
+            match (Tracker::find(cx, id), paths.is_empty()) {
+                (_, true) => failed("needs paths: [..]"),
+                (None, _) => failed(&format!("{id} is not painted")),
+                (Some(b), _) => {
+                    let at = b.center();
+                    let dropped = window
+                        .update(cx, |_, window, cx| drop_paths(window, at, paths, cx))
+                        .is_ok();
+                    json!({ "ok": dropped, "id": id, "at": [f32::from(at.x), f32::from(at.y)] })
+                }
+            }
+        }
         "key" => {
             let keystroke = text(request, "keystroke").unwrap_or_default().to_string();
             if text(request, "mode") == Some("compositor") {
@@ -469,7 +488,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, right_click, hover, key, pick, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, fail, quit"
+            "unknown op {other:?}; ops: ids, find, click, right_click, hover, drop, key, pick, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, fail, quit"
         )),
     })
 }
@@ -523,6 +542,27 @@ pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
 /// The `right_click` op's events: what opens a `context_menu`.
 pub fn right_click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
     press(window, position, MouseButton::Right, cx);
+}
+
+/// The `drop` op's OS file-drop events, public so the E2E tier drops the same way. Each step
+/// paints, as the OS's do, so the hit test sees the drop zone.
+pub fn drop_paths(
+    window: &mut Window,
+    position: gpui::Point<gpui::Pixels>,
+    paths: Vec<std::path::PathBuf>,
+    cx: &mut App,
+) {
+    let paths = ExternalPaths(paths.into());
+    [
+        FileDropEvent::Entered { position, paths },
+        FileDropEvent::Pending { position },
+        FileDropEvent::Submit { position },
+    ]
+    .into_iter()
+    .for_each(|event| {
+        frame(window, cx);
+        window.dispatch_event(PlatformInput::FileDrop(event), cx);
+    });
 }
 
 fn press(
