@@ -389,6 +389,8 @@ pub struct Composer {
     docs: Option<DocSource>,
     /// The tab's `handoffNudgeDismissed`.
     nudge_dismissed: bool,
+    /// A send waits on a pull, whose New from line `handleSendAnyway` clears once the send goes.
+    unmark_after_pull: bool,
     /// The prompt walk, the text it put in, and the stack bar under the pointer.
     walk: Nav,
     recalled: Option<String>,
@@ -459,6 +461,7 @@ impl Composer {
             dismissed: None,
             docs: None,
             nudge_dismissed: false,
+            unmark_after_pull: false,
             walk: Nav::default(),
             recalled: None,
             hovered: None,
@@ -712,6 +715,13 @@ impl Composer {
         }
         if self.open == Popup::Background && self.background(cx).is_empty() {
             self.open = Popup::None;
+        }
+        let pulled = self
+            .entry(cx)
+            .is_some_and(|e| e.pull == store::Pull::Idle && !e.reloading);
+        if self.unmark_after_pull && pulled {
+            self.unmark_after_pull = false;
+            self.update_session(cx, |m, cx| m.clear_divider(cx));
         }
         self.retick(cx);
         cx.notify();
@@ -1139,6 +1149,8 @@ impl Composer {
             return self.start(text, prompt_name, window, cx);
         };
         let attachments = std::mem::take(&mut self.attachments);
+        // While behind, `send_message` defers this send behind a pull, which sets the line again.
+        self.unmark_after_pull = self.sync_blocks(cx);
         model.update(cx, |m, cx| {
             m.clear_divider(cx);
             m.send_armed(text, attachments, prompt_name, steer, cx);
