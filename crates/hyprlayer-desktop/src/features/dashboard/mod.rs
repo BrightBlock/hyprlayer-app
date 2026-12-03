@@ -295,7 +295,6 @@ fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
         .collect()
 }
 
-/// The open entries' picks, each classified with its registry row's goal brief.
 /// `usePtyAgents(null)`: every PTY agent the server lists, for the fleet's fold.
 pub(crate) fn ptys<'a>(nav: &Navigation, cx: &'a App) -> &'a [PtyAgent] {
     let query = &nav.dashboard.read(cx).ptys;
@@ -310,6 +309,7 @@ pub(crate) fn ptys_query(
     dashboard.read(cx).ptys.clone()
 }
 
+/// The open entries' picks, each classified with its registry row's goal brief.
 pub(crate) fn picks(nav: &Navigation, cx: &App) -> HashMap<String, Picked> {
     let registry = nav.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
     let models = open_models(nav, cx);

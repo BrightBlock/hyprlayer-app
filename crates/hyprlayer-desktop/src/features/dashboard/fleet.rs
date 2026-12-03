@@ -313,12 +313,21 @@ fn registry_activity(session: &Session) -> Option<Activity> {
     })
 }
 
-/// `useServerActivity`: the registry's most urgent activity in `workstream`.
-pub fn server_activity(rows: &[ActiveSession], workstream: &str) -> Option<Activity> {
-    (rows.iter())
+/// `useServerActivity`: the most urgent of the registry's and the hooked PTY agents' activity in `workstream`.
+pub fn server_activity(
+    rows: &[ActiveSession],
+    pty: &[PtyAgent],
+    workstream: &str,
+) -> Option<Activity> {
+    let registry = (rows.iter())
         .filter(|a| a.session.workstream_id == workstream)
         .filter_map(|a| registry_activity(&a.session))
-        .max()
+        .max();
+    let pty = (pty.iter())
+        .filter(|a| a.hooked && a.workstream_id == workstream)
+        .filter_map(|a| pty_activity(a.state))
+        .max();
+    registry.max(pty)
 }
 
 struct Registered<'a> {

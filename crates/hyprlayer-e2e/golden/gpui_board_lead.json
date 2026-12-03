@@ -206,6 +206,13 @@
           }
         },
         {
+          "guard": "its sidebar row's dot shows the PTY's needs-you, as `useServerActivity` folds it",
+          "ok": true,
+          "evidence": {
+            "dot": "needs-you"
+          }
+        },
+        {
           "guard": "the card opens no tab for the working session, as `openSession` gets no sessionId from a PTY's activity",
           "ok": true,
           "evidence": {

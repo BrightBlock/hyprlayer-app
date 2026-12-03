@@ -979,7 +979,7 @@ impl Navigation {
         cx.notify();
     }
 
-    /// The sidebar row dot's activity: `WorkstreamActivityDot`'s open-session and registry candidates.
+    /// The sidebar row dot's activity: `WorkstreamActivityDot`'s open-session and server candidates.
     pub fn row_activity(&self, workstream: &str, cx: &App) -> Option<Activity> {
         let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
         let open = (self.tab_views().into_iter())
@@ -993,7 +993,8 @@ impl Navigation {
                 dashboard::fleet::classify(entry, goal)
             })
             .max();
-        let server = dashboard::fleet::server_activity(registry, workstream);
+        let server =
+            dashboard::fleet::server_activity(registry, dashboard::ptys(self, cx), workstream);
         [open, server]
             .into_iter()
             .flatten()
