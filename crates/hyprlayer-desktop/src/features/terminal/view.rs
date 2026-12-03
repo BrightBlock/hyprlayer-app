@@ -2,24 +2,29 @@
 //! mouse, IME, paste and copy sent back.
 
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ghostty_vt::{ActiveScreen, FocusEvent};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollDelta,
-    ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UTF16Selection,
-    Window,
+    div, App, Bounds, Context, Entity, EntityInputHandler, ExternalPaths, FocusHandle, Focusable,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UTF16Selection, Window,
 };
-use hyprlayer_client::terminal::FrameScreen;
+use hyprlayer_client::hosts::Target;
+use hyprlayer_client::terminal::{drop, FrameScreen};
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::models::TerminalEvent;
 use hyprlayer_models::{PtyAgentState, PtyLaunchSession, ScriptKind, TerminalTheme};
+use hyprlayer_proto::WireError;
 use hyprlayer_server::client::{RpcClient, TerminalStream};
+use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::terminal::{
     grid, keys, select, Colors, Highlight, Metrics, PaintLog, Point, Snapshot,
@@ -46,6 +51,9 @@ const USER_GESTURE: Duration = Duration::from_secs(5);
 #[cfg(feature = "test-support")]
 pub static HOLD_USER_GESTURE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Set by a test so a local server's drop takes the remote upload.
+#[cfg(feature = "test-support")]
+pub static UPLOAD_DROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const ALTERNATE_SCROLL: u16 = 1007;
 const FOCUS_EVENTS: u16 = 1004;
 
@@ -120,6 +128,14 @@ impl Kind {
             Self::Attach { terminal } => Some(terminal),
             _ => None,
         }
+    }
+
+    /// What any terminal does with a file dropped on it: a shell's or agent's PTY pastes its path.
+    fn takes_drops(&self) -> bool {
+        matches!(
+            self,
+            Self::Shell { .. } | Self::Agent { .. } | Self::Attach { .. }
+        )
     }
 
     /// A shell or agent PTY is the tab's own, so closing the tab ends it.
@@ -1095,10 +1111,45 @@ impl TerminalView {
 
     fn paste(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let bytes = keys::paste(self.screen.terminal(), &text);
-            self.follow_output();
-            self.send(bytes, cx);
+            self.paste_text(&text, cx);
         }
+    }
+
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let bytes = keys::paste(self.screen.terminal(), text);
+        self.follow_output();
+        self.send(bytes, cx);
+    }
+
+    /// Pastes the dropped paths, once a remote server holds copies of the files.
+    fn dropped(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if !uploads(self.connection.read(cx).target()) {
+            let local: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            return self.paste_text(&drop::paste_text(&local), cx);
+        }
+        let workstream = match &self.kind {
+            Kind::Shell { workstream } | Kind::Agent { workstream, .. } => Some(workstream.clone()),
+            _ => self.place.as_ref().map(|p| p.workstream.clone()),
+        };
+        let (Some(client), Some(workstream)) = (self.client(cx), workstream) else {
+            return drop_failed(
+                "This terminal can't take files from this machine.".into(),
+                cx,
+            );
+        };
+        let reply = self
+            .io
+            .spawn(async move { drop::uploaded(&client, &workstream, &paths).await });
+        cx.spawn(async move |this, cx| {
+            let uploaded = reply
+                .await
+                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
+            let _ = this.update(cx, |this, cx| match uploaded {
+                Ok(text) => this.paste_text(&text, cx),
+                Err(e) => drop_failed(e.message, cx),
+            });
+        })
+        .detach();
     }
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1695,6 +1746,7 @@ impl Render for TerminalView {
                     .child("Use this window's size"),
             )
         });
+        let drops = self.kind.takes_drops();
         let status = self.error.clone().map(|error| {
             div()
                 .absolute()
@@ -1722,6 +1774,11 @@ impl Render for TerminalView {
                 .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
                 .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
                 .on_scroll(cx.listener(Self::on_scroll))
+                .when(drops, |el| {
+                    el.on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
+                        this.dropped(dropped.paths().to_vec(), cx)
+                    }))
+                })
                 .child(grid(
                     Rc::new(snapshot),
                     colors,
@@ -1730,8 +1787,30 @@ impl Render for TerminalView {
                     laid_out,
                 ))
                 .children(take)
-                .children(status),
+                .children(status)
+                .when(drops, |el| {
+                    el.child(hyprlayer_ui::drop::zone(
+                        Key::File,
+                        "Drop to paste path",
+                        cx,
+                    ))
+                }),
         )
+    }
+}
+
+fn uploads(target: &Target) -> bool {
+    #[cfg(feature = "test-support")]
+    if UPLOAD_DROPS.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    matches!(target, Target::Remote(_))
+}
+
+fn drop_failed(message: String, cx: &mut App) {
+    if let Some(nav) = cx.try_global::<Services>().and_then(|s| s.nav.upgrade()) {
+        let toast = Toast::new("Couldn't drop the files", Tone::Bad).body(message);
+        nav.update(cx, |n, cx| n.show_toast(toast, cx));
     }
 }
 
