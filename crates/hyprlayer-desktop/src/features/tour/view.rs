@@ -78,6 +78,7 @@ pub(super) struct Shown {
 
 pub(super) fn row_icon(id: &str) -> Key {
     match id {
+        "wn.remote" => Key::LeadRemote,
         "wn.resume" => Key::History,
         "wn.server" => Key::Server,
         _ => Key::Info,
