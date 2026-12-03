@@ -688,6 +688,8 @@ impl Navigation {
         self.store.save_appearance(&self.appearance);
         cx.emit(AppearanceChanged);
         cx.notify();
+        // Cached views key on their bounds, not the rem size.
+        cx.refresh_windows();
     }
 
     pub fn browser(&self) -> Option<String> {

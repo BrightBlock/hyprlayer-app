@@ -95,6 +95,36 @@ fn listed_title(shell: &mut Shell, session: &str, title: &str) -> bool {
     .any(|hit| hit)
 }
 
+/// Ninety steps, each a markdown report with a table and code, then a tool call and its output.
+fn long_turn() -> String {
+    let table = (0..8)
+        .map(|k| {
+            format!(
+                "| `mod_{k}` | {} | Check the error path in step {k} |",
+                100 + k * 7
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\\n");
+    let output = (0..40)
+        .map(|k| format!("line {k}: let x = bump(x);"))
+        .collect::<Vec<_>>()
+        .join("\\n");
+    (0..90)
+        .flat_map(|i| {
+            let report = format!(
+                "## Step {i}\\n\\nWhat I found, with **bold** points and `code`:\\n\\n- A finding long enough to wrap across the column\\n- Another\\n\\n| Module | Lines | Notes |\\n|---|---|---|\\n{table}\\n\\n```rust\\nfn bump(n: u32) -> u32 {{ n.saturating_add({i}) }}\\n```"
+            );
+            [
+                format!(r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{report}"}}]}},"session_id":"{{sid}}"}}"#),
+                format!(r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t-long-{i}","name":"Bash","input":{{"command":"grep -rn bump src/"}}}}]}},"session_id":"{{sid}}"}}"#),
+                format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t-long-{i}","content":"{output}","is_error":false}}]}},"session_id":"{{sid}}"}}"#),
+            ]
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn rows(dump: &Value) -> Vec<Value> {
     dump["session"]["rows"]
         .as_array()
@@ -1016,6 +1046,50 @@ fn gpui_transcript() {
         "hovering the second row makes it the active one",
         typed && listed && hovered && followed,
         json!({ "listed": listed, "active": m["session"]["composer"]["menu"]["active"] }),
+    );
+
+    j.step("typing in a long session's composer leaves its transcript alone");
+    let long = created(&mut j, "Long", "$WS_LONG");
+    goal_stub::control(&sandbox, "script", &long_turn());
+    let long_session = start(&io, &mut j, &client, &long, "E2E_LONG");
+    j.alias(&long_session, "$LONG_SESSION");
+    let (opened, _) = open(&mut shell, &long, &long_session, "counter is");
+    goal_stub::clear(&sandbox, "script");
+    let focused = shell.click("composer:input");
+    let count = |d: &Value, key: &str| d["session"][key].as_u64().unwrap_or_default();
+    // The first character flips the draft flag the sync protocol reads, so it may redraw the transcript.
+    shell.type_text("k");
+    // A late recap or turn end redraws too: start from a transcript that has stopped changing.
+    let mut before = shell.dump();
+    for _ in 0..20 {
+        shell.wait(Duration::from_millis(500), |_| false);
+        let now = shell.dump();
+        let settled = count(&now, "renders") == count(&before, "renders");
+        before = now;
+        if settled {
+            break;
+        }
+    }
+    let typed = "keep up with me";
+    typed
+        .chars()
+        .skip(1)
+        .for_each(|c| shell.type_text(&c.to_string()));
+    let after = shell.dump();
+    let delta = |key: &str| count(&after, key) - count(&before, key);
+    let (rebuilds, renders) = (delta("rebuilds"), delta("renders"));
+    let top_level = after["session"]["window"]["topLevel"]
+        .as_u64()
+        .unwrap_or_default();
+    j.guard(
+        "fourteen more keystrokes into a session longer than the mounted window neither rebuild nor redraw its transcript",
+        opened
+            && focused
+            && after["session"]["composer"]["text"] == typed
+            && top_level > 120
+            && rebuilds == 0
+            && renders == 0,
+        json!({ "topLevel": top_level, "rebuilds": rebuilds, "renders": renders, "text": after["session"]["composer"]["text"] }),
     );
 
     shell.quit();
