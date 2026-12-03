@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Builds one platform's release artifacts in its container on this Mac, or with
-# --server-only just the Linux hyprlayer-server:
-#   scripts/builders/run.sh <windows|linux> <source.tgz> <out-dir> [--server-only]
+# Builds one platform's release artifacts in its container, with --server-only just
+# the Linux hyprlayer-server, or with --desktop the GPUI desktop's packages:
+#   scripts/builders/run.sh <windows|linux> <source.tgz> <out-dir> [--server-only|--desktop]
+# Containers run on the Docker host's own architecture (HYPRLAYER_BUILDER_PLATFORM overrides).
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-USAGE="usage: run.sh <windows|linux> <source.tgz> <out-dir> [--server-only]"
+USAGE="usage: run.sh <windows|linux> <source.tgz> <out-dir> [--server-only|--desktop]"
 PLATFORM="${1:?$USAGE}"
 SRC_TGZ="${2:?$USAGE}"
 OUT="${3:?$USAGE}"
-SERVER_ONLY="${4:-}"
+MODE="${4:-}"
 
 [[ "$PLATFORM" == "windows" || "$PLATFORM" == "linux" ]] || { echo "$USAGE" >&2; exit 1; }
-[[ -z "$SERVER_ONLY" || "$SERVER_ONLY" == "--server-only" ]] || { echo "$USAGE" >&2; exit 1; }
-[[ -z "$SERVER_ONLY" || "$PLATFORM" == "linux" ]] || { echo "--server-only builds the linux server only" >&2; exit 1; }
+[[ -z "$MODE" || "$MODE" == "--server-only" || "$MODE" == "--desktop" ]] || { echo "$USAGE" >&2; exit 1; }
+[[ "$MODE" != "--server-only" || "$PLATFORM" == "linux" ]] || { echo "--server-only builds the linux server only" >&2; exit 1; }
 [[ -f "$SRC_TGZ" ]] || { echo "no source tarball at $SRC_TGZ" >&2; exit 1; }
 docker info >/dev/null 2>&1 || { echo "Docker is not running" >&2; exit 1; }
 
@@ -24,9 +25,14 @@ PNPM_VERSION="$(node -p 'require("./package.json").packageManager.split("@")[1]'
 IMAGE="hyprlayer-builder/$PLATFORM"
 # release-local.sh's cleanup removes containers by this label, so only its own.
 RUN_LABEL="hyprlayer-builder.run=${HYPRLAYER_BUILDER_RUN:-run-$$}"
+case "$(docker info --format '{{.Architecture}}')" in
+  aarch64 | arm64) HOST_PLATFORM=linux/arm64 ;;
+  *) HOST_PLATFORM=linux/amd64 ;;
+esac
+BUILDER_PLATFORM="${HYPRLAYER_BUILDER_PLATFORM:-$HOST_PLATFORM}"
 
-echo "==> Preparing $IMAGE (rust $RUST_VERSION, pnpm $PNPM_VERSION)"
-docker build --quiet --platform linux/arm64 \
+echo "==> Preparing $IMAGE (rust $RUST_VERSION, pnpm $PNPM_VERSION, $BUILDER_PLATFORM)"
+docker build --quiet --platform "$BUILDER_PLATFORM" \
   --build-arg "RUST_VERSION=$RUST_VERSION" --build-arg "PNPM_VERSION=$PNPM_VERSION" \
   --tag "$IMAGE" "scripts/builders/$PLATFORM" >/dev/null
 
@@ -36,17 +42,19 @@ cp "$SRC_TGZ" "$IN/hyprlayer-src.tgz"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
-# Both legs cross-compile on arm64, so neither needs Rosetta. Named volumes,
-# not bind mounts: a cargo target dir on a macOS file share is slow, and these
-# stay warm across releases. The cache volume keeps tauri-bundler from
-# re-downloading its NSIS plugin on every run. The entrypoint's bash ignores
-# signals as PID 1, so --init with TINI_KILL_PROCESS_GROUP signals its whole group.
-if [[ -n "$SERVER_ONLY" ]]; then
-  RUN=(--entrypoint bash "$IMAGE" /usr/local/bin/hyprlayer-build-server)
-else
-  RUN=("$IMAGE")
-fi
-docker run --rm --init --env TINI_KILL_PROCESS_GROUP=1 --label "$RUN_LABEL" --platform linux/arm64 \
+# Both legs build at the host's own architecture (on the Mac, arm64 cross-compiling),
+# so neither needs Rosetta or QEMU. Named volumes, not bind mounts: a cargo target dir
+# on a macOS file share is slow, and these stay warm across releases. The cache volume
+# keeps tauri-bundler from re-downloading its NSIS plugin on every run. The entrypoint's
+# bash ignores signals as PID 1, so --init with TINI_KILL_PROCESS_GROUP signals its whole group.
+case "$MODE" in
+  --server-only) RUN=(--entrypoint bash "$IMAGE" /usr/local/bin/hyprlayer-build-server) ;;
+  --desktop) RUN=(--entrypoint bash "$IMAGE" /usr/local/bin/hyprlayer-build-desktop) ;;
+  *) RUN=("$IMAGE") ;;
+esac
+# A variable unset here passes nothing, so each builder keeps its default.
+docker run --rm --init --env TINI_KILL_PROCESS_GROUP=1 --label "$RUN_LABEL" --platform "$BUILDER_PLATFORM" \
+  --env HYPRLAYER_DESKTOP_FEATURES --env CARGO_BUILD_JOBS \
   --volume "$IN:/in:ro" \
   --volume "$OUT:/out" \
   --volume "hyprlayer-builder-$PLATFORM-target:/target" \
@@ -55,11 +63,17 @@ docker run --rm --init --env TINI_KILL_PROCESS_GROUP=1 --label "$RUN_LABEL" --pl
   --volume "hyprlayer-builder-$PLATFORM-cache:/root/.cache" \
   "${RUN[@]}"
 
-if [[ "$PLATFORM" == "linux" && -z "$SERVER_ONLY" ]]; then
+if [[ "$PLATFORM" == "linux" && "$MODE" != "--server-only" ]]; then
+  if [[ "$MODE" == "--desktop" ]]; then
+    AUR_DIRS=($(cd "$OUT" && ls -d aur/*))
+  else
+    AUR_DIRS=(aur aur-server)
+  fi
   echo "==> Rendering .SRCINFO with Arch's makepkg"
   docker build --quiet --platform linux/amd64 --tag hyprlayer-builder/aur scripts/builders/aur >/dev/null
-  docker run --rm --init --label "$RUN_LABEL" --platform linux/amd64 --volume "$OUT:/out" hyprlayer-builder/aur
-  for d in aur aur-server; do
+  docker run --rm --init --label "$RUN_LABEL" --platform linux/amd64 --volume "$OUT:/out" hyprlayer-builder/aur \
+    "${AUR_DIRS[@]/#//out/}"
+  for d in "${AUR_DIRS[@]}"; do
     [[ -s "$OUT/$d/.SRCINFO" ]] || { echo "makepkg produced no $d/.SRCINFO" >&2; exit 1; }
   done
 fi
