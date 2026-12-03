@@ -1000,17 +1000,6 @@ impl Navigation {
             .max_by_key(|a| a.priority())
     }
 
-    /// A session of `workstream` waits on the user.
-    pub fn needs_you(&self, workstream: &str, cx: &App) -> bool {
-        use hyprlayer_models::SessionState as S;
-        self.sessions.read(cx).last().is_some_and(|list| {
-            list.iter().any(|a| {
-                a.workstream.id == workstream
-                    && matches!(a.session.state, S::AwaitingPermission | S::AwaitingQuestion)
-            })
-        })
-    }
-
     /// `ActivityDot idle="dot"`; a running one pulses as `animate-work-pulse` does.
     fn row_dot(&self, workstream: &str, key: String, t: &Tokens, cx: &App) -> AnyElement {
         let activity = self.row_activity(workstream, cx);

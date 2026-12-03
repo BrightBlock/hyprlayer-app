@@ -193,6 +193,26 @@
           }
         }
       ]
+    },
+    {
+      "step": "a card whose hooked PTY agent waits on a permission outranks its working session, as `useFleet` folds it",
+      "guards": [
+        {
+          "guard": "its card sits in Waiting, as `PipelineBoard` reads the PTY's needs-you",
+          "ok": true,
+          "evidence": {
+            "waiting": true,
+            "implementing": false
+          }
+        },
+        {
+          "guard": "the card opens no tab for the working session, as `openSession` gets no sessionId from a PTY's activity",
+          "ok": true,
+          "evidence": {
+            "sessionTab": null
+          }
+        }
+      ]
     }
   ]
 }
