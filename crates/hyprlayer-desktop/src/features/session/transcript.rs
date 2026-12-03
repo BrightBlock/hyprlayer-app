@@ -57,6 +57,8 @@ use crate::keymap;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
+/// Rows past `TAIL_ITEMS` a followed window takes on before it re-tails.
+const FOLLOW_SLACK: usize = 30;
 /// `useCopyFeedback`'s 1200ms.
 const COPIED: Duration = Duration::from_millis(1200);
 
@@ -83,6 +85,8 @@ pub struct Transcript {
     store: markdown::Store,
     scroll: ScrollHandle,
     built: Built,
+    /// Read scrolled up, the window ends here, so turns landing below don't mount.
+    until: Option<String>,
     queued: Vec<QueuedMessage>,
     can_withdraw: bool,
     /// The row index the "new from" line sits above, and the device.
@@ -110,6 +114,9 @@ pub struct Transcript {
     /// The column child to bring to the top on the next prepaint: `scroll_to_top_of_item` only
     /// sees the scroller's own children, and the rows sit in a column inside it.
     anchor_at: Rc<Cell<Option<usize>>>,
+    /// The row whose bottom keeps its place when a page drops rows above it, and its column child.
+    anchor_end: Option<String>,
+    anchor_end_at: Rc<Cell<Option<usize>>>,
     /// Bumped per rebuild; `painted` is the one the last frame drew.
     built_at: u64,
     painted: u64,
@@ -130,6 +137,11 @@ pub struct Transcript {
 }
 
 const PLAN_ICON: Key = Key::DocText;
+
+enum Follow {
+    Page,
+    Restuck,
+}
 
 #[derive(Clone, Debug, Default)]
 struct PlanFacts {
@@ -157,7 +169,10 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut subscriptions = vec![
-            cx.observe(&model, |this, _, cx| this.rebuild(cx)),
+            cx.observe(&model, |this, _, cx| {
+                this.retail();
+                this.rebuild(cx);
+            }),
             cx.observe(&ready, |this, _, cx| this.place_ready(cx)),
         ];
         subscriptions.extend(
@@ -175,6 +190,7 @@ impl Transcript {
             scroll: ScrollHandle::new(),
             anchor_at: Rc::default(),
             built: Built::default(),
+            until: None,
             queued: Vec::new(),
             can_withdraw: true,
             divider: None,
@@ -190,6 +206,8 @@ impl Transcript {
             open: HashSet::new(),
             sent_at: HashMap::new(),
             anchor: None,
+            anchor_end: None,
+            anchor_end_at: Rc::default(),
             built_at: 0,
             painted: 0,
             renders: 0,
@@ -225,7 +243,15 @@ impl Transcript {
             harness_label: harness_label(entry.harness),
             auth_open: store::open_auth_prompt(&entry.view),
         };
-        let built = rows::build(&entry.view.items, self.built.first.as_deref(), ctx);
+        let built = rows::build(
+            &entry.view.items,
+            self.built.first.as_deref(),
+            self.until.as_deref(),
+            ctx,
+        );
+        if self.until != built.last {
+            self.until = None;
+        }
         self.divider = entry.divider.as_ref().and_then(|d| {
             rows::divider_at(&built.rows, &entry.view.items, d.seq).map(|at| (at, d.device.clone()))
         });
@@ -404,12 +430,13 @@ impl Transcript {
             let shown = (items.iter())
                 .filter(|it| rows::is_top_level(it))
                 .position(|it| it.id == top.id)
-                .is_some_and(|at| at >= self.built.start);
+                .is_some_and(|at| at >= self.built.start && at < self.built.end);
             (top.id.clone(), shown)
         };
         let (item, shown) = target;
         if !shown {
             self.built.first = Some(item.clone());
+            self.until = None;
             self.rebuild(cx);
         }
         let Some(row) = (self.built.rows.iter())
@@ -456,6 +483,10 @@ impl Transcript {
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.stuck = true;
         self.away = None;
+        if self.until.take().is_some() {
+            self.built.first = None;
+            self.rebuild(cx);
+        }
         cx.notify();
     }
 
@@ -470,8 +501,59 @@ impl Transcript {
             .map_or(0, |(rev, _)| self.local_rev.saturating_sub(rev))
     }
 
-    /// `onScroll`: up more than 1px with a gap over 2px lets go; back within `RESTICK` follows.
-    fn follow(&mut self) {
+    /// Keeps the window bounded as turns land: following, rows scrolled off the top drop; scrolled
+    /// up, the window's end holds, so nothing the reader sees moves.
+    fn retail(&mut self) {
+        let gap = f32::from(self.scroll.max_offset().y + self.scroll.offset().y);
+        let over = self.built.rows.len() > rows::TAIL_ITEMS + FOLLOW_SLACK;
+        if self.stuck && gap <= 2. && over {
+            self.trim_top();
+        } else if !self.stuck && over && self.until.is_none() {
+            self.until = self.built.last.clone();
+        }
+    }
+
+    /// Whole rows, so a folded run keeps its id and count.
+    fn trim_top(&mut self) {
+        let rows = &self.built.rows;
+        self.built.first = (rows.len().checked_sub(rows::TAIL_ITEMS))
+            .and_then(|at| rows.get(at))
+            .map(|r| r.id.clone())
+            .or(self.built.first.take());
+    }
+
+    /// The reader reached the held end: the next page mounts below, and rows above it drop with
+    /// the old last row kept where it was.
+    fn page_down(&mut self, cx: &mut Context<Self>) {
+        let kept = self.built.rows.last().map(|r| r.id.clone());
+        self.until = self.built.next_page.clone();
+        self.rebuild(cx);
+        let rows = &self.built.rows;
+        let at = (rows.iter()).position(|r| Some(&r.id) == kept.as_ref());
+        // A screen's worth above the kept row stays, whatever the page added below it.
+        let from = (rows.len().checked_sub(rows::TAIL_ITEMS))
+            .zip(at)
+            .map(|(tail, at)| tail.min(at.saturating_sub(rows::TAIL_ITEMS / 2)))
+            .filter(|from| *from > 0);
+        if let Some(from) = from {
+            self.built.first = rows.get(from).map(|r| r.id.clone());
+            self.rebuild(cx);
+        }
+        self.anchor_end = kept;
+        cx.notify();
+    }
+
+    /// Back at the bottom by scrolling: the window re-tails without waiting for the next delta.
+    fn restuck(&mut self, cx: &mut Context<Self>) {
+        if self.built.rows.len() > rows::TAIL_ITEMS + FOLLOW_SLACK {
+            self.trim_top();
+            self.rebuild(cx);
+        }
+    }
+
+    /// `onScroll`: up more than 1px with a gap over 2px lets go; back within `RESTICK` follows,
+    /// or pages down while turns are held below.
+    fn follow(&mut self) -> Option<Follow> {
         let (offset, max) = (self.scroll.offset().y, self.scroll.max_offset().y);
         let (offset, gap) = (f32::from(offset), f32::from(max + offset));
         let moved = offset - self.last_offset;
@@ -479,9 +561,17 @@ impl Transcript {
         if self.stuck && moved > 1. && gap > 2. {
             self.stuck = false;
             self.away = Some((self.local_rev, self.divider_seq));
+            None
         } else if !self.stuck && moved < 0. && gap < RESTICK {
+            if self.built.hidden() {
+                return Some(Follow::Page);
+            }
             self.stuck = true;
             self.away = None;
+            self.until = None;
+            Some(Follow::Restuck)
+        } else {
+            None
         }
     }
 
@@ -549,6 +639,7 @@ impl Transcript {
             }).collect::<Vec<_>>(),
             "window": {
                 "start": self.built.start,
+                "end": self.built.end,
                 "topLevel": self.built.top_level,
                 "first": self.built.first,
             },
@@ -2817,7 +2908,16 @@ impl Render for Transcript {
         self.renders += 1;
         let t = tokens(cx);
         let older = self.built.start > 0;
-        self.follow();
+        if let Some(follow) = self.follow() {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| match follow {
+                    Follow::Page => this.page_down(cx),
+                    Follow::Restuck => this.restuck(cx),
+                });
+            });
+        }
+        let held_below = self.built.hidden();
         let overflows = f32::from(self.scroll.max_offset().y) > 0.;
         let strips = self.strips(cx);
         let jump = self.jump.take();
@@ -2897,6 +2997,9 @@ impl Render for Transcript {
             if self.anchor.as_deref() == Some(row.id.as_str()) {
                 anchored = Some(children.len());
             }
+            if self.anchor_end.as_deref() == Some(row.id.as_str()) {
+                self.anchor_end_at.set(Some(children.len()));
+            }
             let element = tracked(
                 tracker,
                 div()
@@ -2917,42 +3020,57 @@ impl Render for Transcript {
             self.anchor = None;
             self.anchor_at.set(Some(at));
         }
-        for (_, it) in strips.iter().filter(|(before, _)| before.is_none()) {
+        self.anchor_end = None;
+        // What follows the newest row waits with it while turns are held below.
+        for (_, it) in strips
+            .iter()
+            .filter(|(before, _)| before.is_none() && !held_below)
+        {
             children.push(self.strip(it, cx));
         }
-        if let Some(goal) = goal.filter(|_| goal_before.is_none()) {
+        if let Some(goal) = goal.filter(|_| goal_before.is_none() && !held_below) {
             children.push(goal.into_any_element());
         }
-        if let Some(card) = card.filter(|_| before.is_none()) {
+        if let Some(card) = card.filter(|_| before.is_none() && !held_below) {
             children.push(div().mt(zpx(16.)).child(card).into_any_element());
         }
         self.built.rows = rows;
         self.painted = self.built_at;
-        if self.held {
+        if self.held && !held_below {
             // The bars' column: the 90% content column less the avatar and its gap.
             let pane = self.scroll.bounds().size.width - zpx(40.).to_pixels(window.rem_size());
             let column = (pane * 0.9 - zpx(32.).to_pixels(window.rem_size())).max(gpui::px(0.));
             let shimmer = (self.syncing && column > gpui::px(0.)).then_some(column);
             children.push(held_placeholder(t, shimmer, window.rem_size()).into_any_element());
         }
-        let queued = std::mem::take(&mut self.queued);
+        let queued = match held_below {
+            true => Vec::new(),
+            false => std::mem::take(&mut self.queued),
+        };
         for (i, message) in queued.iter().enumerate() {
             let chip = self.queued_chip(i, message, cx);
             children.push(div().mt(zpx(20.)).child(chip).into_any_element());
         }
-        self.queued = queued;
+        if !held_below {
+            self.queued = queued;
+        }
         // The reply's last paragraph keeps its 12px `my-3` in Tauri; markdown drops it in the row.
-        if ends_on_reply && last_row_at == children.len().checked_sub(1) {
+        if ends_on_reply && !held_below && last_row_at == children.len().checked_sub(1) {
             children.push(div().h(zpx(12.)).into_any_element());
         }
         if self.stuck {
             self.scroll.scroll_to_bottom();
         }
         let (anchor_at, scroll) = (self.anchor_at.clone(), self.scroll.clone());
+        let anchor_end_at = self.anchor_end_at.clone();
+        let pad = zpx(20.).to_pixels(window.rem_size());
         let (seen, model) = (self.divider_seen.clone(), self.model.clone());
         let this = cx.entity().downgrade();
         // Only on the frames that need it: the listener makes gpui measure every child.
-        let measure = anchor_at.get().is_some() || jump_at.is_some() || divider_child.is_some();
+        let measure = anchor_at.get().is_some()
+            || anchor_end_at.get().is_some()
+            || jump_at.is_some()
+            || divider_child.is_some();
         let column = div()
             .mx_auto()
             .w(relative(0.9))
@@ -2966,6 +3084,17 @@ impl Render for Transcript {
                             offset.y + scroll.bounds().top() - child.top(),
                         ));
                         // The offset lands on the next frame, and `refresh` is a no-op mid-draw.
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                    if let Some(child) = anchor_end_at.take().and_then(|at| bounds.get(at).copied())
+                    {
+                        let offset = scroll.offset();
+                        let bottom = scroll.bounds().bottom() - pad;
+                        scroll
+                            .set_offset(gpui::point(offset.x, offset.y + bottom - child.bottom()));
                         let this = this.clone();
                         cx.defer(move |cx| {
                             let _ = this.update(cx, |_, cx| cx.notify());
@@ -2986,6 +3115,14 @@ impl Render for Transcript {
                 })
             });
         let fresh = self.new_turns();
+        let pill = match (fresh, held_below) {
+            (0, false) => None,
+            (0, true) => Some(match self.built.hidden_turns {
+                0 => "Jump to latest".to_string(),
+                n => turns_label(n as u64),
+            }),
+            (n, _) => Some(turns_label(n)),
+        };
         let scroller = div()
             .id("transcript")
             .relative()
@@ -3018,7 +3155,7 @@ impl Render for Transcript {
                             .thumb_active(|s| thumb(s, t.edge))
                     }),
             )
-            .when(fresh > 0, |el| el.child(latest_pill(fresh, cx)))
+            .when_some(pill, |el, label| el.child(latest_pill(label, cx)))
     }
 }
 
@@ -3079,8 +3216,12 @@ fn center(scroll: &ScrollHandle, row: Option<&Bounds<Pixels>>) {
     scroll.set_offset(gpui::point(offset.x, gpui::px(y)));
 }
 
-/// The "N new turns" pill over the transcript's foot.
-fn latest_pill(count: u64, cx: &mut Context<Transcript>) -> impl IntoElement {
+fn turns_label(count: u64) -> String {
+    format!("{count} new {}", if count == 1 { "turn" } else { "turns" })
+}
+
+/// The pill over the transcript's foot that leads back to the latest.
+fn latest_pill(label: String, cx: &mut Context<Transcript>) -> impl IntoElement {
     let t = tokens(cx);
     div()
         .absolute()
@@ -3110,9 +3251,6 @@ fn latest_pill(count: u64, cx: &mut Context<Transcript>) -> impl IntoElement {
                 .hover(move |s| s.bg(t.panel_2))
                 .on_click(cx.listener(|this, _, _, cx| this.scroll_to_bottom(cx)))
                 .child(icon(Key::ArrowDown, Size::Xs))
-                .child(format!(
-                    "{count} new {}",
-                    if count == 1 { "turn" } else { "turns" }
-                )),
+                .child(label),
         ))
 }

@@ -1092,6 +1092,148 @@ fn gpui_transcript() {
         json!({ "topLevel": top_level, "rebuilds": rebuilds, "renders": renders, "text": after["session"]["composer"]["text"] }),
     );
 
+    j.step("a long session left open while followed keeps a bounded window mounted as turns land");
+    shell.clear_field();
+    // Ends on one folded run long enough to straddle where a re-tail by item would cut.
+    let reads = (0..160)
+        .flat_map(|i| {
+            [
+                format!(r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t-read-{i}","name":"Read","input":{{"file_path":"src/r{i}.rs"}}}}]}},"session_id":"{{sid}}"}}"#),
+                format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t-read-{i}","content":"fn r() {{}}","is_error":false}}]}},"session_id":"{{sid}}"}}"#),
+            ]
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    goal_stub::control(&sandbox, "script", &format!("{}\n{reads}", long_turn()));
+    shell.type_text("E2E_LONG_AGAIN");
+    let sent = shell.key("enter");
+    let (replied, d) = shell.wait(SETTLE, |d| {
+        row_id(d, "assistant", "counter is 2").is_some() && d["session"]["painted"] == true
+    });
+    goal_stub::clear(&sandbox, "script");
+    let top_level = d["session"]["window"]["topLevel"]
+        .as_u64()
+        .unwrap_or_default();
+    let mounted = rows(&d).len();
+    let whole = rows(&d).iter().any(|r| {
+        r["kind"] == "group"
+            && r["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Read 160 files"))
+    });
+    // Opening mounts the newest 120 rows; a pinned start would mount about 300 more.
+    j.guard(
+        "a second long turn into the open, followed session re-tails the window by whole rows instead of mounting every row since it opened",
+        sent && replied
+            && d["session"]["following"] == true
+            && top_level > 400
+            && mounted < 240
+            && whole,
+        // How the stub's lines batch moves the count within the bound, so only the bound is kept.
+        json!({ "topLevel": top_level, "bounded": mounted < 240, "wholeRun": whole, "following": d["session"]["following"] }),
+    );
+
+    j.step("read scrolled up, turns that land elsewhere neither grow the window nor move what the reader sees");
+    let middle = shell
+        .bounds_of("transcript")
+        .map(|b| b.center())
+        .unwrap_or_default();
+    shell.scroll(middle, 40.);
+    let (away, _) = shell.wait(SETTLE, |d| d["session"]["following"] == false);
+    // Bounds are clipped to what shows, so a row that starts in view is one that can be seen to move.
+    let top = shell
+        .bounds_of("transcript")
+        .map(|b| b.top())
+        .unwrap_or_default();
+    let seen = rows(&shell.dump())
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(|id| format!("row:{id}")))
+        .find_map(|id| {
+            shell
+                .bounds_of(&id)
+                .filter(|b| b.origin.y > top + gpui::px(1.))
+                .map(|b| (id, b.origin.y))
+        });
+    let landed = |n: u32| {
+        io.handle()
+            .block_on(client.send_user_message(
+                long_session.clone(),
+                format!("E2E_ELSEWHERE_{n}"),
+                Vec::new(),
+                None,
+                None,
+                None,
+            ))
+            .is_ok()
+    };
+    let window = |d: &Value, key: &str| d["session"]["window"][key].as_u64().unwrap_or_default();
+    goal_stub::control(&sandbox, "script", &long_turn());
+    let sent = (1..=2).all(|n| {
+        let before = window(&shell.dump(), "topLevel");
+        landed(n)
+            && shell
+                .wait(SETTLE, |d| window(d, "topLevel") >= before + 182)
+                .0
+    });
+    goal_stub::clear(&sandbox, "script");
+    let (_, d) = shell.wait(Duration::from_secs(2), |_| false);
+    let still = seen.as_ref().is_some_and(|(id, y)| {
+        shell
+            .bounds_of(id)
+            .is_some_and(|b| (f32::from(b.origin.y) - f32::from(*y)).abs() < 1.)
+    });
+    let mounted = rows(&d).len();
+    let held = window(&d, "end") < window(&d, "topLevel");
+    j.guard(
+        "two long turns from another client land while the reader is scrolled up: the window holds its end, a row in view stays put, and a pill leads to the latest",
+        away && sent
+            && d["session"]["following"] == false
+            && mounted < 240
+            && held
+            && still
+            && painted(&d, "transcript:latest"),
+        json!({ "bounded": mounted < 240, "held": held, "stayedPut": still, "pill": painted(&d, "transcript:latest") }),
+    );
+
+    j.step("scrolling back down pages through the held turns in a bounded window, then re-tails at the bottom");
+    // Settled first: a late delta would re-tail on its own and hide a missing re-tail on return.
+    let count = |d: &Value, key: &str| d["session"][key].as_u64().unwrap_or_default();
+    let mut settled = shell.dump();
+    for _ in 0..20 {
+        shell.wait(Duration::from_millis(500), |_| false);
+        let now = shell.dump();
+        let still = count(&now, "rebuilds") == count(&settled, "rebuilds");
+        settled = now;
+        if still {
+            break;
+        }
+    }
+    let mut widest = 0;
+    let mut back = false;
+    for _ in 0..80 {
+        shell.scroll(middle, -400.);
+        let d = shell.dump();
+        widest = widest.max(rows(&d).len());
+        if d["session"]["following"] == true {
+            back = true;
+            break;
+        }
+    }
+    let (retailed, d) = shell.wait(SETTLE, |d| {
+        rows(d).len() <= 150 && window(d, "end") == window(d, "topLevel")
+    });
+    let newest =
+        last_row(&d).is_some_and(|id| row_of(&d, &id)["text"].as_str() == Some("counter is 4"));
+    j.guard(
+        "back at the bottom the window holds the newest reply and re-tails without another turn",
+        back && retailed
+            && newest
+            && widest < 240
+            && d["session"]["following"] == true
+            && !painted(&d, "transcript:latest"),
+        json!({ "back": back, "retailed": retailed, "newest": newest, "pagedBounded": widest < 240 }),
+    );
+
     shell.quit();
     j.finish();
 }
