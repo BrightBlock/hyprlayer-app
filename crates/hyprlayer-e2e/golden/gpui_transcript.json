@@ -66,7 +66,7 @@
           "guard": "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
           "ok": true,
           "evidence": {
-            "settling": 2,
+            "settling": 5,
             "redraws": 0
           }
         },

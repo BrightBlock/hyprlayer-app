@@ -177,7 +177,7 @@ fn gpui_session_controls() {
     shell.click(&project_row);
 
     j.step("a focused chat tab shows its permission pill, model and effort in the status bar");
-    let shown = open(&mut shell, &ws);
+    let shown = shell.open_session(&ws, &sid, SETTLE);
     let (attached, _) = shell.wait(SETTLE, |d| {
         d["session"]["id"] == sid.as_str() && d["session"]["link"] == "attached"
     });

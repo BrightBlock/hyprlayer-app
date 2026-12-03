@@ -280,6 +280,20 @@ impl Shell {
         }
     }
 
+    /// Opens `workstream` from the sidebar, then `session`'s tab from the status bar's sessions list.
+    pub fn open_session(&mut self, workstream: &str, session: &str, within: Duration) -> bool {
+        let (row, item) = (
+            format!("workstreams:{workstream}"),
+            format!("sessions:{session}"),
+        );
+        self.wait(within, |d| painted(d, &row)).0
+            && self.click(&row)
+            && self.wait(within, |d| painted(d, "status-sessions")).0
+            && self.click("status-sessions")
+            && self.wait(within, |d| painted(d, &item)).0
+            && self.click(&item)
+    }
+
     /// Waits for a dialog closed outside a frame (an RPC callback) to unmount. Its exit timer runs
     /// on the test clock and an idle window draws nothing, so each poll asks for a frame.
     pub fn dismissed(&mut self, gone: impl Fn(&Value) -> bool) -> bool {

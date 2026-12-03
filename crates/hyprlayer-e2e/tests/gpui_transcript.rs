@@ -103,10 +103,8 @@ fn running(dump: &Value, id: &str) -> Option<bool> {
         .and_then(|r| r["running"].as_bool())
 }
 
-fn open(shell: &mut Shell, ws: &str, reply: &str) -> (bool, Value) {
-    let row = format!("workstreams:{ws}");
-    shell.wait(SETTLE, |d| painted(d, &row));
-    shell.click(&row);
+fn open(shell: &mut Shell, ws: &str, session: &str, reply: &str) -> (bool, Value) {
+    shell.open_session(ws, session, SETTLE);
     shell.wait(SETTLE, |d| row_id(d, "assistant", reply).is_some())
 }
 
@@ -142,7 +140,7 @@ fn gpui_transcript() {
     shell.click(&project_row);
 
     j.step("a short transcript sits in Tauri's column: 90% of the pane less its 20px padding, centred, 20px under the tab strip");
-    let (opened, d) = open(&mut shell, &short, "counter is 1");
+    let (opened, d) = open(&mut shell, &short, &quiet, "counter is 1");
     let first = row_id(&d, "user", "E2E_SHORT").unwrap_or_default();
     let bounds = |shell: &mut Shell, id: &str| {
         shell.bounds_of(id).map(|b| {
@@ -203,7 +201,7 @@ fn gpui_transcript() {
     goal_stub::control(&sandbox, "script", SHOWCASE);
     let showcase = start(&io, &mut j, &client, &shown, "E2E_SHOWCASE");
     j.alias(&showcase, "$SHOWCASE_SESSION");
-    let (opened, d) = open(&mut shell, &shown, "counter is");
+    let (opened, d) = open(&mut shell, &shown, &showcase, "counter is");
     goal_stub::clear(&sandbox, "script");
     // Measured now, while the reply's tail sits whole above the composer; guarded below.
     let headings = row_id(&d, "assistant", "# Heading one").unwrap_or_default();
