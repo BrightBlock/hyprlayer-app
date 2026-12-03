@@ -169,6 +169,8 @@ pub(crate) struct TabScroll {
     pub(crate) handle: gpui::ScrollHandle,
     pub(crate) shown: Option<u32>,
     pub(crate) glide: Option<crate::tabs::view::Glide>,
+    /// The strip's width as last laid out, which a resize moves.
+    pub(crate) width: Option<f32>,
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
@@ -479,6 +481,8 @@ impl Navigation {
                     this.follow_archiving(event, cx);
                     this.notify_runtime(event, cx);
                     this.follow_spawn(event, cx);
+                    this.follow_pty_title(event, cx);
+                    crate::features::terminal::follow_started(event, cx);
                 }
                 Notice::EventsMissed => {
                     this.archiving.clear();
@@ -1585,11 +1589,19 @@ impl Navigation {
             let strips: Vec<Value> = (t.layout.leaves().into_iter())
                 .map(|pane| {
                     let h = self.tab_scroll.get(&(ws.to_string(), pane)).map(|s| &s.handle);
+                    let active = t.active.get(&pane).copied();
+                    let at = t.in_pane(pane).iter().position(|tab| Some(tab.id) == active);
+                    // Whether the active pill lies wholly inside the strip's viewport.
+                    let shown = h.zip(at).and_then(|(h, at)| {
+                        let (item, view, x) = (h.bounds_for_item(at)?, h.bounds(), h.offset().x);
+                        Some(item.left() + x >= view.left() - gpui::px(0.5) && item.right() + x <= view.right() + gpui::px(0.5))
+                    });
                     json!({
                         "pane": pane,
                         "x": h.map(|h| f32::from(h.offset().x)),
                         "max": h.map(|h| f32::from(h.max_offset().x)),
                         "width": h.map(|h| f32::from(h.bounds().size.width)),
+                        "activeShown": shown,
                     })
                 })
                 .collect();
@@ -1609,6 +1621,12 @@ impl Navigation {
             "narrow": self.narrow(),
             "compact": self.compact(),
             "pins": self.state.pins,
+            // What each sidebar row's dot shows, for the rows that show more than idle.
+            "rowActivity": self.workstreams.read(cx).current(cx).map(|list| {
+                list.iter()
+                    .filter_map(|w| self.row_activity(&w.item.id, cx).map(|a| (w.item.id.clone(), a)))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            }),
             "tabs": tabs,
             "workstream": self.route.item().and_then(|id| self.workstream(id, cx)).map(|w| json!({
                 "id": w.item.id,

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    AppContext as _, Context, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
     ScrollEvent, TestAppContext, VisualTestContext, Window, WindowHandle,
 };
@@ -354,6 +354,28 @@ impl Shell {
             .is_ok();
         self.cx.run_until_parked();
         clicked
+    }
+
+    /// A left click at `at`, in window coordinates.
+    pub fn click_at(&mut self, at: Point<Pixels>) {
+        self.cx.run_until_parked();
+        let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+            drive::click(window, at, cx)
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// `key` with its release, as a focused element's Enter or Space click needs.
+    pub fn press_key(&mut self, keystroke: &str) {
+        let keystroke = parse(keystroke).with_simulated_ime();
+        self.input([
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            PlatformInput::KeyUp(KeyUpEvent { keystroke }),
+        ]);
     }
 
     /// Opens `id`'s context menu as a right-click does; the menu paints on the next frame.

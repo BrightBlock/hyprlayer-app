@@ -668,11 +668,15 @@ fn gpui_agent_tab() {
             })
     };
     let (seeded, _) = shell.wait(SETTLE, |d| agent(d, 1));
-    // A focused terminal consumes Ctrl+T on Linux, as xterm does in Tauri.
+    // A focused terminal consumes Ctrl+T on Linux, as xterm does in Tauri; + opens the engine menu.
     let requested = if cfg!(target_os = "macos") {
         shell.chord("tab.new").1
     } else {
         shell.click("tab-new:1")
+            && shell
+                .wait(SETTLE, |d| painted(d, "menu:new-agent:claude-code"))
+                .0
+            && shell.click("menu:new-agent:claude-code")
     };
     let (added, d) = shell.wait(SETTLE, |d| agent(d, 2));
     j.guard(
@@ -1008,6 +1012,108 @@ fn gpui_agent_tab() {
         added && glyphs.is_empty() && dots.is_empty(),
         json!({ "glyphs": glyphs, "dots": dots }),
     );
+
+    j.step("under the multiplexer, + offers the enabled engines in settings' order with the default marked, then Native chat and Configure engines…");
+    let engines_ws = created(&mut j, "Engines", "$WS_ENGINES");
+    let shown = open(&mut shell, &engines_ws);
+    shell.wait(SETTLE, |d| tabs(d).len() == 1);
+    let mut settings = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    let before = settings.multiplexer.clone();
+    settings.multiplexer.default_engine_id = "codex".into();
+    settings.multiplexer.engines = hyprlayer_core::settings::Engine::builtins()
+        .into_iter()
+        .map(|e| hyprlayer_core::settings::Engine {
+            enabled: e.id != "gemini",
+            ..e
+        })
+        .collect();
+    io.handle()
+        .block_on(client.set_app_settings(settings))
+        .expect("set_app_settings");
+    shell.nav(|n, _, cx| n.settings.update(cx, |q, cx| q.invalidate(cx)));
+    // The open menu keeps the engines it opened with, so it opens once the client has the change.
+    let default_id = |shell: &mut Shell| {
+        shell.nav(|n, _, cx| {
+            (n.settings.read(cx).last()).map(|s| s.multiplexer.default_engine_id.clone())
+        })
+    };
+    let deadline = Instant::now() + SETTLE;
+    while default_id(&mut shell).as_deref() != Some("codex") && Instant::now() < deadline {
+        shell.wait(Duration::from_millis(100), |_| false);
+    }
+    let opened = shell.click("tab-new:1")
+        && shell
+            .wait(SETTLE, |d| painted(d, "menu:new-agent:codex:default"))
+            .0;
+    let d = shell.dump();
+    let mut rows: Vec<(f32, String)> = under(&d, "menu:new-agent:")
+        .into_iter()
+        .filter(|id| !id.ends_with(":default"))
+        .filter_map(|id| {
+            let y = f32::from(shell.bounds_of(&id)?.origin.y);
+            Some((y, id.trim_start_matches("menu:new-agent:").to_string()))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let order: Vec<String> = rows.into_iter().map(|(_, id)| id).collect();
+    let marked = under(&d, "menu:new-agent:")
+        .into_iter()
+        .filter(|id| id.ends_with(":default"))
+        .collect::<Vec<_>>();
+    let picked = shell.click("menu:new-agent:codex");
+    let (spawned, d) = shell.wait(SETTLE, |d| {
+        tabs(d).iter().any(|(kind, key)| {
+            kind == "terminal" && key.as_deref().is_some_and(|k| k.starts_with("agent:codex"))
+        })
+    });
+    j.guard(
+        "the menu lists Claude Code, Codex and Antigravity but not the disabled Gemini, marks Codex, and Codex opens a codex agent tab",
+        shown
+            && opened
+            && order
+                == [
+                    "title",
+                    "claude-code",
+                    "codex",
+                    "antigravity",
+                    "chat",
+                    "configure",
+                ]
+            && marked == ["menu:new-agent:codex:default"]
+            && picked
+            && spawned,
+        json!({
+            "order": order,
+            "marked": marked,
+            "tabs": tabs(&d).iter().map(|(k, key)| {
+                // A launched agent's key carries its terminal id after `@`.
+                let key = key.as_deref().unwrap_or("").split('@').next().unwrap_or("");
+                format!("{k}:{key}")
+            }).collect::<Vec<_>>(),
+        }),
+    );
+    let chat = shell.click("tab-new:1")
+        && shell.wait(SETTLE, |d| painted(d, "menu:new-agent:chat")).0
+        && shell.click("menu:new-agent:chat");
+    let (chatted, d) = shell.wait(SETTLE, |d| {
+        tabs(d).iter().filter(|(kind, _)| kind == "session").count() == 1
+    });
+    j.guard(
+        "Native chat opens a session tab",
+        chat && chatted,
+        json!({ "kinds": tabs(&d).iter().map(|(k, _)| k.clone()).collect::<Vec<_>>() }),
+    );
+    let mut settings = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    settings.multiplexer = before;
+    io.handle()
+        .block_on(client.set_app_settings(settings))
+        .expect("set_app_settings");
 
     j.step("a tab's mode suggests the newest doc of the kind the workstream's sessions wrote");
     // Back off the CLI default the step above set, so these tabs hold composers again.

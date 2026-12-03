@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use gpui::{
     div, percentage, Animation, AnimationExt as _, AnyElement, App, Context, Div, FontWeight,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Transformation, Window,
+    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Transformation, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -113,7 +113,8 @@ fn frame(btn_id: &str, look: Look, cx: &App) -> Stateful<Div> {
             .typed(Type::Ui)
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink)
-            .hover(move |s| s.bg(t.edge.opacity(0.6))),
+            .hover(move |s| s.bg(t.edge.opacity(0.6)))
+            .focus_visible(move |s| s.bg(t.edge.opacity(0.6))),
         Look::Primary => base
             .h(zpx(24.0))
             .px(zpx(8.0))
@@ -124,11 +125,13 @@ fn frame(btn_id: &str, look: Look, cx: &App) -> Stateful<Div> {
             .typed(Type::Ui)
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.accent_ink)
-            .hover(move |s| s.bg(t.accent_hover)),
+            .hover(move |s| s.bg(t.accent_hover))
+            .focus_visible(move |s| s.bg(t.accent_hover)),
         Look::Icon(_) => base
             .size(zpx(20.0))
             .text_color(t.ink_dim)
-            .hover(move |s| s.bg(t.panel_2).text_color(t.ink)),
+            .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+            .focus_visible(move |s| s.bg(t.panel_2).text_color(t.ink)),
     }
 }
 
@@ -174,24 +177,12 @@ pub fn render<V: 'static, A: Clone + 'static>(
         true => {
             let act = b.act.clone();
             el.cursor_pointer()
+                .tab_index(0)
+                // A press keeps focus where it was, as WebKit's buttons do; Tab reaches them.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, window, cx| on(this, &act, window, cx)))
         }
         false => el.opacity(0.5),
     };
     tracked(b.id.clone(), el)
-}
-
-/// `rounded-card`'s card shadow, `--elevation-card` in each mode.
-pub fn card_shadow(cx: &App) -> Vec<gpui::BoxShadow> {
-    let alpha = match hyprlayer_ui::theme::mode(cx) {
-        hyprlayer_ui::theme::Mode::Dark => 0.45,
-        hyprlayer_ui::theme::Mode::Light => 0.05,
-    };
-    vec![gpui::BoxShadow {
-        color: gpui::hsla(0.0, 0.0, 0.0, alpha),
-        offset: gpui::point(gpui::px(0.0), gpui::px(1.0)),
-        blur_radius: gpui::px(3.0),
-        spread_radius: gpui::px(0.0),
-        inset: false,
-    }]
 }

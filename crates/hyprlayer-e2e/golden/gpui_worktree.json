@@ -251,6 +251,15 @@
           }
         },
         {
+          "guard": "within the launch window, a Commit whose turn ran and failed is done, so Commit opens a new tab",
+          "ok": true,
+          "evidence": {
+            "ran": true,
+            "failed": true,
+            "tabs": 2
+          }
+        },
+        {
           "guard": "a second Commit while the first is busy focuses its tab and opens no other",
           "ok": true,
           "evidence": {

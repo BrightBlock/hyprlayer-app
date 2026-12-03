@@ -528,6 +528,20 @@ fn gpui_workstreams() {
             "stoppedAtLeftTarget": (landed - headed).abs() < 0.5,
         }),
     );
+    // Narrowing the window brings the active tab back into the strip.
+    let shown = |d: &Value| d["shell"]["tabs"]["strips"][0]["activeShown"] == true;
+    shell.resize(1400.0, 620.0);
+    // Moving off the last tab and back scrolls it into view.
+    let reselected = shell.chord("tab.prev").1 && shell.chord("tab.next").1;
+    let wide = settle(&mut shell);
+    shell.resize(1180.0, 620.0);
+    let narrow = settle(&mut shell);
+    j.guard(
+        "the active tab, in view at 1400, is in view again at 1180",
+        reselected && shown(&wide) && shown(&narrow),
+        json!({ "wide": shown(&wide), "narrow": shown(&narrow) }),
+    );
+
     // Back to the four tabs the round-trip guard below expects.
     let shed = (0..8).all(|_| shell.chord("tab.close").1);
     let (shrunk, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);

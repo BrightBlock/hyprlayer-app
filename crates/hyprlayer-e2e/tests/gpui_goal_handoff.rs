@@ -247,7 +247,7 @@ fn write_plan(dir: &std::path::Path, name: &str) -> String {
 fn gpui_goal_handoff() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let claude = goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_goal_handoff", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -357,7 +357,10 @@ fn gpui_goal_handoff() {
         json!({ "first": parts.first(), "parts": parts.len(), "checks": checks }),
     );
 
-    j.step("Validate plan starts a validate session linked to the goal's session");
+    j.step("Validate plan starts a validate session linked to the goal's session, even one whose harness won't launch");
+    // The launch fails after the start, so the session's own tab says so, as Tauri's does.
+    let parked = claude.with_extension("off");
+    std::fs::rename(&claude, &parked).expect("take the harness away");
     shell.click("goal-handoff-validate");
     let linked = |io: &Io| {
         io.handle()
@@ -388,10 +391,15 @@ fn gpui_goal_handoff() {
                 t["kind"] == "session" && found.first().is_some_and(|id| t["key"] == id.as_str())
             })
     });
+    std::fs::rename(&parked, &claude).expect("bring the harness back");
     j.guard(
-        "one linked validate session, its tab opens, and the hand-off leaves the card",
-        found.len() == 1 && gone,
-        json!({ "validations": found.len(), "handoff": card(&d, &plain.session_id)["handoff"] }),
+        "one linked validate session, its tab opens with no toast, and the hand-off leaves the card",
+        found.len() == 1 && gone && d["shell"]["toast"].is_null(),
+        json!({
+            "validations": found.len(),
+            "handoff": card(&d, &plain.session_id)["handoff"],
+            "toast": d["shell"]["toast"]["message"],
+        }),
     );
     let back = open_session(&mut shell, &plain.session_id);
     let (returned, d) = shell.wait(SETTLE, |d| {

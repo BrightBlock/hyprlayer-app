@@ -1,7 +1,8 @@
 //! The plan tab's validation steps (`LifecycleSteps`) through the GPUI shell, against
 //! `goal_stub`'s claude and the stub `gh`: waiting on the build, the validate choice, a run in a
 //! new agent, its summary, issues and Fix with agent, the summary's fallback, a pass, and the PR
-//! stages. Needs `--features gpui`.
+//! stages, with starts that outlive their tab, failing reads and a steps file it can't fully read.
+//! Needs `--features gpui`.
 #![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::path::Path;
@@ -12,7 +13,9 @@ use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::models::review::ReviewVerdict;
 use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::features::review::reads::{FAILED_READS, FAIL_READS};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
 use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -45,6 +48,9 @@ const REPORT_CLEAN: &str = "## Validation Report: Theme plan\n\n\
 ### Automated Verification Results\n- Passed: test -f counter.txt\n\n\
 ### Potential Issues\n- None\n";
 const SUMMARY_CLEAN: &str = r#"{"gate":"PASS","checks":[{"text":"test -f counter.txt","outcome":"pass"}],"issues":[],"notes":[],"manual":[]}"#;
+/// Another build's steps: one entry this one reads, one it can't.
+const STEPS_SEED: &str = r#"{"hosts":{"elsewhere":{"byImplement":{"kept":{"kind":"skipped"},"newer":{"kind":"from_a_newer_build"}}}}}"#;
+const DROPPED: &str = "The implementation chat couldn't be resumed.";
 
 fn tabs(dump: &Value) -> Vec<&Value> {
     dump["shell"]["tabs"]["panes"]
@@ -157,6 +163,46 @@ fn press(shell: &mut Shell, id: &str) -> bool {
     focus_plan(shell) && shell.wait(SETTLE, |d| painted(d, id)).0 && shell.click(id)
 }
 
+/// `press` from the keyboard: a click on the steps' padding, Tab to the control, then Space.
+fn press_by_keys(shell: &mut Shell, id: &str) -> bool {
+    let shown = focus_plan(shell) && shell.wait(SETTLE, |d| painted(d, id)).0;
+    let at = buttons(&shell.dump()).iter().position(|b| b == id);
+    let Some((at, body)) = at.zip(shell.bounds_of("lifecycle-body")) else {
+        return false;
+    };
+    shell.click_at(body.origin + gpui::point(gpui::px(6.), gpui::px(6.)));
+    (0..=at).for_each(|_| {
+        shell.key("tab");
+    });
+    shell.press_key("space");
+    shown
+}
+
+fn toast(dump: &Value) -> &Value {
+    &dump["shell"]["toast"]
+}
+
+/// The kind of `implement`'s step in the steps file, under any host.
+fn recorded(file: &Path, implement: &str) -> Option<String> {
+    let raw: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let hosts = raw["hosts"].as_object()?;
+    hosts.values().find_map(|h| {
+        h["byImplement"][implement]["kind"]
+            .as_str()
+            .map(str::to_string)
+    })
+}
+
+/// Runs the desktop over `span` of its own clock, letting the io thread answer between steps.
+fn run_clock(shell: &mut Shell, span: Duration) {
+    let step = Duration::from_millis(50);
+    for _ in 0..span.as_millis() / step.as_millis() {
+        std::thread::sleep(Duration::from_millis(10));
+        shell.cx.executor().advance_clock(step);
+        shell.cx.run_until_parked();
+    }
+}
+
 fn set_status(path: &Path, status: &str) {
     let content = std::fs::read_to_string(path).expect("read the plan");
     let next = content.replacen("status: active", &format!("status: {status}"), 1);
@@ -229,6 +275,13 @@ fn gpui_validate_flow() {
     let _ = io.handle().block_on(client.cancel_stream(stream));
     drop(events);
 
+    let steps_file = sandbox
+        .root
+        .join("desktop/config/native-validate-steps.json");
+    std::fs::create_dir_all(steps_file.parent().expect("a config dir"))
+        .expect("create the config dir");
+    std::fs::write(&steps_file, STEPS_SEED).expect("seed the steps file");
+
     let mut shell = Shell::open(&io, &sandbox);
     let project_row = format!("projects:{project}");
     shell.wait(SETTLE, |d| painted(d, &project_row));
@@ -258,6 +311,51 @@ fn gpui_validate_flow() {
         json!({ "stage": l["stage"], "phase": l["phase"], "badge": l["badge"], "buttons": buttons(&d) }),
     );
 
+    let row_dot = |d: &Value| d["shell"]["rowActivity"][ws.as_str()].clone();
+    let (dotted, d) = shell.wait(SETTLE, |d| row_dot(d) == "working");
+    j.guard(
+        "the sidebar row's dot shows the turn running in it",
+        dotted,
+        json!({ "dot": row_dot(&d) }),
+    );
+
+    j.step("a read of the running implement session that keeps failing backs off");
+    // Only a read without the session's tab goes to the server; the adopted tab detaches on close.
+    let d = shell.dump();
+    let session_tab = |d: &Value| {
+        tabs(d)
+            .iter()
+            .any(|t| t["kind"] == "session" && t["key"] == implement.as_str())
+    };
+    eprintln!(
+        "implement tab: {}, live: {}",
+        session_tab(&d),
+        d["shell"]["liveSessions"]
+    );
+    FAILED_READS.store(0, Relaxed);
+    FAIL_READS.store(true, Relaxed);
+    let detached = !session_tab(&d) || close_tab(&mut shell, "session");
+    run_clock(&mut shell, Duration::from_secs(15));
+    FAIL_READS.store(false, Relaxed);
+    let failed = FAILED_READS.load(Relaxed);
+    eprintln!("failed session reads over 15 s: {failed}");
+    // Back as it was: the steps after this read the implement tab.
+    let spec = TabSpec {
+        adopted: true,
+        ..TabSpec::keyed(SESSION, &implement, "Implement")
+    };
+    let ws_id = ws.clone();
+    let reopened = shell
+        .nav(move |n, _, cx| n.open_tab(&ws_id, spec, cx))
+        .is_some();
+    shell.open_plan_tab(&ws, &plan_path);
+    // Two surfaces' flows each read it; a 1.5 s poll made 22 reads here.
+    j.guard(
+        "15 s of failures reads the session a few times, not every 1.5 s",
+        detached && reopened && (1..=10).contains(&failed),
+        json!({ "tried": failed > 0, "backedOff": failed <= 10 }),
+    );
+
     j.step("once the build ends, validation is offered");
     clear(&sandbox, "hold");
     control(&sandbox, "release", "");
@@ -278,9 +376,15 @@ fn gpui_validate_flow() {
                 ],
         json!({ "stage": l["stage"], "badge": l["badge"], "buttons": buttons(&d) }),
     );
+    let (reviewed, d) = shell.wait(SETTLE, |d| row_dot(d) == "review");
+    j.guard(
+        "with the finished turn's tab open, the row's dot reads ready for review",
+        reviewed,
+        json!({ "dot": row_dot(&d) }),
+    );
 
-    j.step("Implement until validated opens the goal sheet with a validation check");
-    let pressed = press(&mut shell, "goal-implement-until-validated");
+    j.step("Implement until validated, reached by Tab and pressed with Space, opens the goal sheet with a validation check");
+    let pressed = press_by_keys(&mut shell, "goal-implement-until-validated");
     let (sheet, d) = shell.wait(SETTLE, |d| view(d, "goal")["ready"] == true);
     let g = view(&d, "goal");
     let validation_row = g["checks"]
@@ -330,7 +434,24 @@ fn gpui_validate_flow() {
     control_for(&sandbox, "validate", "hold", "");
     control(&sandbox, "hold-summary", "");
     control(&sandbox, "validation-report", REPORT_ISSUES);
+    // The start's reply is held until the plan tab that asked has closed.
+    shell.link().stalled.store(true, Relaxed);
     let pressed = press(&mut shell, "validate-agent");
+    let (starting, _) = shell.wait(SETTLE, |d| lifecycle(d)["busy"] == "agent");
+    let left = close_tab(&mut shell, "plan");
+    shell.link().stalled.store(false, Relaxed);
+    let (landed, _) = shell.wait(START, |d| {
+        let tab = tabs(d)
+            .iter()
+            .any(|t| t["kind"] == "session" && t["title"] == "Validate");
+        tab && recorded(&steps_file, &implement).as_deref() == Some("agent")
+    });
+    j.guard(
+        "a start whose plan tab closed mid-flight still opens the validate tab and records the step",
+        pressed && starting && left && landed,
+        json!({ "starting": starting, "landed": landed, "step": recorded(&steps_file, &implement) }),
+    );
+    shell.open_plan_tab(&ws, &plan_path);
     let (validating, d) = shell.wait(START, |d| {
         let l = lifecycle(d);
         l["phase"] == "validating" && l["step"]["kind"] == "agent" && has(d, "validate-open")
@@ -345,7 +466,6 @@ fn gpui_validate_flow() {
     j.guard(
         "one validate session links to the implement session, its tab opens, and the steps say it runs in a new agent",
         closed
-            && pressed
             && validating
             && first.len() == 1
             && l["step"]["sessionId"] == validate.as_str()
@@ -424,6 +544,20 @@ fn gpui_validate_flow() {
         json!({ "buttons": buttons(&d) }),
     );
 
+    j.step("the steps file keeps what it could read of another build's entries");
+    let raw: Value = std::fs::read(&steps_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    // The summary write is this client's own host, beside the seeded one.
+    let wrote = (raw["hosts"].as_object()).is_some_and(|h| h.keys().any(|k| k != "elsewhere"));
+    let kept = &raw["hosts"]["elsewhere"]["byImplement"]["kept"]["kind"];
+    j.guard(
+        "after this client's writes, the entry it could read is still there",
+        wrote && kept == "skipped",
+        json!({ "wrote": wrote, "kept": kept }),
+    );
+
     j.step("Fix until met opens the goal sheet on the findings");
     let pressed = press(&mut shell, "goal-fix-until-met");
     let (sheet, d) = shell.wait(SETTLE, |d| view(d, "goal")["ready"] == true);
@@ -441,8 +575,22 @@ fn gpui_validate_flow() {
 
     j.step("Fix with agent sends one finding to the implement chat");
     let before = user_lines(&sandbox, &implement).len();
+    // The send waits on the implement tab's first read, held until the plan tab has closed.
+    shell.link().stalled.store(true, Relaxed);
     let pressed = press(&mut shell, "validation-fix:issue:1");
-    shell.wait(START, |_| user_lines(&sandbox, &implement).len() > before);
+    let (sending, _) = shell.wait(SETTLE, |d| lifecycle(d)["busy"] == "fix");
+    let left = close_tab(&mut shell, "plan");
+    shell.link().stalled.store(false, Relaxed);
+    let (landed, _) = shell.wait(START, |_| {
+        user_lines(&sandbox, &implement).len() > before
+            && recorded(&steps_file, &implement).as_deref() == Some("fixing")
+    });
+    j.guard(
+        "a send whose plan tab closed mid-flight still reaches the chat and records the fix",
+        pressed && sending && left && landed,
+        json!({ "sending": sending, "landed": landed, "step": recorded(&steps_file, &implement) }),
+    );
+    shell.open_plan_tab(&ws, &plan_path);
     let sent = user_lines(&sandbox, &implement)
         .get(before)
         .cloned()
@@ -450,7 +598,6 @@ fn gpui_validate_flow() {
     j.guard(
         "the implement session's next turn is the fix prompt with only the second finding",
         closed
-            && pressed
             && sent.starts_with(FIX_ALL)
             && sent.contains(&format!("- {ISSUE_B}"))
             && !sent.contains(ISSUE_A),
@@ -513,24 +660,27 @@ fn gpui_validate_flow() {
     std::fs::rename(&claude, &parked).expect("take the harness away");
     let before = user_lines(&sandbox, &implement).len();
     let refused = press(&mut shell, "validation-fix-all");
-    let (failed, d) = shell.wait(START, |d| {
-        let l = lifecycle(d);
-        l["busy"].is_null() && l["error"].is_string()
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        lifecycle(d)["busy"].is_null() && toast(d)["message"] == "Fix didn't start"
     });
     let l = lifecycle(&d);
     std::fs::rename(&parked, &claude).expect("bring the harness back");
     j.guard(
-        "the send is dropped: the step stays on its issues, and the plan says the chat couldn't be resumed",
+        "the send is dropped: the step stays on its issues, and a toast, not the plan, says the chat couldn't be resumed",
         ended(&io)
             && refused
             && failed
             && l["phase"] == "issues"
             && l["step"]["kind"] != "fixing"
-            && l["error"]
-                .as_str()
-                .is_some_and(|e| e.ends_with("The implementation chat couldn't be resumed."))
+            && toast(&d)["body"] == DROPPED
+            && l["error"].is_null()
             && user_lines(&sandbox, &implement).len() == before,
-        json!({ "phase": l["phase"], "step": l["step"]["kind"], "error": l["error"] }),
+        json!({
+            "phase": l["phase"],
+            "step": l["step"]["kind"],
+            "toast": [toast(&d)["message"], toast(&d)["body"]],
+            "inline": l["error"],
+        }),
     );
 
     j.step("Fix all sends every finding, and validation is offered again");

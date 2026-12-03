@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _,
-    Styled as _, Subscription, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Styled as _, Subscription, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
@@ -37,7 +37,6 @@ use crate::events::Topic;
 use crate::features::changes::ship;
 use crate::features::goals::{GoalRequest, StartRequest};
 use crate::features::plan::tracker::{phase_line, Tracked};
-use crate::features::plan::widgets::error_note;
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
@@ -505,24 +504,22 @@ impl LifecycleSteps {
                     .collect(),
             ),
             Stage::Ship | Stage::Shipped => {
-                let mut blocks: Vec<Block> = line().into_iter().collect();
-                if stage == Stage::Ship && open_manual > 0 {
-                    blocks.push(Block::Result(ResultRow {
+                let manual =
+                    (stage == Stage::Ship && open_manual > 0).then_some(Block::Result(ResultRow {
                         done: false,
                         label: manual_open,
                         action: None,
                     }));
-                }
-                match live_pr {
+                let pr_rows: Vec<Block> = match live_pr {
                     Some(pr) => {
-                        if approved {
-                            blocks.push(Block::Result(ResultRow {
+                        let reviewed = approved.then(|| {
+                            Block::Result(ResultRow {
                                 done: true,
                                 label: "Review approved".into(),
                                 action: None,
-                            }));
-                        }
-                        blocks.push(Block::Result(ResultRow {
+                            })
+                        });
+                        let open = Block::Result(ResultRow {
                             done: pr.state == PrState::Merged,
                             label: format!("PR #{} {}", pr.number, pr.state.as_str()),
                             action: Some(
@@ -533,10 +530,11 @@ impl LifecycleSteps {
                                 )
                                 .trailing(Key::External),
                             ),
-                        }));
+                        });
+                        reviewed.into_iter().chain([open]).collect()
                     }
                     None => {
-                        blocks.push(Block::Result(ResultRow {
+                        let ship = Block::Result(ResultRow {
                             done: approved,
                             label: if approved {
                                 "Review approved"
@@ -553,13 +551,13 @@ impl LifecycleSteps {
                                     )
                                     .busy(gate.as_ref().is_some_and(|g| g.shipping)),
                             ),
-                        }));
-                        if let Some(blocked) = gate.as_ref().and_then(|g| g.blocked.as_ref()) {
-                            blocks.push(Block::Note(blocked.clone()));
-                        }
+                        });
+                        let blocked =
+                            (gate.as_ref().and_then(|g| g.blocked.clone())).map(Block::Note);
+                        [ship].into_iter().chain(blocked).collect()
                     }
-                }
-                Some(blocks)
+                };
+                Some(line().into_iter().chain(manual).chain(pr_rows).collect())
             }
         };
         Some(Model {
@@ -615,19 +613,21 @@ impl LifecycleSteps {
                 fix: blocking.then(|| fix(format!("validation-fix:issue:{i}"), text.clone())),
             })
             .collect();
-        let mut actions = vec![full];
-        if blocking {
-            actions
-                .push(Btn::new("validation-accept", "Accept", Act::Accept).enabled(busy.is_none()));
-            actions.push(fix_until_met(flow, cx));
-            actions.push(
+        let resolve = blocking.then(|| {
+            [
+                Btn::new("validation-accept", "Accept", Act::Accept).enabled(busy.is_none()),
+                fix_until_met(flow, cx),
                 Btn::new("validation-fix-all", "Fix all", Act::Fix(None))
                     .primary()
                     .icon(Key::Agents)
                     .enabled(flow.implement_row(cx).is_some() && busy.is_none())
                     .busy(fixing),
-            );
-        }
+            ]
+        });
+        let actions = [full]
+            .into_iter()
+            .chain(resolve.into_iter().flatten())
+            .collect();
         Shown {
             judged: report.judged,
             gate: report.gate.clone(),
@@ -686,29 +686,23 @@ impl LifecycleSteps {
         }
     }
 
-    /// The block between the progress header and the phases, with the flow's error above it.
+    /// The block between the progress header and the phases.
     pub fn render_body(&self, tracked: &Tracked, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(model) = self.model(tracked, cx) else {
             return Vec::new();
         };
         let t = tokens(cx);
-        let error = self.flow().and_then(|flow| {
-            let error = flow.read(cx).error()?;
-            let flow = flow.clone();
-            Some(error_note(
-                "lifecycle-error",
-                &error,
-                move |_, _, cx| flow.update(cx, |f, cx| f.clear_error(cx)),
-                cx,
-            ))
-        });
         let body = model.body.map(|blocks| {
             let children: Vec<AnyElement> = blocks
                 .iter()
                 .enumerate()
                 .flat_map(|(n, block)| self.render_block(block, n, cx))
                 .collect();
+            // Focusable but no tab stop: a click in it starts Tab at its first button.
             let body = div()
+                .id("lifecycle-body")
+                .tab_index(0)
+                .tab_stop(false)
                 .relative()
                 .flex()
                 .flex_col()
@@ -720,7 +714,7 @@ impl LifecycleSteps {
                 .children(children);
             track::tracked("lifecycle-body", body).into_any_element()
         });
-        error.into_iter().chain(body).collect()
+        body.into_iter().collect()
     }
 
     fn button(&self, b: &Btn<Act>, cx: &mut Context<Self>) -> AnyElement {
@@ -879,17 +873,14 @@ impl LifecycleSteps {
             mark: Mark::Dot,
             fix: None,
         };
-        let mut out = Vec::new();
-        if let Some(gate) = &s.gate {
-            out.push(
-                track::tracked("lifecycle-gate", div().relative())
-                    .typed(Type::Meta)
-                    .text_color(t.ink_dim)
-                    .child(gate.clone())
-                    .into_any_element(),
-            );
-        }
-        if !s.checks.is_empty() {
+        let gate = s.gate.as_ref().map(|gate| {
+            track::tracked("lifecycle-gate", div().relative())
+                .typed(Type::Meta)
+                .text_color(t.ink_dim)
+                .child(gate.clone())
+                .into_any_element()
+        });
+        let checks = (!s.checks.is_empty()).then(|| {
             let rows: Vec<AnyElement> = s
                 .checks
                 .iter()
@@ -903,16 +894,14 @@ impl LifecycleSteps {
                     .text_color(t.ink_dim)
                     .child(more)
             });
-            out.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(4.0))
-                    .children(rows)
-                    .children(more)
-                    .into_any_element(),
-            );
-        }
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(4.0))
+                .children(rows)
+                .children(more)
+                .into_any_element()
+        });
         // `text-label` uppercases in the webview.
         let sections = [
             ("issue", "ISSUES", s.issues.clone()),
@@ -923,30 +912,31 @@ impl LifecycleSteps {
                 s.manual.iter().map(dot).collect(),
             ),
         ];
-        for (key, label, rows) in sections {
-            if rows.is_empty() {
-                continue;
-            }
-            let label = format!("{label} · {}", rows.len());
-            let rows = rows
-                .iter()
-                .enumerate()
-                .map(|(i, r)| self.render_row(r, format!("lifecycle-row:{key}:{i}"), cx))
-                .collect();
-            out.push(self.render_section(key, label, rows, cx));
-        }
+        let sections: Vec<AnyElement> = (sections.into_iter())
+            .filter(|(_, _, rows)| !rows.is_empty())
+            .map(|(key, label, rows)| {
+                let label = format!("{label} · {}", rows.len());
+                let rows = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| self.render_row(r, format!("lifecycle-row:{key}:{i}"), cx))
+                    .collect();
+                self.render_section(key, label, rows, cx)
+            })
+            .collect();
         let actions: Vec<AnyElement> = s.actions.iter().map(|b| self.button(b, cx)).collect();
-        out.push(
-            track::tracked("lifecycle-actions", div().relative())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_end()
-                .gap(zpx(8.0))
-                .children(actions)
-                .into_any_element(),
-        );
-        out
+        let actions = track::tracked("lifecycle-actions", div().relative())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(zpx(8.0))
+            .children(actions)
+            .into_any_element();
+        (gate.into_iter().chain(checks))
+            .chain(sections)
+            .chain([actions])
+            .collect()
     }
 
     pub fn dump(&self, tracked: &Tracked, cx: &App) -> Value {
@@ -1003,7 +993,6 @@ impl LifecycleSteps {
             "buttons": buttons,
             "canShip": model.gate.as_ref().is_some_and(ship::Gate::open),
             "shipBlocked": model.gate.as_ref().and_then(|g| g.blocked.clone()),
-            "error": flow.error().map(|e| e.message),
         })
     }
 }

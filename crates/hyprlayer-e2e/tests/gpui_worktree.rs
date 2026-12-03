@@ -547,6 +547,7 @@ fn cli_step(
     sandbox: &Sandbox,
     view: &Value,
 ) {
+    use hyprlayer_core::models::PtyAgentState;
     use hyprlayer_core::pipeline::{self, ActionPromptBodies};
     use hyprlayer_core::{Harness, Stage};
     use hyprlayer_e2e::agent_stub::{
@@ -623,6 +624,54 @@ fn cli_step(
             && commit_typed,
         json!({ "tabs": commit_key.len(), "typed": commit_typed }),
     );
+
+    // `actionAgent`'s sticky `started`: a turn that ran, even one that failed, ends the launch
+    // window, so the next Commit is a new run.
+    let state = |want: PtyAgentState| {
+        io.handle().block_on(async {
+            let deadline = std::time::Instant::now() + SETTLE;
+            loop {
+                let agents = client.list_pty_agents(Some(ws.clone())).await;
+                let now = (agents.unwrap_or_default().into_iter())
+                    .find(|a| a.terminal_id == commit)
+                    .map(|a| a.state);
+                if now == Some(want) || std::time::Instant::now() >= deadline {
+                    return now == Some(want);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+    };
+    let write = |line: &str| {
+        io.handle()
+            .block_on(client.terminal_write(commit.clone(), keystrokes(line)))
+            .is_ok()
+    };
+    let ran = write("hold\n") && state(PtyAgentState::Working);
+    let failed = write("fail\n") && state(PtyAgentState::Idle);
+    // The runtime events reach the desktop as it runs.
+    shell.wait(Duration::from_secs(2), |_| false);
+    let first = (d["shell"]["tabs"]["panes"][0]["tabs"].as_array())
+        .and_then(|tabs| tabs.iter().find(|t| t["title"] != json!("Commit")))
+        .and_then(|t| t["id"].as_u64())
+        .unwrap_or_default();
+    let left = shell.show_tab(first as u32) && shell.wait(SETTLE, |d| active(d).1 != "Commit").0;
+    let (_, rerun) = shell.chord("ws.commit");
+    let (doubled, d) = shell.wait(SETTLE, |d| agent_tabs(d, "Commit").len() == 2);
+    j.guard(
+        "within the launch window, a Commit whose turn ran and failed is done, so Commit opens a new tab",
+        ran && failed && left && rerun && doubled,
+        json!({ "ran": ran, "failed": failed, "tabs": agent_tabs(&d, "Commit").len() }),
+    );
+    // The new run goes; the first Commit stays for the busy check below.
+    let extra = (doubled && active(&d).1 == "Commit")
+        .then(|| text(&active(&d).2, "/terminalId"))
+        .filter(|t| !t.is_empty() && *t != commit);
+    if let Some(extra) = extra {
+        shell.chord("tab.close");
+        shell.wait(SETTLE, |d| agent_tabs(d, "Commit").len() == 1);
+        let _ = io.handle().block_on(client.terminal_close(extra));
+    }
 
     // A prompt up keeps it busy past any launch window.
     let asked = io

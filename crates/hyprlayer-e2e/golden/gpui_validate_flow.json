@@ -16,6 +16,26 @@
             },
             "buttons": []
           }
+        },
+        {
+          "guard": "the sidebar row's dot shows the turn running in it",
+          "ok": true,
+          "evidence": {
+            "dot": "working"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a read of the running implement session that keeps failing backs off",
+      "guards": [
+        {
+          "guard": "15 s of failures reads the session a few times, not every 1.5 s",
+          "ok": true,
+          "evidence": {
+            "tried": true,
+            "backedOff": true
+          }
         }
       ]
     },
@@ -38,11 +58,18 @@
               "goal-implement-until-validated"
             ]
           }
+        },
+        {
+          "guard": "with the finished turn's tab open, the row's dot reads ready for review",
+          "ok": true,
+          "evidence": {
+            "dot": "review"
+          }
         }
       ]
     },
     {
-      "step": "Implement until validated opens the goal sheet with a validation check",
+      "step": "Implement until validated, reached by Tab and pressed with Space, opens the goal sheet with a validation check",
       "guards": [
         {
           "guard": "the sheet starts from the plan with Validation on, in the implement session",
@@ -75,6 +102,15 @@
     {
       "step": "Validate in new agent starts a linked validate session",
       "guards": [
+        {
+          "guard": "a start whose plan tab closed mid-flight still opens the validate tab and records the step",
+          "ok": true,
+          "evidence": {
+            "starting": true,
+            "landed": true,
+            "step": "agent"
+          }
+        },
         {
           "guard": "one validate session links to the implement session, its tab opens, and the steps say it runs in a new agent",
           "ok": true,
@@ -195,6 +231,19 @@
       ]
     },
     {
+      "step": "the steps file keeps what it could read of another build's entries",
+      "guards": [
+        {
+          "guard": "after this client's writes, the entry it could read is still there",
+          "ok": true,
+          "evidence": {
+            "wrote": true,
+            "kept": "skipped"
+          }
+        }
+      ]
+    },
+    {
       "step": "Fix until met opens the goal sheet on the findings",
       "guards": [
         {
@@ -214,6 +263,15 @@
     {
       "step": "Fix with agent sends one finding to the implement chat",
       "guards": [
+        {
+          "guard": "a send whose plan tab closed mid-flight still reaches the chat and records the fix",
+          "ok": true,
+          "evidence": {
+            "sending": true,
+            "landed": true,
+            "step": "fixing"
+          }
+        },
         {
           "guard": "the implement session's next turn is the fix prompt with only the second finding",
           "ok": true,
@@ -276,12 +334,16 @@
       "step": "a fix the ended implement chat can't take leaves the step alone",
       "guards": [
         {
-          "guard": "the send is dropped: the step stays on its issues, and the plan says the chat couldn't be resumed",
+          "guard": "the send is dropped: the step stays on its issues, and a toast, not the plan, says the chat couldn't be resumed",
           "ok": true,
           "evidence": {
             "phase": "issues",
             "step": "agent",
-            "error": "Fix didn't start: The implementation chat couldn't be resumed."
+            "toast": [
+              "Fix didn't start",
+              "The implementation chat couldn't be resumed."
+            ],
+            "inline": null
           }
         }
       ]

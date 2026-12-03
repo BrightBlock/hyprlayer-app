@@ -179,6 +179,13 @@ impl Shown {
     }
 }
 
+/// `show_toast` from outside a view.
+pub fn show(toast: Toast, cx: &mut App) {
+    if let Some(nav) = cx.try_global::<super::Services>().map(|s| s.nav.clone()) {
+        let _ = nav.update(cx, |n, cx| n.show_toast(toast, cx));
+    }
+}
+
 impl Navigation {
     /// `useToast.show`: replaces whatever is shown, without running its on-dismiss.
     pub fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {

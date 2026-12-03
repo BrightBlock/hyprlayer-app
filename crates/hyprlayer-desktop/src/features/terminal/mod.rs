@@ -8,7 +8,7 @@ mod view;
 #[cfg(feature = "test-support")]
 pub use view::{HOLD_USER_GESTURE, UPLOAD_DROPS};
 
-pub use action::action_engine;
+pub use action::{action_engine, follow_started};
 pub use detect::AgentState;
 pub use kind::{
     active, agent_tab, attached_tab, engine, font_size, glyph_engine, is_agent_tab, key, register,

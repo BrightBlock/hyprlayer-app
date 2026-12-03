@@ -1,11 +1,11 @@
 //! `actionAgent.ts`: an app action (Commit, Ship) run in the default engine's agent tab.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Global};
 use hyprlayer_core::settings::{AppSettings, DEFAULT_ENGINE_ID};
-use hyprlayer_core::Stage;
+use hyprlayer_core::{RuntimeEvent, Stage};
 use hyprlayer_models::{PtyAgentState, PtyFirstPrompt, PtyLaunchSession};
 
 use super::detect::AgentState;
@@ -21,6 +21,8 @@ const PROMPT_WINDOW: Duration = Duration::from_secs(60);
 struct Launches {
     pending: HashMap<(String, u32), PtyLaunchSession>,
     at: HashMap<(String, u32), Instant>,
+    /// Terminals a hooked agent reported working in: `ptyAgent.started`, which never unsets.
+    started: HashSet<String>,
 }
 
 impl Global for Launches {}
@@ -37,6 +39,20 @@ pub(super) fn forget(workstream: &str, tab: u32, cx: &mut App) {
         let (launches, key) = (cx.global_mut::<Launches>(), (workstream.to_string(), tab));
         launches.pending.remove(&key);
         launches.at.remove(&key);
+    }
+}
+
+/// `setPtyTabStarted`: a hooked agent's working report starts its tab, keystroke or not.
+pub fn follow_started(event: &RuntimeEvent, cx: &mut App) {
+    if let RuntimeEvent::PtyAgentChanged {
+        terminal_id,
+        state: PtyAgentState::Working,
+        ..
+    } = event
+    {
+        cx.default_global::<Launches>()
+            .started
+            .insert(terminal_id.clone());
     }
 }
 
@@ -116,10 +132,12 @@ impl Navigation {
             self.tab_detected(workstream, tab.id, cx),
             Some(AgentState::Working | AgentState::Blocked)
         );
-        // `last_reply` stands in for the sticky `started`, as the tab dot reads it.
-        let started = reported.is_some_and(|a| a.last_reply.is_some());
-        let fresh = (cx.try_global::<Launches>())
-            .and_then(|l| l.at.get(&(workstream.to_string(), tab.id)))
+        let launches = cx.try_global::<Launches>();
+        // A reply also counts, for a working report sent before this client listened.
+        let started = reported.is_some_and(|a| {
+            a.last_reply.is_some() || launches.is_some_and(|l| l.started.contains(&a.terminal_id))
+        });
+        let fresh = (launches.and_then(|l| l.at.get(&(workstream.to_string(), tab.id))))
             .is_some_and(|at| at.elapsed() < PROMPT_WINDOW);
         live || (!started && fresh)
     }

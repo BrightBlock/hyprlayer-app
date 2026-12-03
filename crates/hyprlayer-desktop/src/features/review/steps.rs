@@ -7,7 +7,9 @@ use std::path::Path;
 use gpui::Context;
 use hyprlayer_core::runtime::providers::ValidationSummary;
 use hyprlayer_models::{Session, Stage};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use super::report::FIX_VALIDATION_PROMPT;
@@ -66,6 +68,38 @@ struct File {
     hosts: BTreeMap<String, HostSteps>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawHost {
+    by_implement: BTreeMap<String, Value>,
+    summaries: BTreeMap<String, Value>,
+}
+
+/// Entry by entry, so one another build wrote costs only itself.
+fn parse(bytes: &[u8]) -> File {
+    fn entries<T: DeserializeOwned>(raw: BTreeMap<String, Value>) -> BTreeMap<String, T> {
+        (raw.into_iter())
+            .filter_map(|(k, v)| serde_json::from_value(v).ok().map(|t| (k, t)))
+            .collect()
+    }
+    let hosts = serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("hosts").cloned())
+        .and_then(|h| serde_json::from_value::<BTreeMap<String, Value>>(h).ok())
+        .unwrap_or_default();
+    let hosts = (hosts.into_iter())
+        .filter_map(|(name, raw)| {
+            let raw = serde_json::from_value::<RawHost>(raw).ok()?;
+            let host = HostSteps {
+                by_implement: entries(raw.by_implement),
+                summaries: entries(raw.summaries),
+            };
+            Some((name, host))
+        })
+        .collect();
+    File { hosts }
+}
+
 pub struct Steps {
     host: String,
     file: File,
@@ -81,8 +115,7 @@ impl Steps {
     pub fn load(config_dir: &Path, host: &str, io: &Io) -> Self {
         let path = config_dir.join(FILE);
         let file = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .map(|bytes| parse(&bytes))
             .unwrap_or_default();
         let (writes, mut rx) = unbounded_channel::<String>();
         io.handle().spawn(async move {

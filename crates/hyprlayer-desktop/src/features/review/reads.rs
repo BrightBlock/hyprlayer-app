@@ -2,10 +2,13 @@
 //! validation report. From the tab's model when this client has it open, else from a read-only
 //! tail page folded once and dropped, keeping only the digest.
 
+use std::time::{Duration, Instant};
+
 use gpui::{Context, Entity, Subscription, WeakEntity};
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_models::LogCursor;
+use hyprlayer_proto::WireError;
 
 use super::report::{self, FoundReport};
 use super::steps::UserMark;
@@ -16,6 +19,27 @@ use crate::features::session::store::{self, Read};
 use crate::services::Services;
 
 const TAIL: u32 = 400;
+/// The poll's wait after a failed read, doubled per failure in a row up to `MAX_WAIT`.
+const FIRST_WAIT: Duration = Duration::from_secs(3);
+const MAX_WAIT: Duration = Duration::from_secs(30);
+
+/// Set by a test: session reads fail before they reach the server, each one counted.
+#[cfg(feature = "test-support")]
+pub static FAIL_READS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "test-support")]
+pub static FAILED_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn refused() -> Option<WireError> {
+    #[cfg(feature = "test-support")]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        if FAIL_READS.load(Relaxed) {
+            FAILED_READS.fetch_add(1, Relaxed);
+            return Some(WireError::internal("The test refused the read."));
+        }
+    }
+    None
+}
 
 #[derive(Clone, Debug)]
 pub struct Digest {
@@ -78,6 +102,9 @@ pub struct SessionRead {
     tried: bool,
     tab: Option<Tab>,
     fetch: Fetch,
+    failures: u32,
+    /// Until then the poll's probe stays home; news from the server still reads.
+    retry_at: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -109,6 +136,8 @@ impl SessionRead {
             tried: false,
             tab: None,
             fetch: Fetch::Idle,
+            failures: 0,
+            retry_at: None,
             _subscriptions: subscriptions,
         };
         this.resolve(cx);
@@ -142,11 +171,17 @@ impl SessionRead {
         self.fetch = Fetch::InFlight { again: false };
         let id = self.id.clone();
         self.services.call(
-            move |c| async move { c.list_session_turns(id, LogCursor::Tail, TAIL).await },
+            move |c| async move {
+                match refused() {
+                    Some(e) => Err(e),
+                    None => c.list_session_turns(id, LogCursor::Tail, TAIL).await,
+                }
+            },
             |this: &mut Self, result, cx| {
                 let again = this.fetch == Fetch::InFlight { again: true };
                 this.fetch = Fetch::Idle;
                 this.tried = true;
+                this.back_off(result.is_err(), cx);
                 match result {
                     Ok(turns) if this.tab.is_none() => {
                         this.read_at = Some((turns.rev, turns.working));
@@ -175,16 +210,23 @@ impl SessionRead {
 
     /// A one-row read that re-reads the tail only when the log or the busy flag moved since.
     pub fn probe(&mut self, cx: &mut Context<Self>) {
-        if self.tab.is_some() || self.fetch != Fetch::Idle {
+        let waiting = (self.retry_at).is_some_and(|at| cx.background_executor().now() < at);
+        if self.tab.is_some() || self.fetch != Fetch::Idle || waiting {
             return;
         }
         self.fetch = Fetch::InFlight { again: false };
         let id = self.id.clone();
         self.services.call(
-            move |c| async move { c.list_session_turns(id, LogCursor::Tail, 1).await },
+            move |c| async move {
+                match refused() {
+                    Some(e) => Err(e),
+                    None => c.list_session_turns(id, LogCursor::Tail, 1).await,
+                }
+            },
             |this: &mut Self, result, cx| {
                 let again = this.fetch == Fetch::InFlight { again: true };
                 this.fetch = Fetch::Idle;
+                this.back_off(result.is_err(), cx);
                 let moved = match result {
                     Ok(turns) => this.read_at != Some((turns.rev, turns.working)),
                     Err(e) => {
@@ -198,6 +240,14 @@ impl SessionRead {
             },
             cx,
         );
+    }
+
+    fn back_off(&mut self, failed: bool, cx: &Context<Self>) {
+        self.failures = if failed { self.failures + 1 } else { 0 };
+        self.retry_at = failed.then(|| {
+            let wait = FIRST_WAIT * (1 << (self.failures - 1).min(4));
+            cx.background_executor().now() + wait.min(MAX_WAIT)
+        });
     }
 
     fn land(&mut self, digest: Digest, cx: &mut Context<Self>) {

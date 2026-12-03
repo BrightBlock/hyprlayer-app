@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    canvas, div, AnyView, App, Bounds, Global, InteractiveElement, ParentElement, Pixels,
-    SharedString, Styled, Window,
+    canvas, div, AnyElement, AnyView, App, Bounds, Global, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, Styled, Window,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -91,9 +91,25 @@ pub fn sized_menu(menu: PopupMenu, window: &Window) -> PopupMenu {
     menu.min_w(zpx(174.0).to_pixels(window.rem_size()))
 }
 
+/// `menu_item` with its own content in place of the label.
+pub fn menu_row(
+    id: impl Into<SharedString>,
+    content: impl Fn(&App) -> AnyElement + 'static,
+) -> PopupMenuItem {
+    row(id.into(), false, content)
+}
+
+fn item(id: SharedString, label: SharedString, danger: bool) -> PopupMenuItem {
+    row(id, danger, move |_| label.clone().into_any_element())
+}
+
 /// `ContextMenuItem`'s row. gpui-component pads each item 8px across and spaces items 2px apart,
 /// so the row takes the padding back and hangs 2px into the gap below: rows start 5px in, 30px apart.
-fn item(id: SharedString, label: SharedString, danger: bool) -> PopupMenuItem {
+fn row(
+    id: SharedString,
+    danger: bool,
+    content: impl Fn(&App) -> AnyElement + 'static,
+) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
         let t = tokens(cx);
         tracked(
@@ -115,7 +131,7 @@ fn item(id: SharedString, label: SharedString, danger: bool) -> PopupMenuItem {
                         t.panel_2
                     })
                 })
-                .child(label.clone()),
+                .child(content(cx)),
         )
     })
 }

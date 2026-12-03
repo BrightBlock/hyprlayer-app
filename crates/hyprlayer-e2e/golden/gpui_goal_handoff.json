@@ -50,14 +50,15 @@
       ]
     },
     {
-      "step": "Validate plan starts a validate session linked to the goal's session",
+      "step": "Validate plan starts a validate session linked to the goal's session, even one whose harness won't launch",
       "guards": [
         {
-          "guard": "one linked validate session, its tab opens, and the hand-off leaves the card",
+          "guard": "one linked validate session, its tab opens with no toast, and the hand-off leaves the card",
           "ok": true,
           "evidence": {
             "validations": 1,
-            "handoff": null
+            "handoff": null,
+            "toast": null
           }
         },
         {

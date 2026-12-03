@@ -134,7 +134,7 @@ pub fn parse(text: &str) -> ValidationSummary {
     let start = report_start(text).unwrap_or(0);
     let mut sections: HashMap<Section, Vec<&str>> = HashMap::new();
     let mut current: Option<Section> = None;
-    for line in text[start..].split('\n').skip(1) {
+    for line in text[start..].lines().skip(1) {
         let heading = HEADING.captures(line.trim()).and_then(|h| {
             let title = h.get(1).or_else(|| h.get(2))?.as_str();
             let rest = h.get(3).map(|r| r.as_str().trim()).unwrap_or("");

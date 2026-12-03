@@ -35,6 +35,17 @@ impl Activity {
         matches!(self, Self::Working | Self::Background)
     }
 
+    /// `WorkstreamActivityDot`'s `ACTIVITY_PRIORITY` across sources: an error outranks needs-you.
+    pub fn priority(self) -> u8 {
+        match self {
+            Self::Review => 1,
+            Self::Background => 2,
+            Self::Working => 3,
+            Self::NeedsYou => 4,
+            Self::Error => 5,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Review => "review",
@@ -295,6 +306,14 @@ fn registry_activity(session: &Session) -> Option<Activity> {
         _ if session.working => Some(Activity::Working),
         _ => None,
     })
+}
+
+/// `useServerActivity`: the registry's most urgent activity in `workstream`.
+pub fn server_activity(rows: &[ActiveSession], workstream: &str) -> Option<Activity> {
+    (rows.iter())
+        .filter(|a| a.session.workstream_id == workstream)
+        .filter_map(|a| registry_activity(&a.session))
+        .max()
 }
 
 struct Registered<'a> {
