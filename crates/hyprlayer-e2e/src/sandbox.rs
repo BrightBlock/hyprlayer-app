@@ -298,12 +298,16 @@ impl Sandbox {
         path
     }
 
-    /// Copies a built stub into `bin` as `name`, so it can find files relative to its own path.
+    /// Links a built stub into `bin` as `name`, so it can find files relative to its own path.
     pub fn stage_binary(&self, name: &str, exe: &Path) -> PathBuf {
         let path = self
             .bin
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(exe, &path).expect("copy a staged binary");
+        // macOS assesses each new executable file on first exec, for minutes when syspolicyd is
+        // backed up; a hard link shares the one already assessed.
+        std::fs::hard_link(exe, &path)
+            .or_else(|_| std::fs::copy(exe, &path).map(drop))
+            .expect("stage a binary");
         self.pin_tool(name, &path);
         path
     }
