@@ -428,6 +428,27 @@ fn gpui_project_settings() {
         json!({ "stored": stored, "patterns": patterns }),
     );
 
+    j.step("a branch type committed unchanged is saved again, as Tauri's editor does");
+    #[cfg(unix)]
+    set_writable(&settings_dir, false);
+    shell.click("psettings-types:0:edit");
+    let (editing, _) = shell.wait(SETTLE, |d| painted(d, "psettings-types:0:prefix"));
+    shell.click("psettings-types:0:prefix");
+    shell.key("enter");
+    let (sent, d) = shell.wait(SETTLE, |d| {
+        ps(d)["types"]["saveError"].is_string() && painted(d, "psettings-types-save-error")
+    });
+    let closed_row = ps(&d)["types"]["editor"]["editing"].is_null();
+    shell.click("psettings-types-save-error:dismiss");
+    shell.wait(SETTLE, |d| ps(d)["types"]["saveError"].is_null());
+    #[cfg(unix)]
+    set_writable(&settings_dir, true);
+    j.guard(
+        "Enter on an unchanged row sends the list, so the read-only dir refuses it",
+        editing && sent && closed_row,
+        json!({ "sent": sent, "rowClosed": closed_row }),
+    );
+
     j.step("a refused script save shows its note, not Saving…, and close sends the edit again");
     const KEPT: &str = "echo kept";
     #[cfg(unix)]

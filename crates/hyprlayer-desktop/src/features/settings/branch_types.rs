@@ -238,8 +238,6 @@ pub struct BranchTypes {
     scope: Scope,
     this: WeakEntity<Self>,
     rows: Vec<Row>,
-    /// The stored list, as the owner last pushed it.
-    value: Vec<BranchPrefix>,
     /// What the rows were last seeded from or sent as; another value reseeds them.
     last_sent: Option<Vec<BranchPrefix>>,
     editing: Option<(usize, Inputs)>,
@@ -256,7 +254,6 @@ impl BranchTypes {
             scope,
             this: cx.weak_entity(),
             rows: Vec::new(),
-            value: Vec::new(),
             last_sent: None,
             editing: None,
             adding: None,
@@ -276,10 +273,9 @@ impl BranchTypes {
     ) {
         if reseed && self.last_sent.as_ref() != Some(&value) {
             self.rows = value.iter().map(Row::from).collect();
-            self.last_sent = Some(value.clone());
+            self.last_sent = Some(value);
             self.editing = None;
         }
-        self.value = value;
         self.disabled = disabled;
         self.inherited = SharedString::from(inherited.to_string());
         cx.notify();
@@ -307,9 +303,6 @@ impl BranchTypes {
             return;
         }
         let records: Vec<BranchPrefix> = self.rows.iter().map(Row::record).collect();
-        if records == self.value {
-            return;
-        }
         self.last_sent = Some(records.clone());
         cx.emit(Commit(records));
     }

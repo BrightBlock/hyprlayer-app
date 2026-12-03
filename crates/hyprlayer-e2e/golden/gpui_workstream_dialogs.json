@@ -279,6 +279,27 @@
       ]
     },
     {
+      "step": "at 1180x620 with a long branch, Branched from's list scrolls to its last row, shows a thumb and stays inside the window",
+      "guards": [
+        {
+          "guard": "scrolled to the end, the last row sits Tauri's 4px padding above the list's bottom",
+          "ok": true,
+          "evidence": {
+            "atEnd": true,
+            "gap": 4.0
+          }
+        },
+        {
+          "guard": "the tall list paints its scrollbar thumb, and the long branch pulls it back 8px from the window's right edge",
+          "ok": true,
+          "evidence": {
+            "thumb": true,
+            "inside": true
+          }
+        }
+      ]
+    },
+    {
       "step": "a folder project shows no branch pickers and creates in the folder",
       "guards": [
         {

@@ -54,11 +54,11 @@ fn prose() -> gpui::Rems {
     zpx((Type::Ui.spec().size * 1.65).floor())
 }
 
+/// `Spinner`: the glyph turns once a second.
 fn spinner(size: IconSize, cx: &App) -> Div {
     div()
         .flex_none()
-        .text_color(tokens(cx).ink_dim)
-        .child(icon(Key::Loading, size))
+        .child(hyprlayer_ui::icon::spinner(size, tokens(cx).ink_dim))
 }
 
 /// `RepoAvatar`'s initial tile; fetching the GitHub avatar would put HTTP in the shell (ADR-0008).
@@ -433,7 +433,10 @@ impl AddProject {
                     .py(zpx(4.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
-                    .child(spinner(IconSize::Xs, cx))
+                    .child(tracked(
+                        "add-recents-loading:spinner",
+                        spinner(IconSize::Xs, cx).relative(),
+                    ))
                     .child("Loading your repos…"),
             );
         }

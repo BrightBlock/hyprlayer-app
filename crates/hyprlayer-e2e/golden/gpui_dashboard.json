@@ -274,6 +274,19 @@
       ]
     },
     {
+      "step": "a doc that moves the hub restarts its pulse, as Tauri's ring remounts on the new node",
+      "guards": [
+        {
+          "guard": "the note becomes the hub, and its pulse starts later than the old hub's",
+          "ok": true,
+          "evidence": {
+            "hub": "$NOTE_DOC",
+            "restarted": true
+          }
+        }
+      ]
+    },
+    {
       "step": "the hero search opens the palette",
       "guards": [
         {

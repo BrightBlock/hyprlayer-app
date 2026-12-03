@@ -1037,8 +1037,9 @@ impl AddProject {
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.phase {
             Phase::Repository if !self.form(cx).as_folder() => self.next(window, cx),
-            Phase::Repository | Phase::Thoughts => self.send(window, cx),
-            Phase::Creating { .. } | Phase::Stalled { .. } => {}
+            // The stalled panel's retry name is the form's lone field, so Enter submits it again.
+            Phase::Repository | Phase::Thoughts | Phase::Stalled { .. } => self.send(window, cx),
+            Phase::Creating { .. } => {}
         }
     }
 
@@ -1073,6 +1074,7 @@ impl AddProject {
         window.close_dialog(cx);
         let _ = self.nav.update(cx, |n, cx| {
             n.projects.update(cx, |q, cx| q.invalidate(cx));
+            n.leads.update(cx, |q, cx| q.invalidate(cx));
             n.go(Route::project(&project.path), cx);
         });
     }

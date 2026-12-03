@@ -73,6 +73,10 @@ pub struct KnowledgeGraph {
     gesture: Gesture,
     fade: Option<Fade>,
     pulse_origin: Instant,
+    /// The hub the pulse runs under; Tauri keys `kg-pulse` to it, so another hub restarts it.
+    pulse_hub: Option<String>,
+    /// When this view was made; the dump measures `pulse_origin` from it.
+    born: Instant,
     /// The phase the pulse paused at when the window went inactive.
     pulse_frozen: Option<f64>,
     /// Frames the pulse asked for, so a test can tell them from the slow clock's.
@@ -100,6 +104,8 @@ impl KnowledgeGraph {
             gesture: Gesture::Idle,
             fade: None,
             pulse_origin: cx.background_executor().now(),
+            pulse_hub: None,
+            born: cx.background_executor().now(),
             pulse_frozen: None,
             pulses: 0,
             edge_peak: Rc::default(),
@@ -131,6 +137,12 @@ impl KnowledgeGraph {
                 .spawn(async move { graph::lay_out(&full) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let hub = layout.hub.map(|i| layout.nodes[i].id.clone());
+                if hub != this.pulse_hub {
+                    this.pulse_origin = cx.background_executor().now();
+                    this.pulse_frozen = this.pulse_frozen.map(|_| 0.0);
+                    this.pulse_hub = hub;
+                }
                 this.layout = Some(Arc::new(layout));
                 cx.notify();
             });
@@ -331,6 +343,7 @@ impl KnowledgeGraph {
             "view": { "scale": self.view.scale, "tx": self.view.tx, "ty": self.view.ty },
             "pulse": layout.and_then(|l| l.hub).map(|_| self.pulse_state),
             "pulses": self.pulses,
+            "pulseOrigin": self.pulse_origin.saturating_duration_since(self.born).as_millis() as u64,
             "edgePeak": self.edge_peak.get(),
             "opened": self.opened,
         })

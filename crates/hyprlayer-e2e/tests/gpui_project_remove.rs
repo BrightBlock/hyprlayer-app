@@ -10,8 +10,10 @@ use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 use hyprlayer_server::rpc::Request;
+use hyprlayer_ui::type_scale::Type;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const KEYS: Duration = Duration::from_secs(3);
 const MENU: [&str; 4] = [
     "menu:open",
     "menu:new-workstream",
@@ -59,6 +61,14 @@ fn open_remove(shell: &mut Shell, path: &str) -> bool {
         .0
 }
 
+/// Escape closes a dialog a guard left open.
+fn close_remove(shell: &mut Shell) {
+    if !remove(&shell.dump()).is_null() {
+        shell.key("escape");
+        shell.dismissed(|d| remove(d).is_null());
+    }
+}
+
 fn import(
     j: &mut Journey,
     io: &Io,
@@ -81,6 +91,8 @@ fn gpui_project_remove() {
     let alpha = sandbox.fixture_repo("alpha", &[("README.md", "# alpha\n")]);
     let beta = sandbox.fixture_repo("beta", &[("README.md", "# beta\n")]);
     let gamma = sandbox.fixture_repo("gamma", &[("README.md", "# gamma\n")]);
+    let long_name = "a-project-whose-name-runs-on-".repeat(7);
+    let long = sandbox.fixture_repo(&long_name, &[("README.md", "# long\n")]);
     let notes = sandbox.home.join("notes");
     std::fs::create_dir_all(&notes).expect("create a plain folder");
     std::fs::write(notes.join("notes.md"), "# notes\n").expect("write a note");
@@ -108,16 +120,21 @@ fn gpui_project_remove() {
         },
     );
     let g = import(&mut j, &io, &client, git_import(given(&gamma)));
+    let l = import(&mut j, &io, &client, git_import(given(&long)));
     for (path, alias) in [
         (&a, "$ALPHA"),
         (&b, "$BETA"),
         (&c, "$NOTES"),
         (&g, "$GAMMA"),
+        (&l, "$LONG"),
     ] {
         j.alias(path, alias);
     }
     io.handle()
         .block_on(create_workstream(&mut j, &client, &a, "Ship it"));
+    // A project with no workstreams shows the blank board, which has no title.
+    io.handle()
+        .block_on(create_workstream(&mut j, &client, &l, "Long"));
     let parked = io
         .handle()
         .block_on(create_workstream(&mut j, &client, &b, "Parked"));
@@ -285,6 +302,38 @@ fn gpui_project_remove() {
         json!({ "route": d["shell"]["route"] }),
     );
 
+    j.step("a long project name stops at 40 characters, and its picker stays inside the window");
+    let long_row = format!("projects:{l}");
+    shell.click(&long_row);
+    shell.wait(SETTLE, |d| on_board(d, &l) && painted(d, "board-title"));
+    let ch = f32::from(shell.nav(|_, window, cx| Type::H2.ch(window, cx)));
+    let title = shell
+        .bounds_of("board-title")
+        .map(|b| f32::from(b.size.width));
+    j.guard(
+        "the title is 40ch wide, Tauri's `max-w-[40ch]`",
+        title.is_some_and(|w| (w - 40.0 * ch).abs() <= 1.0),
+        json!({ "capped": title.is_some_and(|w| w <= 40.0 * ch + 1.0) }),
+    );
+    shell.resize(1180.0, 620.0);
+    shell.click("project-picker");
+    let long_pick = format!("project-picker:{l}");
+    shell.wait(SETTLE, |d| painted(d, &long_pick));
+    let menu = shell.bounds_of("project-picker-menu");
+    let inside = menu.is_some_and(|m| {
+        f32::from(m.origin.x) >= 8.0 && f32::from(m.origin.x + m.size.width) <= 1180.0 - 8.0 + 0.5
+    });
+    shell.key("escape");
+    shell.dismissed(|d| !painted(d, &long_pick));
+    shell.resize(1440.0, 1100.0);
+    j.guard(
+        "at 1180 wide the menu keeps 8px from both window edges",
+        inside,
+        json!({ "inside": inside }),
+    );
+    shell.click(&rows[1]);
+    shell.wait(SETTLE, |d| on_board(d, &b));
+
     j.step("Cancel leaves the project");
     let opened = open_remove(&mut shell, &b);
     let d = shell.dump();
@@ -305,6 +354,39 @@ fn gpui_project_remove() {
         "Cancel closes it and the project stays listed",
         closed && listed(&d, &b) && on_board(&d, &b),
         json!({ "listed": listed(&d, &b) }),
+    );
+
+    j.step("Tab walks the box, Cancel and Remove, and Space presses whichever has focus, as Tauri's native controls do");
+    open_remove(&mut shell, &b);
+    let box_first = shell.key("space")
+        && shell
+            .wait(KEYS, |d| remove(d)["deleteFiles"] == json!(true))
+            .0;
+    let cancel_pressed =
+        shell.key("tab") && shell.key("space") && shell.wait(KEYS, |d| remove(d).is_null()).0;
+    close_remove(&mut shell);
+    open_remove(&mut shell, &b);
+    let wrapped = ["tab", "tab", "tab", "shift-tab", "shift-tab", "space"]
+        .iter()
+        .all(|k| shell.key(k))
+        && shell.wait(KEYS, |d| remove(d).is_null()).0;
+    close_remove(&mut shell);
+    open_remove(&mut shell, &a);
+    let pressed = ["tab", "tab", "space"].iter().all(|k| shell.key(k));
+    let (confirm_pressed, d) = shell.wait(SETTLE, |d| pressed && remove(d)["error"].is_string());
+    let box_kept = remove(&d)["deleteFiles"] == json!(false);
+    close_remove(&mut shell);
+    let d = shell.dump();
+    j.guard(
+        "the box holds focus first; Tab, Space presses Cancel; Tab wraps and Shift-Tab steps back; Space on Remove confirms without ticking the box",
+        box_first && cancel_pressed && wrapped && confirm_pressed && box_kept && listed(&d, &b),
+        json!({
+            "boxFirst": box_first,
+            "cancelPressed": cancel_pressed,
+            "wrapped": wrapped,
+            "confirmPressed": confirm_pressed,
+            "boxKept": box_kept,
+        }),
     );
 
     j.step("removing a project with an active workstream fails in place");

@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    canvas, div, App, Bounds, Global, InteractiveElement, ParentElement, Pixels, SharedString,
-    Styled, Window,
+    canvas, div, AnyView, App, Bounds, Global, InteractiveElement, ParentElement, Pixels,
+    SharedString, Styled, Window,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 
 use crate::scale::zpx;
 use crate::theme::tokens;
@@ -55,6 +56,21 @@ pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) ->
         .absolute()
         .inset_0(),
     )
+}
+
+/// A `title` attribute: the tooltip `find` reaches as `tooltip:<text>`.
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |window, cx| {
+        let text = text.clone();
+        Tooltip::element(move |_, _| {
+            tracked(
+                format!("tooltip:{text}"),
+                div().relative().child(text.clone()),
+            )
+        })
+        .build(window, cx)
+    }
 }
 
 /// A popup menu item that `find` and `click` reach by `id`; gpui-component keys its own by index.

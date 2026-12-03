@@ -568,6 +568,64 @@ fn gpui_workstream_dialogs() {
         }),
     );
 
+    j.step("at 1180x620 with a long branch, Branched from's list scrolls to its last row, shows a thumb and stays inside the window");
+    let long_branch = format!("release/{}", "a-branch-name-that-runs-long-".repeat(5));
+    sandbox.git(&repo, &["branch", &long_branch, "main"]);
+    shell.resize(1180.0, 620.0);
+    shell.chord("ws.new");
+    shell.wait(SETTLE, ready);
+    shell.click("create-base");
+    let long_pick = format!("create-base:{long_branch}");
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        painted(d, &long_pick) && form(d)["menu"]["open"] == json!("create-base")
+    });
+    let list = |d: &Value| -> Option<[f32; 4]> {
+        serde_json::from_value(form(d)["menu"]["bounds"].clone()).ok()
+    };
+    let inside =
+        list(&d).is_some_and(|[left, _, right, _]| left >= 7.5 && right <= 1180.0 - 8.0 + 0.5);
+    if let Some([left, top, right, bottom]) = list(&d) {
+        let centre = gpui::point(
+            gpui::px((left + right) / 2.0),
+            gpui::px((top + bottom) / 2.0),
+        );
+        shell.scroll(centre, -200.0);
+    }
+    let d = shell.dump();
+    let menu = &form(&d)["menu"];
+    let at_end = menu["max"]
+        .as_f64()
+        .is_some_and(|m| m > 0.0 && menu["offset"].as_f64() == Some(m));
+    let last = d["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str())
+        .filter(|id| {
+            id.starts_with("create-base:") && !id.ends_with(":scrollbar") && !id.ends_with(":list")
+        })
+        .filter_map(|id| shell.bounds_of(id).map(|b| f32::from(b.bottom())))
+        .fold(f32::MIN, f32::max);
+    let gap = list(&d).map(|[_, _, _, bottom]| bottom - last);
+    let thumb = painted(&d, "create-base:scrollbar");
+    shell.key("escape");
+    shell.wait(SETTLE, |d| !painted(d, &long_pick));
+    shell.key("escape");
+    closed(&mut shell, |d| form(d).is_null());
+    sandbox.git(&repo, &["branch", "-D", &long_branch]);
+    shell.resize(1440.0, 1100.0);
+    j.guard(
+        // The tracked box sits inside the list's 1px border.
+        "scrolled to the end, the last row sits Tauri's 4px padding above the list's bottom",
+        opened && at_end && gap.is_some_and(|g| (g - 4.0).abs() <= 0.5),
+        json!({ "atEnd": at_end, "gap": gap.map(|g| (g * 2.0).round() / 2.0) }),
+    );
+    j.guard(
+        "the tall list paints its scrollbar thumb, and the long branch pulls it back 8px from the window's right edge",
+        thumb && inside,
+        json!({ "thumb": thumb, "inside": inside }),
+    );
+
     j.step("a folder project shows no branch pickers and creates in the folder");
     let notes_row = format!("projects:{folder}");
     shell.click(&notes_row);

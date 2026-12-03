@@ -13,7 +13,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -143,7 +143,13 @@ impl WebPreview {
     }
 
     /// `IconButton`, disabled until there is a URL.
-    fn button(&self, id: String, key: Key, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn button(
+        &self,
+        id: String,
+        key: Key,
+        title: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let t = tokens(cx);
         let enabled = self.url.is_some();
         tracked(
@@ -158,6 +164,7 @@ impl WebPreview {
                 .items_center()
                 .justify_center()
                 .text_color(t.ink_dim)
+                .tooltip(tip(title))
                 .child(icon(key, Size::Md))
                 .map(|el| match enabled {
                     true => el
@@ -253,8 +260,13 @@ impl Render for WebPreview {
                     .border_b_1()
                     .border_color(t.edge)
                     .child(field)
-                    .child(self.button(format!("web-reload:{tab}"), Key::Retry, cx))
-                    .child(self.button(format!("web-open:{tab}"), Key::External, cx)),
+                    .child(self.button(format!("web-reload:{tab}"), Key::Retry, "Reload", cx))
+                    .child(self.button(
+                        format!("web-open:{tab}"),
+                        Key::External,
+                        "Open in browser",
+                        cx,
+                    )),
             ))
             .child(div().flex_1().min_h_0().child(empty))
     }

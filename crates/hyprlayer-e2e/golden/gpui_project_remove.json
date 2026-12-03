@@ -154,6 +154,25 @@
       ]
     },
     {
+      "step": "a long project name stops at 40 characters, and its picker stays inside the window",
+      "guards": [
+        {
+          "guard": "the title is 40ch wide, Tauri's `max-w-[40ch]`",
+          "ok": true,
+          "evidence": {
+            "capped": true
+          }
+        },
+        {
+          "guard": "at 1180 wide the menu keeps 8px from both window edges",
+          "ok": true,
+          "evidence": {
+            "inside": true
+          }
+        }
+      ]
+    },
+    {
       "step": "Cancel leaves the project",
       "guards": [
         {
@@ -178,6 +197,22 @@
           "ok": true,
           "evidence": {
             "listed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Tab walks the box, Cancel and Remove, and Space presses whichever has focus, as Tauri's native controls do",
+      "guards": [
+        {
+          "guard": "the box holds focus first; Tab, Space presses Cancel; Tab wraps and Shift-Tab steps back; Space on Remove confirms without ticking the box",
+          "ok": true,
+          "evidence": {
+            "boxFirst": true,
+            "cancelPressed": true,
+            "wrapped": true,
+            "confirmPressed": true,
+            "boxKept": true
           }
         }
       ]
@@ -284,6 +319,10 @@
               {
                 "key": "$ALPHA",
                 "label": "alpha"
+              },
+              {
+                "key": "$LONG",
+                "label": "a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-"
               }
             ]
           }

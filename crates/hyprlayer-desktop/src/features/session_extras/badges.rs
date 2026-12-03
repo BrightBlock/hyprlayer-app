@@ -2,13 +2,16 @@
 //! that spawned its session, and who else has the session open.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
+use gpui::{
+    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _,
+};
 use hyprlayer_core::models::ClientRef;
 use hyprlayer_models::{SessionOrigin, Stage};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -83,10 +86,13 @@ fn initials(device: &str) -> String {
 }
 
 fn spawned_badge(pane: u32, name: String, t: Tokens) -> AnyElement {
+    let id = format!("badge-spawned-by:{pane}");
     tracked(
-        format!("badge-spawned-by:{pane}"),
+        id.clone(),
         div()
+            .id(SharedString::from(id))
             .relative()
+            .tooltip(tip(format!("Spawned by {name}")))
             .min_w_0()
             .flex_shrink_0()
             .flex()
@@ -140,10 +146,18 @@ fn presence_badge(pane: u32, viewers: &[ClientRef], t: Tokens) -> AnyElement {
                     .child(initials(&v.device)),
             )
     });
+    let id = format!("badge-presence:{pane}");
+    let devices = viewers
+        .iter()
+        .map(|v| v.device.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     tracked(
-        format!("badge-presence:{pane}"),
+        id.clone(),
         div()
+            .id(SharedString::from(id))
             .relative()
+            .tooltip(tip(devices))
             .flex_shrink_0()
             .flex()
             .items_center()

@@ -702,14 +702,18 @@ pub fn resize(
 }
 
 /// `view.toggleChangesSidebar`, on a workstream page.
-pub fn toggle(nav: &mut Navigation, cx: &mut Context<Navigation>) {
-    if nav.route.item().is_none() {
+pub fn toggle(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigation>) {
+    let Some(ws) = nav.route.item().map(str::to_string) else {
         return;
-    }
+    };
     if nav.narrow() {
         nav.toggle_drawer(crate::navigation::Drawer::Diff);
     } else {
         nav.state.changes_hidden = !nav.state.changes_hidden;
+        if nav.state.changes_hidden {
+            nav.scripts
+                .update(cx, |s, cx| s.release_focus(&ws, window, cx));
+        }
         nav.save();
     }
     cx.notify();

@@ -2,14 +2,14 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, point, AnyElement, App, BoxShadow, Context, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    anchored, deferred, div, point, px, Anchor, AnyElement, App, BoxShadow, Context, Edges,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -29,7 +29,7 @@ fn pop(cx: &App) -> Vec<BoxShadow> {
 
 impl Navigation {
     fn close_picker(&mut self, cx: &mut Context<Self>) {
-        self.project_picker = false;
+        self.project_picker = None;
         cx.notify();
     }
 
@@ -42,6 +42,7 @@ impl Navigation {
     ) -> AnyElement {
         let t = tokens(cx);
         let open = self.project_picker;
+        let rem = window.rem_size();
         let projects = self.projects.read(cx).last().cloned().unwrap_or_default();
         let rows = projects.into_iter().map(|p| {
             let current = p.path == project;
@@ -74,8 +75,10 @@ impl Navigation {
                     .when(current, |el| el.child(icon(Key::Check, Size::Xs))),
             )
         });
-        let menu = open.then(|| {
+        let menu = open.map(|trigger| {
             let viewport = window.viewport_size();
+            // `Popover`'s MARGIN: it flips above or slides left rather than leave the window.
+            let margin = zpx(8.0).to_pixels(rem);
             // `Popover`'s modal backdrop: a click anywhere outside the panel closes it.
             let backdrop = deferred(
                 anchored()
@@ -93,29 +96,33 @@ impl Navigation {
                     ),
             )
             .with_priority(1);
-            let panel = deferred(tracked(
-                "project-picker-menu",
-                div()
-                    .id("project-picker-menu")
-                    .absolute()
-                    .top_full()
-                    .mt(zpx(4.0))
-                    .left_0()
-                    .min_w_full()
-                    .max_h(zpx(320.0))
-                    .overflow_y_scroll()
-                    .occlude()
-                    .p(zpx(6.0))
-                    .rounded(zpx(5.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .shadow(pop(cx))
-                    .flex()
-                    .flex_col()
-                    .whitespace_nowrap()
-                    .children(rows.collect::<Vec<_>>()),
-            ))
+            let panel = deferred(
+                anchored()
+                    .attach(trigger, Anchor::BottomLeft)
+                    .offset(point(px(0.0), zpx(4.0).to_pixels(rem)))
+                    .snap_to_window_with_margin(Edges::all(margin))
+                    .child(tracked(
+                        "project-picker-menu",
+                        div()
+                            .id("project-picker-menu")
+                            .relative()
+                            .min_w(trigger.size.width)
+                            .max_w(viewport.width - margin * 2.0)
+                            .max_h(zpx(320.0))
+                            .overflow_y_scroll()
+                            .occlude()
+                            .p(zpx(6.0))
+                            .rounded(zpx(5.0))
+                            .border_1()
+                            .border_color(t.edge)
+                            .bg(t.panel)
+                            .shadow(pop(cx))
+                            .flex()
+                            .flex_col()
+                            .whitespace_nowrap()
+                            .children(rows.collect::<Vec<_>>()),
+                    )),
+            )
             .with_priority(2);
             [backdrop.into_any_element(), panel.into_any_element()]
         });
@@ -126,6 +133,7 @@ impl Navigation {
                 .relative()
                 .mx(zpx(-6.0))
                 .min_w_0()
+                .max_w(Type::H2.ch(window, cx) * 40.0)
                 .typed(Type::H2)
                 .text_color(t.ink)
                 .child(tracked(
@@ -143,7 +151,10 @@ impl Navigation {
                         .cursor_pointer()
                         .hover(move |s| s.bg(t.edge.opacity(0.5)))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.project_picker = !this.project_picker;
+                            this.project_picker = match this.project_picker {
+                                Some(_) => None,
+                                None => Tracker::find(cx, "project-picker"),
+                            };
                             cx.notify();
                         }))
                         .child(div().min_w_0().truncate().child(name))
@@ -161,8 +172,8 @@ impl Navigation {
 
     pub(super) fn picker_dump(&self, project: &str) -> Value {
         json!({
-            "open": self.project_picker,
-            "checked": self.project_picker.then_some(project),
+            "open": self.project_picker.is_some(),
+            "checked": self.project_picker.map(|_| project),
         })
     }
 }
