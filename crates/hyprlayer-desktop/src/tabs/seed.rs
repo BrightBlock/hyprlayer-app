@@ -7,10 +7,10 @@ use gpui::{App, Context};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::{AppSettings, MultiplexerSettings};
 use hyprlayer_core::RuntimeEvent;
-use hyprlayer_models::{PtyAgent, Session, SessionOrigin, UiRequest};
+use hyprlayer_models::{PtyAgent, Session, SessionOrigin, Stage, UiRequest};
 use hyprlayer_proto::WireError;
 
-use crate::features::session_extras::sessions::session_title;
+use crate::features::session_extras::sessions::{session_title, stage_label};
 use crate::features::terminal::{agent_tab, attached_tab, is_agent_tab, TERMINAL};
 use crate::navigation::Navigation;
 use crate::tabs::tree::{TabSpec, WsTabs, SESSION};
@@ -122,14 +122,10 @@ fn first_tabs(
         .collect();
     sessions.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
     let adopted: Vec<TabSpec> = sessions
-        .into_iter()
+        .iter()
         .map(|s| TabSpec {
-            kind: SESSION.into(),
-            key: Some(s.id),
-            title: s.title.unwrap_or_else(|| "Agent".into()),
             adopted: true,
-            origin: Some(s.origin),
-            ..Default::default()
+            ..session_tab(s)
         })
         .chain(
             running
@@ -359,6 +355,23 @@ impl Navigation {
         self.tabs(&session.workstream_id).open(session_tab(session));
         self.save();
         cx.notify();
+    }
+
+    /// `selectAgentTab` by id: titled as the live list's row is, else by `stage`.
+    pub fn select_session_tab(
+        &mut self,
+        workstream: &str,
+        session: &str,
+        stage: Stage,
+        cx: &mut Context<Self>,
+    ) {
+        let row = (self.sessions.read(cx).last().into_iter().flatten())
+            .find(|a| a.session.id == session)
+            .map(|a| a.session.clone());
+        match row {
+            Some(row) => self.open_session_tab(&row, cx),
+            None => self.select_agent_tab(workstream, session, stage_label(stage), cx),
+        }
     }
 
     /// `adoptPtyTitle`: into the agent tab bound to `terminal`, unless an action's or already held.
