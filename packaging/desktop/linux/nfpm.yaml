@@ -16,31 +16,29 @@ priority: optional
 provides:
   - @LINUX_PROVIDES@
 
-# GPUI links xcb and xkbcommon, and loads Vulkan, Wayland and fontconfig at run time.
+# GPUI links xcb and xkbcommon and loads Vulkan and Wayland at run time; the server links zlib.
 overrides:
   deb:
     depends:
       - libc6
       - libgcc-s1
+      - zlib1g
       - libxcb1
       - libxkbcommon0
       - libxkbcommon-x11-0
       - libwayland-client0
       - libvulkan1
-      - libfontconfig1
-      - libfreetype6
       - git
     recommends:
       - mesa-vulkan-drivers
   rpm:
     depends:
+      - libz.so.1()(64bit)
       - libxcb
       - libxkbcommon
       - libxkbcommon-x11
       - libwayland-client
       - vulkan-loader
-      - fontconfig
-      - freetype
       - git
     recommends:
       - mesa-vulkan-drivers

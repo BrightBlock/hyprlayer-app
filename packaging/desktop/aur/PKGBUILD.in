@@ -7,8 +7,8 @@ pkgdesc="@PKGDESC@"
 arch=('x86_64')
 url="@HOMEPAGE@"
 license=('LicenseRef-proprietary')
-depends=('glibc' 'gcc-libs' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'vulkan-icd-loader'
-         'fontconfig' 'freetype2' 'git' 'hicolor-icon-theme')
+depends=('glibc' 'libgcc' 'zlib' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'vulkan-icd-loader'
+         'git' 'hicolor-icon-theme')
 optdepends=('claude-code: run Claude Code agent sessions in-app'
             'nodejs: runtime for agent CLIs installed through npm')
 # The stable and rc packages are the two AUR channels: installing one replaces the other.
