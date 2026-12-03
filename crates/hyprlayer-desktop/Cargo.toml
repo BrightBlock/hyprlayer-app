@@ -1,7 +1,8 @@
 [package]
 name = "hyprlayer-desktop"
 description = "The Hyprlayer GPUI desktop client"
-version.workspace = true
+# Its own line while Tauri still ships: an RC never moves the Tauri app's version.
+version = "0.10.0-rc.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -15,6 +16,8 @@ name = "hyprlayer-native"
 path = "src/main.rs"
 
 [features]
+# A build packaging ships: the release identifier, the self-updater and the idle server update.
+packaged = []
 # The drive bridge in a release build, for a live check on a release exe (ADR-0013).
 drive-bridge = []
 # Lets an E2E test hold Stop's escalation check (`HOLD_STOP_CHECKS`) and the OSC 52 gesture window

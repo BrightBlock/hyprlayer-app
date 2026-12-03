@@ -13,9 +13,14 @@ use hyprlayer_server::APP_IDENTIFIER;
 
 use crate::features::tour::release_notes::Release;
 
-/// The Tauri dev app's identifier: both dev clients share one profile until G14 (ADR-0013).
+/// A packaged build is the release app, on its profile; any other build shares the Tauri dev
+/// app's, so both dev clients share one profile (ADR-0013).
 pub fn default_identifier() -> String {
-    format!("{APP_IDENTIFIER}.dev")
+    if cfg!(feature = "packaged") {
+        APP_IDENTIFIER.to_string()
+    } else {
+        format!("{APP_IDENTIFIER}.dev")
+    }
 }
 
 /// How this process was launched. `HYPRLAYER_APP_*_DIR` are not read: a shell may export the
@@ -28,7 +33,7 @@ pub struct Launch {
 }
 
 pub const USAGE: &str = "usage: hyprlayer-native [--identifier <id>] [--profile-dir <dir>] [--attach <server-data-dir>]
-  --identifier   profile identifier (default ai.brightblock.hyprlayer.dev)
+  --identifier   profile identifier (default ai.brightblock.hyprlayer when packaged, else ai.brightblock.hyprlayer.dev)
   --profile-dir  keep config, data and logs under <dir>/{config,data,logs} instead of the identifier's dirs
   --attach       attach to the server already running on that data dir; never spawn or replace one";
 
