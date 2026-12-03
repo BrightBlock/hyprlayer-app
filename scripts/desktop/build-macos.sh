@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Builds the GPUI desktop's macOS arm64 release from this checkout, on a Mac: the signed Hyprlayer.app,
 # its dmg, the updater tarball and the bundle's server, under <out>.
-#   scripts/desktop/build-macos.sh [--features <list>] [--out <dir>] [--adhoc] [--no-notarize]
+#   scripts/desktop/build-macos.sh [--features <list>] [--out <dir>] [--adhoc] [--no-notarize] [--dev]
 # A Developer ID build takes APPLE_SIGNING_IDENTITY; notarizing takes APPLE_API_KEY, APPLE_API_ISSUER
-# and APPLE_API_KEY_PATH. --adhoc signs ad hoc and never notarizes.
+# and APPLE_API_KEY_PATH. --adhoc signs ad hoc and never notarizes. --dev builds the dev install's app
+# for this Mac's arch: names.dev.env's names and profile, ad hoc, no packaged feature, no dmg or tarball.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -11,12 +12,14 @@ FEATURES=packaged
 OUT=target/desktop-release/macos
 ADHOC=0
 NOTARIZE=1
+DEV=0
 while (($#)); do
   case $1 in
     --features) FEATURES=${2?}; shift 2 ;;
     --out) OUT=${2:?}; shift 2 ;;
     --adhoc) ADHOC=1; NOTARIZE=0; shift ;;
     --no-notarize) NOTARIZE=0; shift ;;
+    --dev) DEV=1; ADHOC=1; NOTARIZE=0; FEATURES=; shift ;;
     *) sed -n '4p' "$0" >&2; exit 2 ;;
   esac
 done
@@ -25,6 +28,7 @@ step() { printf '\033[1;36m→ %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == Darwin ]] || die "build-macos.sh runs on macOS"
+[[ $DEV == 0 || ,$FEATURES, != *,packaged,* ]] || die "--dev never builds the packaged feature"
 if [[ $ADHOC == 1 ]]; then
   SIGN=(--sign -)
 else
@@ -40,9 +44,19 @@ fi
 . scripts/zig.sh
 hl_zig "$PWD"
 . packaging/desktop/names.env
-TRIPLE=aarch64-apple-darwin
+RENDER=(scripts/desktop/render.sh)
+if [[ $DEV == 1 ]]; then
+  . packaging/desktop/names.dev.env
+  RENDER+=(--dev)
+  export HYPRLAYER_DESKTOP_IDENTIFIER="$IDENTIFIER"
+  TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+  # A dev version carries build metadata (dev-version.sh), which version.sh's release spellings refuse.
+  VERSION="$(sed -nE 's/^version = "(.*)"$/\1/p' crates/hyprlayer-desktop/Cargo.toml | head -n1)"
+else
+  TRIPLE=aarch64-apple-darwin
+  VERSION="$(scripts/desktop/version.sh current)"
+fi
 rustup target list --installed | grep -qx "$TRIPLE" || rustup target add "$TRIPLE"
-VERSION="$(scripts/desktop/version.sh current)"
 step "Compiling the desktop $VERSION (features: ${FEATURES:-none}) and hyprlayer-server for $TRIPLE"
 scripts/desktop/compile.sh "$TRIPLE" "$FEATURES"
 BIN="${CARGO_TARGET_DIR:-target}/$TRIPLE/release"
@@ -59,7 +73,7 @@ cp src-tauri/icons/icon.icns "$APP/Contents/Resources/icon.icns"
 # The deployment target the compiler wrote into the binary, so Finder refuses an OS it cannot run on.
 MIN_MACOS="$(otool -l "$APP/Contents/MacOS/$MAC_EXECUTABLE" | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "minos" { print $2; exit }')"
 [[ -n $MIN_MACOS ]] || die "no LC_BUILD_VERSION minos in the binary"
-scripts/desktop/render.sh packaging/desktop/macos/Info.plist VERSION="$VERSION" MIN_MACOS="$MIN_MACOS" \
+"${RENDER[@]}" packaging/desktop/macos/Info.plist VERSION="$VERSION" MIN_MACOS="$MIN_MACOS" \
   >"$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
@@ -77,6 +91,13 @@ if [[ $NOTARIZE == 1 ]]; then
     --issuer "$APPLE_API_ISSUER" --wait
   xcrun stapler staple "$APP"
   rm -rf "$(dirname "$ZIP")"
+fi
+
+if [[ $DEV == 1 ]]; then
+  echo ""
+  echo "VERSION=$VERSION"
+  echo "APP=$APP"
+  exit 0
 fi
 
 # The bundle at the tarball's root, as Tauri's updater strips the first component and renames the rest

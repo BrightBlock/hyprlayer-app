@@ -47,4 +47,40 @@ moved); pass `--uninstall` / `-Uninstall` to remove it, `--help` for the rest of
 the flags. Prerequisites are the full build toolchain above — no signing or
 publish credentials.
 
+### The GPUI desktop
+
+`--gpui` (`-Gpui` on Windows) builds and installs the GPUI desktop
+(`crates/hyprlayer-desktop`) from the same clone instead of the Tauri app.
+It installs beside both the release and the Tauri dev install, and it runs on
+the Tauri dev install's profile, `ai.brightblock.hyprlayer.main`, so the two dev
+clients share one server, its sessions and its hosts. It needs git, cargo and
+Zig, but not pnpm or node.
+
+```sh
+scripts/dev-install-linux.sh --gpui      # or the gh api one-liner above, with --gpui
+scripts/dev-install-macos.sh --gpui
+scripts/dev-install-linux.sh --gpui --uninstall
+```
+
+```powershell
+& ([scriptblock]::Create((gh api repos/BrightBlock/hyprlayer-app/contents/scripts/dev-install-windows.ps1 -H 'Accept: application/vnd.github.raw' | Out-String))) -Gpui
+```
+
+| Platform | Installs |
+| --- | --- |
+| Linux | `~/.local/lib/hyprlayer-dev-gpui/` (the app and its server), a `Hyprlayer-Dev-GPUI` link in `~/.local/bin`, a launcher entry and icons. Window class `Hyprlayer-Debug-main`. |
+| macOS | `~/Applications/Hyprlayer Dev GPUI.app`, signed ad hoc, bundle id `ai.brightblock.hyprlayer.main.gpui`, built for this Mac's arch |
+| Windows | `%LOCALAPPDATA%\Programs\Hyprlayer-Dev-GPUI\`, a "Hyprlayer Dev GPUI" Start-menu shortcut and the AUMID `ai.brightblock.hyprlayer.main` |
+
+It is a build without the `packaged` feature, so it never checks for updates and
+never updates the server on its own. The build bakes in the profile through
+`HYPRLAYER_DESKTOP_IDENTIFIER`. Every name comes from
+`packaging/desktop/names.dev.env`, read over the release's `names.env`. macOS
+builds through `scripts/desktop/build-macos.sh --dev`, Linux through
+`scripts/desktop/compile.sh`, and the versions take the same `+dev.<count>.<sha>`
+stamp as the Tauri dev install (`scripts/desktop/dev-version.sh`).
+`--remote` and `--restart-when-idle` work as they do for the Tauri app. The
+"GPUI" names last only while both apps exist: when the Tauri app is deleted,
+the GPUI install takes over the "Hyprlayer Dev" names and `--gpui` goes away.
+
 See [RELEASING.md](RELEASING.md) for how releases and in-app updates are published.

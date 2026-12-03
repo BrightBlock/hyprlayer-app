@@ -37,7 +37,15 @@ for icon in "${ICON_MAP[@]}"; do
   INSTALL_PATHS+=("$PREFIX/share/icons/hicolor/${icon%%:*}/apps/$BIN_NAME.png")
 done
 
+# --gpui: the GPUI desktop on the same profile, its server beside it in its own dir. Its other
+# names come from packaging/desktop/names.dev.env at the built commit; the manifest lists what it
+# installed, so --uninstall needs no checkout.
+GPUI_LIB="$PREFIX/lib/hyprlayer-dev-gpui"
+GPUI_STAMP="$CACHE_DIR/installed-gpui"
+GPUI_MANIFEST="$CACHE_DIR/installed-gpui.paths"
+
 REF="origin/main"
+GPUI=0
 FORCE=0
 FETCH=1
 UNINSTALL=0
@@ -53,6 +61,8 @@ usage() {
   printf '%s\n' \
     'dev-install-linux.sh - build and install "Hyprlayer Dev" from origin/main' \
     '' \
+    '  --gpui                the GPUI desktop ("Hyprlayer Dev GPUI") instead of the Tauri' \
+    '                        app, on the same profile; with --uninstall, remove that one' \
     '  --force               rebuild even if the ref has not moved' \
     '  --ref <ref>           track something else (a branch, tag, SHA)' \
     '  --no-fetch            use what is already fetched (offline)' \
@@ -73,6 +83,7 @@ refresh_caches() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --gpui)      GPUI=1; shift ;;
     --force)     FORCE=1; shift ;;
     --no-fetch)  FETCH=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
@@ -85,6 +96,27 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ $GPUI -eq 1 ]]; then
+  STAMP="$GPUI_STAMP"
+  INSTALLED_BIN="$GPUI_LIB/hyprlayer-native"
+  INSTALLED_SERVER="$GPUI_LIB/hyprlayer-server"
+fi
+
+if [[ $UNINSTALL -eq 1 && $GPUI -eq 1 ]]; then
+  step "Removing the GPUI dev install"
+  if [[ -f "$GPUI_MANIFEST" ]]; then
+    while IFS= read -r path; do rm -fv "$path"; done <"$GPUI_MANIFEST"
+  fi
+  rmdir "$GPUI_LIB" 2>/dev/null || true
+  rm -fv "$GPUI_MANIFEST" "$STAMP"
+  refresh_caches
+  info "Kept (delete by hand if you want a clean slate; the Tauri dev install shares them):"
+  info "  build cache  $CACHE_DIR"
+  info "  app data     $DATA_DIR"
+  info "  settings     $CONFIG_DIR"
+  exit 0
+fi
+
 if [[ $UNINSTALL -eq 1 ]]; then
   step "Removing $APP_NAME"
   rm -fv "${INSTALL_PATHS[@]}" "$STAMP"
@@ -96,7 +128,9 @@ if [[ $UNINSTALL -eq 1 ]]; then
   exit 0
 fi
 
-for tool in git cargo pnpm node install; do
+TOOLS=(git cargo pnpm node install)
+[[ $GPUI -eq 0 ]] || TOOLS=(git cargo rustc install)
+for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || die "missing required tool: $tool"
 done
 
@@ -153,6 +187,60 @@ install_remotes() {
   done
 }
 
+install_gpui() {
+  [[ -f packaging/desktop/names.dev.env && -f scripts/desktop/dev-version.sh ]] \
+    || die "$SHORT predates the GPUI dev install (no packaging/desktop/names.dev.env)"
+  . packaging/desktop/names.env
+  . packaging/desktop/names.dev.env
+  [[ "$IDENTIFIER" == "$APP_ID" ]] || die "names.dev.env's profile is $IDENTIFIER, not $APP_ID"
+  local version triple bin path
+  if [[ $VERSION_SUFFIX -eq 1 ]]; then
+    version="$(scripts/desktop/dev-version.sh "+dev.$COMMITS.$SHORT")"
+  else
+    version="$(sed -nE 's/^version = "(.*)"$/\1/p' crates/hyprlayer-desktop/Cargo.toml | head -n1)"
+  fi
+  triple="$(rustc -vV | sed -n 's/^host: //p')"
+
+  step "Building $PRODUCT_NAME $version (release profile, no packaged feature)"
+  info "target dir: $TARGET_DIR — first run is a cold build, later runs are incremental"
+  export CARGO_TARGET_DIR="$TARGET_DIR"
+  HYPRLAYER_DESKTOP_IDENTIFIER="$IDENTIFIER" scripts/desktop/compile.sh "$triple" ""
+  bin="$TARGET_DIR/$triple/release"
+
+  step "Installing to $PREFIX"
+  local installed=("$INSTALLED_BIN" "$INSTALLED_SERVER" "$PREFIX/bin/$LINUX_BIN"
+    "$PREFIX/share/applications/$LINUX_BIN.desktop")
+  mkdir -p "$GPUI_LIB" "$PREFIX/bin" "$PREFIX/share/applications"
+  # Renamed over, not written into: the server is usually running from here.
+  install -m 755 "$bin/hyprlayer-native" "$INSTALLED_BIN.new"
+  mv -f "$INSTALLED_BIN.new" "$INSTALLED_BIN"
+  install -m 755 "$bin/hyprlayer-server" "$INSTALLED_SERVER.new"
+  mv -f "$INSTALLED_SERVER.new" "$INSTALLED_SERVER"
+  ln -sfn "$INSTALLED_BIN" "$PREFIX/bin/$LINUX_BIN"
+  for icon in 32x32:32x32.png 128x128:128x128.png 256x256:128x128@2x.png; do
+    path="$PREFIX/share/icons/hicolor/${icon%%:*}/apps/$LINUX_BIN.png"
+    mkdir -p "$(dirname "$path")"
+    install -m 644 "src-tauri/icons/${icon##*:}" "$path"
+    installed+=("$path")
+  done
+  scripts/desktop/render.sh --dev packaging/desktop/linux/hyprlayer-desktop.desktop \
+    >"$PREFIX/share/applications/$LINUX_BIN.desktop"
+  refresh_caches
+  printf '%s\n' "${installed[@]}" >"$GPUI_MANIFEST"
+  printf '%s\n' "$SHA" >"$STAMP"
+
+  step "Installed $PRODUCT_NAME $version"
+  info "commit    $SHORT — $SUBJECT"
+  info "path      $INSTALLED_BIN"
+  info "launch    $LINUX_BIN   (or \"$PRODUCT_NAME\" in the app launcher; window class $LINUX_WM_CLASS)"
+  info "data      $DATA_DIR  (the Tauri dev install's profile, separate from the released app)"
+  if [[ -n "$REPO" ]]; then
+    info "refresh   $REPO/scripts/dev-install-linux.sh --gpui"
+  else
+    info "refresh   $BOOTSTRAP --gpui"
+  fi
+}
+
 if [[ $FORCE -eq 0 && -x "$INSTALLED_BIN" && -f "$STAMP" ]] && grep -qx "$SHA" "$STAMP"; then
   step "Already on $REF ($SHORT — $SUBJECT)"
   info "Nothing to build. Use --force to rebuild anyway."
@@ -170,6 +258,13 @@ git -C "$SRC_DIR" clean -qfd
 cd "$SRC_DIR"
 . scripts/zig.sh
 hl_zig "$PWD"
+
+if [[ $GPUI -eq 1 ]]; then
+  install_gpui
+  restart_when_idle
+  install_remotes
+  exit 0
+fi
 
 # package.json only bumps in the release commit, so a build off untagged main would
 # report the *previous* release and the updater would offer an upgrade to the one it

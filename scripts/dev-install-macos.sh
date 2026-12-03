@@ -26,7 +26,13 @@ APP_NAME="Hyprlayer Dev"
 APP_BUNDLE="$APPDIR/$APP_NAME.app"
 DATA_DIR="$HOME/Library/Application Support/$APP_ID"
 
+# --gpui: the GPUI desktop on the same profile, its names from packaging/desktop/names.dev.env at
+# the built commit. The manifest names the bundle it installed, so --uninstall needs no checkout.
+GPUI_STAMP="$CACHE_DIR/installed-gpui"
+GPUI_MANIFEST="$CACHE_DIR/installed-gpui.paths"
+
 REF="origin/main"
+GPUI=0
 FORCE=0
 FETCH=1
 UNINSTALL=0
@@ -43,6 +49,8 @@ usage() {
   printf '%s\n' \
     'dev-install-macos.sh - build and install "Hyprlayer Dev" from origin/main' \
     '' \
+    '  --gpui                the GPUI desktop ("Hyprlayer Dev GPUI.app") instead of the' \
+    '                        Tauri app, on the same profile; with --uninstall, remove that one' \
     '  --force               rebuild even if the ref has not moved' \
     '  --ref <ref>           track something else (a branch, tag, SHA)' \
     '  --no-fetch            use what is already fetched (offline)' \
@@ -56,6 +64,7 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --gpui)      GPUI=1; shift ;;
     --force)     FORCE=1; shift ;;
     --no-fetch)  FETCH=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
@@ -68,6 +77,21 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ $GPUI -eq 1 ]]; then
+  STAMP="$GPUI_STAMP"
+  APP_BUNDLE="$(head -n1 "$GPUI_MANIFEST" 2>/dev/null || true)"
+fi
+
+if [[ $UNINSTALL -eq 1 && $GPUI -eq 1 ]]; then
+  step "Removing the GPUI dev install"
+  if [[ -n "$APP_BUNDLE" ]]; then rm -rf "$APP_BUNDLE"; info "removed $APP_BUNDLE"; fi
+  rm -fv "$GPUI_MANIFEST" "$STAMP"
+  info "Kept (delete by hand if you want a clean slate; the Tauri dev install shares them):"
+  info "  build cache  $CACHE_DIR"
+  info "  app data     $DATA_DIR"
+  exit 0
+fi
+
 if [[ $UNINSTALL -eq 1 ]]; then
   step "Removing $APP_NAME"
   rm -rfv "$APP_BUNDLE" "$STAMP"
@@ -77,7 +101,9 @@ if [[ $UNINSTALL -eq 1 ]]; then
   exit 0
 fi
 
-for tool in git cargo pnpm node; do
+TOOLS=(git cargo pnpm node)
+[[ $GPUI -eq 0 ]] || TOOLS=(git cargo rustc rustup)
+for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || die "missing required tool: $tool"
 done
 
@@ -135,6 +161,51 @@ install_remotes() {
   done
 }
 
+install_gpui() {
+  [[ -f packaging/desktop/names.dev.env && -f scripts/desktop/dev-version.sh ]] \
+    || die "$SHORT predates the GPUI dev install (no packaging/desktop/names.dev.env)"
+  . packaging/desktop/names.env
+  . packaging/desktop/names.dev.env
+  [[ "$IDENTIFIER" == "$APP_ID" ]] || die "names.dev.env's profile is $IDENTIFIER, not $APP_ID"
+  [[ $VERSION_SUFFIX -eq 0 ]] || scripts/desktop/dev-version.sh "+dev.$COMMITS.$SHORT" >/dev/null
+
+  local out="$CACHE_DIR/gpui-out" built version
+  step "Building $PRODUCT_NAME (release profile, no packaged feature, ad hoc)"
+  info "target dir: $TARGET_DIR — first run is a cold build, later runs are incremental"
+  export CARGO_TARGET_DIR="$TARGET_DIR"
+  unset APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
+  scripts/desktop/build-macos.sh --dev --out "$out" | tee "$CACHE_DIR/gpui-build.log"
+  built="$(sed -n 's/^APP=//p' "$CACHE_DIR/gpui-build.log")"
+  version="$(sed -n 's/^VERSION=//p' "$CACHE_DIR/gpui-build.log")"
+  [[ -d "$built" ]] || die "expected bundle not found: $built"
+
+  APP_BUNDLE="$APPDIR/$MAC_APP"
+  step "Installing to $APPDIR"
+  if pgrep -f "$APP_BUNDLE/Contents/MacOS/" >/dev/null 2>&1; then
+    warn "$PRODUCT_NAME is running — quit it and rerun for a clean swap"
+  fi
+  mkdir -p "$APPDIR"
+  local stage="$APPDIR/.$MAC_APP.new"
+  rm -rf "$stage"
+  ditto "$built" "$stage"
+  rm -rf "$APP_BUNDLE"
+  mv "$stage" "$APP_BUNDLE"
+  touch "$APP_BUNDLE"
+  printf '%s\n' "$APP_BUNDLE" >"$GPUI_MANIFEST"
+  printf '%s\n' "$SHA" >"$STAMP"
+
+  step "Installed $PRODUCT_NAME $version"
+  info "commit    $SHORT — $SUBJECT"
+  info "path      $APP_BUNDLE"
+  info "launch    open -a \"$PRODUCT_NAME\"   (or \"$PRODUCT_NAME\" in Spotlight)"
+  info "data      $DATA_DIR  (the Tauri dev install's profile, separate from the released app)"
+  if [[ -n "$REPO" ]]; then
+    info "refresh   $REPO/scripts/dev-install-macos.sh --gpui"
+  else
+    info "refresh   $BOOTSTRAP --gpui"
+  fi
+}
+
 if [[ $FORCE -eq 0 && -d "$APP_BUNDLE" && -f "$STAMP" ]] && grep -qx "$SHA" "$STAMP"; then
   step "Already on $REF ($SHORT — $SUBJECT)"
   info "Nothing to build. Use --force to rebuild anyway."
@@ -152,6 +223,13 @@ git -C "$SRC_DIR" clean -qfd
 cd "$SRC_DIR"
 . scripts/zig.sh
 hl_zig "$PWD"
+
+if [[ $GPUI -eq 1 ]]; then
+  install_gpui
+  restart_when_idle
+  install_remotes
+  exit 0
+fi
 
 # package.json only bumps in the release commit, so a build off untagged main would
 # report the *previous* release and the updater would offer an upgrade to the one it

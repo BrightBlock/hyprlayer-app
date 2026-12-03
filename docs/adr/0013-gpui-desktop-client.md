@@ -50,7 +50,9 @@ lost link never presents stale rows.
 - The client resolves the same per-identifier dirs Tauri does (`hyprlayer_client::paths`). The
   default identifier is the Tauri dev app's, `ai.brightblock.hyprlayer.dev`, so both dev
   clients share one profile, one server and one `hosts.json`. A `packaged` build defaults to the
-  release identifier (see "Packaged builds and updates").
+  release identifier (see "Packaged builds and updates"). Any other build takes
+  `HYPRLAYER_DESKTOP_IDENTIFIER` at compile time as its default instead, which the dev install
+  (`dev-install-*.sh --gpui`) sets to the Tauri dev install's `ai.brightblock.hyprlayer.main`.
 - `--identifier`, `--profile-dir <dir>` (config, data and logs under `<dir>`) and
   `--attach <server-data-dir>` choose the profile. `--attach` connects to a running server and
   never spawns or replaces one.
