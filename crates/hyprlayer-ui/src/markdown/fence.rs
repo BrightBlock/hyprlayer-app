@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     div, point, prelude::FluentBuilder as _, size, AnyElement, App, AvailableSpace, Bounds,
-    ClipboardItem, DispatchPhase, Element, ElementId, GlobalElementId, InspectorElementId,
+    DispatchPhase, Element, ElementId, GlobalElementId, InspectorElementId,
     InteractiveElement as _, IntoElement, LayoutId, MouseMoveEvent, ParentElement as _, Pixels,
     SharedString, StatefulInteractiveElement as _, Style, Styled as _, Window,
 };
@@ -104,7 +104,7 @@ impl Header {
             .child(if done { "COPIED" } else { "COPY" })
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                crate::copy::copy(code.to_string(), cx);
                 copied.set(Some(Instant::now()));
                 window.refresh();
                 window

@@ -25,6 +25,8 @@ PLATFORM=linux/amd64
 # The tier's remote-host Dockerfile on trixie: the released hyprlayer CLI needs glibc 2.38, bookworm has 2.36.
 IMAGE=hyprlayer-verify/remote-host:$TAG
 OUT=$ROOT/target/e2e/linux$SUFFIX/release
+# Per checkout, as containers.rs keys it: a target volume shared across worktrees serves other branches' stale builds.
+KEY=$(basename "$ROOT" | tr -c 'A-Za-z0-9_.\n-' -)
 
 ensure_tag() { docker image inspect "$2" > /dev/null 2>&1 || echo "FROM $1" | docker build --quiet --platform $PLATFORM --tag "$2" - > /dev/null; }
 image() { docker build --quiet --platform $PLATFORM --build-arg "BASE=$2" --tag "$3" "$ROOT/crates/hyprlayer-e2e/containers/$1" > /dev/null; }
@@ -42,12 +44,16 @@ build() {
     src=$("$ROOT/scripts/remote-host.sh" sync | tail -1)
     out=$src.out
   fi
+  local target=hyprlayer-e2e-target$SUFFIX-$KEY
+  "$ROOT/scripts/sweep-target-volumes.sh" "$target"
   # Two builds, so the server's features match the tier's and its cache doesn't churn.
   docker run --rm --platform $PLATFORM -v "$src:/src:ro" -v "$out:/out" \
-    -v hyprlayer-e2e-cargo$SUFFIX:/usr/local/cargo/registry -v hyprlayer-e2e-target$SUFFIX:/target \
+    -v hyprlayer-e2e-cargo$SUFFIX:/usr/local/cargo/registry \
+    --mount "type=volume,src=$target,dst=/target,volume-label=hyprlayer.per-checkout=1" \
     -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_LTO=off -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-    -w /src hyprlayer-e2e/builder:$TAG sh -c '
-      cargo build --release --locked --quiet --package hyprlayer-server --bin hyprlayer-server \
+    -w /src hyprlayer-e2e/builder:$TAG bash -c '
+      . scripts/zig.sh && hl_zig /src \
+      && cargo build --release --locked --quiet --package hyprlayer-server --bin hyprlayer-server \
       && cargo build --release --locked --quiet --package hyprlayer-e2e --bin goal_claude \
       && for b in hyprlayer-server goal_claude; do cp /target/release/$b /out/.$b.tmp && mv -f /out/.$b.tmp /out/$b; done'
   [ -z "$REMOTE" ] || rsync -a -e "$ROOT/scripts/remote-host-ssh/ssh -p 22" \

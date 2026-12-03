@@ -8,8 +8,9 @@ ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 hl_need HL_LINUX_HOST HL_LINUX_USER
 DEST=$HL_LINUX_USER@$HL_LINUX_HOST
 SHIM=$ROOT/scripts/remote-host-ssh
-# One tree per checkout, so concurrent agents in other worktrees never share it.
+# One tree and one cargo target volume per checkout: cargo trusts mtimes, so a shared target reuses other branches' builds.
 SRC=hl-src/$(basename "$ROOT")
+KEY=$(basename "$ROOT" | tr -c 'A-Za-z0-9_.\n-' -)
 
 on_host() { PATH=$SHIM:$PATH ssh -p 22 "$DEST" "$@"; }
 
@@ -54,9 +55,11 @@ case "$cmd" in
       --tag hyprlayer-builder/windows "$ROOT/scripts/builders/windows" > /dev/null
     args=${*:---workspace --all-targets}
     # tauri-build writes into its crate and wants the sidecar to exist: clippy runs on a copy, with a stub sidecar.
-    docker run --rm --init -v "$src:/src:ro" -v hyprlayer-builder-windows-target:/target \
+    "$ROOT/scripts/sweep-target-volumes.sh" "hyprlayer-builder-windows-target-$KEY"
+    docker run --rm --init -v "$src:/src:ro" \
+      --mount "type=volume,src=hyprlayer-builder-windows-target-$KEY,dst=/target,volume-label=hyprlayer.per-checkout=1" \
       -v hyprlayer-builder-windows-cargo:/usr/local/cargo/registry --entrypoint bash hyprlayer-builder/windows -c \
-      "cp -a /src /work && cd /work && mkdir -p src-tauri/binaries && touch src-tauri/binaries/hyprlayer-server-x86_64-pc-windows-msvc.exe && export CARGO_TARGET_DIR=/target && eval \"\$(cargo xwin env --target x86_64-pc-windows-msvc)\" \
+      "cp -a /src /work && cd /work && . scripts/zig.sh && hl_zig /work && mkdir -p src-tauri/binaries && touch src-tauri/binaries/hyprlayer-server-x86_64-pc-windows-msvc.exe && export CARGO_TARGET_DIR=/target && eval \"\$(cargo xwin env --target x86_64-pc-windows-msvc)\" \
         && cargo clippy --locked --target x86_64-pc-windows-msvc $args -- -D warnings"
     ;;
   *) sed -n 3p "$0" >&2; exit 2 ;;

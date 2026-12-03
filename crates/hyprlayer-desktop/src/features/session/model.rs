@@ -50,9 +50,11 @@ pub static HOLD_STOP_CHECKS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Error codes the next sends fail with, in order, before they reach the server.
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
 pub static FAIL_SENDS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
 /// A `stale_transcript` refusal names the send's own revision, so there is nothing to pull.
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
 fn refused(base_rev: Option<u64>) -> Option<WireError> {
     if let Some(code) = FAIL_SENDS
         .lock()
@@ -74,6 +76,11 @@ fn refused(base_rev: Option<u64>) -> Option<WireError> {
             ),
         });
     }
+    None
+}
+
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", feature = "test-support")))]
+fn refused(_: Option<u64>) -> Option<WireError> {
     None
 }
 
