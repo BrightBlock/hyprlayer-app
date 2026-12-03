@@ -63,12 +63,18 @@
       ]
     },
     {
-      "step": "with the server back, Set up finishes and first run starts",
+      "step": "with the server back, Set up finishes, and first run waits for a project until Help starts it",
       "guards": [
         {
-          "guard": "the wizard closes and first run opens",
+          "guard": "the wizard closes with no tour, and Help › Take the tour opens first run",
           "ok": true,
-          "evidence": {}
+          "evidence": {
+            "closed": true,
+            "owed": true,
+            "waiting": true,
+            "picked": true,
+            "started": true
+          }
         }
       ]
     },

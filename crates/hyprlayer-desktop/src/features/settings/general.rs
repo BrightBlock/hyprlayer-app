@@ -1,5 +1,5 @@
-//! General (`GeneralSettings.tsx`): the Hyprlayer card, the default harness, tab titles, recaps,
-//! quitting and the setup wizard.
+//! General (`GeneralSettings.tsx`): this version's notes, the Hyprlayer card, the default harness,
+//! tab titles, recaps, quitting and the setup wizard.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -27,6 +27,7 @@ use super::ui::{self, click, pick};
 use super::{Ctx, Tab, DEFAULT_HARNESSES};
 use crate::config::Editors;
 use crate::error::UiError;
+use crate::features::tour::release_notes;
 use crate::navigation::NavEvent;
 use crate::query::Query;
 
@@ -228,12 +229,12 @@ impl Render for General {
             .w(zpx(220.0))
         };
 
-        // G13: the Updates card (not on macOS).
         div()
             .flex()
             .flex_col()
             .gap(zpx(14.0))
             .when_some(error, |el, e| el.child(ui::note(e.message, true, cx)))
+            .children(release_notes::bundled().map(|e| notes_card(e, cx)))
             .child(self.hyprlayer.clone())
             .child(
                 ui::card(cx)
@@ -319,6 +320,36 @@ impl Render for General {
 }
 
 /// `HarnessPicker`'s radio row: four bordered tiles, each `settings:general:default-harness:<key>`.
+/// `UpdatesCard` with nothing pending: where the release notes card's See all changes lands.
+fn notes_card(entry: &hyprlayer_models::ReleaseNotes, cx: &App) -> impl IntoElement {
+    let t = tokens(cx);
+    let summary = Some(entry.summary.as_str()).filter(|s| !s.is_empty());
+    tracked(
+        "settings-release-notes",
+        ui::card(cx)
+            .child(ui::card_head(
+                format!("What’s new in v{}", entry.version),
+                summary,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(2.0))
+                    .children(entry.notes.iter().map(|note| {
+                        div()
+                            .flex()
+                            .gap(zpx(8.0))
+                            .typed(Type::Body)
+                            .text_color(t.ink_dim)
+                            .child(div().flex_none().child("•"))
+                            .child(div().min_w_0().child(note.clone()))
+                    })),
+            ),
+    )
+}
+
 fn harness_picker(value: &str, on: ui::Pick, cx: &App) -> impl IntoElement {
     let t = tokens(cx);
     div()
@@ -383,6 +414,7 @@ impl Tab for General {
             "browsers": self.browser_choices().into_iter().map(|c| json!({ "value": c.value, "label": c.label })).collect::<Vec<_>>(),
             "error": store.error.as_ref().map(|e| &e.message),
             "hyprlayer": self.hyprlayer.read(cx).dump(cx),
+            "releaseNotes": release_notes::bundled().map(|e| json!({ "version": e.version, "notes": e.notes.len() })),
         })
     }
 }
