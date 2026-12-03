@@ -307,6 +307,13 @@ impl Tour {
             NavEvent::LeadMessaged(path) if Some(path) == project.as_ref() => run.sent = true,
             _ => return,
         }
+        // The send step's coach mark sits on the dock, so its send leaves the chat shut.
+        let sending = self.store.active().is_some_and(|t| {
+            t.step.try_it.as_ref().map(|t| t.signal) == Some(Signal::LeadMessageSent)
+        });
+        if sending && matches!(event, NavEvent::LeadMessaged(_)) {
+            self.nav.update(cx, |n, _| n.lead.expand_on_send = None);
+        }
         cx.notify();
     }
 
