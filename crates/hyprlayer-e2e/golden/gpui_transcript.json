@@ -66,7 +66,7 @@
           "guard": "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
           "ok": true,
           "evidence": {
-            "settling": 5,
+            "settling": 3,
             "redraws": 0
           }
         },
@@ -278,7 +278,7 @@
       ]
     },
     {
-      "step": "a message from another agent shows its kind, and Open agent opens that agent's tab",
+      "step": "a message from another agent shows its kind, and Open agent opens that agent's tab, titled as its row is",
       "guards": [
         {
           "guard": "the row carries the agent kind and its Open agent link, which shows the sender's workstream and tab",
@@ -294,11 +294,23 @@
             "reached": true,
             "route": "$WS"
           }
+        },
+        {
+          "guard": "the sender's workstream, never opened here, holds only its tab, titled by the server",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              [
+                "$SCOUT_SESSION",
+                "Scout title"
+              ]
+            ]
+          }
         }
       ]
     },
     {
-      "step": "Open agent on a sender that has ended opens its tab from its workstream's sessions, not a not-found toast",
+      "step": "Open agent on a sender that has ended opens its tab from its workstream's sessions, titled as its row is, not a not-found toast",
       "guards": [
         {
           "guard": "the ended sender's tab opens in its workstream",
@@ -309,6 +321,13 @@
             "linked": true,
             "route": "$WS",
             "active": "$GONE_SESSION"
+          }
+        },
+        {
+          "guard": "its tab reads the server's title",
+          "ok": true,
+          "evidence": {
+            "title": "Ghost title"
           }
         }
       ]

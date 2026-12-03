@@ -318,6 +318,15 @@ impl Default for WsTabs {
 }
 
 impl WsTabs {
+    /// `blankTabState`: no tabs yet, so the first one opened is the only one.
+    pub fn blank() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: BTreeMap::new(),
+            ..Self::default()
+        }
+    }
+
     fn next_tab_id(&self) -> u32 {
         let open = self.tabs.iter().map(|t| t.id);
         let archived = self.archived.iter().map(|a| a.id);

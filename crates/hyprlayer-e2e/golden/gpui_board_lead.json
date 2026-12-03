@@ -46,18 +46,37 @@
       ]
     },
     {
-      "step": "the expanded Lead chat's status bar carries its session controls",
+      "step": "the expanded Lead chat's status bar carries its session controls, and its sessions and scripts as `scriptsActiveWs`'s",
       "guards": [
         {
-          "guard": "expanded, the bar shows the Lead's model and effort",
+          "guard": "expanded, the bar shows the Lead's model and effort, and the sessions and scripts buttons",
           "ok": true,
           "evidence": {
+            "scripts-button": true,
+            "status-sessions": true,
             "status:effort": true,
             "status:model": true
           }
         },
         {
-          "guard": "minimized, the bar shows none of them, as the board alone has no focused session",
+          "guard": "the sessions list it opens holds the Lead's session",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "listed": true
+          }
+        },
+        {
+          "guard": "the scripts button opens and closes the Lead's dock, which the board never mounts",
+          "ok": true,
+          "evidence": {
+            "flagged": true,
+            "docked": false,
+            "unflagged": true
+          }
+        },
+        {
+          "guard": "minimized, the bar shows none of them, as the board alone has no workstream",
           "ok": true,
           "evidence": {
             "dock": "closed"
@@ -81,13 +100,39 @@
       ]
     },
     {
-      "step": "a card's session opens in a tab titled as its row is, which takes the server's title",
+      "step": "a card on an idle session opens its workstream with no session tab, as `openSession` gets no live sessionId",
       "guards": [
         {
-          "guard": "with neither title nor preview, the tab reads its stage's label, Implement",
+          "guard": "its tabs are only the default Agent tab",
           "ok": true,
           "evidence": {
-            "title": "Implement"
+            "tabs": [
+              [
+                null,
+                "Agent"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a card on a working session opens its tab after the default one, titled as its row is, which takes the server's title",
+      "guards": [
+        {
+          "guard": "with neither title nor preview, its tab reads its stage's label, Implement, after Agent",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              [
+                null,
+                "Agent"
+              ],
+              [
+                "$CARD_SESSION",
+                "Implement"
+              ]
+            ]
           }
         },
         {
@@ -100,25 +145,35 @@
       ]
     },
     {
-      "step": "a restored workstream opens its newest session in a tab titled as its row is",
+      "step": "a restored workstream opens on its newest session's tab alone, as `openSessionTab`'s blank state does",
       "guards": [
         {
-          "guard": "the restored session's tab reads General, its stage's label",
+          "guard": "its one tab is the restored session's, reading General, its stage's label",
           "ok": true,
           "evidence": {
-            "title": "General"
+            "tabs": [
+              [
+                "$RESTORED_SESSION",
+                "General"
+              ]
+            ]
           }
         }
       ]
     },
     {
-      "step": "a workstream first opened from the sidebar titles its running session's tab as its row is",
+      "step": "a workstream first opened from the sidebar shows its default Agent tab, not the session the user started",
       "guards": [
         {
-          "guard": "the adopted tab reads Implement, not Agent",
+          "guard": "its tabs are only the default Agent tab",
           "ok": true,
           "evidence": {
-            "title": "Implement"
+            "tabs": [
+              [
+                null,
+                "Agent"
+              ]
+            ]
           }
         }
       ]

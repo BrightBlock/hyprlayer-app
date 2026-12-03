@@ -296,7 +296,7 @@ fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
 }
 
 /// The open entries' picks, each classified with its registry row's goal brief.
-fn picks(nav: &Navigation, cx: &App) -> HashMap<String, Picked> {
+pub(crate) fn picks(nav: &Navigation, cx: &App) -> HashMap<String, Picked> {
     let registry = nav.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
     let models = open_models(nav, cx);
     fleet::pick(models.iter().filter_map(|m| m.read(cx).entry()).map(|e| {

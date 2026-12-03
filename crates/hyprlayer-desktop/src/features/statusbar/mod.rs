@@ -175,7 +175,8 @@ impl Navigation {
                 .text_color(t.ink_dim)
                 .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
         };
-        let sessions = crate::features::session_extras::sessions::button(self.route.item(), cx);
+        let workstream = self.scripts_workstream(cx);
+        let sessions = crate::features::session_extras::sessions::button(workstream.as_deref(), cx);
         let compact = self.compact();
         let thoughts = self.thoughts_sync_status(compact, cx);
         // `SyncStatus`'s `divided`: the server item leads with a rule only when thoughts shows.

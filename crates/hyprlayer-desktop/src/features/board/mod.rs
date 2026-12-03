@@ -428,16 +428,18 @@ impl Navigation {
         out
     }
 
+    /// `openSession`: a tab only for the fleet's live session, so an idle card opens none.
     fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
         self.open_workstream(id, cx);
-        let live = self.sessions.read(cx).last().and_then(|l| {
-            l.iter()
-                .filter(|a| a.workstream.id == id)
-                .max_by(|a, b| a.session.started_at.total_cmp(&b.session.started_at))
-                .map(|a| a.session.clone())
+        // The board reads no PTY agents, so one more urgent than a session isn't weighed.
+        let session = self.workstream(id, cx).and_then(|view| {
+            let open = crate::features::dashboard::picks(self, cx);
+            let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
+            let fleet = fleet::fold(std::slice::from_ref(&view), &open, &[], registry);
+            fleet.live.into_iter().next()?.session_id
         });
-        if let Some(session) = live {
-            self.open_session_tab(&session, cx);
+        if let Some(session) = session {
+            self.select_session_tab(id, &session, Stage::General, cx);
         }
     }
 
