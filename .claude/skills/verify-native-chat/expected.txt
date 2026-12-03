@@ -60,4 +60,13 @@ PASS SessionSync.TypeOK
 PASS SessionSync.NoSkippedSeq
 PASS SessionSync.ClientsConverge
 PASS SessionSync.ReopenShowsTurn
+PASS SessionSync.FollowsTurn
+PASS SessionSync.NoPhantomDevice
 PASS SessionSync.NoLostEvent
+PASS SessionSync-restart.TypeOK
+PASS SessionSync-restart.NoSkippedSeq
+PASS SessionSync-restart.ClientsConverge
+PASS SessionSync-restart.ReopenShowsTurn
+PASS SessionSync-restart.FollowsTurn
+PASS SessionSync-restart.NoPhantomDevice
+PASS SessionSync-restart.NoLostEvent
