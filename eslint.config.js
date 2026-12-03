@@ -26,7 +26,7 @@ const NO_INLINE_SVG = {
 
 export default tseslint.config(
   {
-    ignores: ["dist/", "node_modules/", "src-tauri/", "src/lib/bindings.ts"],
+    ignores: [".claude/", "archived-contexts/", "dist/", "node_modules/", "src-tauri/", "src/lib/bindings.ts"],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
