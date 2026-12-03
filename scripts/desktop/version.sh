@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The native release's version spellings, so every build and publish script names versions and assets alike.
+# The desktop release's version spellings, so every build and publish script names versions and assets alike.
 #   version.sh current              crates/hyprlayer-desktop/Cargo.toml's version
 #   version.sh check <v>            fails unless <v> is x.y.z or x.y.z-rc.N
 #   version.sh is-rc <v>            succeeds for x.y.z-rc.N
@@ -61,14 +61,17 @@ next() {
   esac
 }
 
+# ASCII and the semver spelling: GitHub rewrites ~ and spaces in asset names.
 asset() {
   parse "$2"
+  local p
+  p=$(. "$ROOT/packaging/desktop/names.env" && echo "$ASSET_PREFIX")
   case $1 in
-    dmg) echo "hyprlayer-native_$2_aarch64.dmg" ;;
-    app-tarball) echo "hyprlayer-native_$2_aarch64.app.tar.gz" ;;
-    setup) echo "hyprlayer-native_$2_x64-setup.exe" ;;
-    deb) echo "hyprlayer-native_$2_amd64.deb" ;;
-    rpm) echo "hyprlayer-native-$2.x86_64.rpm" ;;
+    dmg) echo "${p}_$2_aarch64.dmg" ;;
+    app-tarball) echo "${p}_$2_aarch64.app.tar.gz" ;;
+    setup) echo "${p}_$2_x64-setup.exe" ;;
+    deb) echo "${p}_$2_amd64.deb" ;;
+    rpm) echo "$p-$2.x86_64.rpm" ;;
     *) die "unknown asset kind '$1' (dmg, app-tarball, setup, deb, rpm)" ;;
   esac
 }

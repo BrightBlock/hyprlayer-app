@@ -50,11 +50,11 @@ expect "" check 0.10.0-rc.1
 "$V" is-rc 0.10.0-rc.1 && pass=$((pass + 1)) || { echo "FAIL is-rc 0.10.0-rc.1"; fail=$((fail + 1)); }
 "$V" is-rc 0.10.0 2>/dev/null && { echo "FAIL is-rc 0.10.0"; fail=$((fail + 1)); } || pass=$((pass + 1))
 
-expect hyprlayer-native_0.10.0-rc.1_aarch64.dmg asset dmg 0.10.0-rc.1
-expect hyprlayer-native_0.10.0-rc.1_aarch64.app.tar.gz asset app-tarball 0.10.0-rc.1
-expect hyprlayer-native_0.10.0-rc.1_x64-setup.exe asset setup 0.10.0-rc.1
-expect hyprlayer-native_0.10.0-rc.1_amd64.deb asset deb 0.10.0-rc.1
-expect hyprlayer-native-0.10.0-rc.1.x86_64.rpm asset rpm 0.10.0-rc.1
+expect hyprlayer-desktop_0.10.0-rc.1_aarch64.dmg asset dmg 0.10.0-rc.1
+expect hyprlayer-desktop_0.10.0-rc.1_aarch64.app.tar.gz asset app-tarball 0.10.0-rc.1
+expect hyprlayer-desktop_0.10.0-rc.1_x64-setup.exe asset setup 0.10.0-rc.1
+expect hyprlayer-desktop_0.10.0-rc.1_amd64.deb asset deb 0.10.0-rc.1
+expect hyprlayer-desktop-0.10.0-rc.1.x86_64.rpm asset rpm 0.10.0-rc.1
 expect "<refused>" asset zip 0.10.0
 
 if command -v vercmp >/dev/null; then
