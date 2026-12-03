@@ -10,6 +10,19 @@ use crate::io::Io;
 use crate::persist::{self, Writer};
 
 const FILE: &str = "native-tour.json";
+const EXCLUDE_KEPT: usize = 50;
+
+fn keep_recent(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let unique = ids
+        .into_iter()
+        .fold(Vec::new(), |mut kept: Vec<String>, id| {
+            if !kept.contains(&id) {
+                kept.push(id);
+            }
+            kept
+        });
+    unique[unique.len().saturating_sub(EXCLUDE_KEPT)..].to_vec()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +55,12 @@ pub struct Persisted {
     pub whats_new: Progress,
     /// The project the tour last pointed at, so a later step finds it.
     pub project_path: Option<String>,
+    /// The workstream the first-run task made.
+    pub tour_workstream_id: Option<String>,
+    /// When the first-run task reached the Lead: the Lead's children made after it are the tour's.
+    pub task_sent_at: Option<i64>,
+    /// Workstreams that can't be this run's task: an earlier run's, and those there at the send.
+    pub task_exclude: Vec<String>,
     /// A new install's first run, waiting for its first project.
     pub first_run_owed: bool,
 }
@@ -144,7 +163,34 @@ impl TourStore {
         if other.status == Status::Active {
             other.status = Status::Paused;
         }
+        // A new first run sends a new task; the last run's workstream would complete its steps at once.
+        if path == TourPath::FirstRun {
+            let last = self.state.tour_workstream_id.take();
+            self.state.task_sent_at = None;
+            self.state.task_exclude = keep_recent(
+                std::mem::take(&mut self.state.task_exclude)
+                    .into_iter()
+                    .chain(last),
+            );
+        }
         self.card_open = false;
+        self.save();
+    }
+
+    pub fn set_tour_workstream(&mut self, id: String) {
+        self.state.tour_workstream_id = Some(id);
+        self.save();
+    }
+
+    /// `present`: the workstreams already there at the send, which can't be the one it makes.
+    pub fn set_task_sent_at(&mut self, at: i64, present: Vec<String>) {
+        self.state.task_sent_at = Some(at);
+        self.state.tour_workstream_id = None;
+        self.state.task_exclude = keep_recent(
+            std::mem::take(&mut self.state.task_exclude)
+                .into_iter()
+                .chain(present),
+        );
         self.save();
     }
 

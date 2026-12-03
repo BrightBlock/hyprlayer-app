@@ -107,7 +107,7 @@
       "step": "Help › What's new opens the tour's card with what shipped since the tour",
       "guards": [
         {
-          "guard": "it lists only the steps this client can run, with the walkthrough on top",
+          "guard": "it lists Tauri's three steps, with the walkthrough on top",
           "ok": true,
           "evidence": {
             "card": {
@@ -116,6 +116,11 @@
               "label": "NEW SINCE 0.8.24",
               "title": "Meet the Lead Engineer",
               "rows": [
+                {
+                  "id": "wn.remote",
+                  "title": "Remote Control",
+                  "line": "Reach the Lead from the Claude app on your phone."
+                },
                 {
                   "id": "wn.resume",
                   "title": "Agents resume after a restart",
@@ -155,6 +160,11 @@
               "title": "Meet the Lead Engineer",
               "rows": [
                 {
+                  "id": "wn.remote",
+                  "title": "Remote Control",
+                  "line": "Reach the Lead from the Claude app on your phone."
+                },
+                {
                   "id": "wn.resume",
                   "title": "Agents resume after a restart",
                   "line": "In their own tabs, mid-conversation."
@@ -180,8 +190,8 @@
           "evidence": {
             "active": {
               "step": "wn.server",
-              "index": 1,
-              "total": 2,
+              "index": 2,
+              "total": 3,
               "target": "status"
             }
           }
@@ -205,6 +215,7 @@
             "whatsNew": "done",
             "seen": [
               "server.button",
+              "lead.remoteControl",
               "agents.resume"
             ]
           }

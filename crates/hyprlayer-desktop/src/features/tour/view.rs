@@ -411,6 +411,7 @@ impl Tour {
             target,
             also_target,
             done,
+            finished,
         } = frame;
         let step = tour.step;
         let run = self.run.as_ref().expect("frame sets the run");
@@ -421,9 +422,13 @@ impl Tour {
             Search::Found(b) => Some(b),
             _ => None,
         };
-        let missing =
-            unmet.is_none() && !intro && search == Search::Missing && !step.anchor_optional;
+        let blocked = unmet.is_some() || finished;
+        let missing = !blocked && !intro && search == Search::Missing && !step.anchor_optional;
         let notice = match &unmet {
+            _ if finished => Some(
+                "The agent has already finished, and the Lead archived its workstream, so its tab is closed."
+                    .into(),
+            ),
             Some(Unmet {
                 need: Need::LeadPanel,
                 notice: base,
@@ -479,7 +484,7 @@ impl Tour {
             .absolute()
             .inset_0()
         };
-        if search == Search::Searching && unmet.is_none() && !intro {
+        if search == Search::Searching && !blocked && !intro {
             return Some(div().absolute().inset_0().child(probe).into_any_element());
         }
 

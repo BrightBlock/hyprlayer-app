@@ -60,7 +60,7 @@
 "crates/hyprlayer-desktop/src/logging.rs" = ["gpui_system"]
 # hyprlayer-desktop: per feature
 "crates/hyprlayer-desktop/src/features/board/*" = ["@project_page"]
-"crates/hyprlayer-desktop/src/features/lead/*" = ["@project_page", "gpui_placeholders"]
+"crates/hyprlayer-desktop/src/features/lead/*" = ["@project_page", "gpui_placeholders", "gpui_tour", "gpui_whats_new"]
 "crates/hyprlayer-desktop/src/features/workstreams/*" = ["@window"]
 # the expanded Lead dock shows the Lead's session tab
 "crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_placeholders"]

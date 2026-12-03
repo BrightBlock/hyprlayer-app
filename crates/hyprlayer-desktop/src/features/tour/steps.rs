@@ -63,20 +63,6 @@ impl Anchor {
             Self::StatusbarServer => "statusbar.server",
         }
     }
-
-    /// Whether this client draws the control yet; `Err` says what is missing.
-    pub fn built(self) -> Result<(), &'static str> {
-        match self {
-            Self::LeadDockHeader | Self::LeadDockExpand => {
-                Err("the Lead dock has no expanded chat yet")
-            }
-            Self::LeadDockRemote => Err("the Lead dock has no Remote Control yet"),
-            Self::LeadPanelRunning | Self::LeadPanelHost | Self::LeadPanelEdge => {
-                Err("the Lead panel has only its queue")
-            }
-            _ => Ok(()),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -484,27 +470,15 @@ pub fn by_id(id: &str) -> Option<&'static Step> {
     STEPS.iter().find(|s| s.id == id)
 }
 
-/// Why this client can't run `step` yet, or `None` when it can.
+/// Why this client can't run `step` yet, or `None` when it can. No step waits on these signals.
 pub fn skipped(step: &Step) -> Option<&'static str> {
-    let anchor = step
-        .anchor
-        .map(Anchor::built)
-        .and_then(Result::err)
-        .filter(|_| !step.anchor_optional);
-    let reveal = || match step.reveal {
-        Reveal::LeadExpanded => Some("the Lead dock has no expanded chat yet"),
-        Reveal::TourAgentTab => Some("the tour can't open the task agent's tab yet"),
-        Reveal::None | Reveal::ProjectBoard => None,
-    };
-    let signal = || match step.try_it.as_ref().map(|t| t.signal) {
-        Some(Signal::LeadOpened | Signal::LeadMessageSent) | None => None,
+    match step.try_it.as_ref().map(|t| t.signal) {
         Some(Signal::ProjectAdded) => Some("the client doesn't report a project being added"),
-        Some(Signal::LeadExpanded) => Some("the Lead dock has no expanded chat yet"),
-        Some(Signal::AgentSpawned) => Some("the client doesn't follow the Lead's spawns"),
-        Some(Signal::LeadPanelAdjusted) => Some("the Lead panel can't be resized yet"),
-        Some(Signal::LeadAnswered) => Some("the Lead's questions aren't shown yet"),
-    };
-    anchor.or_else(reveal).or_else(signal)
+        Some(Signal::LeadPanelAdjusted) => {
+            Some("the client doesn't report the Lead panel's resize")
+        }
+        _ => None,
+    }
 }
 
 /// The steps this client can run.
