@@ -1,0 +1,156 @@
+# Releasing the desktop app
+
+The GPUI desktop (`crates/hyprlayer-desktop`) replaces the Tauri app under the Tauri app's names: the same
+bundle id, install dirs, Linux package, AUR package, cask and `updates/latest.json`. Its first stable
+release is the switch. Tauri users update to it through their own updater or package manager, with no
+bridge release. Every user-facing name lives in `packaging/desktop/names.env`.
+
+Two scripts do the work, both from the release Mac:
+
+```
+scripts/desktop/release.sh rc        # check, set the version, commit and tag locally
+scripts/desktop/publish.sh --dry-run # rehearse: builds, renders, pushes nothing
+scripts/desktop/publish.sh           # build, sign, publish
+```
+
+**After the first desktop stable, never run `scripts/release.sh` or `scripts/release-local.sh`.** They
+would publish a Tauri build to `updates/latest.json`. `scripts/release.sh` refuses once a `v*` tag at or
+above 0.10.0 exists, and `release-local.sh` only publishes a tag `release.sh` made.
+
+## Versions and channels
+
+The desktop crate has its own version line, apart from the workspace's, starting at `0.10.0-rc.1`.
+Tags are `v<version>`, shared with the Tauri line's past tags, and the newest one decides the next cut.
+
+| Where | A release candidate is spelled |
+| --- | --- |
+| Tags, manifests, `Info.plist`, asset names | `0.10.0-rc.1` |
+| deb and rpm | `0.10.0~rc.1`, which sorts below `0.10.0` |
+| AUR `pkgver` | `0.10.0rc1` |
+| NSIS `VIProductVersion` | `0.10.0.0` |
+
+`scripts/desktop/version.sh` owns these spellings and the asset names; `version.test.sh` checks them.
+
+A stable release writes `updates/latest.json`; a release candidate writes `updates/rc.json`. The app on
+the rc channel reads both and offers the greater, so stable never has to touch `rc.json`. A manifest never
+goes down: publishing refuses a version below the live one, and the same version again is a re-run.
+
+| Install | Stable | Release candidates |
+| --- | --- | --- |
+| macOS, Windows | updates in the app | the rc channel in Settings → General → Updates |
+| AUR | `hyprlayer-desktop-bin` | `hyprlayer-desktop-rc-bin`, which also gets every stable |
+| deb, rpm | the release's package | the prerelease's package |
+| Homebrew | `hyprlayer-desktop` cask | none |
+
+## Cutting a release
+
+```sh
+scripts/desktop/release.sh rc       # 0.9.3 → 0.10.0-rc.1, or 0.10.0-rc.1 → 0.10.0-rc.2
+scripts/desktop/release.sh promote  # 0.10.0-rc.2 → 0.10.0
+scripts/desktop/release.sh patch    # 0.10.0 → 0.10.1 (minor and major as usual)
+scripts/desktop/release.sh 0.11.0-rc.1
+```
+
+It runs from main with a clean tree (apart from `changelog.json`), and HEAD must be `origin/main` after a
+fetch, so a release that was cut but never published has to be published first. It refuses:
+
+- `patch`, `minor` or `major` while the newest tag is a release candidate: promote it or cut another rc;
+- `promote` when anything besides `changelog.json`, the desktop's `Cargo.toml` and `Cargo.lock` changed
+  since the rc tag, since a promoted build must be the code that was tested;
+- a server whose code changed since its `server-v` tag without a version bump, or a server version that is
+  a release candidate.
+
+`changelog.json` needs an entry for the new version with a `summary` and at least one note. A missing entry
+gets a stub, and the cut stops until you fill it in. On `promote`, the stub starts from the rc entries: the
+newest rc's summary and every rc's notes, oldest first. Edit them into the release's notes, then re-run.
+
+Then it runs `check-server-compat.mjs` and the gate, `scripts/desktop/gate.sh`: `cargo fmt --check`,
+clippy and nextest for `hyprlayer-client`, `hyprlayer-ui` and `hyprlayer-desktop`, a `packaged` build check,
+and the GPUI E2E scenarios. On the Mac the gate runs on the Linux test host (`GATE_HOST=local` runs it
+here). `RELEASE_SKIP_CHECKS=1` skips the gate but not the compat check.
+
+Last, it sets the version in `crates/hyprlayer-desktop/Cargo.toml` and `Cargo.lock`, commits
+`release: v<version>` and tags it. Nothing is pushed.
+
+## Server releases
+
+The desktop pipeline owns `server-v*` now that Tauri releases stop. The server keeps its own version
+(ADR-0009) and never takes a release candidate. When `crates/hyprlayer-server`'s version has no tag yet,
+`release.sh` tags `server-v<version>` on the release commit. That release, rc or stable, then publishes the
+server's GitHub release (never marked latest) with all three binaries and `hyprlayer-server-sha256sums.txt`,
+since remote provisioning downloads from it.
+
+The Homebrew formula and `hyprlayer-server-bin` move only on a stable release, and only when the server is
+newer than theirs. Their checksums come from the published `hyprlayer-server-sha256sums.txt`, not from the
+build at hand, so a stable release whose server first shipped in an rc points at the rc's binaries.
+
+## Publishing
+
+`scripts/desktop/publish.sh` publishes the release tagged at HEAD, in this order:
+
+1. builds the Linux and Windows legs in their containers from `git archive HEAD`, and the macOS leg here,
+   Developer ID signed and notarized (`scripts/desktop/build-{linux,windows,macos}.sh`);
+2. minisigns the updater tarball and the setup exe with `pnpm exec tauri signer sign`;
+3. pushes main, the tag and a new `server-v` tag;
+4. creates the GitHub release (`--prerelease` for an rc), and the server's when it is new;
+5. checks every asset URL;
+6. writes `updates/latest.json` or `updates/rc.json` and copies `changelog.json` to the website;
+7. on a stable release, renders the cask and moves the server's formula when its server is newer;
+8. pushes the AUR packages: an rc goes to `hyprlayer-desktop-rc-bin`, a stable release to both, plus
+   `hyprlayer-server-bin` when its server is newer.
+
+It needs Docker, gh signed in, the AUR ssh key loaded, and:
+
+| Variable | What |
+| --- | --- |
+| `APPLE_SIGNING_IDENTITY` | the Developer ID Application identity `release-local.sh` uses |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH` | the notary API key |
+| `TAURI_SIGNING_PRIVATE_KEY_PATH` | the updater key, `~/.tauri/hyprlayer_updater.key` by default |
+
+Each step leaves a target that is already current alone. A build is reused while
+`target/desktop-release/<platform>/.source` matches the version, tree, features and signing (`--rebuild`
+ignores it). A signature is reused while the file and key are the same. A GitHub release only gets the
+assets it lacks or holds with other bytes. A manifest re-published at the same version keeps its first
+`pub_date`. So a publish that failed halfway is re-run as is.
+
+The manifest's platforms are `darwin-aarch64` and `windows-x86_64` with their signatures, and
+`linux-x86_64-deb` and `linux-x86_64-rpm`, which the app reads for its update notice. The Linux entries
+carry an empty `signature`: Tauri's updater rejects a whole manifest with any platform lacking one, and
+Tauri builds read `latest.json` until their users move over.
+
+### Rehearsing
+
+```sh
+scripts/desktop/publish.sh --dry-run [--fixtures <dir>] [--sign-key <throwaway key>]
+```
+
+A dry run needs no tag, credentials or network. It builds HEAD (ad hoc on macOS; on Linux it needs a
+macOS build of the same tree already in `target/desktop-release/macos`) and runs every step against
+scratch copies of the website, tap and AUR repos under `target/desktop-release/publish/`, printing each
+push, upload and URL check it skips. Each copy is a git repo whose last commit is what a real run would
+push. `--fixtures <dir>` seeds them from `<dir>/site`, `<dir>/tap` and `<dir>/aur/<package>`, and the
+server's published checksums from `<dir>/server-sums.txt`. `--sign-key` signs with a throwaway key
+(`pnpm exec tauri signer generate`); without it the manifest says `unsigned dry run`. A dry run never
+reads the release key.
+
+## The switch from Tauri
+
+What each Tauri install does at the first desktop stable:
+
+| Install | What happens |
+| --- | --- |
+| macOS | Tauri's updater reads `latest.json`, unpacks the tarball over `Hyprlayer.app` and relaunches `Contents/MacOS/Hyprlayer`, which is now the GPUI binary. Same bundle id and team, so permissions carry over. |
+| Windows | Tauri's updater runs the setup exe with `/P /R /UPDATE /ARGS …`. The installer waits for `Hyprlayer.exe` to exit, installs over Tauri's dir and uninstall key, and relaunches. The GPUI updater runs it with the same flags. |
+| deb, rpm | Package `hyprlayer` upgrades in place: `/usr/bin/hyprlayer-server` and the Tauri desktop file go, `/usr/bin/Hyprlayer` stays as a link. |
+| AUR | `paru -Syu` takes the new `hyprlayer-desktop-bin`, which no longer conflicts with `hyprlayer-server`. |
+| Homebrew | The cask keeps `app "Hyprlayer.app"`, with `auto_updates true`. |
+
+Settings, projects, hosts and the running server carry over, since both apps use the same per-identifier
+dirs. The webview's own state (theme, zoom, dismissed tours) does not, and the release notes should say so.
+
+The first stable publish rewrites the cask from the template and empties `hyprlayer-desktop-bin`'s AUR
+repo of the Tauri package's unit file. The first rc publish creates `hyprlayer-desktop-rc-bin` on the AUR.
+
+Not testable before the real release: Tauri's own updater installing the GPUI build from the live
+`latest.json` (its endpoint and key are compiled in), notarization, and permissions carrying over on a
+signed bundle.
