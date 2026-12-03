@@ -107,23 +107,28 @@ fn gpui_dialog_motion() {
     );
 
     j.step("Project settings opens");
+    // Its sections load after the first frame and grow the box, in Tauri too, so the first frame
+    // is held to Tauri's placement: centred on the window for its own height.
     let path = project.clone();
     shell.nav(move |n, window, cx| n.project_settings(&path, window, cx));
-    let (first, settled) = opening(&mut shell, "psettings-title");
+    let first = shell.bounds_of("psettings");
+    let window = f32::from(shell.bounds().size.height);
+    let offset = first.map(|b| f32::from(b.center().y) - window / 2.0);
     j.guard(
-        "its box is in place on the first frame",
-        first.is_some() && first == settled,
-        json!({ "first": first, "settled": settled }),
+        "its box is centred on the first frame",
+        offset.is_some_and(|o| o.abs() <= 1.0),
+        json!({ "offCentre": offset }),
     );
+    let settled = settle(&mut shell);
     let idle = idle_frames(&mut shell);
     j.guard(
         "it draws no frames once settled",
-        idle == 0,
+        settled && idle == 0,
         json!({ "asked": idle }),
     );
     j.guard(
         "Escape closes it",
-        close(&mut shell, "psettings-title"),
+        close(&mut shell, "psettings"),
         json!({}),
     );
 
