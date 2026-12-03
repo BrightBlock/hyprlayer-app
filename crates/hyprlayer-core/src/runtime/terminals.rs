@@ -1012,7 +1012,6 @@ pub(crate) fn agent_command_line(command: &str, args: &[String]) -> String {
     }
 }
 
-#[cfg(not(windows))]
 pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
