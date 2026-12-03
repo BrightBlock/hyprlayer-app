@@ -164,7 +164,7 @@
           }
         },
         {
-          "guard": "at 1180 wide the menu stays 8px inside both window edges, as Popover clamps it",
+          "guard": "at 1180 wide the menu keeps 8px from both window edges",
           "ok": true,
           "evidence": {
             "inside": true

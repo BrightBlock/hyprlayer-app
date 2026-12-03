@@ -324,7 +324,7 @@ fn gpui_project_remove() {
     shell.dismissed(|d| !painted(d, &long_pick));
     shell.resize(1440.0, 1100.0);
     j.guard(
-        "at 1180 wide the menu stays 8px inside both window edges, as Popover clamps it",
+        "at 1180 wide the menu keeps 8px from both window edges",
         inside,
         json!({ "inside": inside }),
     );
