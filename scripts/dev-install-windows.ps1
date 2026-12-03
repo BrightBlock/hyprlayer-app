@@ -214,7 +214,8 @@ if (-not (Test-Path (Join-Path $SrcDir '.git'))) {
 
 if (-not $NoFetch) {
   Step "Fetching $Ref"
-  try { RunGit @('-C', $SrcDir, 'fetch', '--quiet', '--prune', '--tags', 'origin') | Out-Null }
+  # --force: origin's tags win, as in dev-install-linux.sh.
+  try { RunGit @('-C', $SrcDir, 'fetch', '--quiet', '--force', '--prune', '--tags', 'origin') | Out-Null }
   catch { throw ('fetch failed (try -NoFetch to build what is already here): ' + $_.Exception.Message) }
 }
 

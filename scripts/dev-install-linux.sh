@@ -153,7 +153,9 @@ fi
 
 if [[ $FETCH -eq 1 ]]; then
   step "Fetching $REF"
-  git -C "$SRC_DIR" fetch --quiet --prune --tags origin \
+  # --force: origin's tags win. A clone from before the repo's history rewrite holds tags of the same
+  # names on old commits, and a plain fetch refuses to move them.
+  git -C "$SRC_DIR" fetch --quiet --force --prune --tags origin \
     || die "fetch failed (try --no-fetch to build what's already here)"
 fi
 
