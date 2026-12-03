@@ -1296,7 +1296,7 @@ impl Composer {
     }
 
     /// `importDroppedPaths`: an image is copied into the session's attachments, a file is attached by path.
-    fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(crate) fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let remote = matches!(self.connection.read(cx).target(), Target::Remote(_));
         for path in paths {
             let shown = path.display().to_string();
