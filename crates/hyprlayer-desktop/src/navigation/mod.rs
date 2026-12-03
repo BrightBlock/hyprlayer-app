@@ -1678,7 +1678,7 @@ impl Navigation {
                 .then(|| self.review.as_ref().map(|r| r.read(cx).dump(cx)))
                 .flatten(),
             "status": self.status_dump(cx),
-            "scripts": self.scripts.read(cx).dump(self.route.item(), cx),
+            "scripts": self.scripts.read(cx).dump(self.scripts_workstream(cx).as_deref(), cx),
             "controls": self.controls_dump(cx),
             "toast": self.toast.as_ref().map(toast::Shown::dump),
             "workshop": self.workshop.as_ref().map(|p| p.read(cx).dump(cx)),

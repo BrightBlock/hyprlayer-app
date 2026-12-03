@@ -133,7 +133,7 @@ struct Archived {
     session: Option<String>,
 }
 
-fn stage_label(stage: Stage) -> &'static str {
+pub(crate) fn stage_label(stage: Stage) -> &'static str {
     match stage {
         Stage::Research => "Research",
         Stage::Plan => "Plan",

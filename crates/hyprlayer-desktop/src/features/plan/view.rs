@@ -1552,7 +1552,10 @@ impl PlanView {
         } else {
             "Approve & build"
         };
+        // `size="sm"` with `h-[26px]`.
         let el = button("plan-approve", label, Variant::Primary, cx)
+            .h(zpx(26.0))
+            .px(zpx(8.0))
             .typed(Type::UiSm)
             .font_weight(FontWeight::SEMIBOLD);
         let el = match blocked {
@@ -1578,9 +1581,12 @@ impl PlanView {
             .items_center()
             .gap(zpx(8.0))
             .when(!tracked.phases.is_empty(), |el| {
+                // Shrinks and wraps so the button keeps its width in a narrow aside.
                 el.child(
                     div()
+                        .min_w_0()
                         .typed(Type::Meta)
+                        .tabular()
                         .text_color(t.ink_4)
                         .child(phases_line(tracked)),
                 )

@@ -5,7 +5,7 @@
 #![cfg(unix)] // windows: not yet ported
 
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
@@ -62,6 +62,39 @@ fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) ->
     session.id
 }
 
+/// The shown workstream's tabs as (key, title), in order.
+fn tab_set(dump: &Value) -> Vec<(Option<String>, String)> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+    .map(|t| {
+        (
+            t["key"].as_str().map(str::to_string),
+            t["title"].as_str().unwrap_or_default().to_string(),
+        )
+    })
+    .collect()
+}
+
+/// Reads the live list again until it carries `session`'s `title`, as a retitle announces nothing.
+fn listed_title(shell: &mut Shell, session: &str, title: &str) -> bool {
+    let deadline = Instant::now() + SETTLE;
+    std::iter::from_fn(|| {
+        (Instant::now() < deadline).then(|| {
+            let (id, title) = (session.to_string(), title.to_string());
+            shell.nav(|n, _, cx| n.sessions.update(cx, |q, cx| q.invalidate(cx)));
+            shell.wait(Duration::from_millis(300), |_| false);
+            shell.nav(move |n, _, cx| {
+                (n.sessions.read(cx).last().into_iter().flatten())
+                    .any(|a| a.session.id == id && a.session.title.as_deref() == Some(&title))
+            })
+        })
+    })
+    .any(|hit| hit)
+}
+
 fn rows(dump: &Value) -> Vec<Value> {
     dump["session"]["rows"]
         .as_array()
@@ -103,10 +136,8 @@ fn running(dump: &Value, id: &str) -> Option<bool> {
         .and_then(|r| r["running"].as_bool())
 }
 
-fn open(shell: &mut Shell, ws: &str, reply: &str) -> (bool, Value) {
-    let row = format!("workstreams:{ws}");
-    shell.wait(SETTLE, |d| painted(d, &row));
-    shell.click(&row);
+fn open(shell: &mut Shell, ws: &str, session: &str, reply: &str) -> (bool, Value) {
+    shell.open_session(ws, session, SETTLE);
     shell.wait(SETTLE, |d| row_id(d, "assistant", reply).is_some())
 }
 
@@ -142,7 +173,7 @@ fn gpui_transcript() {
     shell.click(&project_row);
 
     j.step("a short transcript sits in Tauri's column: 90% of the pane less its 20px padding, centred, 20px under the tab strip");
-    let (opened, d) = open(&mut shell, &short, "counter is 1");
+    let (opened, d) = open(&mut shell, &short, &quiet, "counter is 1");
     let first = row_id(&d, "user", "E2E_SHORT").unwrap_or_default();
     let bounds = |shell: &mut Shell, id: &str| {
         shell.bounds_of(id).map(|b| {
@@ -203,7 +234,7 @@ fn gpui_transcript() {
     goal_stub::control(&sandbox, "script", SHOWCASE);
     let showcase = start(&io, &mut j, &client, &shown, "E2E_SHOWCASE");
     j.alias(&showcase, "$SHOWCASE_SESSION");
-    let (opened, d) = open(&mut shell, &shown, "counter is");
+    let (opened, d) = open(&mut shell, &shown, &showcase, "counter is");
     goal_stub::clear(&sandbox, "script");
     // Measured now, while the reply's tail sits whole above the composer; guarded below.
     let headings = row_id(&d, "assistant", "# Heading one").unwrap_or_default();
@@ -697,8 +728,21 @@ fn gpui_transcript() {
         }),
     );
 
-    j.step("a message from another agent shows its kind, and Open agent opens that agent's tab");
-    let from = format!("[from agent \"Scout\" · {quiet}]\nE2E_INCOMING");
+    j.step("a message from another agent shows its kind, and Open agent opens that agent's tab, titled as its row is");
+    let scout_ws = created(&mut j, "Scout", "$WS_SCOUT");
+    let scout = start(&io, &mut j, &client, &scout_ws, "E2E_SCOUT");
+    j.alias(&scout, "$SCOUT_SESSION");
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::SetSessionTitle {
+                session_id: scout.clone(),
+                title: Some("Scout title".into()),
+            },
+        ))
+        .expect("set_session_title");
+    let retitled = listed_title(&mut shell, &scout, "Scout title");
+    let from = format!("[from agent \"Scout\" · {scout}]\nE2E_INCOMING");
     let delivered = io
         .handle()
         .block_on(client.send_user_message(showcase.clone(), from, Vec::new(), None, None, None))
@@ -715,7 +759,8 @@ fn gpui_transcript() {
     let link = format!("row:{}:link:0", incoming["id"].as_str().unwrap_or_default());
     let linked = shell.click(&link);
     let (reached, r) = shell.wait(SETTLE, |d| {
-        d["shell"]["route"]["workstream"] == short.as_str() && d["session"]["id"] == quiet.as_str()
+        d["shell"]["route"]["workstream"] == scout_ws.as_str()
+            && d["session"]["id"] == scout.as_str()
     });
     j.guard(
         "the row carries the agent kind and its Open agent link, which shows the sender's workstream and tab",
@@ -732,10 +777,29 @@ fn gpui_transcript() {
             "route": r["shell"]["route"]["workstream"],
         }),
     );
+    j.guard(
+        "the sender's workstream, never opened here, holds only its tab, titled by the server",
+        retitled && tab_set(&r) == [(Some(scout.clone()), "Scout title".into())],
+        json!({ "tabs": tab_set(&r) }),
+    );
+    let back = format!("workstreams:{short}");
+    shell.click(&back);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == short.as_str() && d["session"]["id"] == quiet.as_str()
+    });
 
-    j.step("Open agent on a sender that has ended opens its tab from its workstream's sessions, not a not-found toast");
+    j.step("Open agent on a sender that has ended opens its tab from its workstream's sessions, titled as its row is, not a not-found toast");
     let gone = start(&io, &mut j, &client, &shown, "E2E_GONE");
     j.alias(&gone, "$GONE_SESSION");
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::SetSessionTitle {
+                session_id: gone.clone(),
+                title: Some("Ghost title".into()),
+            },
+        ))
+        .expect("set_session_title");
     let ended = io.handle().block_on(async {
         let killed = client.kill_session(gone.clone()).await.is_ok();
         let deadline = std::time::Instant::now() + SETTLE;
@@ -791,6 +855,15 @@ fn gpui_transcript() {
             "route": r["shell"]["route"]["workstream"],
             "active": active(&r),
         }),
+    );
+    let gone_title = tab_set(&r)
+        .into_iter()
+        .find(|(key, _)| key.as_deref() == Some(gone.as_str()))
+        .map(|(_, title)| title);
+    j.guard(
+        "its tab reads the server's title",
+        gone_title.as_deref() == Some("Ghost title"),
+        json!({ "title": gone_title }),
     );
     let back = format!("workstreams:{short}");
     shell.click(&back);

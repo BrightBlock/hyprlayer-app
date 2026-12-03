@@ -21,6 +21,7 @@ use super::model;
 use super::ReviewTab;
 use crate::error::UiError;
 use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
+use crate::navigation::toast::{Toast, Tone};
 use crate::navigation::Services;
 
 const REVIEW_PROMPT: &str = "hyprlayer:review";
@@ -497,13 +498,21 @@ pub fn deliver(
             let agent = outcome
                 .harness
                 .map_or("the agent", |h| harness_label(Some(h)));
+            let nav = services.nav.clone();
             let _ = services.nav.update(cx, |n, cx| {
                 if let Some(t) = outcome.target.as_ref().filter(|_| outcome.handed) {
                     n.select_agent_tab(&key.0, &t.session, &t.title, cx);
                 }
                 match &outcome.error {
-                    None => n.note(
-                        format!("{} sent to {agent}", model::plural(comments, "comment")),
+                    None => n.show_toast(
+                        Toast::new(
+                            format!("{} sent to {agent}", model::plural(comments, "comment")),
+                            Tone::Ok,
+                        )
+                        .action("Back to chat", move |_, cx| {
+                            let _ = nav.update(cx, super::close);
+                        })
+                        .timed(),
                         cx,
                     ),
                     Some(e) => n.fail(

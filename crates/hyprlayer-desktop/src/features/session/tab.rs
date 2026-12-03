@@ -898,16 +898,17 @@ impl Render for SessionTab {
 
 /// `openSender`: the live session's tab, else a tab here holding its PTY, else the running
 /// terminal agent's, else an ended session's in its workstream; a warn toast when none is found.
+/// Its lists are read before it navigates, so the tab opens ahead of the page's default one.
 fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
     let live = nav.read(cx).sessions.read(cx).last().and_then(|rows| {
         rows.iter()
             .find(|a| a.session.id == id)
-            .map(|a| (a.workstream.clone(), a.session.stage))
+            .map(|a| (a.workstream.clone(), a.session.clone()))
     });
-    if let Some((ws, stage)) = live {
+    if let Some((ws, session)) = live {
         return nav.update(cx, |n, cx| {
             n.go(Route::workstream(&ws.project_path, &ws.id), cx);
-            n.select_agent_tab(&ws.id, &id, stage.as_str(), cx);
+            n.open_session_tab(&session, cx);
         });
     }
     let holds = |k: &str| k.rsplit_once('@').is_some_and(|(_, t)| t == id);
@@ -959,7 +960,7 @@ fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
             Some(Sender::Ended(session)) => {
                 if let Some(ws) = n.workstream(&session.workstream_id, cx) {
                     n.go(Route::workstream(&ws.item.project_path, &ws.item.id), cx);
-                    n.select_agent_tab(&ws.item.id, &session.id, session.stage.as_str(), cx);
+                    n.open_session_tab(&session, cx);
                 }
             }
             None => n.show_toast(

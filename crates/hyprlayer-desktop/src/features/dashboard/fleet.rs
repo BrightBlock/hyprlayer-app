@@ -214,8 +214,17 @@ pub fn working_line(items: &[TranscriptItem], naming: Naming) -> String {
         .unwrap_or_else(|| "thinking…".into())
 }
 
+/// How `entry`'s tools are named in its lines.
+pub fn naming(entry: &SessionEntry) -> Naming<'_> {
+    Naming {
+        harness: entry.harness,
+        mcp_servers: &entry.view.mcp_servers,
+        cwd: None,
+    }
+}
+
 /// `pendingLine`: what the session waits on the user for.
-fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
+pub fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
     let view = &entry.view;
     if view.pending_question.is_some() {
         return "waiting on an answer".into();
@@ -266,11 +275,7 @@ pub fn pick<'a>(
     }
     best.into_iter()
         .map(|(ws, (activity, entry))| {
-            let naming = Naming {
-                harness: entry.harness,
-                mcp_servers: &entry.view.mcp_servers,
-                cwd: None,
-            };
+            let naming = naming(entry);
             let line = match activity {
                 Activity::NeedsYou => pending_line(entry, naming),
                 Activity::Working => working_line(&entry.view.items, naming),

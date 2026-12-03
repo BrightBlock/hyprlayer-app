@@ -1,0 +1,198 @@
+{
+  "scenario": "gpui_board_lead",
+  "steps": [
+    {
+      "step": "the Lead's own workstream stays off the board once the Lead has a session",
+      "guards": [
+        {
+          "guard": "no column holds the Lead's workstream, and Planning holds only Board check",
+          "ok": true,
+          "evidence": {
+            "columns": {
+              "planning": [
+                "$WS"
+              ],
+              "implementing": [],
+              "waiting": [],
+              "review": [],
+              "merged": []
+            },
+            "branches": "2 branches active"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the board's columns share its width as `PipelineBoard`'s do, 200 at least",
+      "guards": [
+        {
+          "guard": "the columns start 24 in from the page, equal and 14 apart, all five whole at 1400 and the first three at 1180, where the row scrolls",
+          "ok": true,
+          "evidence": {
+            "1400": {
+              "first": true,
+              "widths": true,
+              "gaps": true,
+              "whole": true
+            },
+            "1180": {
+              "first": true,
+              "widths": true,
+              "gaps": true,
+              "whole": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the expanded Lead chat's status bar carries its session controls, and its sessions and scripts as `scriptsActiveWs`'s",
+      "guards": [
+        {
+          "guard": "expanded, the bar shows the Lead's model and effort, and the sessions and scripts buttons",
+          "ok": true,
+          "evidence": {
+            "scripts-button": true,
+            "status-sessions": true,
+            "status:effort": true,
+            "status:model": true
+          }
+        },
+        {
+          "guard": "the sessions list it opens holds the Lead's session",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "listed": true
+          }
+        },
+        {
+          "guard": "the scripts button opens and closes the Lead's dock, which the board never mounts",
+          "ok": true,
+          "evidence": {
+            "flagged": true,
+            "docked": false,
+            "unflagged": true
+          }
+        },
+        {
+          "guard": "minimized, the bar shows none of them, as the board alone has no workstream",
+          "ok": true,
+          "evidence": {
+            "dock": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "step": "another client's Lead turn waits behind Load, and Send anyway leaves no New from line, as `handleSendAnyway`'s send clears it",
+      "guards": [
+        {
+          "guard": "the turn is held, then pulled in ahead of the draft with no New from line",
+          "ok": true,
+          "evidence": {
+            "held": true,
+            "guarded": true,
+            "sent": true,
+            "divider": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "a card on an idle session opens its workstream with no session tab, as `openSession` gets no live sessionId",
+      "guards": [
+        {
+          "guard": "its tabs are only the default Agent tab",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              [
+                null,
+                "Agent"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a card on a working session opens its tab after the default one, titled as its row is, which takes the server's title",
+      "guards": [
+        {
+          "guard": "with neither title nor preview, its tab reads its stage's label, Implement, after Agent",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              [
+                null,
+                "Agent"
+              ],
+              [
+                "$CARD_SESSION",
+                "Implement"
+              ]
+            ]
+          }
+        },
+        {
+          "guard": "once the server titles the session, the tab takes that title",
+          "ok": true,
+          "evidence": {
+            "title": "Card title"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a restored workstream opens on its newest session's tab alone, as `openSessionTab`'s blank state does",
+      "guards": [
+        {
+          "guard": "its one tab is the restored session's, reading General, its stage's label",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              [
+                "$RESTORED_SESSION",
+                "General"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a workstream first opened from the sidebar shows its default Agent tab, not the session the user started",
+      "guards": [
+        {
+          "guard": "its tabs are only the default Agent tab",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              [
+                null,
+                "Agent"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the Lead waiting on a question about nothing on the board shows as its own card in Waiting",
+      "guards": [
+        {
+          "guard": "Waiting holds the Lead's card with its question and answer below, and no column holds the Lead's workstream",
+          "ok": true,
+          "evidence": {
+            "leadCard": {
+              "line": "Ship it?",
+              "answer": "answer below ↓"
+            },
+            "waiting": []
+          }
+        }
+      ]
+    }
+  ]
+}

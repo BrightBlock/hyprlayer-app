@@ -2,7 +2,8 @@
 //! Validate plan when the server refuses the start, then, with the multiplexer's CLI default and a
 //! claude-code stub, Validate plan, Approve & build, a prompt's shortcut and a review's Resend each
 //! in its own title-locked agent tab, as `launchActionInCli` runs them, an agent that fails to
-//! launch, and codex as the default engine, which takes prompts but no stage action.
+//! launch, the delivered round's Back to chat, codex as the default engine, which takes prompts but
+//! no stage action, and the aside's Plan footer at 1400 and 1180.
 //! Needs `--features gpui`.
 #![cfg(unix)] // windows: the goal's checks are POSIX shell
 
@@ -29,6 +30,7 @@ use hyprlayer_e2e::goal_stub::{self, control};
 use hyprlayer_e2e::plans::shared_thoughts;
 use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const GOAL_WAIT: Duration = Duration::from_secs(120);
@@ -161,6 +163,49 @@ fn agent_opened(shell: &mut Shell, title: &str) -> Option<String> {
         .as_str()
         .map(str::to_string);
     terminal.filter(|_| shown)
+}
+
+/// A turn whose Write lands `path`, the file the plan session names as its plan.
+fn wrote(path: &str) -> String {
+    [
+        json!({
+            "type": "assistant",
+            "message": { "role": "assistant", "content": [{
+                "type": "tool_use", "id": "toolu-doc", "name": "Write",
+                "input": { "file_path": path, "content": "# notes\n" },
+            }]},
+            "session_id": "{sid}",
+        }),
+        json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "toolu-doc", "content": "written",
+            }]},
+            "session_id": "{sid}",
+        }),
+    ]
+    .map(|line| line.to_string())
+    .join("\n")
+}
+
+/// `PlanPanel`'s footer is `px-[18px]`.
+const FOOTER_PAD: f32 = 18.0;
+
+/// A clipped control records only its visible part, so a whole Approve & build ends the footer's
+/// padding in from the aside's right edge.
+fn approve_whole(shell: &mut Shell) -> (bool, Value) {
+    let (shown, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["aside"]["view"] == "plan" && painted(d, "plan-approve")
+    });
+    let right = |b: gpui::Bounds<gpui::Pixels>| f32::from(b.origin.x + b.size.width);
+    let edges = shell
+        .bounds_of("plan-approve")
+        .zip(shell.bounds_of("changes"));
+    let inset = edges.map(|(button, aside)| right(aside) - right(button));
+    // Off the golden: the measured inset, for a failure's cause.
+    eprintln!("plan-approve inset {inset:?} at {:?}", shell.bounds().size);
+    let whole = inset.is_some_and(|i| i >= FOOTER_PAD - 1.0);
+    (shown && whole, json!({ "shown": shown, "whole": whole }))
 }
 
 #[test]
@@ -462,6 +507,21 @@ fn gpui_action_starts() {
         json!({ "typed": review_typed, "delivered": marked, "sessions": native.len() }),
     );
 
+    j.step("the delivered round's toast offers Back to chat, which closes the review");
+    let (offered, d) = shell.wait(SETTLE, |d| {
+        toast(d)["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(" sent to "))
+    });
+    let shown = json!({ "message": toast(&d)["message"], "action": toast(&d)["action"] });
+    let back = offered && shown["action"] == "Back to chat" && shell.click("toast:action");
+    let (closed, d) = shell.wait(SETTLE, |d| d["shell"]["review"].is_null());
+    j.guard(
+        "the toast reads its comments sent to the agent with a Back to chat button, which shows the panes again",
+        back && closed,
+        json!({ "toast": shown, "reviewShown": !d["shell"]["review"].is_null() }),
+    );
+
     j.step("each action's agent tab holds its title, as `launchActionInCli` opens it locked");
     let locked = shell.nav(|n, _, _| {
         ["Validate", "Implement", "Ping", "Review"].map(|title| {
@@ -514,6 +574,64 @@ fn gpui_action_starts() {
         "Validate plan starts one native validate session and opens no agent tab, as `actionEngine` keeps stage actions on claude-code, while Ping opens a codex tab",
         applied && planned && pinged && offered && pressed && native == 1 && validate_tabs == 1,
         json!({ "pingOnCodex": pinged, "validations": native, "validateTabs": validate_tabs }),
+    );
+
+    j.step("the aside's Plan footer shows Approve & build whole beside a long counts line, at 1400 and at 1180");
+    let aside = text(
+        &io.handle()
+            .block_on(create_workstream(&mut j, &client, &project, "Aside")),
+        "/item/id",
+    );
+    j.alias(&aside, "$ASIDE");
+    let checked = shared.join("plans").join("checked.md");
+    let manual = format!("{body}#### Manual Verification:\n- [ ] The counter reads right\n");
+    std::fs::write(&checked, manual.replace("Counter plan", "Checked plan"))
+        .expect("write the checked draft");
+    let checked = checked.display().to_string();
+    // The plan session writes the draft, so its aside offers the plan with Approve & build.
+    control(&sandbox, "script", &wrote(&checked));
+    let planning = io.handle().block_on(async {
+        let (session, _, stream, events) = client
+            .start_stage_session_stream(
+                aside.clone(),
+                Stage::Plan,
+                "E2E_PLAN".into(),
+                Vec::new(),
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..StreamStartOpts::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        let _ = client.cancel_stream(stream).await;
+        drop(events);
+        session.id
+    });
+    j.alias(&planning, "$ASIDE_SESSION");
+    shell.resize(1400.0, 860.0);
+    let row = format!("workstreams:{aside}");
+    shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+    let opened = open_session(&mut shell, &planning)
+        && shell.wait(SETTLE, |d| painted(d, "aside-view:plan")).0
+        && shell.click("aside-view:plan");
+    let wide = approve_whole(&mut shell);
+    shell.resize(1180.0, 620.0);
+    let narrow = approve_whole(&mut shell);
+    goal_stub::clear(&sandbox, "script");
+    j.guard(
+        "Approve & build ends the footer's padding in from the aside's edge, unclipped, at both sizes",
+        opened && wide.0 && narrow.0,
+        json!({ "1400": wide.1, "1180": narrow.1 }),
     );
 
     shell.quit();

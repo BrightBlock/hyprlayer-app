@@ -1,0 +1,501 @@
+//! The board and the Lead's chat through the GPUI shell, against `goal_stub`'s claude: the Lead's
+//! own workstream stays off the board, the columns share the width as `PipelineBoard`'s do, the
+//! expanded Lead chat's status bar carries the Lead's session controls, sessions and scripts, Send
+//! anyway past another client's Lead turn leaves no New from line, a card opens a tab only for a
+//! working session, a restore and a first open get Tauri's first tabs, and a waiting Lead gets its
+//! own card.
+//! Needs `--features gpui`.
+
+use std::time::{Duration, Instant};
+
+use gpui::{Bounds, Focusable as _, Pixels};
+use hyprlayer_core::models::AgentControlLevel;
+use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::agent_stub::set_level;
+use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
+
+const SETTLE: Duration = Duration::from_secs(30);
+/// `message_lead` answers once the Lead's harness has launched.
+const LEAD_START: Duration = Duration::from_secs(120);
+const COLUMNS: [&str; 5] = ["planning", "implementing", "waiting", "review", "merged"];
+/// `PipelineBoard`: `px-6`, `gap-3.5`, `min-w-[200px]`.
+const PAD: f32 = 24.0;
+const GAP: f32 = 14.0;
+const MIN: f32 = 200.0;
+
+fn lead(dump: &Value) -> &Value {
+    &dump["shell"]["lead"]
+}
+
+fn column(dump: &Value, key: &str) -> Vec<String> {
+    (dump["shell"]["board"]["columns"][key]
+        .as_array()
+        .into_iter())
+    .flatten()
+    .filter_map(|id| id.as_str().map(str::to_string))
+    .collect()
+}
+
+fn tab_title(dump: &Value, key: &str) -> Option<String> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+    .find(|t| t["key"] == key)
+    .and_then(|t| t["title"].as_str().map(str::to_string))
+}
+
+/// The shown workstream's tabs as (key, title), in order.
+fn tab_set(dump: &Value) -> Vec<(Option<String>, String)> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+    .map(|t| {
+        (
+            t["key"].as_str().map(str::to_string),
+            t["title"].as_str().unwrap_or_default().to_string(),
+        )
+    })
+    .collect()
+}
+
+fn agent_tab() -> (Option<String>, String) {
+    (None, "Agent".into())
+}
+
+/// Polls the desktop's live list until it reads `session` as working, or not.
+fn listed(shell: &mut Shell, session: &str, working: bool) -> bool {
+    let deadline = Instant::now() + SETTLE;
+    std::iter::from_fn(|| {
+        (Instant::now() < deadline).then(|| {
+            shell.wait(Duration::from_millis(200), |_| false);
+            let id = session.to_string();
+            shell.nav(move |n, _, cx| {
+                (n.sessions.read(cx).last().into_iter().flatten())
+                    .any(|a| a.session.id == id && a.session.working == working)
+            })
+        })
+    })
+    .any(|hit| hit)
+}
+
+fn scripts_shown(dump: &Value) -> bool {
+    dump["shell"]["scripts"]["dock"]["shown"] == "open"
+}
+
+fn dock_painted(dump: &Value) -> bool {
+    (dump["painted"].as_array().into_iter().flatten())
+        .any(|p| p.as_str().is_some_and(|p| p.starts_with("scripts-dock")))
+}
+
+/// A started session with no text of its own, so its row has neither title nor preview.
+fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, stage: Stage) -> String {
+    let (session, _, stream, events) = io
+        .handle()
+        .block_on(client.start_stage_session_stream(
+            ws.to_string(),
+            stage,
+            String::new(),
+            Vec::new(),
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        ))
+        .expect("start_stage_session");
+    io.handle()
+        .block_on(j.call(
+            client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        ))
+        .expect("launch_and_converse");
+    let _ = io.handle().block_on(client.cancel_stream(stream));
+    drop(events);
+    session.id
+}
+
+fn workstream(io: &Io, j: &mut Journey, client: &RpcClient, project: &str, title: &str) -> String {
+    let view = io
+        .handle()
+        .block_on(create_workstream(j, client, project, title));
+    text(&view, "/item/id")
+}
+
+/// Each column's bounds, in `PipelineBoard`'s order.
+fn columns(shell: &mut Shell) -> Vec<Option<Bounds<Pixels>>> {
+    COLUMNS
+        .iter()
+        .map(|key| shell.bounds_of(&format!("column:{key}")))
+        .collect()
+}
+
+/// `flex-1 min-w-[200px]` under `px-6 gap-3.5`: equal columns sharing the page, 200 at least, the
+/// row scrolling past that. A clipped column records only its visible part, so only those ending
+/// inside the page are measured; `all` asks that every column does.
+fn sized(shell: &mut Shell, all: bool) -> (bool, Value) {
+    let page = shell.bounds_of("board-page");
+    let cols = columns(shell);
+    let Some(page) = page else {
+        return (false, json!({ "painted": false }));
+    };
+    let x = |b: &Bounds<Pixels>| f32::from(b.origin.x);
+    let w = |b: &Bounds<Pixels>| f32::from(b.size.width);
+    let edge = x(&page) + w(&page);
+    let share = ((w(&page) - 2.0 * PAD - 4.0 * GAP) / 5.0).max(MIN);
+    let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+    let whole: Vec<Bounds<Pixels>> = cols
+        .iter()
+        .map_while(|c| c.filter(|c| x(c) + w(c) < edge - 0.5))
+        .collect();
+    let first = whole.first().is_some_and(|c| near(x(c) - x(&page), PAD));
+    let widths = whole.iter().all(|c| near(w(c), share));
+    let gaps = whole
+        .windows(2)
+        .all(|p| near(x(&p[1]) - x(&p[0]), share + GAP));
+    let count = if all { COLUMNS.len() } else { 3 };
+    // Off the golden: the measured layout, for a failure's cause.
+    eprintln!(
+        "board at {}: page {:?} columns {:?}",
+        f32::from(shell.bounds().size.width),
+        (x(&page), w(&page)),
+        cols.iter()
+            .map(|c| c.map(|c| (x(&c), w(&c))))
+            .collect::<Vec<_>>()
+    );
+    let ok = first && widths && gaps && whole.len() >= count;
+    let evidence =
+        json!({ "first": first, "widths": widths, "gaps": gaps, "whole": whole.len() >= count });
+    (ok, evidence)
+}
+
+#[test]
+fn gpui_board_lead() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let mut j = Journey::new("gpui_board_lead", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
+    let board = workstream(&io, &mut j, &client, &project, "Board check");
+    j.alias(&board, "$BOARD");
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1400.0, 860.0);
+
+    j.step("the Lead's own workstream stays off the board once the Lead has a session");
+    let row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+    let (docked, _) = shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+    shell.nav(|n, window, cx| {
+        if let Some((_, a)) = &n.lead_ask {
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
+    shell.type_text("E2E_LEAD");
+    shell.key("enter");
+    let (started, d) = shell.wait(LEAD_START, |d| {
+        lead(d)["session"].is_string() && lead(d)["workstream"].is_string()
+    });
+    let own = text(lead(&d), "/workstream");
+    j.alias(&own, "$LEAD_WS");
+    shell.wait(SETTLE, |d| lead(d)["dock"] == "open");
+    shell.click("lead-dock-minimize");
+    let (closed, d) = shell.wait(SETTLE, |d| {
+        lead(d)["dock"] == "closed" && !d["shell"]["board"]["columns"].is_null()
+    });
+    let shown: Vec<String> = COLUMNS.iter().flat_map(|c| column(&d, c)).collect();
+    j.guard(
+        "no column holds the Lead's workstream, and Planning holds only Board check",
+        docked && started && closed && !shown.contains(&own) && column(&d, "planning") == [board.clone()],
+        json!({ "columns": d["shell"]["board"]["columns"], "branches": d["shell"]["board"]["branches"] }),
+    );
+
+    j.step("the board's columns share its width as `PipelineBoard`'s do, 200 at least");
+    let (wide, wide_evidence) = sized(&mut shell, true);
+    shell.resize(1180.0, 620.0);
+    let (narrow, narrow_evidence) = sized(&mut shell, false);
+    shell.resize(1400.0, 860.0);
+    j.guard(
+        "the columns start 24 in from the page, equal and 14 apart, all five whole at 1400 and the first three at 1180, where the row scrolls",
+        wide && narrow,
+        json!({ "1400": wide_evidence, "1180": narrow_evidence }),
+    );
+
+    j.step("the expanded Lead chat's status bar carries its session controls, and its sessions and scripts as `scriptsActiveWs`'s");
+    let bar = [
+        "status:model",
+        "status:effort",
+        "status-sessions",
+        "scripts-button",
+    ];
+    let expanded = shell.click("lead-dock-expand");
+    let (open, d) = shell.wait(SETTLE, |d| {
+        lead(d)["dock"] == "open" && bar.iter().all(|id| painted(d, id))
+    });
+    let shown: Vec<(&str, bool)> = bar.iter().map(|id| (*id, painted(&d, id))).collect();
+    j.guard(
+        "expanded, the bar shows the Lead's model and effort, and the sessions and scripts buttons",
+        expanded && open,
+        json!(shown
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>()),
+    );
+    let lead_session = text(lead(&d), "/session");
+    let lead_row = format!("sessions:{lead_session}");
+    let opened = shell.click("status-sessions");
+    let (lists, _) = shell.wait(SETTLE, |d| painted(d, &lead_row));
+    shell.click("status-sessions");
+    shell.wait(SETTLE, |d| !painted(d, &lead_row));
+    j.guard(
+        "the sessions list it opens holds the Lead's session",
+        opened && lists,
+        json!({ "opened": opened, "listed": lists }),
+    );
+    let flipped = shell.click("scripts-button");
+    let (flagged, d) = shell.wait(SETTLE, scripts_shown);
+    let docked = dock_painted(&d);
+    shell.click("scripts-button");
+    let (unflagged, _) = shell.wait(SETTLE, |d| !scripts_shown(d));
+    j.guard(
+        "the scripts button opens and closes the Lead's dock, which the board never mounts",
+        flipped && flagged && !docked && unflagged,
+        json!({ "flagged": flagged, "docked": docked, "unflagged": unflagged }),
+    );
+    shell.click("lead-dock-minimize");
+    let (down, d) = shell.wait(SETTLE, |d| {
+        lead(d)["dock"] == "closed" && bar.iter().all(|id| !painted(d, id))
+    });
+    j.guard(
+        "minimized, the bar shows none of them, as the board alone has no workstream",
+        down,
+        json!({ "dock": lead(&d)["dock"] }),
+    );
+
+    j.step("another client's Lead turn waits behind Load, and Send anyway leaves no New from line, as `handleSendAnyway`'s send clears it");
+    shell.click("lead-dock-expand");
+    shell.wait(SETTLE, |d| lead(d)["dock"] == "open");
+    let oracle = io.handle().block_on(async {
+        let oracle = server.connect().await;
+        oracle
+            .announce_client("e2e-oracle".into(), "Oracle".into(), Vec::new())
+            .await
+            .expect("announce the oracle");
+        oracle
+    });
+    let user_rows = |d: &Value| -> Vec<String> {
+        (lead(d)["chat"].as_array().into_iter().flatten())
+            .filter(|r| r["kind"] == "user")
+            .filter_map(|r| r["text"].as_str().map(str::to_string))
+            .collect()
+    };
+    let foreign = io
+        .handle()
+        .block_on(oracle.send_user_message(
+            lead_session,
+            "E2E_ORACLE".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (held, _) = shell.wait(SETTLE, |d| painted(d, "transcript:held"));
+    shell.click("composer:input");
+    shell.type_text("E2E_DRAFT");
+    shell.key("enter");
+    let (guarded, _) = shell.wait(SETTLE, |d| painted(d, "composer:send-anyway"));
+    shell.click("composer:send-anyway");
+    let (sent, d) = shell.wait(SETTLE, |d| {
+        let users = user_rows(d);
+        users.iter().any(|t| t.starts_with("E2E_ORACLE"))
+            && users.last().is_some_and(|t| t == "E2E_DRAFT")
+            && lead(d)["chat"]
+                .as_array()
+                .and_then(|rows| rows.last())
+                .is_some_and(|r| r["kind"] == "assistant")
+    });
+    j.guard(
+        "the turn is held, then pulled in ahead of the draft with no New from line",
+        foreign && held && guarded && sent && !painted(&d, "transcript:divider"),
+        json!({
+            "held": held,
+            "guarded": guarded,
+            "sent": sent,
+            "divider": painted(&d, "transcript:divider"),
+        }),
+    );
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| lead(d)["dock"] == "closed");
+
+    j.step("a card on an idle session opens its workstream with no session tab, as `openSession` gets no live sessionId");
+    let idle = workstream(&io, &mut j, &client, &project, "Idle card");
+    j.alias(&idle, "$IDLE");
+    let idle_session = start(&io, &mut j, &client, &idle, Stage::Implement);
+    j.alias(&idle_session, "$IDLE_SESSION");
+    let idle_card = format!("card:{idle}");
+    let settled = listed(&mut shell, &idle_session, false);
+    let (carded, _) = shell.wait(SETTLE, |d| painted(d, &idle_card));
+    let clicked = settled && carded && shell.click(&idle_card);
+    let (seeded, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(idle) && !tab_set(d).is_empty()
+    });
+    j.guard(
+        "its tabs are only the default Agent tab",
+        clicked && seeded && tab_set(&d) == [agent_tab()],
+        json!({ "tabs": tab_set(&d) }),
+    );
+    let row = format!("projects:{project}");
+    shell.click(&row);
+    shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+
+    j.step("a card on a working session opens its tab after the default one, titled as its row is, which takes the server's title");
+    let card = workstream(&io, &mut j, &client, &project, "Card");
+    j.alias(&card, "$CARD");
+    let card_session = start(&io, &mut j, &client, &card, Stage::Implement);
+    j.alias(&card_session, "$CARD_SESSION");
+    let card_id = format!("card:{card}");
+    // The stub holds the turn until `release`, so the card's session stays working.
+    goal_stub::control_for(&sandbox, &card_session, "hold", "");
+    let sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            card_session.clone(),
+            "E2E_HOLD".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let working = listed(&mut shell, &card_session, true);
+    let (carded, _) = shell.wait(SETTLE, |d| painted(d, &card_id));
+    let clicked = sent && working && carded && shell.click(&card_id);
+    let (titled, d) = shell.wait(SETTLE, |d| tab_title(d, &card_session).is_some());
+    j.guard(
+        "with neither title nor preview, its tab reads its stage's label, Implement, after Agent",
+        clicked
+            && titled
+            && tab_set(&d)
+                == [
+                    agent_tab(),
+                    (Some(card_session.clone()), "Implement".into()),
+                ],
+        json!({ "tabs": tab_set(&d) }),
+    );
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::SetSessionTitle {
+                session_id: card_session.clone(),
+                title: Some("Card title".into()),
+            },
+        ))
+        .expect("set_session_title");
+    // A retitle announces nothing; the next read of the live list carries it.
+    shell.nav(|n, _, cx| n.sessions.update(cx, |q, cx| q.invalidate(cx)));
+    let (retitled, d) = shell.wait(SETTLE, |d| {
+        tab_title(d, &card_session).as_deref() == Some("Card title")
+    });
+    j.guard(
+        "once the server titles the session, the tab takes that title",
+        retitled,
+        json!({ "title": tab_title(&d, &card_session) }),
+    );
+    std::fs::write(sandbox.root.join("goal-control").join("release"), "")
+        .expect("release the turn");
+
+    j.step("a restored workstream opens on its newest session's tab alone, as `openSessionTab`'s blank state does");
+    let restored = workstream(&io, &mut j, &client, &project, "Restored");
+    j.alias(&restored, "$RESTORED");
+    let restored_session = start(&io, &mut j, &client, &restored, Stage::General);
+    j.alias(&restored_session, "$RESTORED_SESSION");
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::ArchiveWorkstream {
+                id: restored.clone(),
+                skip_scripts: true,
+            },
+        ))
+        .expect("archive_workstream");
+    {
+        let id = restored.clone();
+        shell.nav(move |n, window, cx| n.restore_workstream(&id, None, window, cx));
+    }
+    let (reopened, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(restored)
+            && tab_title(d, &restored_session).is_some()
+    });
+    j.guard(
+        "its one tab is the restored session's, reading General, its stage's label",
+        reopened && tab_set(&d) == [(Some(restored_session.clone()), "General".into())],
+        json!({ "tabs": tab_set(&d) }),
+    );
+
+    j.step(
+        "a workstream first opened from the sidebar shows its default Agent tab, not the session the user started",
+    );
+    let adopted = workstream(&io, &mut j, &client, &project, "Adopted");
+    j.alias(&adopted, "$ADOPTED");
+    let adopted_session = start(&io, &mut j, &client, &adopted, Stage::Implement);
+    j.alias(&adopted_session, "$ADOPTED_SESSION");
+    let row = format!("workstreams:{adopted}");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &row));
+    let clicked = listed && shell.click(&row);
+    let (seeded, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(adopted) && !tab_set(d).is_empty()
+    });
+    j.guard(
+        "its tabs are only the default Agent tab",
+        clicked && seeded && tab_set(&d) == [agent_tab()],
+        json!({ "tabs": tab_set(&d) }),
+    );
+
+    j.step("the Lead waiting on a question about nothing on the board shows as its own card in Waiting");
+    goal_stub::control(&sandbox, "ask-question", "");
+    let row = format!("projects:{project}");
+    shell.click(&row);
+    shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+    shell.nav(|n, window, cx| {
+        if let Some((_, a)) = &n.lead_ask {
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
+    shell.type_text("E2E_ASK");
+    shell.key("enter");
+    // The send opens the dock, which is minimized to show the board again.
+    let (asked, _) = shell.wait(SETTLE, |d| lead(d)["dock"] == "open");
+    shell.click("lead-dock-minimize");
+    let (carded, d) = shell.wait(SETTLE, |d| {
+        lead(d)["dock"] == "closed" && painted(d, "lead-card")
+    });
+    j.guard(
+        "Waiting holds the Lead's card with its question and answer below, and no column holds the Lead's workstream",
+        asked
+            && carded
+            && d["shell"]["board"]["leadCard"]
+                == json!({ "line": "Ship it?", "answer": "answer below ↓" })
+            && !COLUMNS.iter().any(|c| column(&d, c).contains(&own)),
+        json!({ "leadCard": d["shell"]["board"]["leadCard"], "waiting": column(&d, "waiting") }),
+    );
+    goal_stub::clear(&sandbox, "ask-question");
+
+    j.finish();
+}

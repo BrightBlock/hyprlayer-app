@@ -926,11 +926,11 @@ impl TerminalView {
         }
     }
 
-    /// Called from the grid's paint with its bounds: records them and follows a changed fit.
+    /// Called from the grid's paint with its bounds: records where its cells sit, follows a changed fit.
     fn laid_out(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        self.bounds = Some(bounds);
         let Some(metrics) = &self.metrics else { return };
-        let fit = metrics.fit(bounds.size);
+        let (fit, placed) = (metrics.fit(bounds.size), metrics.place(bounds));
+        self.bounds = Some(placed);
         if self.fit == Some(fit) {
             return;
         }
@@ -1710,12 +1710,14 @@ impl Render for TerminalView {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let laid_out = {
-            let entity = entity.clone();
+            let (entity, cells) = (entity.clone(), metrics.clone());
             move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                let placed = cells.place(bounds);
+                hyprlayer_ui::track::record("terminal-grid", placed, window, cx);
                 if focus.is_focused(window) {
                     window.handle_input(
                         &focus,
-                        gpui::ElementInputHandler::new(bounds, entity.clone()),
+                        gpui::ElementInputHandler::new(placed, entity.clone()),
                         cx,
                     );
                 }
@@ -1757,7 +1759,7 @@ impl Render for TerminalView {
                 .child(error)
         });
         tracked(
-            "terminal-grid",
+            "terminal",
             div()
                 .id("terminal")
                 .key_context("Terminal")
@@ -1765,6 +1767,7 @@ impl Render for TerminalView {
                 .relative()
                 .size_full()
                 .overflow_hidden()
+                .bg(t.surface)
                 .on_key_down(cx.listener(Self::on_key_down))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                 .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
@@ -1779,13 +1782,22 @@ impl Render for TerminalView {
                         this.dropped(dropped.paths().to_vec(), cx)
                     }))
                 })
-                .child(grid(
-                    Rc::new(snapshot),
-                    colors,
-                    metrics,
-                    self.painted.clone(),
-                    laid_out,
-                ))
+                // Tauri's xterm host: `absolute inset-2` in the pane.
+                .child(
+                    div()
+                        .absolute()
+                        .top(zpx(8.0))
+                        .left(zpx(8.0))
+                        .right(zpx(8.0))
+                        .bottom(zpx(8.0))
+                        .child(grid(
+                            Rc::new(snapshot),
+                            colors,
+                            metrics,
+                            self.painted.clone(),
+                            laid_out,
+                        )),
+                )
                 .children(take)
                 .children(status)
                 .when(drops, |el| {

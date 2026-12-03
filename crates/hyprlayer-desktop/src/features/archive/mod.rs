@@ -553,7 +553,7 @@ impl Navigation {
                         .iter()
                         .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
                     {
-                        this.select_agent_tab(&view.item.id, &s.id, s.stage.as_str(), cx);
+                        this.open_session_tab(s, cx);
                     }
                 }
                 Err(e) if e.code == "restore_target_occupied" => {

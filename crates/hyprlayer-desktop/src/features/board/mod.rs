@@ -27,12 +27,15 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use crate::error::UiError;
+use crate::features::dashboard::fleet;
+use crate::features::dashboard::model::compact_age;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
 use crate::features::plan;
 use crate::features::projects::{git_chip, pr_items};
 use crate::features::review::Review;
 use crate::features::session::live;
 use crate::features::settings::ui;
+use crate::format::now_ms;
 use crate::navigation::Navigation;
 use crate::state::BoardView;
 use crate::tabs::tree::SESSION;
@@ -85,6 +88,55 @@ impl Column {
             Self::Waiting => t.warn,
             Self::Review => t.info,
             Self::Merged => t.ok,
+        }
+    }
+
+    /// `PIPELINE_COLUMNS`' `count`: Waiting's reads in `warn-ink`.
+    fn count(self, t: Tokens) -> Hsla {
+        match self {
+            Self::Waiting => t.warn_ink,
+            other => other.dot(t),
+        }
+    }
+
+    /// The header's dot; a busy Implementing wears `ring-[3px] ring-accent/15`.
+    fn header_dot(self, count: usize, t: Tokens) -> AnyElement {
+        let dot = div().size(zpx(8.0)).rounded_full().bg(self.dot(t));
+        match self == Self::Implementing && count > 0 {
+            // The ring is a shadow in Tauri, so it takes no room.
+            true => div()
+                .flex_none()
+                .m(zpx(-3.0))
+                .size(zpx(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(t.accent.opacity(0.15))
+                .child(dot)
+                .into_any_element(),
+            false => dot.flex_none().into_any_element(),
+        }
+    }
+}
+
+/// `LeadCard`'s facts.
+struct LeadWait {
+    workstream: String,
+    question: Option<String>,
+    line: Option<String>,
+    since: Option<f64>,
+}
+
+impl LeadWait {
+    fn line(&self) -> Option<&str> {
+        self.question.as_deref().or(self.line.as_deref())
+    }
+
+    fn answer(&self) -> &'static str {
+        match self.question {
+            Some(_) => "answer below ↓",
+            None => "Answer",
         }
     }
 }
@@ -228,9 +280,136 @@ impl Navigation {
         list
     }
 
+    /// `ProjectPipeline`'s `mainId`: the Lead's own workstream, once the Lead has a session.
+    fn lead_main(&self, project: &str, cx: &App) -> Option<String> {
+        let lead = self.lead_for(project, cx)?;
+        lead.session_id.and(lead.workstream_id)
+    }
+
+    /// `ProjectPipeline`'s `shown`: the board's workstreams, without the Lead's own.
+    fn board_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
+        let main = self.lead_main(project, cx);
+        (self.project_workstreams(project, cx).into_iter())
+            .filter(|w| Some(&w.item.id) != main.as_ref())
+            .collect()
+    }
+
+    /// `leadCard`: the Lead waits on you, about nothing the board shows.
+    fn lead_wait(&self, project: &str, cx: &App) -> Option<LeadWait> {
+        let lead = self.lead_for(project, cx)?;
+        let (workstream, session) = (lead.workstream_id?, lead.session_id?);
+        let listed =
+            (self.project_workstreams(project, cx).iter()).any(|w| w.item.id == workstream);
+        let waiting = (self.sessions.read(cx).last()?.iter()).any(|a| {
+            a.session.id == session
+                && matches!(
+                    a.session.state,
+                    SessionState::AwaitingPermission | SessionState::AwaitingQuestion
+                )
+        });
+        let model = live::get(&session, cx);
+        let entry = model.as_ref().and_then(|m| m.read(cx).entry());
+        let pending = entry.and_then(|e| e.view.pending_question.as_ref());
+        let shown = self.board_workstreams(project, cx);
+        let subject = (pending.and_then(|q| q.subject.as_ref()))
+            .is_some_and(|s| shown.iter().any(|w| w.item.id == s.workstream_id));
+        (listed && waiting && !subject).then(|| LeadWait {
+            workstream,
+            question: pending
+                .and_then(|q| q.questions.first())
+                .map(|q| q.question.clone()),
+            line: entry.map(|e| fleet::pending_line(e, fleet::naming(e))),
+            since: entry.and_then(|e| e.awaiting_since),
+        })
+    }
+
+    /// `LeadCard`, atop Waiting.
+    fn render_lead_card(&self, wait: &LeadWait, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let id = wait.workstream.clone();
+        let waited = wait.since.map_or_else(
+            || "Waiting".to_string(),
+            |since| format!("Waited {}", compact_age(since, now_ms())),
+        );
+        let answer = div().ml_auto().flex_none().typed(Type::Meta);
+        let answer = match wait.question {
+            Some(_) => answer
+                .font_family(fonts::MONO)
+                .text_color(t.ink_dim)
+                .child(wait.answer()),
+            None => answer
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.accent)
+                .child(wait.answer()),
+        };
+        tracked(
+            "lead-card",
+            div()
+                .id("lead-card")
+                .relative()
+                .w_full()
+                .px(zpx(12.0))
+                .py(zpx(11.0))
+                .rounded(zpx(5.0))
+                .border_1()
+                .border_color(t.warn.opacity(0.4))
+                // `bg-q-chip-bg/40`: the chip's 18% warn, at 40%.
+                .bg(t.warn.opacity(0.07))
+                .cursor_pointer()
+                .hover(move |s| s.border_color(t.warn.opacity(0.7)))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .child(crate::features::lead::dock::lead_mark(16.0, t))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .typed(Type::Body)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.ink)
+                                .child("Lead Engineer"),
+                        ),
+                )
+                .children(wait.line().map(|line| {
+                    div()
+                        .mt(zpx(6.0))
+                        .typed(Type::UiSm)
+                        .text_color(t.ink_dim)
+                        .child(line.to_string())
+                }))
+                .child(
+                    div()
+                        .mt(zpx(8.0))
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .child(
+                            div()
+                                .px(zpx(6.0))
+                                .py(zpx(2.0))
+                                .rounded(zpx(3.0))
+                                .bg(t.warn.opacity(0.18))
+                                .font_family(fonts::MONO)
+                                .typed(Type::Meta)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.tints.q_label)
+                                .child(waited),
+                        )
+                        .child(answer),
+                ),
+        )
+        .into_any_element()
+    }
+
     /// Cards by column; a child folds under its parent when both sit in one column.
     fn columns(&self, project: &str, cx: &App) -> BTreeMap<Column, Vec<WorkstreamView>> {
-        let list = self.project_workstreams(project, cx);
+        let list = self.board_workstreams(project, cx);
         let col = |w: &WorkstreamView| column_of(w, self.needs_you(&w.item.id, cx));
         let mut out: BTreeMap<Column, Vec<WorkstreamView>> =
             Column::ALL.iter().map(|c| (*c, Vec::new())).collect();
@@ -249,16 +428,18 @@ impl Navigation {
         out
     }
 
+    /// `openSession`: a tab only for the fleet's live session, so an idle card opens none.
     fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
         self.open_workstream(id, cx);
-        let live = self.sessions.read(cx).last().and_then(|l| {
-            l.iter()
-                .filter(|a| a.workstream.id == id)
-                .max_by(|a, b| a.session.started_at.total_cmp(&b.session.started_at))
-                .map(|a| (a.session.id.clone(), a.session.stage.as_str().to_string()))
+        // The board reads no PTY agents, so one more urgent than a session isn't weighed.
+        let session = self.workstream(id, cx).and_then(|view| {
+            let open = crate::features::dashboard::picks(self, cx);
+            let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
+            let fleet = fleet::fold(std::slice::from_ref(&view), &open, &[], registry);
+            fleet.live.into_iter().next()?.session_id
         });
-        if let Some((session, stage)) = live {
-            self.select_agent_tab(id, &session, &stage, cx);
+        if let Some(session) = session {
+            self.select_session_tab(id, &session, Stage::General, cx);
         }
     }
 
@@ -550,6 +731,7 @@ impl Navigation {
         .into_any_element()
     }
 
+    /// `PipelineBoard`: columns share the width, 200 at least, and the row scrolls past that.
     fn render_columns(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let columns = self.columns(project, cx);
@@ -559,50 +741,64 @@ impl Navigation {
             .last()
             .map(|a| merged_today(a, project))
             .unwrap_or_default();
+        let lead = self.lead_wait(project, cx);
         let mut row = div()
             .id("board")
             .flex_1()
             .min_h_0()
             .flex()
-            .gap(zpx(12.0))
-            .p(zpx(16.0))
+            .gap(zpx(14.0))
+            .px(zpx(24.0))
+            .pt(zpx(12.0))
+            .pb(zpx(20.0))
             .overflow_x_scroll();
         for column in Column::ALL {
             let cards = columns.get(&column).cloned().unwrap_or_default();
-            let extra = if column == Column::Merged {
-                merged.len()
-            } else {
-                0
+            let extra = match column {
+                Column::Merged => merged.len(),
+                Column::Waiting => usize::from(lead.is_some()),
+                _ => 0,
             };
-            let mut col = div()
-                .w(zpx(240.0))
-                .flex_none()
+            let count = cards.len() + extra;
+            let header = div()
+                .mb(zpx(10.0))
+                .px(zpx(4.0))
                 .flex()
-                .flex_col()
+                .items_center()
                 .gap(zpx(8.0))
+                .child(column.header_dot(count, t))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
+                        .flex_1()
                         .typed(Type::Ui)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.ink_dim)
-                        .child(div().size(zpx(6.0)).rounded_full().bg(column.dot(t)))
-                        .child(column.label())
-                        .child(
-                            div()
-                                .typed(Type::Meta)
-                                .text_color(column.dot(t))
-                                .child((cards.len() + extra).to_string()),
-                        ),
+                        .text_color(t.ink)
+                        .child(column.label()),
+                )
+                .child(
+                    div()
+                        .font_family(fonts::MONO)
+                        .typed(Type::Meta)
+                        .text_color(column.count(t))
+                        .child(count.to_string()),
                 );
+            let mut list = div()
+                .id(SharedString::from(format!("column-list:{}", column.key())))
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(zpx(10.0))
+                .overflow_y_scroll();
+            if column == Column::Waiting {
+                list = list.children(lead.as_ref().map(|w| self.render_lead_card(w, cx)));
+            }
             for w in &cards {
-                col = col.child(self.card(w, column, FontWeight::SEMIBOLD, cx));
+                list = list.child(self.card(w, column, FontWeight::SEMIBOLD, cx));
             }
             if column == Column::Merged {
                 for a in merged.iter().take(MERGED_VISIBLE) {
-                    col = col.child(
+                    list = list.child(
                         div()
                             .p(zpx(10.0))
                             .rounded(zpx(5.0))
@@ -615,7 +811,7 @@ impl Navigation {
                     );
                 }
                 if merged.len() > MERGED_VISIBLE {
-                    col = col.child(
+                    list = list.child(
                         div()
                             .typed(Type::Meta)
                             .text_color(t.ink_4)
@@ -623,14 +819,22 @@ impl Navigation {
                     );
                 }
             }
-            row = row.child(tracked(format!("column:{}", column.key()), col.relative()));
+            let col = div()
+                .relative()
+                .flex_1()
+                .min_w(zpx(200.0))
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(list);
+            row = row.child(tracked(format!("column:{}", column.key()), col));
         }
         row.into_any_element()
     }
 
     fn render_triage(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let list = self.project_workstreams(project, cx);
+        let list = self.board_workstreams(project, cx);
         let sessions = self.sessions.read(cx).last().cloned().unwrap_or_default();
         let mut body = div()
             .id("triage")
@@ -671,7 +875,7 @@ impl Navigation {
 
     fn render_table(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let list = self.project_workstreams(project, cx);
+        let list = self.board_workstreams(project, cx);
         let cell = |w: f32, text: String| div().w(zpx(w)).flex_none().truncate().child(text);
         let mut body = div()
             .id("table")
@@ -755,6 +959,7 @@ impl Navigation {
             "view": self.state.board_view,
             "branches": (!blank).then(|| self.branches_line(project, cx)).flatten(),
             "columns": columns,
+            "leadCard": self.lead_wait(project, cx).map(|w| json!({ "line": w.line(), "answer": w.answer() })),
             "blank": blank.then(|| self.blank_dump(project, cx)),
             "picker": self.picker_dump(project),
         })

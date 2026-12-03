@@ -46,10 +46,10 @@
       ]
     },
     {
-      "step": "a workstream with a live session adopts it as its tab, not a fresh composer",
+      "step": "a workstream with an agent-spawned session adopts it as its tab, not the user's own session or a fresh composer",
       "guards": [
         {
-          "guard": "its one tab is the live session's",
+          "guard": "its one tab is the spawned session's",
           "ok": true,
           "evidence": {
             "tabs": 1
@@ -65,7 +65,7 @@
       ]
     },
     {
-      "step": "closing the adopted tab only detaches: the session keeps running on the server",
+      "step": "closing the adopted tab only detaches: the spawned session keeps running on the server",
       "guards": [
         {
           "guard": "tab.close removes the tab, and the server still runs the session",

@@ -754,7 +754,7 @@ fn reveal_agent(
 ) {
     if let Some(session) = agent {
         nav.go(Route::workstream(project, &session.workstream_id), cx);
-        nav.open_session_tab(&session, cx);
+        nav.select_listed_session(&session, cx);
         return;
     }
     let Some(ws) = workstream else {
@@ -781,7 +781,7 @@ fn reveal_agent(
             nav.save();
             cx.notify();
         }
-        (None, Some(session)) => nav.open_session_tab(&session, cx),
+        (None, Some(session)) => nav.select_listed_session(&session, cx),
         (None, None) => {}
     }
 }

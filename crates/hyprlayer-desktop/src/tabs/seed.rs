@@ -1,5 +1,6 @@
 //! A workstream's first tabs: `initialTabState`. Tab state is the client's own, so a workstream
-//! this client has not used yet also adopts the sessions and PTY agents already running in it.
+//! this client has not used yet also adopts the agent-spawned sessions and PTY agents running in
+//! it, as `adoptSpawned` would have; a session the user started opens only when asked for.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,10 +8,10 @@ use gpui::{App, Context};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::{AppSettings, MultiplexerSettings};
 use hyprlayer_core::RuntimeEvent;
-use hyprlayer_models::{PtyAgent, Session, SessionOrigin, UiRequest};
+use hyprlayer_models::{PtyAgent, Session, SessionOrigin, Stage, UiRequest};
 use hyprlayer_proto::WireError;
 
-use crate::features::session_extras::sessions::session_title;
+use crate::features::session_extras::sessions::{session_title, stage_label};
 use crate::features::terminal::{agent_tab, attached_tab, is_agent_tab, TERMINAL};
 use crate::navigation::Navigation;
 use crate::tabs::tree::{TabSpec, WsTabs, SESSION};
@@ -106,8 +107,9 @@ pub fn agent(engine: Option<&str>, title: String) -> TabSpec {
     }
 }
 
-/// Live sessions newest first, then PTY agents; with none, the multiplexer's action engine, except
-/// in a workstream an agent created, whose creator starts its first agent (`blankTabState`).
+/// Live agent-spawned sessions newest first, then PTY agents; with none, the multiplexer's action
+/// engine, except in a workstream an agent created, whose creator starts its first agent
+/// (`blankTabState`).
 fn first_tabs(
     running: Running,
     workstream: &str,
@@ -117,19 +119,15 @@ fn first_tabs(
     let open = |id: &String| !dismissed.contains(id);
     let mut sessions: Vec<_> = (running.sessions.into_iter())
         .filter(|a| a.workstream.id == workstream && a.session.archived_at.is_none())
-        .filter(|a| open(&a.session.id))
+        .filter(|a| a.session.origin == SessionOrigin::Agent && open(&a.session.id))
         .map(|a| a.session)
         .collect();
     sessions.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
     let adopted: Vec<TabSpec> = sessions
-        .into_iter()
+        .iter()
         .map(|s| TabSpec {
-            kind: SESSION.into(),
-            key: Some(s.id),
-            title: s.title.unwrap_or_else(|| "Agent".into()),
             adopted: true,
-            origin: Some(s.origin),
-            ..Default::default()
+            ..session_tab(s)
         })
         .chain(
             running
@@ -354,11 +352,38 @@ impl Navigation {
         }
     }
 
-    /// `openSessionTab`: focuses `session`'s tab, else opens one titled as its row is.
+    /// `openSessionTab`: focuses `session`'s tab, else opens one titled as its row is, alone in a
+    /// workstream with no tabs yet.
     pub fn open_session_tab(&mut self, session: &Session, cx: &mut Context<Self>) {
-        self.tabs(&session.workstream_id).open(session_tab(session));
+        (self.state.tabs)
+            .entry(session.workstream_id.clone())
+            .or_insert_with(WsTabs::blank)
+            .open(session_tab(session));
         self.save();
         cx.notify();
+    }
+
+    /// `selectAgentTab` after a navigation, whose page seeds its default tab before this opens.
+    pub fn select_listed_session(&mut self, session: &Session, cx: &mut Context<Self>) {
+        self.tabs(&session.workstream_id);
+        self.open_session_tab(session, cx);
+    }
+
+    /// `select_listed_session` by id: titled as the live list's row is, else by `stage`.
+    pub fn select_session_tab(
+        &mut self,
+        workstream: &str,
+        session: &str,
+        stage: Stage,
+        cx: &mut Context<Self>,
+    ) {
+        let row = (self.sessions.read(cx).last().into_iter().flatten())
+            .find(|a| a.session.id == session)
+            .map(|a| a.session.clone());
+        match row {
+            Some(row) => self.select_listed_session(&row, cx),
+            None => self.select_agent_tab(workstream, session, stage_label(stage), cx),
+        }
     }
 
     /// `adoptPtyTitle`: into the agent tab bound to `terminal`, unless an action's or already held.

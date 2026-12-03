@@ -523,9 +523,9 @@ impl Panel {
 
 impl Navigation {
     /// None while the review replaces the panes, as Tauri's cluster unmounts with them.
-    fn focused_session(&self) -> Option<Entity<SessionTab>> {
+    fn focused_session(&self, cx: &App) -> Option<Entity<SessionTab>> {
         (!crate::features::review::shown(self))
-            .then(|| self.active_view())
+            .then(|| self.active_view().or_else(|| self.lead_main_view(cx)))
             .flatten()
             .and_then(|view| SessionTab::of(&view))
     }
@@ -593,7 +593,7 @@ impl Navigation {
 
     /// The focused chat tab, else the focused terminal agent.
     fn target(&self, cx: &App) -> Option<(Target, String)> {
-        match self.focused_session() {
+        match self.focused_session(cx) {
             Some(tab) => Some((
                 Target::Chat(tab.clone()),
                 format!("chat:{}", tab.entity_id()),

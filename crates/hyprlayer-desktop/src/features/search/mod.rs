@@ -12,7 +12,7 @@ use gpui::{
     Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
-use hyprlayer_models::SessionState;
+use hyprlayer_models::{Session, SessionState};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
@@ -104,9 +104,7 @@ enum Pick {
     },
     Agent {
         project: String,
-        workstream: String,
-        session: String,
-        stage: String,
+        session: Box<Session>,
     },
     Doc {
         id: String,
@@ -312,9 +310,7 @@ impl SearchPalette {
                     score,
                     pick: Pick::Agent {
                         project: a.workstream.project_path.clone(),
-                        workstream: a.workstream.id.clone(),
-                        session: a.session.id.clone(),
-                        stage: a.session.stage.as_str().into(),
+                        session: Box::new(a.session.clone()),
                     },
                 });
             }
@@ -386,14 +382,9 @@ impl SearchPalette {
                     }
                 }
                 Pick::Workstream { project, id } => nav.go(Route::workstream(&project, &id), cx),
-                Pick::Agent {
-                    project,
-                    workstream,
-                    session,
-                    stage,
-                } => {
-                    nav.go(Route::workstream(&project, &workstream), cx);
-                    nav.select_agent_tab(&workstream, &session, &stage, cx);
+                Pick::Agent { project, session } => {
+                    nav.go(Route::workstream(&project, &session.workstream_id), cx);
+                    nav.select_listed_session(&session, cx);
                 }
                 // `openDocPreviewTab` in the shown workstream; anywhere else the Library opens it.
                 Pick::Doc { id, title } => match nav.route.item().map(str::to_string) {

@@ -308,10 +308,18 @@ impl Scripts {
 }
 
 impl Navigation {
+    /// `scriptsActiveWs`: the shown workstream, or on the board the expanded Lead's, once listed.
+    pub(crate) fn scripts_workstream(&self, cx: &App) -> Option<String> {
+        self.route.item().map(str::to_string).or_else(|| {
+            self.lead_main_workstream(cx)
+                .filter(|ws| self.workstream(ws, cx).is_some())
+        })
+    }
+
     fn dock_target(&self, cx: &App) -> Option<(String, String)> {
-        let ws = self.route.item()?;
-        let project = self.workstream(ws, cx)?.item.project_path;
-        Some((ws.to_string(), project))
+        let ws = self.scripts_workstream(cx)?;
+        let project = self.workstream(&ws, cx)?.item.project_path;
+        Some((ws, project))
     }
 
     pub fn on_terminal_open(
@@ -342,8 +350,9 @@ impl Navigation {
         }
     }
 
+    /// `ProjectCommands` binds it on a workstream's page only, never over the board.
     pub fn on_scripts_run(&mut self, _: &ScriptsRun, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((ws, project)) = self.dock_target(cx) {
+        if let Some((ws, project)) = self.route.item().and_then(|_| self.dock_target(cx)) {
             self.scripts
                 .update(cx, |s, cx| s.run_or_stop(&ws, &project, window, cx));
         }
@@ -431,11 +440,11 @@ impl Navigation {
             .into_any_element()
     }
 
-    /// `ScriptsDockButton`, on a workstream's page.
+    /// `ScriptsDockButton`, for `scriptsActiveWs`.
     pub fn scripts_button(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ws = self.route.item()?;
+        let ws = self.scripts_workstream(cx)?;
         let s = self.scripts.read(cx);
-        let (open, running) = (s.dock.ws(ws).open(), !s.running.is_empty());
+        let (open, running) = (s.dock.ws(&ws).open(), !s.running.is_empty());
         let t = tokens(cx);
         let dot = running.then(|| {
             tracked(

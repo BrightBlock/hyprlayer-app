@@ -708,7 +708,7 @@ fn chip_button(id: &'static str, t: Tokens) -> Stateful<Div> {
         .hover(move |s| s.bg(t.edge.opacity(0.6)))
 }
 
-/// The xterm host: `absolute inset-2` over the surface.
+/// The terminal's pane; the view insets its grid as Tauri's `absolute inset-2` host.
 fn terminal_box(view: Entity<TerminalView>, t: Tokens) -> Div {
     div()
         .relative()
@@ -716,16 +716,7 @@ fn terminal_box(view: Entity<TerminalView>, t: Tokens) -> Div {
         .min_h_0()
         .min_w_0()
         .bg(t.surface)
-        .child(
-            div()
-                .absolute()
-                .top(zpx(8.0))
-                .left(zpx(8.0))
-                .right(zpx(8.0))
-                .bottom(zpx(8.0))
-                .overflow_hidden()
-                .child(view),
-        )
+        .child(view)
 }
 
 struct Shared {

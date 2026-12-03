@@ -336,6 +336,67 @@ fn cell(cx: &TestAppContext, tab: &Value, col: f32, row: f32) -> gpui::Point<gpu
     )
 }
 
+/// The shown pane's body, under its 40px tab strip.
+fn pane_body(cx: &mut TestAppContext, dump: &Value) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let pane = dump["painted"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|id| id.starts_with("pane:"))?
+        .to_string();
+    bounds(cx, &pane)
+        .map(|b| gpui::Bounds::from_corners(point(b.left(), b.top() + px(40.0)), b.bottom_right()))
+}
+
+/// The gaps from `outer`'s edges to the text grid, `size` cells from where `terminal-grid` starts:
+/// left, top, right, bottom.
+fn gaps(cx: &mut TestAppContext, outer: gpui::Bounds<gpui::Pixels>, t: &Value) -> Option<[f32; 4]> {
+    let g = bounds(cx, "terminal-grid").filter(|g| outer.contains(&g.origin))?;
+    let n = |key: &str, i: usize| t[key][i].as_f64().unwrap_or(0.0) as f32;
+    let (left, top) = (f32::from(g.left()), f32::from(g.top()));
+    Some([
+        left - f32::from(outer.left()),
+        top - f32::from(outer.top()),
+        f32::from(outer.right()) - (left + n("size", 0) * n("cell", 0)),
+        f32::from(outer.bottom()) - (top + n("size", 1) * n("cell", 1)),
+    ])
+}
+
+/// Tauri's 8px inset in `outer`, the grid fitted to the box it leaves, and what no whole cell
+/// fills split evenly each way. `uneven` and `uneven_rows` say the box leaves over 1px across and
+/// down, so a grid left at the inset's corner would fail.
+fn padded(cx: &mut TestAppContext, outer: gpui::Bounds<gpui::Pixels>, t: &Value) -> Value {
+    let cell = |i: usize| t["cell"][i].as_f64().unwrap_or(1.0) as f32;
+    let (w, h) = (
+        f32::from(outer.size.width) - 16.0,
+        f32::from(outer.size.height) - 16.0,
+    );
+    let fit = json!([(w / cell(0)).floor() as u64, (h / cell(1)).floor() as u64]);
+    let even = gaps(cx, outer, t).is_some_and(|[l, top, r, bottom]| {
+        l >= 8.0 && top >= 8.0 && (l - r).abs() <= 1.0 && (top - bottom).abs() <= 1.0
+    });
+    json!({
+        "fit": t["fit"] == fit,
+        "even": even,
+        "uneven": w % cell(0) > 1.0,
+        "uneven_rows": h % cell(1) > 1.0,
+    })
+}
+
+fn holds(v: &Value) -> bool {
+    ["fit", "even", "uneven"]
+        .iter()
+        .all(|k| v[k] == json!(true))
+}
+
+/// The painted row past the agent's marker: a ruler as wide as the PTY.
+fn ruler_spans(t: &Value) -> bool {
+    let cols = t["size"][0].as_u64().unwrap_or(0) as usize;
+    lines(t, "painted")
+        .get(1)
+        .is_some_and(|row| cols > 0 && row.len() == cols && row.bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[test]
 fn gpui_terminal() {
     // The IME step's shell echoes UTF-8 only under a UTF-8 locale. The desktop forwards its own
@@ -442,6 +503,13 @@ fn gpui_terminal() {
         "the PTY takes the pane's fit, and this desktop owns the size",
         t["size"] == t["fit"] && t["owner"] == json!(true),
         json!({ "follows_fit": t["size"] == t["fit"], "owner": t["owner"] }),
+    );
+    let body = pane_body(&mut cx, &dump).expect("the pane is painted");
+    let pad = padded(&mut cx, body, t);
+    j.guard(
+        "the grid fits inside Tauri's 8px inset, centred: left gap equals right, top equals bottom",
+        holds(&pad),
+        pad,
     );
     j.guard(
         "frames are acked once written into the FrameScreen",
@@ -1033,8 +1101,19 @@ printf '\033[?2004l'; stty sane
     let engine = install(
         &sandbox,
         "g5-agent",
+        // A ruler under the marker, as wide as the PTY and redrawn on every resize.
         &format!(
-            "#!/bin/sh\necho $$ >> '{}'\nprintf 'G5_AGENT_PTY\\r\\n'\nexec sleep 600\n",
+            r#"#!/usr/bin/env bash
+echo $$ >> '{}'
+draw() {{
+  cols=$(stty size | cut -d' ' -f2); ruler=''
+  for ((c = 1; c <= cols; c++)); do ruler+=$((c % 10)); done
+  printf '\033[H\033[2JG5_AGENT_PTY\r\n%s' "$ruler"
+}}
+trap draw WINCH
+draw
+while :; do sleep 600 & wait $!; done
+"#,
             agent_pids.display()
         ),
     );
@@ -1054,6 +1133,33 @@ printf '\033[?2004l'; stty sane
         agent && tab(&dump, 2)["kind"] == json!("agent"),
         json!({ "match": difference(tab(&dump, 2)), "kind": tab(&dump, 2)["kind"] }),
     );
+    // The user's report was at 1400x860; 1180x620 is the narrow parity size.
+    let mut pads = serde_json::Map::new();
+    let mut fit = Value::Null;
+    for (w, h) in [(1400.0, 900.0), (1400.0, 860.0), (1180.0, 620.0)] {
+        cx.simulate_window_resize(any, size(px(w), px(h)));
+        let (_, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+            let t = tab(d, 2);
+            t["fit"] != fit && t["size"] == t["fit"] && ruler_spans(t)
+        });
+        let t = tab(&dump, 2);
+        fit = t["fit"].clone();
+        let body = pane_body(&mut cx, &dump).expect("the pane is painted");
+        let mut pad = padded(&mut cx, body, t);
+        pad["ruler"] = json!(ruler_spans(t));
+        pads.insert(format!("{w}x{h}"), pad);
+    }
+    j.guard(
+        "the agent's full-width ruler sits centred inside the 8px inset at each size",
+        pads.values().all(|p| holds(p) && p["ruler"] == json!(true))
+            && pads.values().any(|p| p["uneven_rows"] == json!(true)),
+        Value::Object(pads),
+    );
+    cx.simulate_window_resize(any, size(px(1400.0), px(900.0)));
+    wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 2);
+        t["fit"] != fit && t["size"] == t["fit"]
+    });
 
     j.step("a script tab runs the project's Run script, and an attach tab shows the same run");
     io.handle()
@@ -1468,6 +1574,13 @@ printf '\033[?2004l'; stty sane
         "the dock opens on terminal 1, and its shell takes the keys",
         hidden && shown && typed,
         json!({ "hidden_before": hidden, "shown": shown, "typed": typed }),
+    );
+    let body = bounds(&mut cx, "scripts-dock:body").expect("the dock's body is painted");
+    let pad = padded(&mut cx, body, &dock(&dump)["view"]);
+    j.guard(
+        "the dock's shell sits centred inside the same 8px inset",
+        holds(&pad) && pad["uneven_rows"] == json!(true),
+        pad,
     );
     let shell = dock(&dump)["view"]["terminalId"].clone();
 

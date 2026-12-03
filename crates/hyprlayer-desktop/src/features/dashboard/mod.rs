@@ -296,7 +296,7 @@ fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
 }
 
 /// The open entries' picks, each classified with its registry row's goal brief.
-fn picks(nav: &Navigation, cx: &App) -> HashMap<String, Picked> {
+pub(crate) fn picks(nav: &Navigation, cx: &App) -> HashMap<String, Picked> {
     let registry = nav.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
     let models = open_models(nav, cx);
     fleet::pick(models.iter().filter_map(|m| m.read(cx).entry()).map(|e| {
@@ -435,10 +435,7 @@ fn open_workstream(project: String, id: String, session: Option<String>) -> Go {
     Arc::new(move |n, _, cx| {
         n.go(Route::workstream(&project, &id), cx);
         if let Some(session) = &session {
-            let stage = (n.sessions.read(cx).last())
-                .and_then(|l| l.iter().find(|a| a.session.id == *session))
-                .map_or(Stage::General, |a| a.session.stage);
-            n.select_agent_tab(&id, session, stage.as_str(), cx);
+            n.select_session_tab(&id, session, Stage::General, cx);
         }
     })
 }

@@ -254,6 +254,25 @@ impl Navigation {
         self.state.lead.expanded.contains(project) && lead.session_id.is_some()
     }
 
+    /// `leadMainId`: the expanded Lead's workstream, while the board shows no item.
+    pub(crate) fn lead_main_workstream(&self, cx: &App) -> Option<String> {
+        let project = self
+            .route
+            .project_path()
+            .filter(|_| self.route.item().is_none())?;
+        let lead = self.lead_for(project, cx)?;
+        self.lead_expanded(project, &lead)
+            .then_some(lead.workstream_id)
+            .flatten()
+    }
+
+    /// `leadMainId`'s view: the expanded Lead's chat.
+    pub(crate) fn lead_main_view(&self, cx: &App) -> Option<AnyView> {
+        let ws = self.lead_main_workstream(cx)?;
+        let chat = self.lead.chat.as_ref()?;
+        (chat.workstream == ws).then(|| chat.view.clone())
+    }
+
     /// The dock is up over the board, so its header and Remote Control are the panel's.
     pub(crate) fn lead_dock_open(&self) -> bool {
         self.lead.phase != DockPhase::Closed
