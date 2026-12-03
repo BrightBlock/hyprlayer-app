@@ -9,7 +9,7 @@ use gpui::{
     point, px, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
 };
 use gpui::{AppContext as _, Focusable as _};
-use hyprlayer_core::models::AgentControlLevel;
+use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
 use hyprlayer_e2e::agent_stub::{
@@ -106,6 +106,16 @@ fn tab_keys(dump: &Value) -> Vec<String> {
         .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
         .filter_map(|t| t["key"].as_str().map(str::to_string))
         .collect()
+}
+
+fn tab_title(dump: &Value, key: &str) -> Option<String> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+    .find(|t| t["key"] == key)
+    .and_then(|t| t["title"].as_str().map(str::to_string))
 }
 
 fn active_key(dump: &Value) -> Option<&str> {
@@ -472,6 +482,15 @@ fn gpui_lead_ask() {
             "focusKept": d["shell"]["tabs"]["panes"][0]["active"] == before,
         }),
     );
+    // `persistTab`'s `adoptPtyTitle`: the title the spawn gave the PTY reaches its tab.
+    let (titled, d) = shell.wait(SETTLE, |d| {
+        tab_title(d, &attach).as_deref() == Some("E2E_PTY_ONE")
+    });
+    j.guard(
+        "the background tab takes the title its spawn gave the PTY, not its engine's id",
+        titled,
+        json!({ "title": tab_title(&d, &attach) }),
+    );
     let shown = shell.chord("tab.selectLast").1
         && shell
             .wait(SETTLE, |d| active_key(d) == Some(attach.as_str()))
@@ -499,6 +518,29 @@ fn gpui_lead_ask() {
     let second = spawn(&mut mcp, "E2E_PTY_TWO");
     let missed = text(&second, "/terminalId");
     j.alias(&missed, "$PTY_TWO");
+    // `adoptSpawned` adopts an agent's PTY that has already exited, which shows how it ended.
+    let third = spawn(&mut mcp, "E2E_PTY_THREE");
+    let ended = text(&third, "/terminalId");
+    j.alias(&ended, "$PTY_THREE");
+    let listed_state = |io: &Io, id: &str| {
+        io.handle()
+            .block_on(client.list_pty_agents(Some(ws.clone())))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| a.terminal_id == id)
+            .map(|a| a.state)
+    };
+    let quit = io
+        .handle()
+        .block_on(client.terminal_write(ended.clone(), hyprlayer_e2e::keystrokes("exit\n")))
+        .is_ok();
+    let deadline = std::time::Instant::now() + SETTLE;
+    while listed_state(&io, &ended) != Some(PtyAgentState::Exited)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let exited = listed_state(&io, &ended) == Some(PtyAgentState::Exited);
     shell.link().cut(false);
     let missed_key = format!("attach@{missed}");
     let (caught_up, d) = shell.wait(Duration::from_secs(60), |d| {
@@ -508,6 +550,14 @@ fn gpui_lead_ask() {
         "a reconnect adopts the one spawned while the link was down, and not the one closed here",
         lost && !missed.is_empty() && caught_up && !tab_keys(&d).contains(&attach),
         json!({ "lost": lost, "adopted": caught_up, "closedStaysClosed": !tab_keys(&d).contains(&attach) }),
+    );
+    let ended_key = format!("attach@{ended}");
+    let (kept, _) = shell.wait(SETTLE, |d| tab_keys(d).contains(&ended_key));
+    let relaunched = listed_state(&io, &ended) != Some(PtyAgentState::Exited);
+    j.guard(
+        "it adopts the one that exited meanwhile too, without relaunching it",
+        quit && exited && kept && !relaunched,
+        json!({ "exited": exited, "adopted": kept, "relaunched": relaunched }),
     );
     io.handle().block_on(update_settings(&mut j, &client, |s| {
         s.multiplexer.enabled = false;

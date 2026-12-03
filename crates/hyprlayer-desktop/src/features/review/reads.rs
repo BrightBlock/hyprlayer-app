@@ -6,6 +6,7 @@ use gpui::{Context, Entity, Subscription, WeakEntity};
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_models::LogCursor;
+use hyprlayer_proto::WireError;
 
 use super::report::{self, FoundReport};
 use super::steps::UserMark;
@@ -16,6 +17,24 @@ use crate::features::session::store::{self, Read};
 use crate::services::Services;
 
 const TAIL: u32 = 400;
+
+/// Set by a test: session reads fail before they reach the server, each one counted.
+#[cfg(feature = "test-support")]
+pub static FAIL_READS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "test-support")]
+pub static FAILED_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn refused() -> Option<WireError> {
+    #[cfg(feature = "test-support")]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        if FAIL_READS.load(Relaxed) {
+            FAILED_READS.fetch_add(1, Relaxed);
+            return Some(WireError::internal("The test refused the read."));
+        }
+    }
+    None
+}
 
 #[derive(Clone, Debug)]
 pub struct Digest {
@@ -142,7 +161,12 @@ impl SessionRead {
         self.fetch = Fetch::InFlight { again: false };
         let id = self.id.clone();
         self.services.call(
-            move |c| async move { c.list_session_turns(id, LogCursor::Tail, TAIL).await },
+            move |c| async move {
+                match refused() {
+                    Some(e) => Err(e),
+                    None => c.list_session_turns(id, LogCursor::Tail, TAIL).await,
+                }
+            },
             |this: &mut Self, result, cx| {
                 let again = this.fetch == Fetch::InFlight { again: true };
                 this.fetch = Fetch::Idle;
@@ -181,7 +205,12 @@ impl SessionRead {
         self.fetch = Fetch::InFlight { again: false };
         let id = self.id.clone();
         self.services.call(
-            move |c| async move { c.list_session_turns(id, LogCursor::Tail, 1).await },
+            move |c| async move {
+                match refused() {
+                    Some(e) => Err(e),
+                    None => c.list_session_turns(id, LogCursor::Tail, 1).await,
+                }
+            },
             |this: &mut Self, result, cx| {
                 let again = this.fetch == Fetch::InFlight { again: true };
                 this.fetch = Fetch::Idle;

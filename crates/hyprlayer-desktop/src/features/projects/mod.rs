@@ -991,6 +991,11 @@ impl Navigation {
         cx.notify();
     }
 
+    /// The sidebar row dot's activity, as its dump names it.
+    pub fn row_activity(&self, workstream: &str, cx: &App) -> Option<&'static str> {
+        self.needs_you(workstream, cx).then_some("needs-you")
+    }
+
     /// A session of `workstream` waits on the user.
     pub fn needs_you(&self, workstream: &str, cx: &App) -> bool {
         use hyprlayer_models::SessionState as S;

@@ -2357,6 +2357,17 @@ fn gpui_session() {
                 ],
         json!({ "walk": walk.iter().map(|k| keys.iter().position(|r| r == k)).collect::<Vec<_>>() }),
     );
+    // `onSearchKey` focuses the row last walked to, so back in the filter Down returns to it.
+    run.key("down");
+    let walked = run.dump()["extras"]["sessions"]["cursor"].clone();
+    run.press("sessions-filter");
+    run.key("down");
+    let back = run.dump()["extras"]["sessions"]["cursor"].clone();
+    j.guard(
+        "Down from the filter, clicked back into, returns to the row last walked to",
+        keys.len() >= 2 && walked == keys[1] && back == walked,
+        json!({ "back": keys.iter().position(|r| *r == back) }),
+    );
     let archive = format!("sessions-archive:{s9}");
     let archived = run.press(&archive)
         && run.wait(SETTLE, |d| !painted(d, &other)).0
