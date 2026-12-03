@@ -128,29 +128,26 @@
       ]
     },
     {
-      "step": "a profile with no projects and no tour store starts first run",
+      "step": "a profile with no projects and no tour store owes first run, which waits for a project",
       "guards": [
         {
-          "guard": "first run opens at its intro",
+          "guard": "no tour shows while there are no projects",
           "ok": true,
           "evidence": {
-            "active": {
-              "step": "fr.intro",
-              "index": 0,
-              "total": 4
-            }
+            "firstRunOwed": true,
+            "active": null
           }
         }
       ]
     },
     {
-      "step": "an unreadable tour store starts first run over, as no store does",
+      "step": "an unreadable tour store counts as absent",
       "guards": [
         {
-          "guard": "first run opens at its intro, with the store counted as absent",
+          "guard": "first run is owed again, and still waits",
           "ok": true,
           "evidence": {
-            "active": "fr.intro",
+            "firstRunOwed": true,
             "storedAtLaunch": false
           }
         },
@@ -165,6 +162,22 @@
           "guard": "the unreadable file is kept aside",
           "ok": true,
           "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "adding the first project starts first run",
+      "guards": [
+        {
+          "guard": "first run opens at its intro, and is no longer owed",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.intro",
+              "index": 0,
+              "total": 4
+            }
+          }
         }
       ]
     }

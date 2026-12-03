@@ -50,6 +50,7 @@ vi.mock("@/features/lead/lead", () => ({
   setLeadDockExpanded: vi.fn(),
   useLeadDockExpanded: () => false,
   offerLeadDraft: vi.fn(),
+  holdLeadExpandOnSend: vi.fn(),
 }));
 
 const fresh = useTourStore.getInitialState();
