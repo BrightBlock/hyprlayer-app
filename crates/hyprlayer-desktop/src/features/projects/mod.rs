@@ -55,11 +55,15 @@ pub fn git_chip(view: &WorkstreamView) -> Option<String> {
     git_chip_typed(view).map(|(text, _)| text)
 }
 
-/// The project's views in `listAllWorkstreams` order, children under their parent, depth-first.
-fn tree<'a>(project: &str, all: &'a [WorkstreamView]) -> Vec<(usize, &'a WorkstreamView)> {
+/// The project's views, children under their parent, depth-first; `hidden`'s children become roots.
+fn tree<'a>(
+    project: &str,
+    all: &'a [WorkstreamView],
+    hidden: Option<&str>,
+) -> Vec<(usize, &'a WorkstreamView)> {
     let mine: Vec<&WorkstreamView> = all
         .iter()
-        .filter(|w| w.item.project_path == project)
+        .filter(|w| w.item.project_path == project && hidden != Some(w.item.id.as_str()))
         .collect();
     let has = |id: &str| mine.iter().any(|w| w.item.id == id);
     let mut out = Vec::new();
@@ -581,10 +585,7 @@ impl Navigation {
         let path = project.path.clone();
         let picture = self.avatar_of(Some(project), cx);
         let lead_ws = self.lead_for(&path, cx).and_then(|l| l.workstream_id);
-        let rows: Vec<(usize, &WorkstreamView)> = tree(&path, all)
-            .into_iter()
-            .filter(|(_, w)| lead_ws.as_deref() != Some(w.item.id.as_str()))
-            .collect();
+        let rows = tree(&path, all, lead_ws.as_deref());
         let collapsed = self.state.collapsed_projects.contains(&path);
         let current =
             self.route.project_path() == Some(path.as_str()) && self.route.item().is_none();
@@ -780,7 +781,11 @@ impl Navigation {
             return out;
         }
         let hidden_parent = |w: &WorkstreamView, state: &crate::state::HostState| {
-            let mut p = w.item.parent_workstream_id.clone();
+            let mut p = w
+                .item
+                .parent_workstream_id
+                .clone()
+                .filter(|p| lead_ws.as_ref() != Some(p));
             let mut seen = vec![w.item.id.clone()];
             while let Some(id) = p {
                 if state.collapsed_parents.contains(&id) {
@@ -793,7 +798,8 @@ impl Navigation {
                 p = all
                     .iter()
                     .find(|o| o.item.id == id)
-                    .and_then(|o| o.item.parent_workstream_id.clone());
+                    .and_then(|o| o.item.parent_workstream_id.clone())
+                    .filter(|p| lead_ws.as_ref() != Some(p));
             }
             false
         };
