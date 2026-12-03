@@ -260,7 +260,7 @@ export function AgentPtyTab({
     restartRef.current = (opts: Omit<AgentLaunchSession, "sessionId">) => {
       if (disposed) return;
       void (async () => {
-        closeAgent(workstreamId, shellId);
+        void closeAgent(workstreamId, shellId);
         idRef.current = undefined;
         eng.reset();
         feed.restart();

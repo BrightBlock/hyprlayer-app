@@ -428,10 +428,29 @@ function dropRuntime(workstreamId: string, shellId: number): Runtime | undefined
   return rt;
 }
 
-/** An `adopted` PTY belongs to every desktop: closing its tab detaches and leaves the agent running. */
-export function closeAgent(workstreamId: string, shellId: number, adopted = false): void {
+/**
+ * An `adopted` PTY belongs to every desktop: closing its tab leaves a running agent running. One that
+ * isn't running is closed too, so its spawner can't resume it into the tab a person closed.
+ */
+export async function closeAgent(
+  workstreamId: string,
+  shellId: number,
+  adopted = false,
+  storedTerminalId?: string,
+): Promise<void> {
   const rt = dropRuntime(workstreamId, shellId);
-  if (rt?.terminalId && !adopted) void commands.terminalClose(rt.terminalId);
+  const terminalId = rt?.terminalId ?? storedTerminalId;
+  if (!terminalId) return;
+  if (adopted && !(rt?.exited || (await notRunning(terminalId)))) return;
+  void commands.terminalClose(terminalId);
+}
+
+// An unreadable list reads as running: detaching is the safe miss.
+async function notRunning(terminalId: string): Promise<boolean> {
+  return unwrap(commands.listPtyAgents(null)).then(
+    (list) => !list.some((a) => a.terminalId === terminalId),
+    () => false,
+  );
 }
 
 /** Archive ends the agent, adopted or not; a tab never shown here has no runtime, only its stored terminal. */

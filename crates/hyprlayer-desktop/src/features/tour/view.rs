@@ -1098,7 +1098,7 @@ impl Tour {
                     "release-notes-all",
                     text_button("release-notes-all", 28.0, t)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.dismiss_release_notes(cx);
+                            this.see_all_release_notes(cx);
                             nav.update(cx, |n, cx| n.open_settings(Section::General, None, cx));
                         }))
                         .child("See all changes"),
