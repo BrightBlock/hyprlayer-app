@@ -51,7 +51,8 @@ the same) and the same rule names, so each rule is checked per provider.
   (including `next_turn`) and desktop, which steers a message sent mid-turn.
 - `RestartWake.tla` covers one session cut off mid-turn by server restarts:
   `settle_stale_sessions` queuing its wake, `wake::check` and `wake_one`, the
-  wake turn's echo on its way to the log, and archiving the workstream.
+  wake turn's echo on its way to the log, archiving the workstream, and a
+  person stopping (`kill_session`'s mark) and resuming the session.
 - `PtyResume.tla` covers one PTY agent's conversation across server restarts:
   its `pty_agents` row (kept by `PtyAgents::server_stopping`, deleted by
   `release` on an exit while the server runs and by `TerminalService::close`),
@@ -91,6 +92,7 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `InterruptHonored` | An interrupt is never dropped while a message sent before it is still to run (codex: while codex runs or is about to run a turn the driver has no id for). | You press stop and the turn runs to the end anyway. |
 | `RestartWake.WakeBounded` | A session cut off mid-turn is woken at most `MAX_RESTART_RESUMES` (3) times before it finishes a turn. | A crash loop: every restart wakes the session again. |
 | `RestartWake.NoWakeWhenArchived` | No restart wake starts a harness in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
+| `RestartWake.NoWakeWhenPersonStopped` | No restart wake starts a harness a person stopped (`sessions.person_stopped_at`). | An agent you stopped comes back after a server restart and carries on. |
 | `PtyResume.NoDoubleResume` | No conversation ever has two live PTY processes: the startup pass, a spawner's message, a desktop relaunch and a tab close all take the terminal's resume lock, a resume finds a live agent live, and a desktop's relaunch ends the stored agent before it launches its own. | Two claudes write to one conversation and worktree, each thinking it owns the task. |
 | `PtyResume.ResumeBounded` | A restart resumes a PTY agent at most `MAX_PTY_RESUMES` (3) times before it finishes a turn or a person relaunches it. | A crash loop: every restart brings the agent that kills the server back. |
 | `PtyResume.NoResumeWhenArchived` | No resume starts a PTY agent in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
@@ -691,6 +693,9 @@ ask, or what reports the server's death.
 | `StoreEcho` | the wake's `UserMessage` through `spawn_relay` to `handle_event` |
 | `ClaudeFinishes` | a `TurnDone` row |
 | `Archive` | `WorkstreamService::archive` → `archive_inner`, workstreams.rs:1836/1857, under `lock_pair` (`stop_for_archive`, 2063: `end_quietly_and_await_exit`, 2081 → service.rs:895), then the status |
+| `PersonStop` | `kill_session` from a connection with no agent token → `SessionService::stop_by_person`: `set_session_person_stopped`, then the kill (Stop's escalation is `force_stop_session`, which sets no mark) |
+| `StoreExit` | the kill's `Exited` through the relay to the row; a restart before it leaves the row working, so `settle_stale_sessions` queues a wake |
+| `PersonResume` | `ResumeSession` under the op lock → `launch_driver`, which clears the mark after `held::resend`. `wake_one` reads the mark under the same lock (`WakerWake`); a read in `check` alone fails `NoWakeWhenPersonStopped` in 5 steps: restart, you resume, the waker checks, you stop, the waker wakes it |
 
 `SessionSync.tla`:
 
@@ -798,6 +803,8 @@ attachment together).
   (`end`, whose stop the next driver waits for), a deliberate kill of a live
   server, a server that comes back, and time (the read-back's 5 s request
   timeouts).
+- `RestartWake`'s person: a stop needs a live harness, a resume an exited
+  one; the mark's other readers (agent revives) are outside it.
 - Left out of `RestartWake`: orphan wakes (`queue_orphan_wakes`, mid-turn off,
   with open background tasks), the overlay wait and concurrency (a free delay
   between check and wake stands in for them), goals (the goal resumer's
@@ -871,6 +878,8 @@ wrong: fix the action, re-run, and say what you changed.
      reports and drops the driver, the send records its row.
    - `NoWakeWhenArchived`: `WakerWake` launches without the `~wsArchived`
      test (`hold_unarchived` gone).
+   - `RestartWake.NoWakeWhenPersonStopped`: `WakerWake` launches without the
+     `~personStopped` test, with or without it moved to `WakerCheck` (5 steps).
    - `AskResolution`, `InterruptSafe`: `DriverRead` leaves `pending` alone on
      a `cancel` line (the code before #520). Both fail on an 18-step path
      ending in a reload.

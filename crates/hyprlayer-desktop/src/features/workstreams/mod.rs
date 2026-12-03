@@ -5,17 +5,17 @@ pub mod docs;
 
 pub use attach_pr::attach_pr_dialog;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use gpui::{
-    div, AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::WindowExt as _;
 use hyprlayer_core::docs::vocab::DocType;
-use hyprlayer_models::Stage;
+use hyprlayer_models::{RuntimeEvent, Stage};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::scale::zpx;
@@ -208,6 +208,47 @@ impl Navigation {
                     cx,
                 ))
         });
+    }
+
+    pub fn follow_archiving(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        if let RuntimeEvent::WorkstreamArchiving {
+            workstream_id,
+            archiving,
+            ..
+        } = event
+        {
+            let changed = match archiving {
+                true => self.archiving.insert(workstream_id.clone()),
+                false => self.archiving.remove(workstream_id),
+            };
+            if changed {
+                cx.notify();
+            }
+        }
+    }
+
+    /// The spinner standing in for an archiving row's status dot, tracked as `key`.
+    pub fn archiving_mark(key: String, t: &hyprlayer_ui::theme::Tokens) -> AnyElement {
+        tracked(
+            key,
+            div()
+                .flex_none()
+                .text_color(t.ink_dim)
+                .child(hyprlayer_ui::icon::icon(
+                    hyprlayer_ui::icon::Key::Loading,
+                    hyprlayer_ui::icon::Size::Xs,
+                )),
+        )
+        .into_any_element()
+    }
+
+    /// A finished archive is a settled list without the row.
+    pub(crate) fn prune_archiving(&mut self, cx: &App) {
+        let query = self.workstreams.read(cx);
+        if let Some(list) = query.current(cx).filter(|_| query.settled()) {
+            let listed: HashSet<&str> = list.iter().map(|w| w.item.id.as_str()).collect();
+            self.archiving.retain(|id| listed.contains(id.as_str()));
+        }
     }
 
     pub fn archive_workstream(

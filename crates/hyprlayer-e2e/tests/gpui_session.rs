@@ -370,6 +370,21 @@ impl Run {
         pasted
     }
 
+    /// Finder's drop of `paths` on the composer's input, through the OS file-drop events.
+    fn drop_files(&mut self, paths: Vec<std::path::PathBuf>) -> bool {
+        self.draw();
+        let bounds = self.cx.read(|cx| Tracker::find(cx, "composer:input"));
+        let dropped = bounds.is_some_and(|b| {
+            self.window
+                .update(&mut self.cx, |_, window, cx| {
+                    drive::drop_paths(window, b.center(), paths, cx)
+                })
+                .is_ok()
+        });
+        self.cx.run_until_parked();
+        dropped
+    }
+
     /// Drags from inside `from`'s first line to inside `to`'s last, then copies as a user would.
     fn select_and_copy(&mut self, from: &str, to: &str) -> Option<String> {
         self.draw();
@@ -1601,6 +1616,53 @@ fn gpui_session() {
         sent && carried && logged,
         json!({}),
     );
+
+    j.step("a file and a screenshot dropped from Finder on the chat attach as a file and an image");
+    let notes = sandbox.root.join("notes.txt");
+    let shot = sandbox.root.join("screenshot.png");
+    std::fs::write(&notes, "dropped\n").expect("write the dropped file");
+    let pixel =
+        hyprlayer_client::attachments::encode_png(1, 1, &[0, 0, 255, 255]).expect("encode a pixel");
+    std::fs::write(&shot, pixel).expect("write the dropped image");
+    let dropped = run.drop_files(vec![notes.clone(), shot.clone()]);
+    let (attached, dump) = run.wait(SETTLE, |d| {
+        d["session"]["composer"]["attachments"]
+            .as_array()
+            .is_some_and(|a| a.len() == 2)
+    });
+    let attachments = dump["session"]["composer"]["attachments"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let of = |kind: &str| attachments.iter().find(|a| a["kind"] == kind).cloned();
+    let (file, image) = (of("file"), of("image"));
+    let image_stored = image
+        .as_ref()
+        .and_then(|a| a["path"].as_str())
+        .is_some_and(|p| std::path::Path::new(p).exists() && p != shot.display().to_string());
+    j.guard(
+        "the file attaches by its path and the PNG is copied in through the server",
+        dropped
+            && attached
+            && file
+                .as_ref()
+                .is_some_and(|a| a["path"] == notes.display().to_string())
+            && image_stored,
+        json!({
+            "names": attachments.iter().map(|a| a["name"].clone()).collect::<Vec<_>>(),
+            "kinds": attachments.iter().map(|a| a["kind"].clone()).collect::<Vec<_>>(),
+        }),
+    );
+    let cleared = run.click("composer:attachment:1:remove")
+        && run.click("composer:attachment:0:remove")
+        && run
+            .wait(SETTLE, |d| {
+                d["session"]["composer"]["attachments"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+            })
+            .0;
+    j.guard("removing them empties the tray", cleared, json!({}));
 
     // ready card
     restage(&claude, READY_STUB);

@@ -27,6 +27,7 @@ const h = vi.hoisted(() => {
   const resumeSession = vi.fn(async () => ({ status: "ok", data: RESUMED }));
   const interruptSession = vi.fn(async () => ({ status: "ok", data: null }));
   const killSession = vi.fn(async () => ({ status: "ok", data: null }));
+  const forceStopSession = vi.fn(async () => ({ status: "ok", data: null }));
   const respondPermission = vi.fn(async () => ({ status: "ok", data: null }));
   const answerQuestion = vi.fn(async () => ({ status: "ok", data: null }));
   const getSessionLog = vi.fn(async () => ({ status: "ok", data: [] as unknown[] }));
@@ -73,6 +74,7 @@ const h = vi.hoisted(() => {
     resumeSession,
     interruptSession,
     killSession,
+    forceStopSession,
     respondPermission,
     answerQuestion,
     getSessionLog,
@@ -100,6 +102,7 @@ vi.mock("../../lib/bindings", () => ({
     resumeSession: h.resumeSession,
     interruptSession: h.interruptSession,
     killSession: h.killSession,
+    forceStopSession: h.forceStopSession,
     respondPermission: h.respondPermission,
     answerQuestion: h.answerQuestion,
     getSessionLog: h.getSessionLog,
@@ -202,6 +205,7 @@ beforeEach(() => {
   h.resumeSession.mockClear();
   h.interruptSession.mockClear();
   h.killSession.mockClear();
+  h.forceStopSession.mockClear();
   h.respondPermission.mockClear();
   h.answerQuestion.mockClear();
   h.getSessionLog.mockClear();
@@ -319,7 +323,7 @@ describe("stopSession (interrupt → kill escalation)", () => {
     }
   });
 
-  it("escalates to killSession when claude doesn't ack within the grace window", async () => {
+  it("escalates to forceStopSession, not a person's kill, when claude doesn't ack within the grace window", async () => {
     vi.useFakeTimers();
     try {
       const id = await startBusySession();
@@ -330,7 +334,8 @@ describe("stopSession (interrupt → kill escalation)", () => {
       await vi.runAllTimersAsync();
       await done;
 
-      expect(h.killSession).toHaveBeenCalledWith(id);
+      expect(h.forceStopSession).toHaveBeenCalledWith(id);
+      expect(h.killSession).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -347,7 +352,8 @@ describe("stopSession (interrupt → kill escalation)", () => {
       await vi.runAllTimersAsync();
       await done;
 
-      expect(h.killSession).toHaveBeenCalledWith(id);
+      expect(h.forceStopSession).toHaveBeenCalledWith(id);
+      expect(h.killSession).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

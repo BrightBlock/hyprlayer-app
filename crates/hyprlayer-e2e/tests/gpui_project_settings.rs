@@ -208,10 +208,12 @@ fn gpui_project_settings() {
     fill(&mut shell, "psettings-types:new:prefix", "fix/");
     fill(&mut shell, "psettings-types:new:keywords", "Bug, crash");
     shell.click("psettings-types:new:confirm");
+    // The save's answer brings the list; only the re-read after it brings the source.
     let added = |d: &Value| {
         ps(d)["types"]["repo"]
             == json!([{ "label": "Bug fix", "prefix": "fix/", "keywords": ["bug", "crash"] }])
             && ps(d)["types"]["saving"] == json!(false)
+            && ps(d)["types"]["source"] == json!("repo")
     };
     let (saved, d) = shell.wait(SETTLE, added);
     let stored = repo_types(&io, &client, &project);

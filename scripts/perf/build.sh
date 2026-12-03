@@ -4,6 +4,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
+. scripts/zig.sh
+hl_zig "$ROOT"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 
 cargo build --release -p hyprlayer-server --bin hyprlayer-server

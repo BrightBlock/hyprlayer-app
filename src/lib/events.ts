@@ -7,6 +7,7 @@ import {
   type GoalDetail,
   type Session,
 } from "./bindings";
+import { forgetArchiving, setArchiving } from "./archiving";
 import { isLiveGoal } from "./domain/goals";
 import { queryClient } from "./queryClient";
 import { refreshOmarchyTheme } from "./theme";
@@ -43,6 +44,7 @@ export function onServerReconnected(handler: () => void): () => void {
 }
 
 export function notifyServerReconnected(): void {
+  forgetArchiving();
   for (const handler of [...reconnectHandlers]) handler();
 }
 
@@ -118,11 +120,17 @@ export function attachEventListeners(): () => void {
       void queryClient.invalidateQueries({ queryKey: ["connection-status"] });
     }),
     events.eventsMissed.listen(() => {
+      forgetArchiving();
       for (const handler of missedHandlers) handler();
       void queryClient.invalidateQueries();
     }),
     events.accountChanged.listen(() => {
       void queryClient.invalidateQueries({ queryKey: ["account"] });
+    }),
+    // A settings write in flight re-reads on settle; reading now would undo its optimistic value.
+    events.settingsChanged.listen(() => {
+      if (queryClient.isMutating({ predicate: (m) => m.options.scope?.id === "app-settings" }) > 0) return;
+      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
     }),
     events.omarchyThemeChanged.listen(() => {
       void refreshOmarchyTheme();
@@ -133,6 +141,7 @@ export function attachEventListeners(): () => void {
       if (event.payload.observedPrChanged) invalidateWorkstreamLists();
     }),
     events.workstreamsChanged.listen((event) => void refreshProjectWorkstreams(event.payload.projectPath)),
+    events.workstreamArchiving.listen((event) => setArchiving(event.payload.workstreamId, event.payload.archiving)),
     events.leadQueueChanged.listen((event) => invalidateLeadQueue(event.payload.projectPath)),
     events.worktreeChanged.listen((event) => {
       invalidateWorktreeGit(event.payload.workstreamId);

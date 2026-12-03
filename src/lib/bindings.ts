@@ -145,6 +145,8 @@ export const commands = {
 	interruptSession: (sessionId: string) => typedError<null, AppError>(__TAURI_INVOKE("interrupt_session", { sessionId })),
 	cancelQueuedMessage: (sessionId: string, clientMessageId: string) => typedError<boolean, AppError>(__TAURI_INVOKE("cancel_queued_message", { sessionId, clientMessageId })),
 	killSession: (sessionId: string) => typedError<null, AppError>(__TAURI_INVOKE("kill_session", { sessionId })),
+	/**  Stop's escalation: a kill that a server listing `force_stop` keeps revivable by agents. */
+	forceStopSession: (sessionId: string) => typedError<null, AppError>(__TAURI_INVOKE("force_stop_session", { sessionId })),
 	setSessionModel: (sessionId: string, model: string | null) => typedError<null, AppError>(__TAURI_INVOKE("set_session_model", { sessionId, model })),
 	setSessionEffort: (sessionId: string, effort: string | null) => typedError<null, AppError>(__TAURI_INVOKE("set_session_effort", { sessionId, effort })),
 	setSessionHarness: (sessionId: string, harness: Harness, model: string | null, effort: string | null) => typedError<null, AppError>(__TAURI_INVOKE("set_session_harness", { sessionId, harness, model, effort })),
@@ -186,6 +188,11 @@ export const commands = {
 	 */
 	readAttachment: (path: string) => typedError<string, AppError>(__TAURI_INVOKE("read_attachment", { path })),
 	setBinaryOverride: (kind: BinaryKind, path: string | null) => typedError<BinaryStatus[], AppError>(__TAURI_INVOKE("set_binary_override", { kind, path })),
+	/**
+	 *  Empty when the server can't read the changelog or predates `release_notes`;
+	 *  the webview then fetches it itself.
+	 */
+	getReleaseNotes: () => typedError<ReleaseNotes[], AppError>(__TAURI_INVOKE("get_release_notes")),
 	setTrafficLightInset: (x: number | null, y: number | null) => typedError<null, AppError>(__TAURI_INVOKE("set_traffic_light_inset", { x, y })),
 	redetectBinaries: () => typedError<BinaryStatus[], AppError>(__TAURI_INVOKE("redetect_binaries")),
 	detectCliInstallMethods: () => typedError<CliInstallMethod[], AppError>(__TAURI_INVOKE("detect_cli_install_methods")),
@@ -229,6 +236,8 @@ export const commands = {
 	ollamaSetSelectedModels: (models: string[]) => typedError<null, AppError>(__TAURI_INVOKE("ollama_set_selected_models", { models })),
 	ollamaSetDefaultModel: (model: string | null) => typedError<null, AppError>(__TAURI_INVOKE("ollama_set_default_model", { model })),
 	terminalOpen: (workstreamId: string, cols: number, rows: number, onEvent: Channel<TerminalEvent>) => typedError<string, AppError>(__TAURI_INVOKE("terminal_open", { workstreamId, cols, rows, onEvent })),
+	/**  What a file drop on a terminal pastes: the paths here, or on a remote server its uploaded copies'. */
+	terminalStageDrop: (workstreamId: string, paths: string[]) => typedError<string, AppError>(__TAURI_INVOKE("terminal_stage_drop", { workstreamId, paths })),
 	agentOpen: (workstreamId: string, command: string, args: string[], cols: number, rows: number, onEvent: Channel<TerminalEvent>) => typedError<string, AppError>(__TAURI_INVOKE("agent_open", { workstreamId, command, args, cols, rows, onEvent })),
 	ptyLaunch: (workstreamId: string, engineId: string, session: PtyLaunchSession, cols: number, rows: number, onEvent: Channel<TerminalEvent>) => typedError<PtyLaunched, AppError>(__TAURI_INVOKE("pty_launch", { workstreamId, engineId, session, cols, rows, onEvent })),
 	listPtyAgents: (workstreamId: string | null) => typedError<PtyAgent[], AppError>(__TAURI_INVOKE("list_pty_agents", { workstreamId })),
@@ -391,9 +400,11 @@ export const events = {
 	sessionRevised: makeEvent<SessionRevised>("session-revised"),
 	sessionViewers: makeEvent<SessionViewers>("session-viewers"),
 	sessionWorking: makeEvent<SessionWorking>("session-working"),
+	settingsChanged: makeEvent<SettingsChanged>("settings-changed"),
 	sshPromptsChanged: makeEvent<SshPromptsChanged>("ssh-prompts-changed"),
 	thoughtsIndexUpdated: makeEvent<ThoughtsIndexUpdated>("thoughts-index-updated"),
 	uiRequested: makeEvent<UiRequested>("ui-requested"),
+	workstreamArchiving: makeEvent<WorkstreamArchiving>("workstream-archiving"),
 	workstreamBranchChanged: makeEvent<WorkstreamBranchChanged>("workstream-branch-changed"),
 	workstreamsChanged: makeEvent<WorkstreamsChanged>("workstreams-changed"),
 	worktreeChanged: makeEvent<WorktreeChanged>("worktree-changed"),
@@ -1867,6 +1878,14 @@ export type RelatedTarget = { kind: "doc"; id: string; title: string; docType: s
 
 export type RelaunchReason = "providerSettings";
 
+/**  One release's entry in the published `changelog.json`. */
+export type ReleaseNotes = {
+	version: string,
+	date: string,
+	summary: string,
+	notes: string[],
+};
+
 export type RepoPathStatus = "missing" | "nonGit" | "bare" | "unborn" | "ready";
 
 export type ResolvedBranchPrefixes = {
@@ -2183,6 +2202,8 @@ export type SetReviewFileViewedRequest = {
 	contentOid: string,
 	viewed: boolean,
 };
+
+export type SettingsChanged = null;
 
 export type SkillAsset = {
 	relPath: string,
@@ -2616,6 +2637,12 @@ export type Workstream = {
 	archivedAt: number | null,
 	/**  The workstream whose agent created this one; the app's own creates have none. */
 	parentWorkstreamId?: string | null,
+};
+
+export type WorkstreamArchiving = {
+	workstreamId: string,
+	projectPath: string,
+	archiving: boolean,
 };
 
 export type WorkstreamBases = {

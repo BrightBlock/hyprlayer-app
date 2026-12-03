@@ -305,3 +305,18 @@ mod tests {
         assert!(!branch_prefix_changed(None, None));
     }
 }
+
+/// Empty when the server can't read the changelog or predates `release_notes`;
+/// the webview then fetches it itself.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_release_notes(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<hyprlayer_core::models::ReleaseNotes>> {
+    let client = state.client()?;
+    if !client.server_features().release_notes {
+        return Ok(Vec::new());
+    }
+    // server-compat: gated on release_notes
+    client.get_release_notes().await.map_err(AppError::from)
+}

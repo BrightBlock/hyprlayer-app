@@ -8,13 +8,13 @@ import {
   type ClipboardEvent,
   type KeyboardEvent,
 } from "react";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 
-import { Button, ErrorNote, MenuItem, Popover, Spinner, useConfirm } from "@/components/ui";
+import { Button, DropOverlay, ErrorNote, MenuItem, Popover, Spinner, useConfirm } from "@/components/ui";
 import { type OptionMenuGroup, type OptionMenuItem } from "@/components/OptionMenuList";
 import { BrandMark } from "@/components/BrandMark";
 import { Icon, stageIconName } from "@/components/Icon";
 import { goalDraft, goalSpent } from "@/lib/domain/goals";
+import { useFileDrop } from "@/lib/fileDrop";
 import { openGoalSheet } from "@/lib/goalSheet";
 import { errorMessage, isStaleTranscript } from "@/lib/ipc";
 import { beginReauth, forgetCard, signedInSinceCard, useReauth } from "@/lib/reauth";
@@ -396,7 +396,6 @@ export function SessionChat({
   const [resuming, setResuming] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [dragOver, setDragOver] = useState(false);
   const [confirmDialog, confirm] = useConfirm();
   const dropRef = useRef<HTMLDivElement>(null);
   const addAttachmentsRef = useRef(onAddAttachments);
@@ -698,41 +697,11 @@ export function SessionChat({
     suggestDocRef.current(recent?.path ?? null, recent?.kind ?? "other");
   }, [started, recent?.path, recent?.kind]);
 
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
-    const within = (pos?: { x: number; y: number }) => {
-      const el = dropRef.current;
-      if (!el || !pos) return false;
-      const r = el.getBoundingClientRect();
-      return pos.x >= r.left && pos.x <= r.right && pos.y >= r.top && pos.y <= r.bottom;
-    };
-    void getCurrentWebview()
-      .onDragDropEvent((event) => {
-        const p = event.payload;
-        if (p.type === "enter" || p.type === "over") {
-          setDragOver(within(p.position));
-        } else if (p.type === "drop") {
-          const hit = within(p.position);
-          setDragOver(false);
-          if (hit && p.paths.length > 0) {
-            void importDroppedPaths(workstreamId, p.paths).then((atts) => {
-              if (atts.length) addAttachmentsRef.current(atts);
-            });
-          }
-        } else {
-          setDragOver(false);
-        }
-      })
-      .then((un) => {
-        if (cancelled) un();
-        else unlisten = un;
-      });
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, [workstreamId]);
+  const dragOver = useFileDrop(dropRef, (paths) => {
+    void importDroppedPaths(workstreamId, paths).then((atts) => {
+      if (atts.length) addAttachmentsRef.current(atts);
+    });
+  });
 
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items;
@@ -1407,14 +1376,7 @@ export function SessionChat({
 
   return (
     <div ref={dropRef} className="relative flex min-h-0 flex-1 flex-col">
-      {dragOver && (
-        <div className="pointer-events-none absolute inset-0 z-40 m-2 flex items-center justify-center rounded-xl border-2 border-dashed border-accent bg-accent/10">
-          <div className="flex items-center gap-2 rounded-lg bg-panel px-3.5 py-2 text-body font-medium text-ink shadow-lg">
-            <Icon name="image" />
-            Drop to attach
-          </div>
-        </div>
-      )}
+      {dragOver && <DropOverlay icon="image" label="Drop to attach" />}
       {!terminal && !pendingQuestion && prompts.length > 0 && (
         <PromptHistoryStack
           prompts={prompts}

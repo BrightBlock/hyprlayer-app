@@ -662,6 +662,31 @@ impl Db {
         })
     }
 
+    /// A person's kill; agent revives respect it until the session launches again.
+    pub fn set_session_person_stopped(&self, id: &str, stopped: bool) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE sessions SET person_stopped_at = CASE WHEN ?2 THEN ?3 END WHERE id = ?1",
+                params![id, stopped, now_ms()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn session_person_stopped(&self, id: &str) -> Result<bool> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT person_stopped_at IS NOT NULL FROM sessions WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(false),
+                other => Err(other),
+            })
+        })
+    }
+
     pub fn set_session_archived(&self, id: &str, archived: bool) -> Result<()> {
         self.with(|conn| {
             conn.execute(

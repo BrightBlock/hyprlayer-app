@@ -190,7 +190,6 @@ impl Navigation {
     }
 
     fn seed(&mut self, workstream: &str, running: Running, cx: &mut Context<Self>) {
-        self.settings.update(cx, |q, cx| q.invalidate(cx));
         if !untouched(self.state.tabs.get(workstream)) {
             return;
         }

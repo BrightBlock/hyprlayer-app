@@ -3,8 +3,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, relative, App, AppContext as _, Context, Div, Entity, ExternalPaths,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::Sizable as _;
@@ -263,6 +264,7 @@ impl Render for SessionView {
             .child(self.composer.clone())
             // `PromptHistoryStack`, over the chat's top right corner.
             .children(history::stack(&self.composer, cx));
+        let chat = droppable(chat, self.composer.clone(), cx);
         let pane = self.preview.as_ref().map(|p| {
             let body = match &p.shown {
                 Shown::Loading => div()
@@ -336,4 +338,13 @@ impl Render for SessionView {
             .child(chat)
             .when_some(pane, |el, pane| el.child(pane))
     }
+}
+
+/// `SessionChat`'s drop target: files from the OS attach through the composer.
+pub(super) fn droppable(chat: Div, composer: Entity<Composer>, cx: &App) -> Div {
+    chat.child(hyprlayer_ui::drop::zone(Key::Image, "Drop to attach", cx))
+        .on_drop(move |dropped: &ExternalPaths, _, cx| {
+            let paths = dropped.paths().to_vec();
+            composer.update(cx, |c, cx| c.import(paths, cx));
+        })
 }

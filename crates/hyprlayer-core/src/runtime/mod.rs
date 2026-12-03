@@ -16,6 +16,7 @@ mod profile_lock;
 pub mod projects;
 pub mod prompts;
 pub mod providers;
+pub mod release_notes;
 pub mod reviews;
 pub mod script_registry;
 pub mod scripts;
@@ -270,6 +271,7 @@ impl HyprlayerRuntime {
         );
 
         let (events, _) = broadcast::channel(EVENT_CAP);
+        settings.announce_to(events.clone());
         let attribution = Arc::new(DocAttribution::new(
             db.clone(),
             config.clone(),

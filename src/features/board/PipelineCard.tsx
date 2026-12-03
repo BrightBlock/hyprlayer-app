@@ -1,7 +1,9 @@
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 
 import { ActivityDot } from "@/components/ActivityDot";
-import { Badge } from "@/components/ui";
+import { ARCHIVING_ROW } from "@/components/Archiving";
+import { Badge, Spinner } from "@/components/ui";
+import { useIsArchiving } from "@/lib/archiving";
 import type { WorkstreamView } from "@/lib/bindings";
 import { workstreamGoalLabel } from "@/lib/domain/goals";
 import { HARNESS_SHORT_LABEL } from "@/lib/domain/harnessing";
@@ -92,10 +94,11 @@ export function PipelineCard({
   const percent = progress ? Math.round((progress.done / progress.total) * 100) : null;
   const harness = harnessLabel(session);
   const goal = useWorkstreamGoal(item.id);
+  const archiving = useIsArchiving(item.id);
 
   // The fold sits outside the role="button", so it stays reachable and doesn't open the card.
   return (
-    <div className={`rounded-card border shadow-sm ${frame}`}>
+    <div className={`rounded-card border shadow-sm ${frame} ${archiving ? ARCHIVING_ROW : ""}`} aria-busy={archiving || undefined}>
       <div
         role="button"
         tabIndex={0}
@@ -105,7 +108,9 @@ export function PipelineCard({
         className="block w-full cursor-pointer rounded-card px-3 py-[11px] text-left"
       >
         <span className="flex items-center gap-2">
-          {live && !waiting ? (
+          {archiving ? (
+            <Spinner size="xs" />
+          ) : live && !waiting ? (
             <ActivityDot activity={live.activity} />
           ) : (
             column !== "planning" && <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${columnDot(column)}`} />

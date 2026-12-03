@@ -21,6 +21,8 @@ pub enum Topic {
     Sessions,
     PtyAgents,
     Account,
+    /// App settings, which bootstrap reads carry too.
+    Settings,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
@@ -50,6 +52,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         E::GoalChanged { .. } => &[Topic::Goals, Topic::ActiveSessions],
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
         E::AccountChanged => &[Topic::Account],
+        E::SettingsChanged => &[Topic::Settings],
         _ => &[],
     }
 }

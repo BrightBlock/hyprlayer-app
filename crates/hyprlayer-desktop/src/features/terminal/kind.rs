@@ -6,7 +6,7 @@ use hyprlayer_core::settings::Engine;
 use hyprlayer_models::{PtyAgent, ScriptKind};
 use serde_json::Value;
 
-use super::view::{Kind, TerminalView};
+use super::view::{close_if_stopped, Kind, TerminalView};
 use crate::appearance::TERMINAL_FONT_DEFAULT;
 use crate::connection::Connection;
 use crate::io::Io;
@@ -201,16 +201,21 @@ impl TabKind for TerminalKind {
         if let Some(Ok(view)) = view.map(|v| v.clone().downcast::<TerminalView>()) {
             return view.update(cx, |view, cx| view.close(cx));
         }
-        // No view means the shell restored it and never showed it; an attached PTY still detaches.
-        let owned = (place.spec.key.as_deref())
-            .and_then(|key| parse(&place.workstream, key))
-            .filter(|(kind, _)| kind.owns_pty())
-            .and_then(|(_, terminal)| terminal);
-        let (Some(terminal), Some(client)) = (owned, self.connection.read(cx).client()) else {
+        // No view means the shell restored it and never showed it.
+        let parsed = (place.spec.key.as_deref()).and_then(|key| parse(&place.workstream, key));
+        let (Some((kind, terminal)), Some(client)) = (parsed, self.connection.read(cx).client())
+        else {
             return;
         };
+        let owned = terminal.filter(|_| kind.owns_pty());
+        let attached = kind.attached().map(str::to_string);
         self.io.handle().spawn(async move {
-            let _ = client.terminal_close(terminal).await;
+            if let Some(terminal) = owned {
+                let _ = client.terminal_close(terminal).await;
+            }
+            if let Some(terminal) = attached {
+                close_if_stopped(&client, terminal).await;
+            }
         });
     }
 

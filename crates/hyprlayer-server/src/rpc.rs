@@ -24,7 +24,7 @@ use hyprlayer_core::hyprcli::{AiStatus, AiVersions, CliUpdateCheck};
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::models::goal::{Goal, GoalDetail, GoalSpec};
 use hyprlayer_core::models::session::QuestionAnswers;
-use hyprlayer_core::models::{SkillScope, SkillTarget};
+use hyprlayer_core::models::{ReleaseNotes, SkillScope, SkillTarget};
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{
     OpencodeAuthEntry, OpencodeSignInAttempt, OpencodeSignInMethod, OpencodeSignInStatus,
@@ -181,6 +181,7 @@ hyprlayer_proto::commands! {
     FindProject: find_project(path: String) -> Option<ProjectView>;
     ProjectSourceOf: project_source_of(path: String) -> ProjectSource;
     GetRepoAvatar: get_repo_avatar(owner: String, size: u32) -> Option<RepoAvatar>;
+    GetReleaseNotes: get_release_notes() -> Vec<ReleaseNotes>;
 
     QueryDocs: query_docs(query: ThoughtQuery) -> QueryResult;
     CountDocs: count_docs(project: Option<String>, filters: Option<ThoughtQuery>) -> DocCounts;
@@ -273,6 +274,7 @@ hyprlayer_proto::commands! {
     InterruptSession: interrupt_session(session_id: String) -> ();
     CancelQueuedMessage: cancel_queued_message(session_id: String, client_message_id: String) -> bool;
     KillSession: kill_session(session_id: String) -> ();
+    ForceStopSession: force_stop_session(session_id: String) -> ();
     SetSessionModel: set_session_model(session_id: String, model: Option<String>) -> ();
     SetSessionEffort: set_session_effort(session_id: String, effort: Option<String>) -> ();
     SetSessionHarness: set_session_harness(session_id: String, harness: Harness, model: Option<String>, effort: Option<String>) -> ();

@@ -1,0 +1,323 @@
+//! A spawner a person stopped stays stopped: neither its child's turn-end notice nor the child's
+//! message_agent revives it. A person's resume lifts the stop.
+//!
+//! The lead and its child are `goal_stub`'s claude stand-in.
+#![cfg(unix)] // windows: not yet ported: the agent faces run through Unix sockets
+
+use std::time::Duration;
+
+use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
+use hyprlayer_core::{Harness, SessionEvent, Stage};
+use hyprlayer_e2e::agent_stub::{
+    agent_env, env_var, set_level, tool_failed, tool_text, update_settings, McpDriver,
+};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::{StreamRequest, StreamStartOpts};
+
+const IO: Duration = Duration::from_secs(30);
+/// How long a revive that must not come is given to show up anyway.
+const QUIET: Duration = Duration::from_secs(4);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_person_stop() {
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("agent_person_stop", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    let ws = text(
+        &create_workstream(&mut j, &c, &project, "Stops").await,
+        "/item/id",
+    );
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    update_settings(&mut j, &c, |s| s.agent_control.max_live_children = 10).await;
+    let lead = start_lead(&mut j, &c, &ws).await;
+    let mut lead_mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN", "").await;
+
+    j.step("the lead spawns a child, and hears its first turn end");
+    let spawned = parsed(
+        &lead_mcp
+            .call(
+                "spawn_agent",
+                json!({ "prompt": "E2E_CHILD", "title": "Child", "harness": "claude" }),
+            )
+            .await,
+    );
+    let child = text(&spawned, "/sessionId");
+    j.alias(&child, "$CHILD");
+    let ended = format!("Your agent \"Child\" (session {child}) finished its turn.");
+    let heard = arrives(&c, &lead, &ended, 1, IO).await;
+    j.guard(
+        "the turn-end notice reaches the lead",
+        heard,
+        json!({ "heard": heard }),
+    );
+    let mut child_mcp = driver(&mut j, &sandbox, &child, "$CHILD_TOKEN", "").await;
+
+    j.step("a person stops the lead");
+    j.call(
+        &c,
+        Request::KillSession {
+            session_id: lead.clone(),
+        },
+    )
+    .await
+    .expect("kill_session");
+    let stopped = gone(&c, &lead).await;
+    j.guard("the lead exits", stopped, json!({ "exited": stopped }));
+
+    j.step("the child's next turn end leaves the lead stopped");
+    j.call(
+        &c,
+        Request::SendUserMessage {
+            session_id: child.clone(),
+            text: "E2E_TURN_2".into(),
+            attached_docs: vec![],
+            prompt_name: None,
+            client_message_id: None,
+            base_rev: None,
+        },
+    )
+    .await
+    .expect("send to the child");
+    let done = turns_done(&c, &child, 2).await;
+    let revived = arrives(&c, &lead, &ended, 2, QUIET).await || live(&c, &lead).await;
+    j.guard(
+        "the child's turn ends, and the lead is neither revived nor sent the notice",
+        done && !revived,
+        json!({ "childTurnDone": done, "revived": revived }),
+    );
+
+    j.step("the child's message_agent to the lead is refused");
+    let sent = child_mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": lead, "text": "E2E_PING_1" }),
+        )
+        .await;
+    let refused = tool_failed(&sent) && tool_text(&sent).contains("a person stopped");
+    let still = !live(&c, &lead).await;
+    j.guard(
+        "message_agent says a person stopped it, and the lead stays down",
+        refused && still,
+        json!({ "refused": refused, "stillStopped": still }),
+    );
+
+    j.step("a person resumes the lead, and the child's message reaches it");
+    c.open_session_stream(StreamRequest::ResumeSession {
+        session_id: lead.clone(),
+        model: None,
+        effort: None,
+        permission_mode: None,
+        cursor: None,
+        echo_user_messages: true,
+        with_meta: false,
+        all_partials: false,
+    })
+    .await
+    .expect("resume the lead");
+    let sent = child_mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": lead, "text": "E2E_PING_2" }),
+        )
+        .await;
+    let delivered = !tool_failed(&sent) && arrives(&c, &lead, "E2E_PING_2", 1, IO).await;
+    j.guard(
+        "the resumed lead takes the child's message",
+        delivered,
+        json!({ "delivered": delivered, "reply": tool_text(&sent) }),
+    );
+
+    j.step("Stop's kill leaves the lead revivable by its child");
+    let resumed = env_var(&agent_env(&sandbox, &lead), "HYPRLAYER_AGENT_TOKEN").to_string();
+    j.call(
+        &c,
+        Request::ForceStopSession {
+            session_id: lead.clone(),
+        },
+    )
+    .await
+    .expect("force_stop_session");
+    let stopped = gone(&c, &lead).await;
+    let sent = child_mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": lead, "text": "E2E_PING_STOP" }),
+        )
+        .await;
+    let revived = !tool_failed(&sent) && arrives(&c, &lead, "E2E_PING_STOP", 1, IO).await;
+    j.guard(
+        "the lead exits, and the child's message_agent revives it",
+        stopped && revived,
+        json!({ "exited": stopped, "revived": revived, "reply": tool_text(&sent) }),
+    );
+
+    j.step("an agent's kill still lets a message revive the session");
+    let mut lead_mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN_2", &resumed).await;
+    let killed = lead_mcp
+        .call("kill_agent", json!({ "session_id": child }))
+        .await;
+    let killed = !tool_failed(&killed) && gone(&c, &child).await;
+    let sent = lead_mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": child, "text": "E2E_PING_3" }),
+        )
+        .await;
+    let revived = !tool_failed(&sent) && arrives(&c, &child, "E2E_PING_3", 1, IO).await;
+    j.guard(
+        "the lead kills its child, and its message revives it",
+        killed && revived,
+        json!({ "killed": killed, "revived": revived, "reply": tool_text(&sent) }),
+    );
+
+    j.step("a goal from the lead does not revive a child a person stopped");
+    j.call(
+        &c,
+        Request::KillSession {
+            session_id: child.clone(),
+        },
+    )
+    .await
+    .expect("kill_session");
+    let stopped = gone(&c, &child).await;
+    let goal = lead_mcp
+        .call(
+            "start_goal",
+            json!({
+                "session_id": child,
+                "condition": "E2E_GOAL_UP",
+                "work_prompt": "Raise the counter.",
+                "checks": [{ "kind": "evaluator" }],
+            }),
+        )
+        .await;
+    let refused = tool_failed(&goal) && tool_text(&goal).contains("a person stopped");
+    let still = !live(&c, &child).await;
+    j.guard(
+        "start_goal says a person stopped it, and the child stays down",
+        stopped && refused && still,
+        json!({ "exited": stopped, "refused": refused, "stillStopped": still }),
+    );
+    j.finish();
+}
+
+async fn arrives(c: &RpcClient, id: &str, needle: &str, count: usize, wait: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + wait;
+    while tokio::time::Instant::now() < deadline {
+        let seen = c
+            .get_session_log(id.to_string())
+            .await
+            .expect("get_session_log")
+            .iter()
+            .filter(|e| matches!(&e.event, SessionEvent::UserMessage { text, .. } if text.contains(needle)))
+            .count();
+        if seen >= count {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn live(c: &RpcClient, id: &str) -> bool {
+    c.list_active_sessions()
+        .await
+        .expect("list_active_sessions")
+        .iter()
+        .any(|a| a.session.id == id)
+}
+
+async fn gone(c: &RpcClient, id: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        if !live(c, id).await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn turns_done(c: &RpcClient, id: &str, turns: usize) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let done = c
+            .get_session_log(id.to_string())
+            .await
+            .map(|log| {
+                log.iter()
+                    .filter(|e| matches!(e.event, SessionEvent::TurnDone { .. }))
+                    .count()
+                    >= turns
+            })
+            .unwrap_or(false);
+        if done {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn start_lead(j: &mut Journey, c: &RpcClient, ws: &str) -> String {
+    let (session, _prompt, _stream_id, _events) = c
+        .start_stage_session_stream(
+            ws.to_string(),
+            Stage::General,
+            "E2E_START".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                permission_mode: Some(PermissionMode::Default),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&session.id, "$LEAD");
+    j.call(
+        c,
+        Request::LaunchAndConverse {
+            session_id: session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    turns_done(c, &session.id, 1).await;
+    session.id
+}
+
+/// An MCP client on `id`'s token, once it has one other than `spent`.
+async fn driver(
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    id: &str,
+    alias: &str,
+    spent: &str,
+) -> McpDriver {
+    eventually(IO, || {
+        let env = agent_env(sandbox, id);
+        let token = env_var(&env, "HYPRLAYER_AGENT_TOKEN");
+        !token.is_empty() && token != spent
+    })
+    .await;
+    let env = agent_env(sandbox, id);
+    j.alias(env_var(&env, "HYPRLAYER_AGENT_TOKEN"), alias);
+    let mut mcp = McpDriver::start(&env, false);
+    mcp.initialize("2025-06-18").await;
+    mcp
+}
+
+fn parsed(result: &Value) -> Value {
+    if tool_failed(result) {
+        return json!({ "error": tool_text(result) });
+    }
+    serde_json::from_str(&tool_text(result)).unwrap_or(Value::Null)
+}

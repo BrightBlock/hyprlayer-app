@@ -50,6 +50,7 @@ PASS OpenCodeTurns-stop.InterruptHonored
 PASS RestartWake.TypeOK
 PASS RestartWake.WakeBounded
 PASS RestartWake.NoWakeWhenArchived
+PASS RestartWake.NoWakeWhenPersonStopped
 PASS PtyResume.TypeOK
 PASS PtyResume.NoDoubleResume
 PASS PtyResume.ResumeBounded

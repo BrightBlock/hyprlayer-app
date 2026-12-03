@@ -2,10 +2,112 @@
   "scenario": "gpui_whats_new",
   "steps": [
     {
-      "step": "an upgrade with projects and no tour store gets the card once",
+      "step": "a fresh install with projects settles this version without a card",
       "guards": [
         {
-          "guard": "the card opens on its own, for what shipped since the last release before the tour",
+          "guard": "nothing opens on its own, and this version is recorded as seen",
+          "ok": true,
+          "evidence": {
+            "seenVersion": "$VERSION",
+            "onDisk": "$VERSION"
+          }
+        },
+        {
+          "guard": "first run does not start for a profile that has projects",
+          "ok": true,
+          "evidence": {
+            "firstRun": "new"
+          }
+        },
+        {
+          "guard": "the tour store was written at launch, so a relaunch counts as stored",
+          "ok": true,
+          "evidence": {
+            "storedAtLaunch": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "the first launch of an update shows its notes once",
+      "guards": [
+        {
+          "guard": "the card shows this version's summary and at most three of its notes",
+          "ok": true,
+          "evidence": {
+            "opened": true
+          }
+        },
+        {
+          "guard": "See all changes shows only when there are more notes than that",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the tour's own card stays closed",
+          "ok": true,
+          "evidence": {
+            "cardOpen": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "its ✕ settles this version, and a relaunch shows no card",
+      "guards": [
+        {
+          "guard": "the card closes and records this version, in memory and on disk",
+          "ok": true,
+          "evidence": {
+            "onDisk": "$VERSION"
+          }
+        },
+        {
+          "guard": "the relaunch keeps it closed",
+          "ok": true,
+          "evidence": {
+            "open": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "this version's notes are all under Settings › General until a visit there sees them",
+      "guards": [
+        {
+          "guard": "an older seen version lists every note in General, and they stay up once the visit counts as seen",
+          "ok": true,
+          "evidence": {
+            "section": "general",
+            "seenVersion": "$VERSION"
+          }
+        },
+        {
+          "guard": "the next visit leaves them out",
+          "ok": true,
+          "evidence": {
+            "releaseNotes": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "See all changes lists the seen notes in General once more",
+      "guards": [
+        {
+          "guard": "the card closes, and with more notes than it shows, General lists them all",
+          "ok": true,
+          "evidence": {
+            "seenVersion": "$VERSION"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Help › What's new opens the tour's card with what shipped since the tour",
+      "guards": [
+        {
+          "guard": "it lists only the steps this client can run, with the walkthrough on top",
           "ok": true,
           "evidence": {
             "card": {
@@ -30,84 +132,11 @@
           }
         },
         {
-          "guard": "first run does not start for a profile that has projects",
-          "ok": true,
-          "evidence": {
-            "firstRun": "new"
-          }
-        },
-        {
-          "guard": "it lists only the steps this client can run, with the walkthrough on top",
-          "ok": true,
-          "evidence": {
-            "rows": [
-              "whats-new-show:wn.resume",
-              "whats-new-show:wn.server"
-            ]
-          }
-        },
-        {
-          "guard": "the store was written at launch, so a relaunch counts as stored",
-          "ok": true,
-          "evidence": {
-            "storedAtLaunch": false
-          }
-        }
-      ]
-    },
-    {
-      "step": "Later settles this version",
-      "guards": [
-        {
-          "guard": "the card closes and records this version as seen, in memory and on disk",
+          "guard": "Later closes it and records this version as seen, in memory and on disk",
           "ok": true,
           "evidence": {
             "lastSeenVersion": "$VERSION",
             "onDisk": "$VERSION"
-          }
-        }
-      ]
-    },
-    {
-      "step": "a relaunch shows no card",
-      "guards": [
-        {
-          "guard": "the stored store keeps the card closed",
-          "ok": true,
-          "evidence": {
-            "cardOpen": false,
-            "storedAtLaunch": true
-          }
-        }
-      ]
-    },
-    {
-      "step": "a store set back to the release before brings the card back, once",
-      "guards": [
-        {
-          "guard": "the card opens again for the same steps",
-          "ok": true,
-          "evidence": {
-            "since": "0.8.24",
-            "rows": [
-              {
-                "id": "wn.resume",
-                "title": "Agents resume after a restart",
-                "line": "In their own tabs, mid-conversation."
-              },
-              {
-                "id": "wn.server",
-                "title": "Server stats in the status bar",
-                "line": "CPU, memory and agents for the server you’re on."
-              }
-            ]
-          }
-        },
-        {
-          "guard": "its ✕ settles the version as Later does",
-          "ok": true,
-          "evidence": {
-            "lastSeenVersion": "$VERSION"
           }
         }
       ]

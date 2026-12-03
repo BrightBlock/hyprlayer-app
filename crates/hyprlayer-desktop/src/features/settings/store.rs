@@ -42,6 +42,8 @@ pub struct Settings {
     /// The front patch is in flight while `sending`; an RPC leaves the queue when it starts.
     queue: VecDeque<Op>,
     sending: bool,
+    /// Bootstrap reads started by the time the last write landed; those can predate it.
+    floor: u64,
     pub error: Option<UiError>,
     pub writes: u64,
     _subscriptions: [Subscription; 2],
@@ -54,7 +56,7 @@ impl Settings {
             cx.new(|cx| {
                 Query::new(
                     (),
-                    &[Topic::Bootstrap],
+                    &[Topic::Bootstrap, Topic::Settings],
                     fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
                     connection,
                     io,
@@ -77,6 +79,7 @@ impl Settings {
             confirmed: None,
             queue: VecDeque::new(),
             sending: false,
+            floor: 0,
             error: None,
             writes: 0,
             _subscriptions: subscriptions,
@@ -85,11 +88,16 @@ impl Settings {
         this
     }
 
-    /// A read that started before a write landed would undo it, so only an idle, settled read counts.
+    /// A read that started before a write landed would undo it, so only a later, settled read counts.
     fn adopt(&mut self, cx: &App) {
         let query = self.bootstrap.read(cx);
         // A failed re-read keeps the value from before the last write.
-        if self.sending || !self.queue.is_empty() || !query.settled() || query.error().is_some() {
+        if self.sending
+            || !self.queue.is_empty()
+            || !query.settled()
+            || query.error().is_some()
+            || query.value_read() <= self.floor
+        {
             return;
         }
         if let Some(b) = query.last() {
@@ -172,6 +180,7 @@ impl Settings {
             let result = landed.await;
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
+                this.floor = this.bootstrap.read(cx).fetches();
                 this.queue.pop_front();
                 match result {
                     Ok(Ok(stored)) => {
@@ -180,10 +189,6 @@ impl Settings {
                     }
                     Ok(Err(error)) => this.error = Some(error.into()),
                     Err(_) => this.error = Some(disconnected()),
-                }
-                if this.queue.is_empty() {
-                    // The server emits no event for its own settings write, and other slices may lag.
-                    this.refresh(cx);
                 }
                 this.pump(cx);
                 cx.notify();
@@ -202,6 +207,7 @@ impl Settings {
             let reread = landed.await;
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
+                this.floor = this.bootstrap.read(cx).fetches();
                 match reread {
                     Ok(Ok(settings)) => this.confirmed = Some(settings),
                     // The next settled bootstrap read catches up.

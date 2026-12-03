@@ -44,29 +44,14 @@ pub fn whats_new_steps(last_seen: &str, seen: &[String]) -> Vec<&'static Step> {
         .collect()
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Launch {
-    FirstRun,
-    WhatsNew,
+/// A new install with no projects owes first run; what's new is the release notes card.
+pub fn owes_first_run(stored: bool, has_projects: bool) -> bool {
+    !stored && !has_projects
 }
 
-/// What opens on its own at launch. An upgrade from before the tour has projects but no store,
-/// and counts as having seen `PRE_TOUR_VERSION`.
-pub fn launch_plan(
-    stored: bool,
-    last_seen: Option<&str>,
-    seen: &[String],
-    has_projects: bool,
-    first_run: Status,
-) -> Option<Launch> {
-    match (stored || has_projects, first_run) {
-        (false, _) => Some(Launch::FirstRun),
-        (true, Status::Active | Status::Paused) => None,
-        (true, _) => {
-            let steps = whats_new_steps(last_seen.unwrap_or(PRE_TOUR_VERSION), seen);
-            (!steps.is_empty()).then_some(Launch::WhatsNew)
-        }
-    }
+/// An owed first run starts once a project exists, unless Help already ran the tour.
+pub fn starts_owed_first_run(owed: bool, has_projects: bool, status: Status) -> bool {
+    owed && has_projects && status == Status::New
 }
 
 /// The version a finished what's-new run records, so the same steps don't come back.

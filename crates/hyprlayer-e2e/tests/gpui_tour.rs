@@ -89,15 +89,18 @@ fn gpui_tour() {
     let mut shell = Shell::open_fresh(&io, &sandbox);
 
     j.step("Help › Take the tour starts first run at its intro");
-    let (card, _) = shell.wait(SETTLE, |d| painted(d, "whats-new") && painted(d, &row));
+    let (card, _) = shell.wait(SETTLE, |d| {
+        d["tour"]["decided"] == json!(true) && painted(d, &row)
+    });
     let picked = help_tour(&mut shell);
     let (intro, d) = shell.wait(SETTLE, |d| at(d, "fr.intro") && painted(d, "tour-coach"));
     j.guard(
-        "the intro shows unanchored over the scrim, and the what's-new card closes",
+        "the intro shows unanchored over the scrim, with no card open",
         card && picked
             && intro
             && tour(&d)["view"]["intro"] == json!(true)
-            && !painted(&d, "whats-new"),
+            && !painted(&d, "whats-new")
+            && !painted(&d, "release-notes"),
         json!({ "active": active(&d), "anchored": tour(&d)["view"]["anchored"] }),
     );
     j.guard(
@@ -178,6 +181,11 @@ fn gpui_tour() {
         "sending it completes the step, and Finish is enabled",
         sent && d["shell"]["toast"].is_null() && tour(&d)["view"]["canAdvance"] == json!(true),
         json!({ "tryIt": tour(&d)["active"]["tryIt"], "toast": d["shell"]["toast"] }),
+    );
+    j.guard(
+        "the dock stays shut under the coach mark, rather than expanding on the send",
+        d["shell"]["lead"]["dock"] == json!("closed") && outlines(&mut shell, "lead-dock"),
+        json!({ "dock": d["shell"]["lead"]["dock"] }),
     );
     shell.click("tour-next");
     let (finished, d) = shell.wait(SETTLE, |d| tour(d)["firstRun"]["status"] == json!("done"));
