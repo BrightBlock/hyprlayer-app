@@ -493,6 +493,20 @@
       ]
     },
     {
+      "step": "Run's Configure opens the project's settings dialog; Escape closes it",
+      "guards": [
+        {
+          "guard": "Configure closes the menu and opens this project's settings, Scripts shown",
+          "ok": true,
+          "evidence": {
+            "menu": true,
+            "dialog": true,
+            "closed": true
+          }
+        }
+      ]
+    },
+    {
       "step": "Setup runs from its tab, then shows its status and output, which Clear empties",
       "guards": [
         {
