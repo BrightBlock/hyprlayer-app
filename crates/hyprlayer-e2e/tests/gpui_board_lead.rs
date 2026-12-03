@@ -1,7 +1,8 @@
 //! The board and the Lead's chat through the GPUI shell, against `goal_stub`'s claude: the Lead's
 //! own workstream stays off the board, the columns share the width as `PipelineBoard`'s do, the
-//! expanded Lead chat's status bar carries the Lead's session controls, a session's tab takes its row's
-//! title from a card, a restore and a first open, and a waiting Lead gets its own card.
+//! expanded Lead chat's status bar carries the Lead's session controls, Send anyway past another
+//! client's Lead turn leaves no New from line, a session's tab takes its row's title from a card, a
+//! restore and a first open, and a waiting Lead gets its own card.
 //! Needs `--features gpui`.
 
 use std::time::Duration;
@@ -210,6 +211,59 @@ fn gpui_board_lead() {
         json!(shown
             .into_iter()
             .collect::<std::collections::BTreeMap<_, _>>()),
+    );
+
+    j.step("another client's Lead turn waits behind Load, and Send anyway leaves no New from line, as `handleSendAnyway`'s send clears it");
+    let lead_session = text(lead(&d), "/session");
+    let oracle = io.handle().block_on(async {
+        let oracle = server.connect().await;
+        oracle
+            .announce_client("e2e-oracle".into(), "Oracle".into(), Vec::new())
+            .await
+            .expect("announce the oracle");
+        oracle
+    });
+    let user_rows = |d: &Value| -> Vec<String> {
+        (lead(d)["chat"].as_array().into_iter().flatten())
+            .filter(|r| r["kind"] == "user")
+            .filter_map(|r| r["text"].as_str().map(str::to_string))
+            .collect()
+    };
+    let foreign = io
+        .handle()
+        .block_on(oracle.send_user_message(
+            lead_session,
+            "E2E_ORACLE".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (held, _) = shell.wait(SETTLE, |d| painted(d, "transcript:held"));
+    shell.click("composer:input");
+    shell.type_text("E2E_DRAFT");
+    shell.key("enter");
+    let (guarded, _) = shell.wait(SETTLE, |d| painted(d, "composer:send-anyway"));
+    shell.click("composer:send-anyway");
+    let (sent, d) = shell.wait(SETTLE, |d| {
+        let users = user_rows(d);
+        users.iter().any(|t| t.starts_with("E2E_ORACLE"))
+            && users.last().is_some_and(|t| t == "E2E_DRAFT")
+            && lead(d)["chat"]
+                .as_array()
+                .and_then(|rows| rows.last())
+                .is_some_and(|r| r["kind"] == "assistant")
+    });
+    j.guard(
+        "the turn is held, then pulled in ahead of the draft with no New from line",
+        foreign && held && guarded && sent && !painted(&d, "transcript:divider"),
+        json!({
+            "held": held,
+            "guarded": guarded,
+            "sent": sent,
+            "divider": painted(&d, "transcript:divider"),
+        }),
     );
     shell.click("lead-dock-minimize");
     let (down, d) = shell.wait(SETTLE, |d| {
