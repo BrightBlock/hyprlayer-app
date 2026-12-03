@@ -5,11 +5,13 @@
 //! focus outside the tab, Enter submits an Other… answer, a written handoff doc changes the clear
 //! confirm, and a plan written mid-turn opens the aside until Changes is picked. Past 60% of its
 //! context the composer offers a handoff, whose Clear & resume starts the next session with it
-//! attached. Against `goal_stub`'s claude. Needs `--features gpui`.
+//! attached. A send refused as not found goes out again on the next watch reply, not after the
+//! watch's backoff. Against `goal_stub`'s claude. Needs `--features gpui`.
 #![cfg(unix)] // windows: not yet ported, as gpui_agent_tab
 
 use std::time::{Duration, Instant};
 
+use hyprlayer_desktop::features::session::model;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -778,6 +780,44 @@ fn gpui_session_followups() {
             "hidden": d["shell"]["aside"]["hidden"],
             "segments": first["shell"]["aside"]["segments"],
         }),
+    );
+
+    j.step("a send refused as not found goes out again once the watch sees the session, not after its backoff");
+    let session = d["session"]["id"].as_str().unwrap_or_default().to_string();
+    let polls = |shell: &mut Shell| {
+        let desktop = shell.desktop.clone();
+        shell
+            .cx
+            .update(|cx| desktop.read(cx).watch.read(cx).sends())
+    };
+    // Just after one of the watch's own polls, its next is 15 s away at the soonest.
+    let before = polls(&mut shell);
+    let deadline = Instant::now() + Duration::from_secs(70);
+    while polls(&mut shell) == before && Instant::now() < deadline {
+        shell.wait(Duration::from_millis(200), |_| false);
+    }
+    let polled = polls(&mut shell) > before;
+    shell.wait(Duration::from_secs(1), |_| false);
+    model::FAIL_SENDS
+        .lock()
+        .expect("the send switch")
+        .push("session_not_found");
+    shell.click("composer:input");
+    shell.type_text("E2E_REQUEUE");
+    shell.key("enter");
+    let sent = Instant::now();
+    let landed = || {
+        user_lines(&sandbox, &session)
+            .iter()
+            .filter(|l| l.as_str() == "E2E_REQUEUE")
+            .count()
+    };
+    let (resent, d) = shell.wait(Duration::from_secs(5), |_| landed() == 1);
+    eprintln!("requeued send landed after {:?}", sent.elapsed());
+    j.guard(
+        "the refused message reaches the harness once, within 5 s of the refusal",
+        polled && resent && landed() == 1 && queued(&d).is_empty(),
+        json!({ "polled": polled, "landed": landed(), "queued": queued(&d) }),
     );
 
     shell.quit();
