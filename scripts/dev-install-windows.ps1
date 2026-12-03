@@ -7,7 +7,9 @@ param(
   [switch] $Force,
   [switch] $NoFetch,
   [switch] $NoVersionSuffix,
-  [switch] $Uninstall
+  [switch] $Uninstall,
+  # The GPUI desktop ("Hyprlayer Dev GPUI") instead of the Tauri app, on the same profile.
+  [switch] $Gpui
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,6 +49,12 @@ $StartMenu    = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
 $Shortcut     = Join-Path $StartMenu "$AppName.lnk"
 $DataDir      = Join-Path $env:APPDATA $AppId
 $WebviewDir   = Join-Path $env:LOCALAPPDATA $AppId
+
+# -Gpui takes its names from packaging/desktop/names.dev.env at the built commit. The manifest
+# records what it installed, so -Uninstall needs no checkout.
+$GpuiStamp    = Join-Path $CacheDir 'installed-gpui'
+$GpuiManifest = Join-Path $CacheDir 'installed-gpui.json'
+$GpuiTriple   = 'x86_64-pc-windows-msvc'
 
 function Step($m) { Write-Host ('==> ' + $m) -ForegroundColor Cyan }
 function Info($m) { Write-Host ('    ' + $m) }
@@ -129,6 +137,43 @@ function RemoveFromUserPath($dir) {
   return $true
 }
 
+function ReadGpuiManifest {
+  if (-not (Test-Path $GpuiManifest)) { return $null }
+  return (Get-Content $GpuiManifest -Raw | ConvertFrom-Json)
+}
+
+# Every process running from the install dir: the app, its server, a parked server.
+function StopProcessesUnder($dir) {
+  $prefix = $dir.TrimEnd('\') + '\'
+  $ids = @(Get-CimInstance Win32_Process | Where-Object {
+    $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+  } | ForEach-Object { $_.ProcessId })
+  if ($ids.Count -gt 0) {
+    Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue
+    Wait-Process -Id $ids -Timeout 10 -ErrorAction SilentlyContinue
+    Info ('stopped ' + $ids.Count + ' process(es) running from ' + $dir)
+  }
+}
+
+if ($Uninstall -and $Gpui) {
+  Step 'Removing the GPUI dev install'
+  $m = ReadGpuiManifest
+  if ($m) {
+    StopProcessesUnder $m.InstallDir
+    foreach ($p in @($m.InstallDir, $m.Shortcut)) {
+      if (Test-Path $p) { Remove-Item -Recurse -Force $p; Info "removed $p" }
+    }
+    if (Test-Path $m.AumidKey) { Remove-Item -Recurse -Force $m.AumidKey; Info "removed $($m.AumidKey)" }
+  }
+  foreach ($p in @($GpuiManifest, $GpuiStamp)) {
+    if (Test-Path $p) { Remove-Item -Force $p }
+  }
+  Info 'Kept (delete by hand if you want a clean slate; the Tauri dev install shares them):'
+  Info "  build cache  $CacheDir"
+  Info "  app data     $DataDir"
+  exit 0
+}
+
 if ($Uninstall) {
   Step "Removing $AppName"
   foreach ($p in @($InstallDir, $Shortcut, $Stamp)) {
@@ -142,7 +187,8 @@ if ($Uninstall) {
   exit 0
 }
 
-foreach ($tool in @('git', 'cargo', 'pnpm', 'node')) {
+$Tools = if ($Gpui) { @('git', 'cargo') } else { @('git', 'cargo', 'pnpm', 'node') }
+foreach ($tool in $Tools) {
   if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
     throw "missing required tool: $tool"
   }
@@ -179,6 +225,12 @@ $Short   = $Sha.Substring(0, 8)
 $Commits = GitLine @('-C', $SrcDir, 'rev-list', '--count', $Sha)
 $Subject = GitLine @('-C', $SrcDir, 'log', '-1', '--format=%s', $Sha)
 
+if ($Gpui) {
+  $Stamp = $GpuiStamp
+  $m = ReadGpuiManifest
+  $InstalledExe = if ($m) { $m.Exe } else { Join-Path $CacheDir 'no-gpui-install' }
+}
+
 $StampSha = if (Test-Path $Stamp) { ([string](Get-Content $Stamp -Raw)).Trim() } else { '' }
 if ((-not $Force) -and (Test-Path $InstalledExe) -and $StampSha -eq $Sha) {
   Step "Already on $Ref ($Short - $Subject)"
@@ -193,6 +245,194 @@ RunGit @('-C', $SrcDir, 'reset', '--hard', '--quiet', $Sha) | Out-Null
 RunGit @('-C', $SrcDir, 'clean', '-qfd') | Out-Null
 
 Set-Location $SrcDir
+
+# ghostty-vt's build script runs the Zig that mise.toml pins. The sidecar build finds it
+# through mise for its own compile only, and tauri's compile of the app reruns that build
+# script under other RUSTFLAGS, so it must reach this process too.
+function PinZig {
+  if ($env:ZIG) { return }
+  $mise = (Get-Command mise -ErrorAction SilentlyContinue).Source
+  $wingetMise = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\mise.exe'
+  if (-not $mise -and (Test-Path $wingetMise)) { $mise = $wingetMise }
+  if ($mise) {
+    Run ('"' + $mise + '" trust "' + $SrcDir + '"')
+    Run ('"' + $mise + '" install zig')
+    $env:ZIG = ([string](& $mise which zig)).Trim()
+    Step ('Pinned ZIG=' + $env:ZIG)
+  } elseif (-not (Get-Command zig -ErrorAction SilentlyContinue)) {
+    throw 'ghostty-vt needs Zig 0.16.0: install mise (winget install jdx.mise) or set ZIG to a zig.exe'
+  }
+}
+
+# KEY=VALUE lines, as bash sources them; a later file overrides an earlier one.
+function ReadNames([string[]] $Files) {
+  $names = @{}
+  foreach ($file in $Files) {
+    foreach ($line in Get-Content $file) {
+      if ($line -match '^([A-Z][A-Z0-9_]*)=(.*)$') {
+        $names[$Matches[1]] = $Matches[2].Trim().Trim('"')
+      }
+    }
+  }
+  return $names
+}
+
+$Utf8 = New-Object System.Text.UTF8Encoding $false
+
+# dev-version.sh's stamp, for a machine without bash: the package's first version line, and its
+# Cargo.lock entry, since the build runs --locked.
+function StampVersion($Package, $Toml, $Suffix) {
+  # Absolute: .NET resolves a relative path against the process's directory, not Set-Location's.
+  $Toml = Join-Path $SrcDir $Toml
+  $lockPath = Join-Path $SrcDir 'Cargo.lock'
+  $text = [IO.File]::ReadAllText($Toml)
+  $m = [regex]::Match($text, '(?m)^version = "([^"+]*)[^"]*"')
+  if (-not $m.Success) { throw "$Toml has no version line" }
+  $new = $m.Groups[1].Value + $Suffix
+  [IO.File]::WriteAllText($Toml, $text.Remove($m.Index, $m.Length).Insert($m.Index, 'version = "' + $new + '"'), $Utf8)
+  $lock = [IO.File]::ReadAllText($lockPath)
+  $pattern = '(?m)^(name = "' + [regex]::Escape($Package) + '"\r?\n)version = "[^"]*"'
+  if (-not [regex]::IsMatch($lock, $pattern)) { throw "Cargo.lock has no $Package entry" }
+  [IO.File]::WriteAllText($lockPath, [regex]::Replace($lock, $pattern, '${1}version = "' + $new + '"'), $Utf8)
+  return $new
+}
+
+# Windows groups the taskbar and routes toasts by the shortcut's AUMID, as the NSIS installer sets it.
+function SetShortcutAumid($Lnk, $Id) {
+  if (-not ('HlDev.Aumid' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace HlDev {
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPropertyStore {
+    int GetCount(out uint count);
+    int GetAt(uint index, out PropertyKey key);
+    int GetValue(ref PropertyKey key, out PropVariant value);
+    int SetValue(ref PropertyKey key, ref PropVariant value);
+    int Commit();
+  }
+  [StructLayout(LayoutKind.Sequential, Pack = 4)]
+  struct PropertyKey { public Guid Fmtid; public uint Pid; }
+  [StructLayout(LayoutKind.Explicit)]
+  struct PropVariant { [FieldOffset(0)] public ushort Vt; [FieldOffset(8)] public IntPtr Ptr; }
+  public static class Aumid {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    static extern void SHGetPropertyStoreFromParsingName(string path, IntPtr bindCtx, int flags, ref Guid iid, out IPropertyStore store);
+    static PropertyKey Key() { return new PropertyKey { Fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Pid = 5 }; }
+    static IPropertyStore Open(string lnk, int flags) {
+      Guid iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+      IPropertyStore store;
+      SHGetPropertyStoreFromParsingName(lnk, IntPtr.Zero, flags, ref iid, out store);
+      return store;
+    }
+    public static void Set(string lnk, string id) {
+      IPropertyStore store = Open(lnk, 2);
+      PropertyKey key = Key();
+      PropVariant value = new PropVariant { Vt = 31, Ptr = Marshal.StringToCoTaskMemUni(id) };
+      try {
+        Marshal.ThrowExceptionForHR(store.SetValue(ref key, ref value));
+        Marshal.ThrowExceptionForHR(store.Commit());
+      } finally {
+        Marshal.FreeCoTaskMem(value.Ptr);
+        Marshal.ReleaseComObject(store);
+      }
+    }
+    public static string Get(string lnk) {
+      IPropertyStore store = Open(lnk, 0);
+      PropertyKey key = Key();
+      PropVariant value;
+      try {
+        Marshal.ThrowExceptionForHR(store.GetValue(ref key, out value));
+        return value.Vt == 31 ? Marshal.PtrToStringUni(value.Ptr) : null;
+      } finally {
+        Marshal.ReleaseComObject(store);
+      }
+    }
+  }
+}
+'@
+  }
+  [HlDev.Aumid]::Set($Lnk, $Id)
+  $got = [HlDev.Aumid]::Get($Lnk)
+  if ($got -ne $Id) { throw "the shortcut's AUMID reads back as '$got', not '$Id'" }
+}
+
+function InstallGpui {
+  $namesDev = 'packaging\desktop\names.dev.env'
+  if (-not (Test-Path $namesDev)) { throw "$Short predates the GPUI dev install (no $namesDev)" }
+  $n = ReadNames @('packaging\desktop\names.env', $namesDev)
+  if ($n.IDENTIFIER -ne $AppId) { throw "names.dev.env's profile is $($n.IDENTIFIER), not $AppId" }
+  $version = if ($NoVersionSuffix) {
+    [regex]::Match((Get-Content 'crates\hyprlayer-desktop\Cargo.toml' -Raw), '(?m)^version = "([^"]*)"').Groups[1].Value
+  } else {
+    $suffix = "+dev.$Commits.$Short"
+    StampVersion 'hyprlayer-server' 'crates\hyprlayer-server\Cargo.toml' $suffix | Out-Null
+    StampVersion 'hyprlayer-desktop' 'crates\hyprlayer-desktop\Cargo.toml' $suffix
+  }
+
+  PinZig
+  Step "Building $($n.PRODUCT_NAME) $version (release profile, no packaged feature)"
+  Info "target dir: $TargetDir - first run is a cold build, later runs are incremental"
+  $env:CARGO_TARGET_DIR = $TargetDir
+  $env:HYPRLAYER_DESKTOP_IDENTIFIER = $n.IDENTIFIER
+  # A static CRT, as scripts/desktop/compile.sh builds it, so neither exe needs the VC++ redistributable.
+  $env:RUSTFLAGS = (([string]$env:RUSTFLAGS) + ' -C target-feature=+crt-static').Trim()
+  Run ('cargo build --release --locked --target ' + $GpuiTriple + ' -p hyprlayer-desktop')
+  Run ('cargo build --release --locked --target ' + $GpuiTriple + ' -p hyprlayer-server')
+  $bin = Join-Path $TargetDir "$GpuiTriple\release"
+
+  $installDir = Join-Path $Prefix ([IO.Path]::GetFileNameWithoutExtension($n.WINDOWS_EXE))
+  $exe = Join-Path $installDir $n.WINDOWS_EXE
+  $icon = Join-Path $installDir ($n.PRODUCT_NAME + '.ico')
+  $lnkPath = Join-Path $StartMenu ($n.PRODUCT_NAME + '.lnk')
+  $aumidKey = 'HKCU:\Software\Classes\AppUserModelId\' + $n.IDENTIFIER
+
+  Step "Installing to $installDir"
+  New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+  # Windows renames a running exe but will not overwrite it, and the server outlives the app.
+  foreach ($pair in @(@('hyprlayer-native.exe', $exe), @('hyprlayer-server.exe', (Join-Path $installDir 'hyprlayer-server.exe')))) {
+    $target = $pair[1]
+    Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
+    Copy-Item -Force (Join-Path $bin $pair[0]) "$target.new"
+    if (Test-Path $target) { Move-Item -Force $target "$target.old" }
+    Move-Item -Force "$target.new" $target
+    Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
+    if (Test-Path "$target.old") { Warn "$target is running; the old exe is parked at $target.old and clears on the next run" }
+  }
+  Copy-Item -Force 'src-tauri\icons\icon.ico' $icon
+
+  New-Item -Force -Path $aumidKey | Out-Null
+  New-ItemProperty -Force -Path $aumidKey -Name DisplayName -Value $n.PRODUCT_NAME | Out-Null
+  New-ItemProperty -Force -Path $aumidKey -Name IconUri -Value $icon | Out-Null
+
+  New-Item -ItemType Directory -Force -Path $StartMenu | Out-Null
+  $ws = New-Object -ComObject WScript.Shell
+  $lnk = $ws.CreateShortcut($lnkPath)
+  $lnk.TargetPath = $exe
+  $lnk.WorkingDirectory = $installDir
+  $lnk.IconLocation = "$icon,0"
+  $lnk.Description = $n.DESCRIPTION
+  $lnk.Save()
+  SetShortcutAumid $lnkPath $n.IDENTIFIER
+
+  [ordered]@{ InstallDir = $installDir; Exe = $exe; Shortcut = $lnkPath; AumidKey = $aumidKey } |
+    ConvertTo-Json | Set-Content -Path $GpuiManifest -Encoding ASCII
+  Set-Content -Path $Stamp -Value $Sha -Encoding ASCII
+
+  Step "Installed $($n.PRODUCT_NAME) $version"
+  Info "commit    $Short - $Subject"
+  Info "path      $exe"
+  Info "launch    `"$($n.PRODUCT_NAME)`" in the Start menu (AUMID $($n.IDENTIFIER))"
+  Info "data      $DataDir  (the Tauri dev install's profile, separate from the released app)"
+  if ($Repo) { Info "refresh   $Repo\scripts\dev-install-windows.ps1 -Gpui" }
+  else { Info ('refresh   ' + $Bootstrap + ' -Gpui') }
+}
+
+if ($Gpui) {
+  InstallGpui
+  exit 0
+}
 
 # package.json only bumps in the release commit, so a build off untagged main would
 # report the *previous* release and the updater would offer an upgrade to the one it
@@ -276,22 +516,7 @@ if (-not $env:RC) {
   else { Warn 'rc.exe not found under Windows Kits; winres may fail' }
 }
 
-# ghostty-vt's build script runs the Zig that mise.toml pins. The sidecar build finds it
-# through mise for its own compile only, and tauri's compile of the app reruns that build
-# script under other RUSTFLAGS, so it must reach this process too.
-if (-not $env:ZIG) {
-  $mise = (Get-Command mise -ErrorAction SilentlyContinue).Source
-  $wingetMise = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\mise.exe'
-  if (-not $mise -and (Test-Path $wingetMise)) { $mise = $wingetMise }
-  if ($mise) {
-    Run ('"' + $mise + '" trust "' + $SrcDir + '"')
-    Run ('"' + $mise + '" install zig')
-    $env:ZIG = ([string](& $mise which zig)).Trim()
-    Step ('Pinned ZIG=' + $env:ZIG)
-  } elseif (-not (Get-Command zig -ErrorAction SilentlyContinue)) {
-    throw 'ghostty-vt needs Zig 0.16.0: install mise (winget install jdx.mise) or set ZIG to a zig.exe'
-  }
-}
+PinZig
 
 Step "Building $AppName $BuildVersion (release profile, no bundler)"
 Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue

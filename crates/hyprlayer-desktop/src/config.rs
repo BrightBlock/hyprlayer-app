@@ -14,13 +14,14 @@ use hyprlayer_server::APP_IDENTIFIER;
 
 use crate::features::tour::release_notes::Release;
 
-/// A packaged build is the release app, on its profile; any other build shares the Tauri dev
-/// app's, so both dev clients share one profile (ADR-0013).
+/// A packaged build is the release app, on its profile. Any other build shares the Tauri dev
+/// app's, so both dev clients share one profile (ADR-0013), unless `HYPRLAYER_DESKTOP_IDENTIFIER`
+/// named another at compile time, as the dev install does.
 pub fn default_identifier() -> String {
-    if cfg!(feature = "packaged") {
-        APP_IDENTIFIER.to_string()
-    } else {
-        format!("{APP_IDENTIFIER}.dev")
+    match option_env!("HYPRLAYER_DESKTOP_IDENTIFIER") {
+        _ if cfg!(feature = "packaged") => APP_IDENTIFIER.to_string(),
+        Some(baked) if !baked.is_empty() => baked.to_string(),
+        _ => format!("{APP_IDENTIFIER}.dev"),
     }
 }
 
@@ -34,7 +35,8 @@ pub struct Launch {
 }
 
 pub const USAGE: &str = "usage: hyprlayer-native [--identifier <id>] [--profile-dir <dir>] [--attach <server-data-dir>]
-  --identifier   profile identifier (default ai.brightblock.hyprlayer when packaged, else ai.brightblock.hyprlayer.dev)
+  --identifier   profile identifier (default ai.brightblock.hyprlayer when packaged, else ai.brightblock.hyprlayer.dev
+                 or the identifier the build baked in)
   --profile-dir  keep config, data and logs under <dir>/{config,data,logs} instead of the identifier's dirs
   --attach       attach to the server already running on that data dir; never spawn or replace one";
 
