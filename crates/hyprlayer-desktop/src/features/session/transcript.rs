@@ -113,6 +113,7 @@ pub struct Transcript {
     /// Bumped per rebuild; `painted` is the one the last frame drew.
     built_at: u64,
     painted: u64,
+    renders: u64,
     /// A row `scroll_to_tool` brings into view on the next frame.
     jump: Option<String>,
     /// The user item whose copy button says "Copied", until its timer ends.
@@ -191,6 +192,7 @@ impl Transcript {
             anchor: None,
             built_at: 0,
             painted: 0,
+            renders: 0,
             jump: None,
             copied: None,
             previewing: None,
@@ -552,10 +554,17 @@ impl Transcript {
             },
             "following": self.stuck,
             "painted": self.painted == self.built_at,
+            "rebuilds": self.built_at,
+            "renders": self.renders,
             "divider": self.divider.as_ref().map(|(_, device)| device),
             "held": self.held.then(|| json!({ "shimmer": self.syncing })),
             "markdown": markdown::dump(cx),
         })
+    }
+
+    /// The renders so far; a frame that reuses the cached view leaves it be.
+    pub fn renders(&self) -> u64 {
+        self.renders
     }
 
     /// The session's goal is looping: its turns end by design, out of view or not.
@@ -2805,6 +2814,7 @@ fn held_placeholder(t: Tokens, column: Option<Pixels>, rem: Pixels) -> impl Into
 
 impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         let t = tokens(cx);
         let older = self.built.start > 0;
         self.follow();
@@ -2991,7 +3001,8 @@ impl Render for Transcript {
         let rem = window.rem_size();
         let len = move |v: f32| zpx(v).to_pixels(rem);
         // Tracked outside the scroller: its probe inside would add the padding to the content.
-        tracked("transcript", div().relative().flex_1().min_h_0().w_full())
+        // `SessionView` caches this view: its root fills the slot the cache lays out.
+        tracked("transcript", div().relative().size_full())
             .child(scroller)
             .child(
                 Scrollbar::vertical(&self.scroll)

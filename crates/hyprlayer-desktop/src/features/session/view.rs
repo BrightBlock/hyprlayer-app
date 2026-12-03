@@ -3,9 +3,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, App, AppContext as _, Context, Div, Entity, ExternalPaths,
+    div, relative, AnyView, App, AppContext as _, Context, Div, Entity, ExternalPaths,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::Sizable as _;
@@ -15,7 +15,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, Carry};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -50,6 +50,7 @@ pub struct SessionView {
     io: Io,
     preview: Option<Preview>,
     store: markdown::Store,
+    carry: Carry,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -157,6 +158,7 @@ impl SessionView {
             io,
             preview: None,
             store: markdown::Store::default(),
+            carry: Carry::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -260,7 +262,18 @@ impl Render for SessionView {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(self.transcript.clone())
+            // Cached: a keystroke redraws the composer, not every mounted row.
+            .children(
+                self.carry.around(
+                    AnyView::from(self.transcript.clone())
+                        .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                        .into_any_element(),
+                    {
+                        let transcript = self.transcript.clone();
+                        move |cx| transcript.read(cx).renders()
+                    },
+                ),
+            )
             .child(self.composer.clone())
             // `PromptHistoryStack`, over the chat's top right corner.
             .children(history::stack(&self.composer, cx));

@@ -1,7 +1,9 @@
 //! Each tracked element's visible window bounds by id, re-recorded every frame, so the drive
 //! bridge and tests can find, click and list what is painted.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui::{
     canvas, div, AnyElement, AnyView, App, Bounds, Global, InteractiveElement, IntoElement,
@@ -14,15 +16,18 @@ use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
 
+/// Bounds by id, and the ids in the order this frame recorded them.
 #[derive(Default)]
-pub struct Tracker(BTreeMap<SharedString, Bounds<Pixels>>);
+pub struct Tracker(BTreeMap<SharedString, Bounds<Pixels>>, Vec<SharedString>);
 
 impl Global for Tracker {}
 
 impl Tracker {
     /// Called by the root view at the top of its render, before this frame's elements record.
     pub fn clear(cx: &mut App) {
-        cx.default_global::<Self>().0.clear();
+        let t = cx.default_global::<Self>();
+        t.0.clear();
+        t.1.clear();
     }
 
     pub fn find(cx: &App, id: &str) -> Option<Bounds<Pixels>> {
@@ -40,7 +45,57 @@ impl Tracker {
 pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
     let visible = bounds.intersect(&window.content_mask().bounds);
     if !visible.is_empty() {
-        cx.default_global::<Tracker>().0.insert(id.into(), visible);
+        let (t, id) = (cx.default_global::<Tracker>(), id.into());
+        t.1.push(id.clone());
+        t.0.insert(id, visible);
+    }
+}
+
+/// A cached view's ids: a frame that reuses the view runs none of its probes, so the ones it
+/// last drew carry over.
+#[derive(Clone, Default)]
+pub struct Carry(Rc<RefCell<Carried>>);
+
+#[derive(Default)]
+struct Carried {
+    from: usize,
+    renders: u64,
+    ids: Vec<(SharedString, Bounds<Pixels>)>,
+}
+
+impl Carry {
+    /// `view` between two probes; `renders` counts the view's renders, which stand still on reuse.
+    pub fn around(
+        &self,
+        view: AnyElement,
+        renders: impl Fn(&App) -> u64 + 'static,
+    ) -> [AnyElement; 3] {
+        let (start, end) = (self.0.clone(), self.0.clone());
+        let probe = |f: Box<dyn FnOnce(&mut App)>| {
+            canvas(move |_, _, cx| f(cx), |_, _, _, _| {})
+                .absolute()
+                .size_0()
+                .into_any_element()
+        };
+        [
+            probe(Box::new(move |cx| {
+                start.borrow_mut().from = cx.default_global::<Tracker>().1.len();
+            })),
+            view,
+            probe(Box::new(move |cx| {
+                let now = renders(cx);
+                let mut carried = end.borrow_mut();
+                let t = cx.default_global::<Tracker>();
+                if now == carried.renders {
+                    t.0.extend(carried.ids.iter().cloned());
+                } else {
+                    carried.ids = (t.1.get(carried.from..).unwrap_or_default().iter())
+                        .filter_map(|id| t.0.get(id).map(|b| (id.clone(), *b)))
+                        .collect();
+                    carried.renders = now;
+                }
+            })),
+        ]
     }
 }
 

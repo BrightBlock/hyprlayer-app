@@ -406,6 +406,21 @@
           }
         }
       ]
+    },
+    {
+      "step": "typing in a long session's composer leaves its transcript alone",
+      "guards": [
+        {
+          "guard": "fourteen more keystrokes into a session longer than the mounted window neither rebuild nor redraw its transcript",
+          "ok": true,
+          "evidence": {
+            "topLevel": 182,
+            "rebuilds": 0,
+            "renders": 0,
+            "text": "keep up with me"
+          }
+        }
+      ]
     }
   ]
 }

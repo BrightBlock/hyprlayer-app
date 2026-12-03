@@ -459,8 +459,15 @@ impl SessionModel {
         }
     }
 
+    /// Only steps when the draft empties or fills: a step per keystroke rebuilt the transcript.
     pub fn note_composer_input(&mut self, draft: &str, cx: &mut Context<Self>) {
-        self.step(cx, |e, ctx| store::note_composer_input(e, draft, ctx));
+        let drafting = !draft.trim().is_empty();
+        let flips = self.entry.as_ref().is_some_and(|e| {
+            e.draft != drafting || e.sync.as_ref().is_some_and(|s| s.draft != drafting)
+        });
+        if flips {
+            self.step(cx, |e, ctx| store::note_composer_input(e, draft, ctx));
+        }
     }
 
     pub fn respond_permission(
