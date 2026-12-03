@@ -450,6 +450,7 @@ impl TextEditor {
                     .into(),
                 remedy: Some("Reload it from disk, then save again.".into()),
             });
+            cx.emit(Edited::SaveFailed);
             cx.notify();
             return;
         }
