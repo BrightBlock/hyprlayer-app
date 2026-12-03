@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use crate::runtime::terminals::sh_quote;
+
 pub const CLAUDE_HOOK_EVENTS: [&str; 14] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -150,25 +152,26 @@ pub fn claude_settings(ctl: &Path) -> serde_json::Value {
 }
 
 pub fn lead_guard_hooks(ctl: &Path, checkout: &str) -> serde_json::Value {
-    let command = format!(
-        "{} lead-guard {}",
-        quoted_ctl(ctl),
-        quoted_ctl(Path::new(checkout))
-    );
+    let command = format!("{} lead-guard {}", quoted_ctl(ctl), sh_quote(checkout));
     serde_json::json!({ "PreToolUse": [{
         "matcher": "Bash|Edit|Write|NotebookEdit",
         "hooks": [{ "type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECS }],
     }] })
 }
 
-#[cfg(not(windows))]
+/// claude runs hooks and the statusLine through Git Bash on Windows, and `sh` elsewhere.
 fn quoted_ctl(ctl: &Path) -> String {
-    crate::runtime::terminals::sh_quote(&ctl.to_string_lossy())
+    let ctl = ctl.to_string_lossy();
+    if cfg!(windows) {
+        sh_quote(&msys_program(&ctl))
+    } else {
+        sh_quote(&ctl)
+    }
 }
 
-#[cfg(windows)]
-fn quoted_ctl(ctl: &Path) -> String {
-    format!("\"{}\"", ctl.display())
+/// Double-quoted, bash turns `\\server` into `\server`; MSYS runs `C:/…` and `//server/share/…`.
+fn msys_program(path: &str) -> String {
+    path.replace('\\', "/")
 }
 
 /// Runs `-c` hooks without codex's trust review; the TUI's flag, wherever the hooks are set.
