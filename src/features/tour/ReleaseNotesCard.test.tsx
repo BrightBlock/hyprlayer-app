@@ -6,7 +6,8 @@ import { registerAppNav } from "@/lib/appNav";
 import { useToast } from "@/lib/toast";
 import { useUpdate } from "@/lib/updater";
 import { ReleaseNotesCard } from "./ReleaseNotesCard";
-import { decideReleaseNotes, notesToShow, useReleaseNotesStore } from "./releaseNotes";
+import { useReleaseNotesStore } from "@/lib/releaseNotesSeen";
+import { decideReleaseNotes, notesToShow } from "./releaseNotes";
 import { openWhatsNewCard, useTourStore } from "./tourStore";
 
 const ENTRY = {

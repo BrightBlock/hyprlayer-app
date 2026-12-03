@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { CAN_SELF_INSTALL, useUpdate } from "@/lib/updater";
 import { SETTINGS_CARD_DESCRIPTION, SettingsCardTitle } from "@/components/SettingsCard";
 import { Button, Card, cx } from "@/components/ui";
 import { formatRelativeTime } from "@/lib/format";
 import { bundledReleaseNotes } from "@/lib/releaseNotes";
+import { markReleaseNotesSeen, useReleaseNotesStore } from "@/lib/releaseNotesSeen";
+import { compareVersions } from "@/lib/version";
 import type { ReleaseNotes } from "@/lib/bindings";
 
 const LINUX_UPDATE_COMMANDS = [
@@ -27,6 +29,15 @@ export function UpdatesCard() {
   const entry = changelog?.find((e) => e.version === pendingVersion) ?? null;
   const current = bundledReleaseNotes();
   const busy = installing !== null;
+  // Snapshot at mount so marking it seen below doesn't hide it mid-visit.
+  const [seenAtOpen] = useState(() => useReleaseNotesStore.getState().seenVersion);
+  const showCurrent =
+    !pendingVersion && current !== null && (seenAtOpen === null || compareVersions(current.version, seenAtOpen) > 0);
+  const currentVersion = showCurrent ? current.version : null;
+
+  useEffect(() => {
+    if (currentVersion) markReleaseNotesSeen(currentVersion);
+  }, [currentVersion]);
 
   const onCheck = async () => {
     setChecking(true);
@@ -87,7 +98,7 @@ export function UpdatesCard() {
         </div>
       )}
 
-      {!pendingVersion && current && (
+      {showCurrent && (
         <div className="mx-4 mb-4 border-t border-edge-2 pt-3">
           <span className="text-body font-medium text-ink">What’s new in v{current.version}</span>
           <NotesList entry={current} />

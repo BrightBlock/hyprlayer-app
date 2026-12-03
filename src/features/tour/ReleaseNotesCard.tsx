@@ -5,7 +5,8 @@ import { openSettings } from "@/lib/appNav";
 import { STATUS_BAR_HEIGHT } from "@/lib/layout";
 import { useToast } from "@/lib/toast";
 import { useUpdate } from "@/lib/updater";
-import { dismissReleaseNotes, useReleaseNotesStore } from "./releaseNotes";
+import { useReleaseNotesStore } from "@/lib/releaseNotesSeen";
+import { dismissReleaseNotes } from "./releaseNotes";
 import { activeTour, useTourStore } from "./tourStore";
 
 const SHOWN_NOTES = 3;
