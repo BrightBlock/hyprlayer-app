@@ -506,6 +506,12 @@ fn gpui_discover() {
 
     j.step("a cloned row can't be picked; another hands its URL to Add project and closes");
     shell.fill("discover:filter", "");
+    // Clicks hit the last painted bounds: a stale frame puts acme/web over the backdrop.
+    shell.wait(SETTLE, |d| {
+        ["acme/api", "acme/web"]
+            .iter()
+            .all(|r| painted(d, &format!("discover:repo:{r}")))
+    });
     let before = toast(&shell.dump()).clone();
     shell.click("discover:repo:acme/api");
     let d = shell.dump();
