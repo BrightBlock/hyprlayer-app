@@ -64,6 +64,31 @@ fn compact(n: u32) -> String {
     }
 }
 
+/// What the bar drops as the page narrows, lowest priority first. The bar spans the page, not the
+/// window, so the page's width decides. The branch and the model only truncate; Ask, Scripts,
+/// the sessions button and the server's icon and dot always show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Drops {
+    Diff,
+    ThoughtsLabel,
+    Context,
+    ServerLabel,
+    Effort,
+}
+
+impl Drops {
+    /// The page width, in CSS px, below which the bar drops it.
+    fn below(self) -> f32 {
+        match self {
+            Self::Diff => 960.,
+            Self::ThoughtsLabel => 920.,
+            Self::Context => 780.,
+            Self::ServerLabel => 660.,
+            Self::Effort => 500.,
+        }
+    }
+}
+
 /// "offline · 12s", then a compact age past a minute.
 fn age(secs: u64) -> String {
     match secs {
@@ -74,6 +99,10 @@ fn age(secs: u64) -> String {
 }
 
 impl Navigation {
+    pub(super) fn bar_shows(&self, item: Drops) -> bool {
+        self.page_width() >= item.below()
+    }
+
     fn server_label(&self, cx: &App) -> (String, Tone) {
         let c = self.connection.read(cx);
         // The drop an update causes is planned, not an outage.
@@ -103,50 +132,64 @@ impl Navigation {
         }
     }
 
-    /// `RepoStatus`: a git workstream's branch and its uncommitted diff.
-    fn render_repo(&self, cx: &App) -> Option<impl IntoElement> {
+    /// `RepoStatus`: a git workstream's branch and its uncommitted diff, as two items of the bar's
+    /// row: the branch truncates down to its icon, the counts keep their width.
+    fn render_repo(&self, cx: &App) -> Vec<AnyElement> {
         let t = tokens(cx);
-        let w = self.route.item().and_then(|id| self.workstream(id, cx))?;
-        let folder = w.item.worktree_mode == hyprlayer_models::WorktreeMode::Folder;
-        (!folder && w.git.exists).then(|| {
-            // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
-            let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
-            div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(zpx(12.0))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .child(
-                            div()
-                                .text_color(t.ink_dim)
-                                .child(icon(Key::Branch, Size::Xs)),
-                        )
-                        .child(div().truncate().text_color(t.ink_2).child(branch)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .child(
-                            div()
-                                .text_color(t.diff_add)
-                                .child(format!("+{}", compact(w.git.additions))),
-                        )
-                        .child(
-                            div()
-                                .text_color(t.diff_del)
-                                .child(format!("−{}", compact(w.git.deletions))),
-                        ),
-                )
-        })
+        let Some(w) = (self.route.item())
+            .and_then(|id| self.workstream(id, cx))
+            .filter(|w| {
+                w.item.worktree_mode != hyprlayer_models::WorktreeMode::Folder && w.git.exists
+            })
+        else {
+            return Vec::new();
+        };
+        // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
+        let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
+        let diff = self.bar_shows(Drops::Diff).then(|| {
+            tracked(
+                "status-diff",
+                div()
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.0))
+                    .child(
+                        div()
+                            .text_color(t.diff_add)
+                            .child(format!("+{}", compact(w.git.additions))),
+                    )
+                    .child(
+                        div()
+                            .text_color(t.diff_del)
+                            .child(format!("−{}", compact(w.git.deletions))),
+                    ),
+            )
+            .into_any_element()
+        });
+        std::iter::once(
+            tracked(
+                "status-branch",
+                div()
+                    .relative()
+                    // The icon and its gap.
+                    .min_w(zpx(18.0))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.ink_dim)
+                            .child(icon(Key::Branch, Size::Xs)),
+                    )
+                    .child(div().min_w_0().truncate().text_color(t.ink_2).child(branch)),
+            )
+            .into_any_element(),
+        )
+        .chain(diff)
+        .collect()
     }
 
     pub fn render_status_bar(
@@ -178,7 +221,9 @@ impl Navigation {
         let workstream = self.scripts_workstream(cx);
         let sessions = crate::features::session_extras::sessions::button(workstream.as_deref(), cx);
         let compact = self.compact();
-        let thoughts = self.thoughts_sync_status(compact, cx);
+        let thoughts =
+            self.thoughts_sync_status(compact || !self.bar_shows(Drops::ThoughtsLabel), cx);
+        let server_label = self.bar_shows(Drops::ServerLabel);
         // `SyncStatus`'s `divided`: the server item leads with a rule only when thoughts shows.
         let divider = thoughts
             .is_some()
@@ -217,7 +262,7 @@ impl Navigation {
                         )
                     }
                 })
-                .child(label)
+                .when(server_label, |el| el.child(label))
                 .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t))),
         );
         // A pending update runs to the bar's right edge.
@@ -249,59 +294,61 @@ impl Navigation {
         let popover = self
             .status_open
             .then(|| self.render_server_popover(window, cx));
-        div()
-            .relative()
-            .h(zpx(34.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .px(zpx(12.0))
-            .gap(zpx(12.0))
-            .border_t_1()
-            .border_color(t.edge)
-            .bg(t.panel)
-            .typed(Type::Meta)
-            .tabular()
-            .text_color(t.ink_dim)
-            .children(self.render_repo(cx))
-            .children(
-                self.tour
-                    .as_ref()
-                    .and_then(|t| t.upgrade())
-                    .and_then(|t| crate::features::tour::Tour::resume_button(&t, cx)),
-            )
-            .child(div().flex_1())
-            .child(tracked(
-                "status-controls",
-                div()
-                    .relative()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(4.0))
-                    .children(self.render_session_controls(cx))
-                    .children(self.scripts_button(cx)),
-            ))
-            .child(
-                div()
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(zpx(8.0))
-                    .pl(zpx(8.0))
-                    .border_l_1()
-                    .border_color(t.edge)
-                    // A floor under the aside, not a width: a long server label still fits.
-                    .when_some(floor, |el, w| el.min_w(zpx(w - 12.0)))
-                    .children(thoughts)
-                    .children(divider)
-                    // `SyncStatus` leads with the sessions button, flush against it.
-                    .child(div().flex().items_center().children(sessions).child(server))
-                    .children(update),
-            )
-            .children(popover)
+        tracked(
+            "status-bar",
+            div()
+                .relative()
+                .h(zpx(34.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(zpx(12.0))
+                .gap(zpx(12.0))
+                .border_t_1()
+                .border_color(t.edge)
+                .bg(t.panel)
+                .typed(Type::Meta)
+                .tabular()
+                .text_color(t.ink_dim)
+                .children(self.render_repo(cx))
+                .children(
+                    self.tour
+                        .as_ref()
+                        .and_then(|t| t.upgrade())
+                        .and_then(|t| crate::features::tour::Tour::resume_button(&t, cx)),
+                )
+                .child(div().flex_1())
+                .children(self.render_session_controls(cx).into_iter().flatten())
+                // The Scripts toggle trails the session controls by 4px.
+                .children(
+                    self.scripts_button(cx)
+                        .map(|b| div().flex_none().ml(zpx(-8.0)).child(b)),
+                )
+                .child(tracked(
+                    "status-sync",
+                    div()
+                        .relative()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(zpx(8.0))
+                        .pl(zpx(8.0))
+                        .border_l_1()
+                        .border_color(t.edge)
+                        // The aside's width while the page has room. It shrinks ahead of everything
+                        // to its left, down to its own content, before the branch gives anything up.
+                        .when_some(floor, |el, w| {
+                            el.flex_basis(zpx(w - 12.0)).flex_shrink(1000.)
+                        })
+                        .children(thoughts)
+                        .children(divider)
+                        // `SyncStatus` leads with the sessions button, flush against it.
+                        .child(div().flex().items_center().children(sessions).child(server))
+                        .children(update),
+                ))
+                .children(popover),
+        )
     }
 
     fn panel(t: Tokens) -> gpui::Div {

@@ -34,6 +34,7 @@ use super::controls::{
     Op, Permission, Pick, Picks, Plan, Resolved, Sources,
 };
 use super::goal_chip::GoalChip;
+use super::Drops;
 use crate::catalog;
 use crate::error::UiError;
 use crate::features::goals::permission_label;
@@ -210,11 +211,11 @@ fn divider(t: Tokens) -> Div {
 }
 
 /// The popover's trigger box, which otherwise holds a `min-w-0 shrink` button at its label's width.
-/// Floored at the button's 12px padding: CSS stops there, taffy shrinks it to nothing.
+/// Floored at the button's padding, gap and chevron, so the chevron never spills onto Effort.
 pub(super) fn shrinks() -> gpui::StyleRefinement {
     gpui::StyleRefinement::default()
         .flex()
-        .min_w(zpx(12.))
+        .min_w(zpx(30.))
         .flex_shrink_1()
 }
 
@@ -231,11 +232,12 @@ fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'stati
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
-/// A popover trigger's wrapper that lets a `min-w-0 shrink` button truncate, as in CSS.
+/// A popover trigger's wrapper that lets a `min-w-0 shrink` button truncate, as in CSS, floored at
+/// the goal chip's padding and icon so the icon never spills onto its neighbour.
 pub(super) fn shrinking() -> gpui::StyleRefinement {
     gpui::StyleRefinement::default()
         .flex()
-        .min_w_0()
+        .min_w(zpx(24.))
         .flex_shrink_1()
 }
 
@@ -669,7 +671,9 @@ impl Navigation {
         dump
     }
 
-    pub fn render_session_controls(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The cluster's items, each its own item of the bar's row, so only the model's label shrinks
+    /// and a fixed item never slides under its neighbour.
+    pub fn render_session_controls(&mut self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let Some((target, owner)) = self.target(cx) else {
             self.controls.owner = None;
             return None;
@@ -716,34 +720,33 @@ impl Navigation {
             self.controls.fresh = false;
         }
         let t = tokens(cx);
-        let context = c.context.map(|u| self.context_meter(u, cx));
+        let context = (c.context)
+            .filter(|_| self.bar_shows(Drops::Context))
+            .map(|u| self.context_meter(u, cx));
         let permission = (c.permission).map(|p| self.permission_pill(p, &c, &target, cx));
         let model = (c.model.as_ref()).map(|m| self.model_picker(m, &c, &target, cx));
-        let effort =
-            (c.effort.as_ref()).map(|(choice, _)| self.effort_picker(choice, &c, &target, cx));
+        let effort = (c.effort.as_ref())
+            .filter(|_| self.bar_shows(Drops::Effort))
+            .map(|(choice, _)| self.effort_picker(choice, &c, &target, cx));
         let restart = c.restart.then(|| self.restart_button(cx));
+        // Model and effort read as one setting, so effort pulls in over the bar's gap.
+        let paired = model.map(|m| {
+            let effort =
+                effort.map(|e| div().flex_none().ml(zpx(-12.)).child(e).into_any_element());
+            std::iter::once(m).chain(effort)
+        });
+        let ruled = |el: AnyElement| [divider(t).into_any_element(), el];
         Some(
-            div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(zpx(12.))
-                .when_some(context, |el, meter| el.child(meter).child(divider(t)))
-                .children(permission)
-                // Model and effort read as one setting, so they sit closer than the cluster's gap.
-                .when(model.is_some(), |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .items_center()
-                            .children(model)
-                            .children(effort),
-                    )
-                })
-                .when_some(goal, |el, chip| el.child(divider(t)).child(chip))
-                .when_some(restart, |el, b| el.child(divider(t)).child(b))
-                .into_any_element(),
+            (context.into_iter())
+                .flat_map(|meter| [meter, divider(t).into_any_element()])
+                .chain(permission)
+                .chain(paired.into_iter().flatten())
+                .chain(
+                    goal.into_iter()
+                        .flat_map(|chip| ruled(chip.into_any_element())),
+                )
+                .chain(restart.into_iter().flat_map(ruled))
+                .collect(),
         )
     }
 
