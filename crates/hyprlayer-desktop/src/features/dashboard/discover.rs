@@ -16,7 +16,6 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, TextRun,
     Transformation, WeakEntity, Window,
 };
-use gpui_component::dialog::DialogEntrance;
 use gpui_component::{FocusableExt as _, WindowExt as _};
 use hyprlayer_core::repos::GithubRepo;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ProjectView};
@@ -326,10 +325,8 @@ pub fn open(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigati
             let focus = view.read(cx).filter.read(cx).focus_handle(cx);
             focus.focus(window, cx);
         }
-        // Fade: `dialog-in` rises 8px in place, where the default slides down from the window top.
         sized(dialog, Size::X4, window)
             .centered()
-            .entrance(DialogEntrance::Fade)
             .close_button(false)
             .p_0()
             .h(zpx(600.0))

@@ -2,7 +2,7 @@
 
 use crate::scale::zpx;
 use gpui::{div, Div, FontWeight, ParentElement, Rems, SharedString, Styled, Window};
-use gpui_component::dialog::Dialog;
+use gpui_component::dialog::{Dialog, DialogEntrance};
 
 use crate::type_scale::{Type, Typed};
 
@@ -32,13 +32,14 @@ impl Size {
     }
 }
 
-/// `Dialog::w` takes `Pixels`, so the zoom is resolved here. Dialogs paint in Root's layer, outside
-/// the shell's `text-body`, so they set it themselves. Centered to match Tauri `Dialog`, and
-/// `on_ok` returns `false` so Enter inside an input never closes the dialog on its own.
+/// `Dialog::w` takes `Pixels`, so the zoom is resolved here; Root's layer sits outside `text-body`.
+/// `on_ok` returns `false` so Enter in an input never closes it. Fade opens in place, as
+/// `dialog-in` does; the default slides down from the window top.
 pub fn sized(dialog: Dialog, size: Size, window: &Window) -> Dialog {
     dialog
         .w(size.width() * window.rem_size())
         .centered()
+        .entrance(DialogEntrance::Fade)
         .on_ok(|_, _, _| false)
         .typed(Type::Body)
 }

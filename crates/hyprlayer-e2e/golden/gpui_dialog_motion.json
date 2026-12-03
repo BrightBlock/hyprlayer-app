@@ -1,0 +1,65 @@
+{
+  "scenario": "gpui_dialog_motion",
+  "steps": [
+    {
+      "step": "the project page settles",
+      "guards": [
+        {
+          "guard": "its workstream is painted",
+          "ok": true,
+          "evidence": {
+            "card": "workstreams:$WS"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the Archive dialog opens from the card's menu",
+      "guards": [
+        {
+          "guard": "its box is in place on the first frame",
+          "ok": true,
+          "evidence": {
+            "moved": 0.0
+          }
+        },
+        {
+          "guard": "it draws no frames once settled",
+          "ok": true,
+          "evidence": {
+            "asked": 0
+          }
+        },
+        {
+          "guard": "Escape closes it",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "Project settings opens",
+      "guards": [
+        {
+          "guard": "its box is centred on the first frame",
+          "ok": true,
+          "evidence": {
+            "offCentre": 0.0
+          }
+        },
+        {
+          "guard": "it draws no frames once settled",
+          "ok": true,
+          "evidence": {
+            "asked": 0
+          }
+        },
+        {
+          "guard": "Escape closes it",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    }
+  ]
+}
