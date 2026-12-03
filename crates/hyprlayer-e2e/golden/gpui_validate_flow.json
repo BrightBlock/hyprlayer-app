@@ -58,6 +58,13 @@
               "goal-implement-until-validated"
             ]
           }
+        },
+        {
+          "guard": "with the finished turn's tab open, the row's dot reads ready for review",
+          "ok": true,
+          "evidence": {
+            "dot": "review"
+          }
         }
       ]
     },

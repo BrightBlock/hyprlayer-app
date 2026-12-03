@@ -23,6 +23,7 @@ use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::dashboard::{self, fleet::Activity};
+use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 
@@ -972,10 +973,25 @@ impl Navigation {
         cx.notify();
     }
 
-    /// The sidebar row dot's activity: `WorkstreamActivityDot`'s registry candidate.
+    /// The sidebar row dot's activity: `WorkstreamActivityDot`'s open-session and registry candidates.
     pub fn row_activity(&self, workstream: &str, cx: &App) -> Option<Activity> {
-        let rows = self.sessions.read(cx).last()?;
-        dashboard::fleet::server_activity(rows, workstream)
+        let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
+        let open = (self.tab_views().into_iter())
+            .filter_map(SessionTab::of)
+            .filter_map(|tab| {
+                let entry = (tab.read(cx).model()?.read(cx).entry())
+                    .filter(|e| e.workstream_id == workstream)?;
+                let goal = (registry.iter())
+                    .find(|a| a.session.id == entry.id)
+                    .and_then(|a| a.session.goal.as_ref());
+                dashboard::fleet::classify(entry, goal)
+            })
+            .max();
+        let server = dashboard::fleet::server_activity(registry, workstream);
+        [open, server]
+            .into_iter()
+            .flatten()
+            .max_by_key(|a| a.priority())
     }
 
     /// A session of `workstream` waits on the user.
