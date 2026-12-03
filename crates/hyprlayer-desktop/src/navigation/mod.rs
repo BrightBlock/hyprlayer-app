@@ -436,7 +436,10 @@ impl Navigation {
             cx.new(|cx| Scripts::new(dock, nav, focus, connection, io, cx))
         };
         let dashboard = dashboard::new(&connection, &io, &settings_store, cx);
+        let ptys = dashboard::ptys_query(&dashboard, cx);
         let subscriptions = vec![
+            // The board's cards fold them.
+            cx.observe(&ptys, |_, _, cx| cx.notify()),
             // A title-bar popover joins the Escape order, as its registry entry does.
             cx.observe(&quick_settings, |this, _, cx| this.follow_popovers(cx)),
             cx.observe(&account, |this, _, cx| this.follow_popovers(cx)),

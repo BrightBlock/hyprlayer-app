@@ -1,5 +1,4 @@
 import { Terminal, type ITheme } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
@@ -46,6 +45,8 @@ export interface TerminalEngine {
 const FIT_RETRY_LIMIT = 20;
 
 const EMPTY_GRID: TerminalGrid = { cols: 0, rows: 0 };
+// @xterm/addon-fit's floor.
+const MIN_GRID: TerminalGrid = { cols: 2, rows: 1 };
 
 const THEME_REPORTS_MODE = 2031;
 const COLOR_SCHEME_QUERY = 996;
@@ -74,6 +75,7 @@ type XtermCore = {
     viewport?: { syncScrollArea: () => void };
     _createRenderer: () => unknown;
     _renderService: {
+      clear?: () => void;
       setRenderer: (renderer: unknown) => void;
       handleResize: (cols: number, rows: number) => void;
       dimensions?: { css: { cell: { width: number; height: number } } };
@@ -111,7 +113,6 @@ function scrolledTo(at: number, span: number, start: number, size: number): numb
 
 class XtermEngine implements TerminalEngine {
   private term: Terminal | null;
-  private fitAddon: FitAddon | null;
   private webgl?: WebglAddon;
   private rendererReady = false;
   private disposed = false;
@@ -153,8 +154,6 @@ class XtermEngine implements TerminalEngine {
       macOptionClickForcesSelection: true,
       linkHandler: { activate: openLink },
     });
-    this.fitAddon = new FitAddon();
-    this.term.loadAddon(this.fitAddon);
     this.term.loadAddon(new WebLinksAddon(openLink));
     this.dark = isDarkBackground(opts.theme.background);
     // xterm 5.5 has no DEC mode 2031, so a TUI that follows the terminal's theme never hears it flip.
@@ -195,6 +194,7 @@ class XtermEngine implements TerminalEngine {
     const opened = this.term.element;
     if (opened) {
       host.append(opened);
+      this.place();
       this.refresh();
       return;
     }
@@ -301,22 +301,47 @@ class XtermEngine implements TerminalEngine {
   }
 
   private measurePane(): void {
-    try {
-      const d = this.fitAddon?.proposeDimensions();
-      if (d && d.cols > 0 && d.rows > 0) {
-        this.fitted = { cols: d.cols, rows: d.rows };
-        this.rendererReady = true;
-      }
-    } catch {
-    }
+    const d = this.proposed();
+    if (!d) return;
+    this.fitted = d;
+    this.rendererReady = true;
   }
 
-  // A grid bigger than the pane scrolls in it at 1:1; one that fits sits at the top left.
+  // xterm 5.5 gives a cell's size only on its render service, once its renderer has painted.
+  private cell(): { width: number; height: number } | null {
+    const cell = (this.term as unknown as XtermCore | null)?._core?._renderService?.dimensions?.css.cell;
+    return cell?.width && cell.height ? cell : null;
+  }
+
+  // FitAddon's fit less its 14px scrollbar strip: index.css hides the bar, and the wheel scrolls without it.
+  private proposed(): TerminalGrid | null {
+    const host = this.host;
+    const cell = this.cell();
+    if (!host || !cell) return null;
+    return {
+      cols: Math.max(MIN_GRID.cols, Math.floor(host.clientWidth / cell.width)),
+      rows: Math.max(MIN_GRID.rows, Math.floor(host.clientHeight / cell.height)),
+    };
+  }
+
+  // GPUI's `Metrics::place`: what no whole cell fills splits evenly. A cropped grid scrolls from 0.
+  private place(): void {
+    const screen = this.term?.element?.querySelector<HTMLElement>(".xterm-screen");
+    const host = this.host;
+    const cell = this.cell();
+    if (!screen || !host || !cell || !this.term) return;
+    const half = (room: number, used: number) => (this.cropped ? 0 : Math.max(0, Math.round((room - used) / 2)));
+    screen.style.left = `${half(host.clientWidth, this.term.cols * cell.width)}px`;
+    screen.style.top = `${half(host.clientHeight, this.term.rows * cell.height)}px`;
+  }
+
+  // A grid bigger than the pane scrolls in it at 1:1; one that fits sits centred.
   private crop(): void {
     const host = this.host;
     if (!host || !this.term || !this.fitted) return;
     this.cropped = this.term.cols > this.fitted.cols || this.term.rows > this.fitted.rows;
     host.style.overflow = this.cropped ? "auto" : "";
+    this.place();
     if (this.cropped) return this.showCursor();
     this.onCursor = true;
     host.scrollLeft = 0;
@@ -324,10 +349,8 @@ class XtermEngine implements TerminalEngine {
   }
 
   private cursorBox(): { left: number; top: number; width: number; height: number } | null {
-    if (!this.term) return null;
-    // xterm 5.5 gives a cell's size only on its render service.
-    const cell = (this.term as unknown as XtermCore)._core?._renderService?.dimensions?.css.cell;
-    if (!cell?.width || !cell.height) return null;
+    const cell = this.cell();
+    if (!this.term || !cell) return null;
     const { cursorX, cursorY } = this.term.buffer.active;
     return { left: cursorX * cell.width, top: cursorY * cell.height, ...cell };
   }
@@ -368,22 +391,17 @@ class XtermEngine implements TerminalEngine {
   }
 
   fit(): TerminalGrid {
-    // fitAddon.fit() reads xterm's renderer dimensions, which aren't set
-    // until the renderer has completed its first paint — a race a fast
-    // programmatic mount can lose in a way a human's slower click-then-look
-    // cadence usually doesn't. Retry on the next frame, bounded, and self-heal once ready.
-    if (!this.fitAddon) return EMPTY_GRID;
+    const term = this.term;
+    if (!term) return EMPTY_GRID;
     if (this.following) {
       this.measurePane();
       this.crop();
       return this.fitted ?? this.grid();
     }
-    try {
-      this.fitAddon.fit();
-      this.rendererReady = true;
-      this.fitRetries = 0;
-      this.fitted = this.grid();
-    } catch {
+    // The cell size isn't set until the renderer's first paint, a race a fast programmatic
+    // mount can lose. Retry on the next frame, bounded, and self-heal once ready.
+    const d = this.proposed();
+    if (!d) {
       if (!this.rendererReady && this.fitRetries < FIT_RETRY_LIMIT) {
         this.fitRetries += 1;
         requestAnimationFrame(() => {
@@ -392,7 +410,16 @@ class XtermEngine implements TerminalEngine {
           if (this.rendererReady) this.refresh();
         });
       }
+      return this.grid();
     }
+    if (d.cols !== term.cols || d.rows !== term.rows) {
+      (term as unknown as XtermCore)._core._renderService.clear?.();
+      term.resize(d.cols, d.rows);
+    }
+    this.rendererReady = true;
+    this.fitRetries = 0;
+    this.fitted = this.grid();
+    this.place();
     return this.grid();
   }
 
@@ -474,11 +501,8 @@ class XtermEngine implements TerminalEngine {
     this.setThemeReports(false);
   }
 
-  // Dropping both references is what actually frees the scrollback buffer: an
-  // attach callback that outlives this engine keeps the engine reachable, and
-  // `FitAddon.dispose()` is an empty method that leaves the addon's own
-  // `_terminal` field pointing at the Terminal. Verified against
-  // @xterm/addon-fit 0.11.0.
+  // Dropping the reference is what actually frees the scrollback buffer: an
+  // attach callback that outlives this engine keeps the engine reachable.
   dispose(): void {
     this.disposed = true;
     const canvas = this.webglCanvas();
@@ -497,7 +521,6 @@ class XtermEngine implements TerminalEngine {
     if (viewport) viewport.syncScrollArea = () => {};
     this.term?.dispose();
     this.term = null;
-    this.fitAddon = null;
   }
 }
 

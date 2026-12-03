@@ -410,7 +410,7 @@ impl Navigation {
     /// Cards by column; a child folds under its parent when both sit in one column.
     fn columns(&self, project: &str, cx: &App) -> BTreeMap<Column, Vec<WorkstreamView>> {
         let list = self.board_workstreams(project, cx);
-        let col = |w: &WorkstreamView| column_of(w, self.needs_you(&w.item.id, cx));
+        let col = |w: &WorkstreamView| column_of(w, self.needs_you(w, cx));
         let mut out: BTreeMap<Column, Vec<WorkstreamView>> =
             Column::ALL.iter().map(|c| (*c, Vec::new())).collect();
         for w in &list {
@@ -428,16 +428,33 @@ impl Navigation {
         out
     }
 
+    /// `ProjectPipeline`'s `live` for one card: its most urgent agent, PTY agents included, and
+    /// the session to open, which a PTY's activity leaves unset.
+    fn card_live(
+        &self,
+        view: &WorkstreamView,
+        cx: &App,
+    ) -> Option<(fleet::Activity, Option<String>)> {
+        let open = crate::features::dashboard::picks(self, cx);
+        let ptys = crate::features::dashboard::ptys(self, cx);
+        let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
+        let fleet = fleet::fold(std::slice::from_ref(view), &open, ptys, registry);
+        let item = fleet.live.into_iter().next()?;
+        Some((item.activity, item.session_id))
+    }
+
+    /// `PipelineBoard`'s Waiting: the card's most urgent agent waits on the user.
+    fn needs_you(&self, view: &WorkstreamView, cx: &App) -> bool {
+        self.card_live(view, cx)
+            .is_some_and(|(activity, _)| activity == fleet::Activity::NeedsYou)
+    }
+
     /// `openSession`: a tab only for the fleet's live session, so an idle card opens none.
     fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
         self.open_workstream(id, cx);
-        // The board reads no PTY agents, so one more urgent than a session isn't weighed.
-        let session = self.workstream(id, cx).and_then(|view| {
-            let open = crate::features::dashboard::picks(self, cx);
-            let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
-            let fleet = fleet::fold(std::slice::from_ref(&view), &open, &[], registry);
-            fleet.live.into_iter().next()?.session_id
-        });
+        let session = (self.workstream(id, cx))
+            .and_then(|view| self.card_live(&view, cx))
+            .and_then(|(_, session)| session);
         if let Some(session) = session {
             self.select_session_tab(id, &session, Stage::General, cx);
         }
@@ -866,7 +883,7 @@ impl Navigation {
                     .child(group.label()),
             );
             for w in members {
-                let column = column_of(w, self.needs_you(&w.item.id, cx));
+                let column = column_of(w, self.needs_you(w, cx));
                 body = body.child(self.card(w, column, FontWeight::MEDIUM, cx));
             }
         }
@@ -901,7 +918,7 @@ impl Navigation {
         );
         for w in list {
             let id = w.item.id.clone();
-            let column = column_of(&w, self.needs_you(&id, cx));
+            let column = column_of(&w, self.needs_you(&w, cx));
             let key = format!("card:{id}");
             body = body.child(tracked(
                 key.clone(),

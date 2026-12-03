@@ -193,6 +193,47 @@
           }
         }
       ]
+    },
+    {
+      "step": "a card whose hooked PTY agent waits on a permission outranks its working session, as `useFleet` folds it",
+      "guards": [
+        {
+          "guard": "its card sits in Waiting, as `PipelineBoard` reads the PTY's needs-you",
+          "ok": true,
+          "evidence": {
+            "waiting": true,
+            "implementing": false
+          }
+        },
+        {
+          "guard": "its sidebar row's dot shows the PTY's needs-you, as `useServerActivity` folds it",
+          "ok": true,
+          "evidence": {
+            "dot": "needs-you"
+          }
+        },
+        {
+          "guard": "the card opens no tab for the working session, as `openSession` gets no sessionId from a PTY's activity",
+          "ok": true,
+          "evidence": {
+            "sessionTab": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "a workstream first opened with an agent-spawned PTY running opens on that PTY's tab, attached, as `adoptSpawned` does",
+      "guards": [
+        {
+          "guard": "its one tab attaches the spawned PTY, and no second agent launches",
+          "ok": true,
+          "evidence": {
+            "keys": 1,
+            "attached": true,
+            "agents": 1
+          }
+        }
+      ]
     }
   ]
 }

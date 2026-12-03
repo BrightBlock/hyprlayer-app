@@ -979,7 +979,7 @@ impl Navigation {
         cx.notify();
     }
 
-    /// The sidebar row dot's activity: `WorkstreamActivityDot`'s open-session and registry candidates.
+    /// The sidebar row dot's activity: `WorkstreamActivityDot`'s open-session and server candidates.
     pub fn row_activity(&self, workstream: &str, cx: &App) -> Option<Activity> {
         let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
         let open = (self.tab_views().into_iter())
@@ -993,22 +993,12 @@ impl Navigation {
                 dashboard::fleet::classify(entry, goal)
             })
             .max();
-        let server = dashboard::fleet::server_activity(registry, workstream);
+        let server =
+            dashboard::fleet::server_activity(registry, dashboard::ptys(self, cx), workstream);
         [open, server]
             .into_iter()
             .flatten()
             .max_by_key(|a| a.priority())
-    }
-
-    /// A session of `workstream` waits on the user.
-    pub fn needs_you(&self, workstream: &str, cx: &App) -> bool {
-        use hyprlayer_models::SessionState as S;
-        self.sessions.read(cx).last().is_some_and(|list| {
-            list.iter().any(|a| {
-                a.workstream.id == workstream
-                    && matches!(a.session.state, S::AwaitingPermission | S::AwaitingQuestion)
-            })
-        })
     }
 
     /// `ActivityDot idle="dot"`; a running one pulses as `animate-work-pulse` does.
