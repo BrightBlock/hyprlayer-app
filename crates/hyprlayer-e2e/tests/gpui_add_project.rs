@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hyprlayer_desktop::features::projects::{browse, Mode};
+use hyprlayer_desktop::features::projects::{browse, path as browse_path, Mode};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, OWNER};
@@ -271,6 +271,30 @@ fn gpui_add_project() {
         still && closed && page(&d) == "board",
         json!({ "page": page(&d) }),
     );
+
+    j.step("a repository Browse picks is probed as a typed one is");
+    shell.chord("project.open");
+    shell.wait(SETTLE, |d| painted(d, "add-path"));
+    shell.click("add-path");
+    let picked = path(&upstream);
+    shell.nav(move |n, window, cx| {
+        let input = n
+            .add_dialog
+            .as_ref()
+            .and_then(|a| a.upgrade())
+            .map(|a| a.read(cx).path_input());
+        if let Some(input) = input {
+            browse_path::pick(&input, picked, window, cx);
+        }
+    });
+    let (probed, d) = shell.wait(SETTLE, |d| add(d)["probe"] == json!("ready"));
+    j.guard(
+        "the picked path is probed as a repository and Next is enabled",
+        probed && primary(&d) == ("Next", true) && add(&d)["note"].is_null(),
+        json!({ "probe": add(&d)["probe"], "primary": add(&d)["primary"] }),
+    );
+    shell.click("add-cancel");
+    shell.wait(SETTLE, |d| add(d).is_null());
 
     j.step("a plain folder adds as a folder, with no repository made");
     shell.chord("project.open");

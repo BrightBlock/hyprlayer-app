@@ -150,6 +150,23 @@
       ]
     },
     {
+      "step": "a repository Browse picks is probed as a typed one is",
+      "guards": [
+        {
+          "guard": "the picked path is probed as a repository and Next is enabled",
+          "ok": true,
+          "evidence": {
+            "probe": "ready",
+            "primary": {
+              "id": "add-next",
+              "label": "Next",
+              "enabled": true
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "a plain folder adds as a folder, with no repository made",
       "guards": [
         {
