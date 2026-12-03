@@ -909,6 +909,20 @@
       ]
     },
     {
+      "step": "switching back to a session with a doc plan shows that plan in the switch's first frame",
+      "guards": [
+        {
+          "guard": "the panel reads the doc's phases on the first frame after the switch",
+          "ok": true,
+          "evidence": {
+            "switched": true,
+            "file": "aside.md",
+            "phases": 4
+          }
+        }
+      ]
+    },
+    {
       "step": "cmd/ctrl-Enter steers a message into the desktop's running turn",
       "guards": [
         {
@@ -1677,6 +1691,22 @@
       "step": "the sessions button lists the workstream's sessions; Archive, ⌘⇧A and Restore round-trip one",
       "guards": [
         {
+          "guard": "the rows take the arrow keys from the filter and give them back from the top",
+          "ok": true,
+          "evidence": {
+            "walk": [
+              null,
+              0,
+              1,
+              0,
+              null,
+              0,
+              1,
+              0
+            ]
+          }
+        },
+        {
           "guard": "the current list holds both, the open one marked, and Archive archives the other",
           "ok": true,
           "evidence": {
@@ -1708,6 +1738,18 @@
               }
             ],
             "reopened": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "another device's running turn reads as that device working",
+      "guards": [
+        {
+          "guard": "the composer's status names the oracle as working while its turn runs",
+          "ok": true,
+          "evidence": {
+            "label": "oracle is working…"
           }
         }
       ]

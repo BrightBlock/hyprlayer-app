@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use crate::scale::zpx;
 use gpui::{
-    svg, AssetSource, Easing, Hsla, IntoElement, Rems, SharedString, Styled, Svg,
-    TimedTransformation, Transformation,
+    svg, App, AssetSource, Easing, Hsla, IntoElement, Rems, RenderOnce, SharedString, Styled, Svg,
+    TimedTransformation, Transformation, Window,
 };
 use gpui_component::{Icon, IconName, IconNamed as _};
 
@@ -167,6 +167,8 @@ pub enum Key {
     Layers,
     Narrow,
     Widen,
+    /// Icon.tsx's `wake`.
+    Wake,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +292,7 @@ const IMPORT: &[u8] = include_bytes!("../assets/icons/import.svg");
 const LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
 const FOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/fold-horizontal.svg");
 const UNFOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/unfold-horizontal.svg");
+const ALARM_CLOCK: &[u8] = include_bytes!("../assets/icons/alarm-clock.svg");
 const BAN: &[u8] = include_bytes!("../assets/icons/ban.svg");
 
 impl Key {
@@ -413,6 +416,7 @@ impl Key {
             Self::Layers => return Source::Data(LAYERS),
             Self::Narrow => return Source::Data(FOLD_HORIZONTAL),
             Self::Widen => return Source::Data(UNFOLD_HORIZONTAL),
+            Self::Wake => return Source::Data(ALARM_CLOCK),
         };
         Source::Name(name)
     }
@@ -471,24 +475,83 @@ fn pulse() -> TimedTransformation {
         .with_easing(Easing::EaseInOut)
 }
 
-/// `animate-work-pulse`. WebKit paints no `box-shadow` on the SVG, so neither does this.
-pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
-    key.svg(size)
-        .flex_shrink_0()
-        .size(size.px())
-        .text_color(color)
-        .with_timed_transformation(pulse())
+/// `animate-work-pulse`. WebKit paints no `box-shadow` on the SVG, so neither does this. With no
+/// `color` it takes the inherited text colour (a hover's too), as `currentColor` does.
+pub fn work_pulse(key: Key, size: Size, color: Option<Hsla>) -> impl IntoElement {
+    WorkPulse { key, size, color }
 }
 
-/// `AgentStateDot`: a filled dot, pulsing while the agent works; an `svg`, as only it animates.
-pub fn dot(size: Rems, color: Hsla, working: bool) -> impl IntoElement {
-    let dot = svg()
-        .data(CIRCLE_FILLED)
-        .flex_shrink_0()
-        .size(size)
-        .text_color(color);
-    match working {
-        true => dot.with_timed_transformation(pulse()),
-        false => dot,
+#[derive(IntoElement)]
+struct WorkPulse {
+    key: Key,
+    size: Size,
+    color: Option<Hsla>,
+}
+
+impl RenderOnce for WorkPulse {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        self.key
+            .svg(self.size)
+            .flex_shrink_0()
+            .size(self.size.px())
+            .text_color(self.color.unwrap_or_else(|| window.text_style().color))
+            .with_timed_transformation(pulse())
     }
+}
+
+/// `animate-work-pulse`'s `box-shadow: 0 0 2px 0 currentColor`: a 6-unit dot whose glow fades
+/// out to the edge of its 10-unit box.
+const GLOW_DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><radialGradient id="g" cx="5" cy="5" r="5" gradientUnits="userSpaceOnUse"><stop offset="0.6" stop-opacity="0.6"/><stop offset="1" stop-opacity="0"/></radialGradient></defs><circle cx="5" cy="5" r="5" fill="url(#g)"/><circle cx="5" cy="5" r="3"/></svg>"#;
+
+/// `AgentStateDot`: a filled dot, pulsing while the agent works; an `svg`, as only it animates.
+/// The working dot's glow is in its svg, so it pulses with it and takes no layout.
+pub fn dot(size: Rems, color: Hsla, working: bool) -> impl IntoElement {
+    let dot = svg().flex_shrink_0().text_color(color);
+    match working {
+        true => dot
+            .data(GLOW_DOT)
+            .size(Rems(size.0 * 5. / 3.))
+            .m(Rems(-size.0 / 3.))
+            .with_timed_transformation(pulse()),
+        false => dot.data(CIRCLE_FILLED).size(size),
+    }
+}
+
+const STREAM_CURSOR: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 14"><rect width="6" height="14" rx="2"/></svg>"#;
+
+/// `StreamCursor`: a 6x14 block on `animate-pulse` (full, half, full every 2s).
+pub fn stream_cursor(color: Hsla) -> Svg {
+    svg()
+        .data(STREAM_CURSOR)
+        .flex_shrink_0()
+        .w(zpx(6.))
+        .h(zpx(14.))
+        .text_color(color)
+        .with_timed_transformation(
+            TimedTransformation::new(Duration::from_secs(2))
+                .from(Transformation::default())
+                .to(Transformation::default().with_alpha(0.5))
+                .alternate()
+                .with_easing(Easing::EaseInOut),
+        )
+}
+
+const SHIMMER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10" preserveAspectRatio="none"><defs><linearGradient id="g"><stop offset="0" stop-opacity="0"/><stop offset="0.5"/><stop offset="1" stop-opacity="0"/></linearGradient></defs><rect width="100" height="10" fill="url(#g)"/></svg>"#;
+
+/// `.animate-shimmer::after`: a highlight sweeping `width` (its bar's, in window pixels) left to
+/// right every 1.4s. The bar's `overflow_hidden` clips it.
+pub fn shimmer(width: gpui::Pixels, color: Hsla) -> Svg {
+    let at = |x| Transformation::translate(gpui::point(x, gpui::px(0.)));
+    svg()
+        .data(SHIMMER)
+        .absolute()
+        .inset_0()
+        .size_full()
+        .text_color(color)
+        .with_timed_transformation(
+            TimedTransformation::new(Duration::from_millis(1400))
+                .from(at(-width))
+                .to(at(width)),
+        )
 }

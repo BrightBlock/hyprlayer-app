@@ -4,6 +4,7 @@
 
 mod diagnostics;
 mod disk_access;
+mod notices;
 pub mod notifications;
 mod quit;
 

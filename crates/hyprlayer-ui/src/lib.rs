@@ -4,6 +4,7 @@ pub mod art;
 pub mod brand;
 pub mod button;
 pub mod code;
+pub mod copy;
 pub mod dialog;
 pub mod diff;
 pub mod editor;

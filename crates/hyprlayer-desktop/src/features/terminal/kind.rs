@@ -124,6 +124,13 @@ pub fn engine(id: &str, settings: Option<&hyprlayer_core::settings::AppSettings>
     engine
 }
 
+/// `resolveEngine`'s label: the configured one, else the id.
+pub fn engine_label(id: &str, settings: Option<&hyprlayer_core::settings::AppSettings>) -> String {
+    Some(engine(id, settings).label)
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| id.to_string())
+}
+
 /// An agent tab that runs `engine` in a PTY of its own.
 pub fn agent_tab(engine: &str, title: String) -> TabSpec {
     let kind = Kind::Agent {
@@ -169,8 +176,15 @@ impl TabKind for TerminalKind {
                 (Kind::Shell { workstream }, None)
             });
         let (connection, io, at) = (self.connection.clone(), self.io.clone(), place.clone());
-        cx.new(|cx| TerminalView::new(kind, terminal, Some(at), connection, io, window, cx))
-            .into()
+        let launch = super::action::take_launch(&place.workstream, place.tab, cx);
+        cx.new(|cx| {
+            let view = TerminalView::new(kind, terminal, Some(at), connection, io, window, cx);
+            match launch {
+                Some(launch) => view.with_launch(launch),
+                None => view,
+            }
+        })
+        .into()
     }
 
     fn focus(&self, view: &AnyView, window: &mut Window, cx: &mut App) -> bool {
@@ -183,6 +197,7 @@ impl TabKind for TerminalKind {
     }
 
     fn close(&self, place: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
+        super::action::forget(&place.workstream, place.tab, cx);
         if let Some(Ok(view)) = view.map(|v| v.clone().downcast::<TerminalView>()) {
             return view.update(cx, |view, cx| view.close(cx));
         }

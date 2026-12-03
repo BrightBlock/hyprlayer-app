@@ -3,6 +3,7 @@
 pub mod aside;
 pub mod checks;
 pub mod display;
+pub mod notice;
 pub mod session_goal;
 pub mod sheet;
 mod view;

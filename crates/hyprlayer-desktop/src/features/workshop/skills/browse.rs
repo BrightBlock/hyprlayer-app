@@ -618,10 +618,9 @@ impl SkillSourceBrowse {
                 let state = self.instructions.sync("body", p.instructions.trim(), cx);
                 tracked(
                     "skills-sh-instructions",
-                    div()
-                        .relative()
-                        .text_color(t.ink)
-                        .child(markdown::view(&state, cx)),
+                    div().relative().flex().flex_col().text_color(t.ink).child(
+                        markdown::view(&state, cx).mt(-markdown::lead(p.instructions.trim())),
+                    ),
                 )
                 .into_any_element()
             }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, deferred, div, linear_color_stop, linear_gradient, point, px, AnyElement, App,
+    canvas, deferred, div, linear_color_stop, linear_gradient, point, AnyElement, App,
     AppContext as _, Context, Div, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
@@ -1043,7 +1043,7 @@ impl DockView {
                         let max = f32::from(scroll.max_offset().x);
                         let at = -f32::from(scroll.offset().x);
                         let to = if right { at + step } else { at - step }.clamp(0.0, max);
-                        scroll.set_offset(point(px(-to), px(0.0)));
+                        scroll.set_offset(point(gpui::px(-to), gpui::px(0.0)));
                         window.refresh();
                         cx.stop_propagation();
                     })
@@ -1119,7 +1119,7 @@ impl DockView {
                 .gap(zpx(6.0))
                 .px(zpx(if compact { 8.0 } else { 12.0 }))
                 .rounded_l(zpx(6.0))
-                .when(open, |el| el.rounded_bl(px(0.0)))
+                .when(open, |el| el.rounded_bl(zpx(0.0)))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel_2)
@@ -1162,7 +1162,7 @@ impl DockView {
                 .flex()
                 .items_center()
                 .rounded_r(zpx(6.0))
-                .when(open, |el| el.rounded_br(px(0.0)))
+                .when(open, |el| el.rounded_br(zpx(0.0)))
                 .border_1()
                 .border_l_0()
                 .border_color(t.edge)

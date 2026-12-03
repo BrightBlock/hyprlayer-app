@@ -287,14 +287,19 @@ async fn message_lead(j: &mut Journey, c: &RpcClient, project: &str) -> String {
     id.as_str().unwrap_or_default().to_string()
 }
 
+/// Each launch's argv, followed by the agents file it named.
 async fn launches(sandbox: &Sandbox, session_id: &str, count: usize) -> Vec<String> {
-    let log = sandbox
-        .root
-        .join("goal-control")
-        .join(session_id)
-        .join("argv.log");
-    eventually(IO, || lines(&log).len() >= count).await;
-    lines(&log)
+    let dir = sandbox.root.join("goal-control").join(session_id);
+    let (argv, agents) = (dir.join("argv.log"), dir.join("agents.log"));
+    eventually(IO, || {
+        lines(&argv).len() >= count && lines(&agents).len() >= count
+    })
+    .await;
+    lines(&argv)
+        .into_iter()
+        .zip(lines(&agents))
+        .map(|(argv, agents)| format!("{argv} {agents}"))
+        .collect()
 }
 
 async fn kill_and_wait(j: &mut Journey, c: &RpcClient, session_id: &str) {

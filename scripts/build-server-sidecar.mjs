@@ -5,7 +5,7 @@
 // server and cannot start (ADR-0009, plan Phase 6).
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -40,13 +40,29 @@ if (triple === "x86_64-pc-windows-msvc") {
 
 // ghostty-vt's build script runs the Zig that mise.toml pins. PATH, not ZIG: the
 // build script reruns when ZIG changes, and tauri's own compile runs without it.
+// `mise where`, not `mise which`: the latter follows the shell's active Zig in an untrusted checkout.
 if (!env.ZIG) {
-  try {
-    const zig = run("mise", ["which", "zig"], { stdio: ["ignore", "pipe", "ignore"] }).trim();
-    const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
-    env[key] = `${dirname(zig)}${delimiter}${env[key] ?? ""}`;
-  } catch {
-    // No mise: the build script finds zig on PATH or explains how to install it.
+  const pin = readFileSync(join(root, "mise.toml"), "utf8").match(/^zig = "(.*)"$/m)?.[1];
+  const quiet = { stdio: ["ignore", "pipe", "ignore"] };
+  const version = (zig) => {
+    try {
+      return run(zig, ["version"], quiet).trim();
+    } catch {
+      return null;
+    }
+  };
+  if (pin && version("zig") !== pin) {
+    let dir = null;
+    try {
+      dir = run("mise", ["where", `zig@${pin}`], quiet).trim();
+    } catch {
+      // No mise, or the pin isn't installed: the build script names the Zig it needs.
+    }
+    const bin = dir && [join(dir, "bin"), dir].find((d) => version(join(d, "zig")) === pin);
+    if (bin) {
+      const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+      env[key] = `${bin}${delimiter}${env[key] ?? ""}`;
+    }
   }
 }
 

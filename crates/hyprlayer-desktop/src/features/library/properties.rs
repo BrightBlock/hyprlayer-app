@@ -326,7 +326,7 @@ impl DocDetail {
                     .cursor_pointer()
                     .text_color(t.info)
                     .underline()
-                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .on_click(move |_, _, cx| crate::effects::open_link(url.clone(), cx))
                     .child(div().min_w_0().truncate().child(value)),
             ))
             .child(tracked(

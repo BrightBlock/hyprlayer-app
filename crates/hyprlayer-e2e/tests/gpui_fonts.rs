@@ -117,6 +117,22 @@ fn gpui_fonts() {
         );
     }
 
+    journey.step(
+        "italic prose and a recap's italic meta resolve to a slanted face, as WebKit slants them",
+    );
+    for family in [fonts::SANS, fonts::MONO] {
+        let (upright, _) = resolve(&ts, family, FontWeight::NORMAL, false);
+        let (italic, got) = resolve(&ts, family, FontWeight::NORMAL, true);
+        let face = manifest
+            .iter()
+            .find(|f| f["family"] == family && f["weight"] == 400 && f["italic"] == true);
+        journey.guard(
+            &format!("{family} italic"),
+            italic != upright && italic != fallback && face.is_some_and(|f| matches(&got, f)),
+            json!({ "family": family, "slanted": italic != upright, "face": face.map(|f| f["file"].clone()) }),
+        );
+    }
+
     journey.step("untyped text and gpui-component chrome default to the embedded families");
     let (family, mono) = cx.update(|cx| {
         let t = Theme::global(cx);
