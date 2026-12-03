@@ -1,0 +1,156 @@
+{
+  "scenario": "gpui_updates",
+  "steps": [
+    {
+      "step": "on stable, running a release candidate ahead of stable offers nothing and says why",
+      "guards": [
+        {
+          "guard": "the launch check reads latest.json only and finds nothing newer",
+          "ok": true,
+          "evidence": {
+            "offer": null,
+            "latestStable": "0.9.4"
+          }
+        },
+        {
+          "guard": "General's Updates card says what is running, that it is up to date, and why stable waits",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "running": "Running 0.10.0-rc.1 (release candidate)",
+              "status": "Up to date",
+              "ahead": "Stable is 0.9.4. You’ll move to stable at the first stable release above 0.10.0-rc.1. Nothing was uninstalled.",
+              "package": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "switching to the release candidate channel saves it and offers rc.2",
+      "guards": [
+        {
+          "guard": "the channel is saved for this device",
+          "ok": true,
+          "evidence": {
+            "file": {
+              "channel": "rc"
+            }
+          }
+        },
+        {
+          "guard": "rc.2 is offered as an update that installs itself, with its notes",
+          "ok": true,
+          "evidence": {
+            "offer": {
+              "version": "0.10.0-rc.2",
+              "notes": "What changed in 0.10.0-rc.2.",
+              "action": {
+                "kind": "selfUpdate",
+                "url": "$SITE/assets/hyprlayer-desktop_0.10.0-rc.2_aarch64.app.tar.gz"
+              }
+            },
+            "status": "0.10.0-rc.2 available"
+          }
+        },
+        {
+          "guard": "the rc channel read both manifests",
+          "ok": true,
+          "evidence": {
+            "rc": 1,
+            "latest": 2
+          }
+        },
+        {
+          "guard": "a toast announces it once",
+          "ok": true,
+          "evidence": {
+            "toast": {
+              "message": "Hyprlayer 0.10.0-rc.2 is available",
+              "bad": false,
+              "body": "",
+              "tone": "ok",
+              "action": "Open Settings",
+              "left": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "back on stable there is no offer, and the release candidate stays installed",
+      "guards": [
+        {
+          "guard": "no offer, the ahead text again, and nothing downgraded",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "running": "Running 0.10.0-rc.1 (release candidate)",
+              "status": "Up to date",
+              "ahead": "Stable is 0.9.4. You’ll move to stable at the first stable release above 0.10.0-rc.1. Nothing was uninstalled.",
+              "package": null
+            },
+            "file": {
+              "channel": "stable"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a relaunch keeps the channel and does not announce rc.2 again",
+      "guards": [
+        {
+          "guard": "the saved channel is read back, rc.2 is offered, and no toast shows",
+          "ok": true,
+          "evidence": {
+            "toast": null,
+            "announced": "0.10.0-rc.2"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a deb install gets the exact command for its package manager",
+      "guards": [
+        {
+          "guard": "the offer is the curl and apt line, shown with Copy and no Update & restart",
+          "ok": true,
+          "evidence": {
+            "action": {
+              "kind": "command",
+              "line": "curl -fLO $SITE/assets/hyprlayer-desktop_0.10.0-rc.2_amd64.deb && sudo apt install ./hyprlayer-desktop_0.10.0-rc.2_amd64.deb",
+              "url": "$SITE/assets/hyprlayer-desktop_0.10.0-rc.2_amd64.deb"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "an AUR release candidate install shows its package as the channel",
+      "guards": [
+        {
+          "guard": "no picker; the package and the line that switches to stable instead",
+          "ok": true,
+          "evidence": {
+            "package": {
+              "name": "hyprlayer-desktop-rc-bin",
+              "switch": "paru -S hyprlayer-desktop-bin"
+            }
+          }
+        },
+        {
+          "guard": "the update itself is paru -Syu",
+          "ok": true,
+          "evidence": {
+            "action": {
+              "kind": "command",
+              "line": "paru -Syu",
+              "url": "$SITE/assets/hyprlayer-desktop_0.10.0-rc.2_amd64.deb"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

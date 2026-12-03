@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{painted, release, Shell};
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -37,7 +37,8 @@ fn gpui_onboarding_resume() {
     let held = cli.with_extension("json.held");
     std::fs::rename(&cli, &held).expect("hold the CLI config aside");
     let server = io.handle().block_on(Server::start(&sandbox));
-    let mut shell = Shell::open_fresh(&io, &sandbox);
+    let notes = release("1.4.0", "The release.", &["What changed."]);
+    let mut shell = Shell::open_fresh_on(&io, &sandbox, notes);
 
     j.step("Exit setup leaves the shell, with a way back");
     let reached = to_cli(&mut shell);

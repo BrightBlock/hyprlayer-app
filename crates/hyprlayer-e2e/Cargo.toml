@@ -215,6 +215,10 @@ name = "gpui_whats_new"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_updates"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_setup_offline"
 required-features = ["gpui"]
 

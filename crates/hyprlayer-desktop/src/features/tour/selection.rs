@@ -5,8 +5,16 @@ use std::cmp::Ordering;
 use super::steps::{self, Step, TourPath, PRE_TOUR_VERSION};
 use super::store::Status;
 
-/// Numeric dotted compare; a pre-release or build suffix is ignored.
+/// Semver precedence, so `0.10.0-rc.1 < 0.10.0-rc.2 < 0.10.0`; build metadata never orders.
+/// Anything that isn't semver falls back to a numeric dotted compare that ignores a suffix.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    match (semver::Version::parse(a), semver::Version::parse(b)) {
+        (Ok(a), Ok(b)) => a.cmp_precedence(&b),
+        _ => compare_dotted(a, b),
+    }
+}
+
+fn compare_dotted(a: &str, b: &str) -> Ordering {
     let parts = |v: &str| -> Vec<u64> {
         let core = v.split(['-', '+']).next().unwrap_or_default();
         core.split('.')
@@ -89,5 +97,45 @@ pub fn card_content(last_seen: Option<&str>, seen: &[String]) -> CardContent {
             since: since.to_string(),
             replay: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_candidates_order_below_their_release() {
+        let ordered = [
+            "0.9.3",
+            "0.10.0-rc.1",
+            "0.10.0-rc.2",
+            "0.10.0-rc.10",
+            "0.10.0",
+            "0.10.1",
+        ];
+        for pair in ordered.windows(2) {
+            assert_eq!(
+                compare_versions(pair[0], pair[1]),
+                Ordering::Less,
+                "{pair:?}"
+            );
+            assert_eq!(
+                compare_versions(pair[1], pair[0]),
+                Ordering::Greater,
+                "{pair:?}"
+            );
+        }
+        assert_eq!(
+            compare_versions("0.10.0+abc", "0.10.0+def"),
+            Ordering::Equal
+        );
+        assert_eq!(max_version(ordered), Some("0.10.1"));
+    }
+
+    #[test]
+    fn a_version_that_is_not_semver_still_compares_by_its_numbers() {
+        assert_eq!(compare_versions("0.9", "0.9.0"), Ordering::Equal);
+        assert_eq!(compare_versions("1.2", "1.10"), Ordering::Less);
     }
 }

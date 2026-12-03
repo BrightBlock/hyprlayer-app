@@ -13,9 +13,11 @@ use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::SshSetup;
+use hyprlayer_core::models::ReleaseNotes;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::drive;
+use hyprlayer_desktop::features::tour::release_notes::Release;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Navigation;
@@ -29,6 +31,20 @@ use crate::Sandbox;
 /// The desktop's tour store, in its config dir.
 pub const TOUR_FILE: &str = "native-tour.json";
 pub const RELEASE_NOTES_FILE: &str = "native-release-notes.json";
+
+/// A release and its notes, which `Shell::open_fresh_on` runs in place of this build's, so a
+/// scenario never needs a changelog entry for this crate's version.
+pub fn release(version: &str, summary: &str, notes: &[&str]) -> Release {
+    Release {
+        version: version.into(),
+        notes: Some(ReleaseNotes {
+            version: version.into(),
+            date: "2026-12-03".into(),
+            summary: summary.into(),
+            notes: notes.iter().map(|n| n.to_string()).collect(),
+        }),
+    }
+}
 
 /// An ssh for the desktop that reaches nothing and asks nothing of the user's `~/.ssh`;
 /// `program` is the test's `CARGO_BIN_EXE_fake-ssh`.
@@ -48,6 +64,8 @@ pub struct Shell {
     pub desktop: Entity<Desktop>,
     pub config_dir: PathBuf,
     gate: bool,
+    /// The version and notes a reopen runs again.
+    release: Release,
     /// The desktop's link to the sandbox's server; `None` when `open_as` pointed it elsewhere.
     proxy: Option<Proxy>,
 }
@@ -93,14 +111,28 @@ impl Shell {
     ) -> Self {
         let proxy_dir = sandbox.root.join(proxy_name);
         let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
-        Self::launch(io, sandbox, proxy_dir, Some(proxy), omarchy, false, true)
+        Self::launch(io, sandbox, proxy_dir, Some(proxy), false, true, |c| {
+            Config { omarchy, ..c }
+        })
     }
 
     /// A first launch: no tour file, and setup opens on a missing CLI config.
     pub fn open_fresh(io: &Io, sandbox: &Sandbox) -> Self {
+        Self::open_fresh_on(io, sandbox, Release::bundled())
+    }
+
+    /// `open_fresh`, running `release` in place of this build's version and notes.
+    pub fn open_fresh_on(io: &Io, sandbox: &Sandbox, release: Release) -> Self {
         let proxy_dir = sandbox.root.join("proxy");
         let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
-        Self::launch(io, sandbox, proxy_dir, Some(proxy), None, true, false)
+        Self::launch(io, sandbox, proxy_dir, Some(proxy), true, false, |c| {
+            Config { release, ..c }
+        })
+    }
+
+    /// `reopen` on `release`, as the first launch after an update.
+    pub fn update_to(self, io: &Io, sandbox: &Sandbox, release: Release) -> Self {
+        Self { release, ..self }.reopen(io, sandbox)
     }
 
     /// Quits and starts the desktop again on the same profile, as a relaunch does.
@@ -115,6 +147,7 @@ impl Shell {
             proxy,
             gate,
             config_dir,
+            release,
             ..
         } = self;
         cx.update(|cx| cx.quit());
@@ -124,9 +157,9 @@ impl Shell {
             sandbox,
             sandbox.root.join("proxy"),
             proxy,
-            None,
             gate,
             false,
+            |c| Config { release, ..c },
         )
     }
 
@@ -134,22 +167,29 @@ impl Shell {
     /// the test platform's own `quit` skips them.
     pub fn relaunch(self, io: &Io, sandbox: &Sandbox) -> Self {
         let Self {
-            cx, proxy, gate, ..
+            cx,
+            proxy,
+            gate,
+            release,
+            ..
         } = self;
         cx.quit();
         let proxy_dir = sandbox.root.join("proxy");
-        Self::launch(io, sandbox, proxy_dir, proxy, None, gate, false)
+        Self::launch(io, sandbox, proxy_dir, proxy, gate, false, |c| Config {
+            release,
+            ..c
+        })
     }
 
-    /// `tour` writes the settled tour file first.
+    /// `tour` writes the settled tour file first; `setup` adjusts the config before that.
     fn launch(
         io: &Io,
         sandbox: &Sandbox,
         proxy_dir: PathBuf,
         proxy: Option<Proxy>,
-        omarchy: Option<PathBuf>,
         gate: bool,
         tour: bool,
+        setup: impl FnOnce(Config) -> Config,
     ) -> Self {
         let dir = sandbox.root.join("desktop");
         let paths = AppPaths {
@@ -157,15 +197,14 @@ impl Shell {
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let config = Config {
-            omarchy,
-            ..Config::new(
+        let config = setup(
+            Config::new(
                 "ai.brightblock.hyprlayer.e2e".into(),
                 paths,
                 Some(Target::LocalProfile(proxy_dir)),
             )
-            .expect("prepare the desktop's profile")
-        };
+            .expect("prepare the desktop's profile"),
+        );
         let config = Config {
             setup_gate: gate,
             ..if tour { settle(config) } else { config }
@@ -220,6 +259,7 @@ impl Shell {
 
     fn start(io: &Io, config: Config, proxy: Option<Proxy>) -> Self {
         let (config_dir, gate) = (config.paths.config.clone(), config.setup_gate);
+        let release = config.release.clone();
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);
@@ -237,6 +277,7 @@ impl Shell {
             desktop,
             config_dir,
             gate,
+            release,
             proxy,
         }
     }

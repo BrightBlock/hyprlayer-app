@@ -1,17 +1,53 @@
-//! What's new: the release notes card once per update, its notes under Settings › General, and
-//! the tour's card from Help, with Show me starting the tour at its step. Needs `--features gpui`.
+//! What's new: the release notes card once per update, its notes under Settings › General, the
+//! tour's card from Help, with Show me starting the tour at its step, and each release candidate's
+//! notes then the release's. The releases are fixtures, so no changelog entry is needed for this
+//! crate's version. Needs `--features gpui`.
 
 use std::time::Duration;
 
 use gpui::AppContext as _;
-use hyprlayer_desktop::features::tour::{release_notes, APP_VERSION};
+use hyprlayer_desktop::features::tour::release_notes::{self, Release};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{page, painted, Shell, RELEASE_NOTES_FILE};
+use hyprlayer_e2e::desktop::{page, painted, release, Shell, RELEASE_NOTES_FILE};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
+
+const RC1: &str = "1.4.0-rc.1";
+const RC2: &str = "1.4.0-rc.2";
+const FINAL: &str = "1.4.0";
+
+/// More notes than the card shows, so See all changes has something to add.
+fn rc1() -> Release {
+    release(
+        RC1,
+        "The first release candidate.",
+        &[
+            "Release candidates arrive first.",
+            "Settings shows which channel this device follows.",
+            "Updates install themselves on macOS and Windows.",
+            "Linux shows the command for your package manager.",
+        ],
+    )
+}
+
+fn rc2() -> Release {
+    release(
+        RC2,
+        "The second release candidate.",
+        &["Fixed what the first candidate broke."],
+    )
+}
+
+fn release_1_4() -> Release {
+    release(FINAL, "The release.", &["Everything from both candidates."])
+}
+
+fn label(version: &str) -> String {
+    format!("WHAT’S NEW IN V{}", version.to_uppercase())
+}
 
 fn tour(d: &Value) -> &Value {
     &d["tour"]
@@ -97,22 +133,21 @@ fn gpui_whats_new() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_whats_new", &sandbox);
-    j.alias(APP_VERSION, "$VERSION");
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
     io.handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
-    let mut shell = Shell::open_fresh(&io, &sandbox);
+    let mut shell = Shell::open_fresh_on(&io, &sandbox, rc1());
 
-    let entry = release_notes::bundled().expect("changelog.json has this version");
+    let entry = rc1().notes.expect("the fixture has notes");
 
     j.step("a fresh install with projects settles this version without a card");
     let (decided, d) = shell.wait(SETTLE, |d| {
         connected(d) && tour(d)["decided"] == json!(true)
     });
     let disk = on_disk_at(&shell.release_notes_file(), |v| {
-        v["seenVersion"] == json!(APP_VERSION)
+        v["seenVersion"] == json!(RC1)
     });
     j.guard(
         "nothing opens on its own, and this version is recorded as seen",
@@ -120,8 +155,8 @@ fn gpui_whats_new() {
             && !painted(&d, "release-notes")
             && !painted(&d, "whats-new")
             && tour(&d)["cardOpen"] == json!(false)
-            && notes(&d)["seenVersion"] == json!(APP_VERSION)
-            && disk["seenVersion"] == json!(APP_VERSION),
+            && notes(&d)["seenVersion"] == json!(RC1)
+            && disk["seenVersion"] == json!(RC1),
         json!({ "seenVersion": notes(&d)["seenVersion"], "onDisk": disk["seenVersion"] }),
     );
     j.guard(
@@ -147,7 +182,7 @@ fn gpui_whats_new() {
     j.guard(
         "the card shows this version's summary and at most three of its notes",
         opened
-            && shown["label"] == json!(format!("WHAT’S NEW IN V{APP_VERSION}"))
+            && shown["label"] == json!(label(RC1))
             && shown["summary"] == json!(entry.summary)
             && shown["notes"]
                 == json!(entry
@@ -172,11 +207,11 @@ fn gpui_whats_new() {
     shell.click("release-notes-dismiss");
     let (closed, d) = shell.wait(SETTLE, |d| !painted(d, "release-notes"));
     let disk = on_disk_at(&shell.release_notes_file(), |v| {
-        v["seenVersion"] == json!(APP_VERSION)
+        v["seenVersion"] == json!(RC1)
     });
     j.guard(
         "the card closes and records this version, in memory and on disk",
-        closed && notes(&d)["open"].is_null() && disk["seenVersion"] == json!(APP_VERSION),
+        closed && notes(&d)["open"].is_null() && disk["seenVersion"] == json!(RC1),
         json!({ "onDisk": disk["seenVersion"] }),
     );
     let mut shell = shell.reopen(&io, &sandbox);
@@ -200,7 +235,7 @@ fn gpui_whats_new() {
     let (listed, d) = shell.wait(SETTLE, |d| {
         page(d) == "settings"
             && painted(d, "settings-release-notes")
-            && notes(d)["seenVersion"] == json!(APP_VERSION)
+            && notes(d)["seenVersion"] == json!(RC1)
     });
     j.guard(
         "an older seen version lists every note in General, and they stay up once the visit counts as seen",
@@ -271,13 +306,13 @@ fn gpui_whats_new() {
     );
     shell.click("whats-new-later");
     let (closed, d) = shell.wait(SETTLE, |d| tour(d)["cardOpen"] == json!(false));
-    let disk = on_disk(&shell, |v| v["lastSeenVersion"] == json!(APP_VERSION));
+    let disk = on_disk(&shell, |v| v["lastSeenVersion"] == json!(RC1));
     j.guard(
         "Later closes it and records this version as seen, in memory and on disk",
         closed
             && !painted(&d, "whats-new")
-            && tour(&d)["lastSeenVersion"] == json!(APP_VERSION)
-            && disk["lastSeenVersion"] == json!(APP_VERSION),
+            && tour(&d)["lastSeenVersion"] == json!(RC1)
+            && disk["lastSeenVersion"] == json!(RC1),
         json!({ "lastSeenVersion": tour(&d)["lastSeenVersion"], "onDisk": disk["lastSeenVersion"] }),
     );
 
@@ -330,6 +365,36 @@ fn gpui_whats_new() {
         }),
         json!({ "whatsNew": tour(&d)["whatsNew"]["status"], "seen": tour(&d)["seen"] }),
     );
+
+    j.step("each release candidate shows its own notes, then the release shows its");
+    let mut shell = shell;
+    for next in [rc2(), release_1_4()] {
+        let version = next.version.clone();
+        let entry = next.notes.clone().expect("the fixture has notes");
+        shell = shell.update_to(&io, &sandbox, next);
+        let (opened, d) = shell.wait(SETTLE, |d| {
+            connected(d) && tour(d)["decided"] == json!(true) && painted(d, "release-notes")
+        });
+        let shown = &notes(&d)["shown"];
+        j.guard(
+            &format!("{version} opens the card with its own summary and notes"),
+            opened
+                && shown["label"] == json!(label(&version))
+                && shown["summary"] == json!(entry.summary)
+                && shown["notes"] == json!(entry.notes),
+            json!({ "label": shown["label"], "notes": shown["notes"] }),
+        );
+        shell.click("release-notes-dismiss");
+        let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "release-notes"));
+        let disk = on_disk_at(&shell.release_notes_file(), |v| {
+            v["seenVersion"] == json!(version)
+        });
+        j.guard(
+            &format!("its ✕ records {version} as seen"),
+            closed && disk["seenVersion"] == json!(version),
+            json!({ "onDisk": disk["seenVersion"] }),
+        );
+    }
 
     shell.quit();
     drop(server);

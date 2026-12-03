@@ -22,7 +22,7 @@ use crate::connection::{Connection, Status as Link};
 use crate::io::Io;
 use crate::navigation::{NavEvent, Navigation, Route};
 use crate::query::Query;
-use release_notes::ReleaseNotesStore;
+use release_notes::{Release, ReleaseNotesStore};
 use selection::{card_content, owes_first_run, path_steps, starts_owed_first_run};
 use steps::{Anchor, Need, Reveal, Signal, Step, TourPath};
 use store::{ActiveTour, Status, TourStore};
@@ -150,6 +150,7 @@ struct Frame {
 
 pub struct Tour {
     store: TourStore,
+    release: Release,
     notes: ReleaseNotesStore,
     nav: Entity<Navigation>,
     connection: Entity<Connection>,
@@ -168,6 +169,7 @@ pub struct Tour {
 impl Tour {
     pub fn new(
         config_dir: &Path,
+        release: Release,
         io: &Io,
         nav: Entity<Navigation>,
         connection: Entity<Connection>,
@@ -187,7 +189,8 @@ impl Tour {
             cx.subscribe(&nav, |this, _, event: &NavEvent, cx| this.on_nav(event, cx)),
         ];
         Self {
-            store: TourStore::load(config_dir, APP_VERSION, io),
+            store: TourStore::load(config_dir, &release.version, io),
+            release,
             notes: ReleaseNotesStore::load(config_dir, io),
             nav,
             connection,
@@ -227,7 +230,7 @@ impl Tour {
         if owes_first_run(stored, !bootstrap.projects.is_empty()) {
             self.store.owe_first_run(true);
         }
-        self.notes.decide(release_notes::bundled(), stored);
+        self.notes.decide(self.release.notes.as_ref(), stored);
         self.start_owed_first_run(cx);
         cx.notify();
     }
@@ -283,6 +286,11 @@ impl Tour {
     fn see_all_release_notes(&mut self, cx: &mut Context<Self>) {
         self.notes.see_all();
         cx.notify();
+    }
+
+    /// This build's changelog entry, which Settings › General lists.
+    pub fn release_notes(&self) -> Option<&hyprlayer_models::ReleaseNotes> {
+        self.release.notes.as_ref()
     }
 
     pub fn release_notes_in_settings(&self, entry: &hyprlayer_models::ReleaseNotes) -> bool {

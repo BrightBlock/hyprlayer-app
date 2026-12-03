@@ -49,7 +49,8 @@ lost link never presents stale rows.
 
 - The client resolves the same per-identifier dirs Tauri does (`hyprlayer_client::paths`). The
   default identifier is the Tauri dev app's, `ai.brightblock.hyprlayer.dev`, so both dev
-  clients share one profile, one server and one `hosts.json`.
+  clients share one profile, one server and one `hosts.json`. A `packaged` build defaults to the
+  release identifier (see "Packaged builds and updates").
 - `--identifier`, `--profile-dir <dir>` (config, data and logs under `<dir>`) and
   `--attach <server-data-dir>` choose the profile. `--attach` connects to a running server and
   never spawns or replaces one.
@@ -72,6 +73,28 @@ Both read the one `MIN_SERVER_VERSION`, so neither evicts the other's server for
 `hosts.json` writes merge. Client-local state starts from defaults in the GPUI client and never
 touches the webview's storage. New user-facing features land only in the GPUI client once G7
 merges.
+
+### Packaged builds and updates
+
+*(Amended 2026-12-03 — `thoughts/shared/plans/2026-12-03-gpui-release-rc-channel.md`.)* The GPUI
+client succeeds the Tauri app under its names: one identity, `ai.brightblock.hyprlayer` (dirs,
+server, hosts, AUMID, macOS bundle id), the window class `Hyprlayer`, and Tauri's update path.
+The cargo feature `packaged` marks a release build. It sets:
+
+- the default identifier `ai.brightblock.hyprlayer`; a plain `cargo run --release` stays on `.dev`;
+- the updater (`hyprlayer_client::update`, ADR-0008's third exception), which reads the
+  `install-source` file packaging writes beside the real binary. On macOS the source is inferred
+  from the `.app/Contents/MacOS` path. No source means a dev build, which never checks;
+- the idle server auto-update (`features/hosts/update.rs`).
+
+The release channel is per device, in `native-release-channel.json` beside `hosts.json`: stable
+reads `https://www.hyprlayer.dev/updates/latest.json`, and the release-candidate channel reads
+`rc.json` as well and offers the greater, so leaving it never downgrades. An AUR install's
+package is its channel. macOS swaps the bundle (`<name>.app.old`, tidied or restored at launch),
+Windows runs the installer with Tauri's `/P /R /UPDATE`, and Linux shows the package manager's
+command. `HYPRLAYER_UPDATE_{BASE,PUBKEY,SOURCE}` apply only in a debug or `drive-bridge` build.
+The crate keeps its own version line through release candidates (`0.10.0-rc.1`); What's New
+reads the shared `changelog.json`, whose RC entries carry their `-rc.N`.
 
 ### Drive bridge
 

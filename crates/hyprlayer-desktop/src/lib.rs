@@ -28,3 +28,4 @@ pub mod single_instance;
 pub mod state;
 pub mod tabs;
 pub mod terminal_theme;
+pub mod update;

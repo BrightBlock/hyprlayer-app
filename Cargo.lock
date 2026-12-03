@@ -4102,6 +4102,7 @@ dependencies = [
  "hyprlayer-proto",
  "hyprlayer-server",
  "log",
+ "minisign-verify",
  "png 0.18.1",
  "semver",
  "serde",
@@ -4109,7 +4110,9 @@ dependencies = [
  "sha2 0.10.9",
  "specta",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
+ "url",
  "uuid",
 ]
 
@@ -4162,7 +4165,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-desktop"
-version = "0.9.3"
+version = "0.10.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4188,6 +4191,7 @@ dependencies = [
  "objc2-user-notifications 0.3.2",
  "raw-window-handle",
  "regex",
+ "semver",
  "serde",
  "serde_json",
  "time",

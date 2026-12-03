@@ -1,4 +1,5 @@
-//! `releaseNotes.ts`: this build's changelog entry, shown once after an update.
+//! `releaseNotes.ts`: this build's changelog entry, shown once after an update. RC entries carry
+//! their `-rc.N`, so each candidate shows its own notes.
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -24,8 +25,21 @@ static BUNDLED: LazyLock<Option<ReleaseNotes>> = LazyLock::new(|| {
         .find(|e| e.version == APP_VERSION)
 });
 
-pub fn bundled() -> Option<&'static ReleaseNotes> {
-    BUNDLED.as_ref()
+/// The running build's version and its changelog entry. `main` takes the bundled one; a test
+/// brings its own, so What's New never depends on this crate's version having an entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub notes: Option<ReleaseNotes>,
+}
+
+impl Release {
+    pub fn bundled() -> Self {
+        Self {
+            version: APP_VERSION.to_string(),
+            notes: BUNDLED.clone(),
+        }
+    }
 }
 
 /// The update that first ships this has no seen version, so stored state from an earlier launch means an upgrade.
