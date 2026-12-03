@@ -87,6 +87,10 @@ name = "gpui_pr_status"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_git_card"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_pr_checks"
 required-features = ["gpui"]
 
