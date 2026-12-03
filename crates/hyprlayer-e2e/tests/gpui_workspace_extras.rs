@@ -6,6 +6,7 @@
 // windows: the agent is a `#!/bin/sh` stub.
 #![cfg(unix)]
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use gpui::{
@@ -14,6 +15,7 @@ use gpui::{
 };
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_desktop::features::session::model as session_model;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
 use hyprlayer_e2e::desktop::{painted, Shell};
@@ -287,6 +289,13 @@ fn gpui_workspace_extras() {
         d["extras"]["badges"]["presence"] == json!(2) && painted(d, &badge(d, "presence"))
     });
     let presence_tip = hover_tips(&mut shell, &badge(&d, "presence"));
+    // This desktop's device is the host's name; the report names it by role.
+    let device = (presence_tip.first().into_iter())
+        .flat_map(|t| t.split(", "))
+        .find(|d| *d != "device-other")
+        .unwrap_or_default()
+        .to_string();
+    j.alias(&device, "$DEVICE");
     j.guard(
         "Spawned by names the parent, and presence lists every viewing device",
         badged
@@ -295,8 +304,50 @@ fn gpui_workspace_extras() {
             && presence_tip.len() == 1
             && presence_tip[0].split(", ").count() == 2
             && presence_tip[0].split(", ").any(|d| d == "device-other"),
-        json!({ "spawned": spawned_tip == [format!("Spawned by {from}")], "devices": presence_tip.first().map(|t| t.split(", ").count()) }),
+        json!({
+            "spawned": spawned_tip == [format!("Spawned by {from}")],
+            "present": present,
+            "tips": presence_tip,
+        }),
     );
+
+    j.step(
+        "a watch reply the server read before another device joined does not take it off the badge",
+    );
+    let presence = |d: &Value| d["extras"]["badges"]["presence"].clone();
+    let desktop = shell.desktop.clone();
+    let held = || session_model::WATCH_REPLIES_HELD.load(Ordering::Relaxed);
+    let before = held();
+    session_model::HOLD_WATCH_REPLIES.store(true, Ordering::Relaxed);
+    shell
+        .cx
+        .update(|cx| desktop.update(cx, |d, cx| d.watch.update(cx, |w, _| w.schedule())));
+    let (parked, _) = shell.wait(SETTLE, |_| held() > before);
+    let third = io.handle().block_on(async {
+        let third = server.connect().await;
+        third
+            .announce_client("e2e-third".into(), "device-third".into(), Vec::new())
+            .await
+            .expect("announce_client");
+        third
+            .watch_sessions(vec![WatchedSession {
+                session_id: child.clone(),
+                rev: 0,
+            }])
+            .await
+            .expect("watch_sessions");
+        third
+    });
+    let (joined, _) = shell.wait(SETTLE, |d| presence(d) == json!(3));
+    session_model::HOLD_WATCH_REPLIES.store(false, Ordering::Relaxed);
+    // The held reply lands within milliseconds; a badge that drops does so well inside this.
+    let (dropped, d) = shell.wait(Duration::from_secs(3), |d| presence(d) != json!(3));
+    j.guard(
+        "the badge keeps the third device once the older reply lands",
+        parked && joined && !dropped,
+        json!({ "parked": parked, "joined": joined, "after": presence(&d) }),
+    );
+    drop(third);
     drop(other);
 
     j.step("a session spawned into an open workstream takes its title in its tab");
