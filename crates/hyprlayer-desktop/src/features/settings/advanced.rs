@@ -46,7 +46,7 @@ pub struct Advanced {
 }
 
 /// `resolveMultiplexer`: stored engines with blanks filled, then any missing built-in.
-fn resolved(m: &MultiplexerSettings) -> MultiplexerSettings {
+pub(crate) fn resolved(m: &MultiplexerSettings) -> MultiplexerSettings {
     let builtins = Engine::builtins();
     let stored: Vec<Engine> = if m.engines.is_empty() {
         builtins.clone()

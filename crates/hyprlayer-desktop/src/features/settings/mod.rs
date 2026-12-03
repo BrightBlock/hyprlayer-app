@@ -2,7 +2,7 @@
 //! `Route::Settings`. `Navigation::open_settings` picks the section, and the harness for G7's
 //! sign-in card.
 
-mod advanced;
+pub(crate) mod advanced;
 mod agent_control;
 mod appearance;
 mod binaries;

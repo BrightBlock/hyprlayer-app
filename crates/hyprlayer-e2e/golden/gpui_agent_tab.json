@@ -310,6 +310,43 @@
       ]
     },
     {
+      "step": "under the multiplexer, + offers the enabled engines in settings' order with the default marked, then Native chat and Configure engines…",
+      "guards": [
+        {
+          "guard": "the menu lists Claude Code, Codex and Antigravity but not the disabled Gemini, marks Codex, and Codex opens a codex agent tab",
+          "ok": true,
+          "evidence": {
+            "order": [
+              "title",
+              "claude-code",
+              "codex",
+              "antigravity",
+              "chat",
+              "configure"
+            ],
+            "marked": [
+              "menu:new-agent:codex:default"
+            ],
+            "tabs": [
+              "terminal:agent:claude-code",
+              "terminal:agent:codex"
+            ]
+          }
+        },
+        {
+          "guard": "Native chat opens a session tab",
+          "ok": true,
+          "evidence": {
+            "kinds": [
+              "terminal",
+              "terminal",
+              "session"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "a tab's mode suggests the newest doc of the kind the workstream's sessions wrote",
       "guards": [
         {

@@ -16,12 +16,12 @@ use hyprlayer_models::{PtyAgent, PtyAgentState, SessionState, Stage};
 use hyprlayer_ui::icon::{dot, icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{menu_item, menu_row, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::session::composer;
 use crate::features::terminal::{self as terminal, AgentState, TERMINAL};
-use crate::features::{goals, plan, web};
+use crate::features::{goals, plan, settings, web};
 use crate::navigation::Navigation;
 use crate::tabs::seed;
 use crate::tabs::tree::{Dir, Layout, Tab, SESSION};
@@ -134,14 +134,31 @@ pub(crate) fn tab_dot_paint(
     }
 }
 
-/// `EngineGlyph`: the engine's character in its `accentToken`'s colour; its id names the engine.
-fn engine_glyph(engine: &Engine, tab: u32, t: &Tokens) -> AnyElement {
-    let color = match engine.accent_token.as_str() {
+/// An engine's `accentToken` as a colour.
+fn accent(token: &str, t: &Tokens) -> Hsla {
+    match token {
         "--color-validate" => t.stages.validate,
         "--color-brand" => t.brand,
         "--color-commit" => t.commit,
         _ => t.accent,
-    };
+    }
+}
+
+/// `SessionTabIcon`: the stage's icon on its badge.
+fn mode_tile(stage: Stage, t: &Tokens) -> Div {
+    let (bg, ink) = composer::mode_tone(stage, t);
+    div()
+        .flex_none()
+        .p(zpx(2.0))
+        .rounded(zpx(4.0))
+        .bg(bg)
+        .text_color(ink)
+        .child(icon(composer::mode_icon(stage), Size::Md))
+}
+
+/// `EngineGlyph`: the engine's character in its `accentToken`'s colour; its id names the engine.
+fn engine_glyph(engine: &Engine, tab: u32, t: &Tokens) -> AnyElement {
+    let color = accent(&engine.accent_token, t);
     tracked(
         format!("tab-engine:{tab}:{}", engine.id),
         div()
@@ -243,17 +260,9 @@ impl Navigation {
                     })
                     .or_else(|| self.tab_stage(workstream, tab, cx))
                     .unwrap_or(Stage::General);
-                let (bg, ink) = composer::mode_tone(stage, &t);
                 tracked(
                     format!("tab-mode:{}:{}", tab.id, stage.as_str()),
-                    div()
-                        .relative()
-                        .flex_none()
-                        .p(zpx(2.0))
-                        .rounded(zpx(4.0))
-                        .bg(bg)
-                        .text_color(ink)
-                        .child(icon(composer::mode_icon(stage), Size::Md)),
+                    mode_tile(stage, &t).relative(),
                 )
                 .into_any_element()
             }
@@ -306,6 +315,145 @@ impl Navigation {
                 break;
             }
         }));
+    }
+
+    /// `addShellToPane`: a new agent tab in `pane`, a PTY of `engine`'s or else a native chat.
+    fn add_agent(
+        &mut self,
+        workstream: &str,
+        pane: u32,
+        engine: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs = self.tabs(workstream);
+        if !tabs.focus_pane(pane) {
+            return;
+        }
+        let title = tabs.new_agent_title();
+        tabs.append(seed::agent(engine, title));
+        self.save();
+        cx.notify();
+    }
+
+    /// `ProjectPage`'s new-agent menu under the multiplexer: every enabled engine in settings'
+    /// order, the default marked ⌘T, then Native chat and Configure engines….
+    fn new_agent_menu(
+        &mut self,
+        workstream: &str,
+        pane: u32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let nav = cx.entity();
+        let ws = workstream.to_string();
+        let title = self
+            .workstream(workstream, cx)
+            .map_or_else(|| "workstream".to_string(), |w| w.item.title);
+        let m = (self.settings.read(cx).last())
+            .map(|s| settings::advanced::resolved(&s.multiplexer))
+            .unwrap_or_default();
+        let enabled: Vec<Engine> = m.engines.iter().filter(|e| e.enabled).cloned().collect();
+        let default = (m.engines.iter())
+            .find(|e| e.id == m.default_engine_id && e.enabled)
+            .or_else(|| enabled.first())
+            .or_else(|| m.engines.first())
+            .map(|e| e.id.clone());
+        let id = format!("tab-new:{pane}");
+        let button = Button::new(SharedString::from(id.clone()))
+            .ghost()
+            .size(zpx(32.0))
+            .rounded(gpui::px(3.0))
+            .text_color(t.ink_dim)
+            .child(icon(Key::Add, Size::Md))
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, window, _| {
+                let spawn = |engine: Option<String>| {
+                    let (nav, ws) = (nav.clone(), ws.clone());
+                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                        nav.update(cx, |n, cx| n.add_agent(&ws, pane, engine.as_deref(), cx))
+                    }
+                };
+                let heading = title.clone();
+                let menu = sized_menu(menu, window).item(
+                    PopupMenuItem::element(move |_, cx| {
+                        let t = tokens(cx);
+                        tracked(
+                            "menu:new-agent:title",
+                            div()
+                                .relative()
+                                .flex_1()
+                                .mx(zpx(-8.0))
+                                .px(zpx(8.0))
+                                .pt(zpx(2.0))
+                                .pb(zpx(4.0))
+                                .typed(Type::Ui)
+                                .text_color(t.ink_dim)
+                                .child(format!("New agent in {heading}")),
+                        )
+                    })
+                    .disabled(true),
+                );
+                let menu = enabled.iter().fold(menu, |menu, engine| {
+                    let marked = default.as_deref() == Some(engine.id.as_str());
+                    let row = engine.clone();
+                    menu.item(
+                        menu_row(format!("menu:new-agent:{}", engine.id), move |cx| {
+                            let t = tokens(cx);
+                            div()
+                                .flex()
+                                .w_full()
+                                .items_center()
+                                .gap(zpx(8.0))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .typed(Type::Body)
+                                        .text_color(accent(&row.accent_token, &t))
+                                        .child(SharedString::from(row.glyph.clone())),
+                                )
+                                .child(div().min_w_0().flex_1().truncate().child(row.label.clone()))
+                                .children(marked.then(|| {
+                                    tracked(
+                                        format!("menu:new-agent:{}:default", row.id),
+                                        div()
+                                            .relative()
+                                            .typed(Type::Meta)
+                                            .text_color(t.ink_dim)
+                                            .child("⌘T"),
+                                    )
+                                }))
+                                .into_any_element()
+                        })
+                        .on_click(spawn(Some(engine.id.clone()))),
+                    )
+                });
+                let configure = nav.clone();
+                menu.item(PopupMenuItem::separator())
+                    .item(
+                        menu_row("menu:new-agent:chat", |cx| {
+                            let t = tokens(cx);
+                            div()
+                                .flex()
+                                .w_full()
+                                .items_center()
+                                .gap(zpx(8.0))
+                                .child(mode_tile(Stage::General, &t))
+                                .child(div().min_w_0().flex_1().truncate().child("Native chat"))
+                                .into_any_element()
+                        })
+                        .on_click(spawn(None)),
+                    )
+                    .item(PopupMenuItem::separator())
+                    .item(
+                        menu_item("menu:new-agent:configure", "Configure engines…").on_click(
+                            move |_, _, cx| {
+                                configure.update(cx, |n, cx| {
+                                    n.open_settings(settings::Section::Advanced, None, cx)
+                                })
+                            },
+                        ),
+                    )
+            });
+        tracked(id, div().relative().child(button)).into_any_element()
     }
 
     /// The pane's "Split pane" menu.
@@ -576,22 +724,20 @@ impl Navigation {
             })
             .collect();
         let add_ws = workstream.to_string();
-        let new_tab = tracked(
-            format!("tab-new:{pane}"),
-            strip_button(format!("tab-new:{pane}"), t)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let engine = this.new_tab_engine(cx);
-                    let tabs = this.tabs(&add_ws);
-                    if !tabs.focus_pane(pane) {
-                        return;
-                    }
-                    let title = tabs.new_agent_title();
-                    tabs.append(seed::agent(engine.as_deref(), title));
-                    this.save();
-                    cx.notify();
-                }))
-                .child(icon(Key::Add, Size::Md)),
-        );
+        let multiplexed = (self.settings.read(cx).last()).is_some_and(|s| s.multiplexer.enabled);
+        let new_tab = match multiplexed {
+            true => self.new_agent_menu(workstream, pane, cx),
+            false => tracked(
+                format!("tab-new:{pane}"),
+                strip_button(format!("tab-new:{pane}"), t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let engine = this.new_tab_engine(cx);
+                        this.add_agent(&add_ws, pane, engine.as_deref(), cx);
+                    }))
+                    .child(icon(Key::Add, Size::Md)),
+            )
+            .into_any_element(),
+        };
         let web_ws = workstream.to_string();
         let preview = tracked(
             format!("tab-preview:{pane}"),
