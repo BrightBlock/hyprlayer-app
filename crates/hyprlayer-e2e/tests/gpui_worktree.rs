@@ -564,11 +564,17 @@ fn cli_step(
     });
     std::fs::write(worktree.join("README.md"), "# demo\n\nIn a CLI.\n").expect("edit the readme");
     shell.click(&format!("workstreams:{ws}"));
-    let (dirty, _) = shell.wait(SETTLE, |d| {
+    let (dirty, d) = shell.wait(SETTLE, |d| {
         changes(d)["workstream"] == json!(ws)
             && painted(d, "changes-commit")
             && d["shell"]["actionEngine"] == json!("claude-code")
     });
+    // Pressed without it, Commit and Ship would start native chats.
+    assert!(
+        dirty,
+        "the desktop applies the CLI default: {}",
+        d["shell"]["actionEngine"]
+    );
     let prompt = |stage: Stage| {
         pipeline::pty_prompt(
             stage,
@@ -609,8 +615,7 @@ fn cli_step(
     let commit_typed = typed(&commit, &delivered(&prompt(Stage::Commit)));
     j.guard(
         "Commit opens one claude-code agent tab titled Commit, which receives the commit prompt",
-        dirty
-            && pressed
+        pressed
             && commit_shown
             && commit_tabs_before == 0
             && commit_key.len() == 1
@@ -673,7 +678,12 @@ fn cli_step(
             let _ = client.terminal_close(terminal).await;
         }
     });
-    shell.wait(SETTLE, |d| d["shell"]["actionEngine"].is_null());
+    assert!(
+        shell
+            .wait(SETTLE, |d| d["shell"]["actionEngine"].is_null())
+            .0,
+        "the desktop drops the CLI default"
+    );
 }
 
 /// Each Commit tab's session, in tab order.
