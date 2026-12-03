@@ -25,6 +25,7 @@ use crate::terminal::{text, PtySession};
 pub(crate) const MAX_PTY_RESUMES: u32 = 3;
 const STARTED_WAIT: Duration = Duration::from_secs(60);
 const STARTED_POLL: Duration = Duration::from_millis(250);
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 const EXIT_LINES: usize = 6;
 
 /// Why a stored agent stays exited after a restart.
@@ -105,6 +106,8 @@ pub(crate) enum ResumeCause {
     Restart,
     /// A spawner's message, delivered as the resumed agent's first turn.
     Message(String),
+    /// A person's Restart: no first turn, and the restart resume count starts over.
+    User,
 }
 
 pub(crate) enum Resumed {
@@ -129,13 +132,68 @@ impl AgentControlService<'_> {
         let row = self.stored(terminal_id).await?.ok_or_else(|| {
             denied("that agent's tab was closed or it ended, so there is nothing to resume")
         })?;
+        if let Some(skip) = self.skip(&row, &cause).await? {
+            if skip == Skip::Archived {
+                self.runtime.pty_agents.forget(terminal_id);
+            }
+            return match cause {
+                ResumeCause::Restart => Ok(Resumed::Skipped(skip)),
+                _ => Err(denied(&format!(
+                    "that agent cannot resume: {}",
+                    skip.reason()
+                ))),
+            };
+        }
+        self.relaunch(row, cause).await
+    }
+
+    /// A person's Restart: relaunches the agent in place, under the same id and spawner.
+    pub async fn restart_pty_agent(&self, terminal_id: &str) -> Result<()> {
+        let _resume = self.runtime.pty_resume_locks.acquire(terminal_id).await;
+        let row = self
+            .row(terminal_id)
+            .await?
+            .ok_or_else(|| denied("that agent keeps no conversation to restart"))?;
+        if let Some(skip) = self.skip(&row, &ResumeCause::User).await? {
+            return Err(denied(&format!(
+                "that agent cannot restart: {}",
+                skip.reason()
+            )));
+        }
+        if !self.on_disk(&row).await? {
+            return Err(denied(&format!(
+                "its conversation {} is no longer on disk",
+                row.provider_session_id.as_deref().unwrap_or_default()
+            )));
+        }
+        self.end_running(terminal_id).await?;
+        self.relaunch(row, ResumeCause::User).await.map(|_| ())
+    }
+
+    /// Kills it and waits out its exit watcher, which would release a relaunch under the same id.
+    async fn end_running(&self, terminal_id: &str) -> Result<()> {
+        let Some(session) = self.runtime.terminals.get(terminal_id).await else {
+            return Ok(());
+        };
+        session.kill();
+        let deadline = Instant::now() + EXIT_WAIT;
+        while self.runtime.terminals.get(terminal_id).await.is_some() {
+            if Instant::now() > deadline {
+                return Err(denied("it did not exit, so it was not restarted"));
+            }
+            tokio::time::sleep(STARTED_POLL).await;
+        }
+        Ok(())
+    }
+
+    /// Only a restart is held to `restart_skip`'s mid-turn and bound checks.
+    async fn skip(&self, row: &PtyAgentRow, cause: &ResumeCause) -> Result<Option<Skip>> {
         let workstream = self.runtime.workstreams().find(&row.workstream_id).await?;
         let archived = workstream.status == WorkstreamStatus::Archived;
         let max_depth = self.runtime.settings.get().await.agent_control.max_depth;
-        let restart = matches!(cause, ResumeCause::Restart);
-        let skip = match restart {
-            true => restart_skip(&row, archived, max_depth),
-            false => restart_skip(
+        Ok(match cause {
+            ResumeCause::Restart => restart_skip(row, archived, max_depth),
+            _ => restart_skip(
                 &PtyAgentRow {
                     working: true,
                     resumes: 0,
@@ -144,19 +202,23 @@ impl AgentControlService<'_> {
                 archived,
                 max_depth,
             ),
-        };
-        if let Some(skip) = skip {
-            if skip == Skip::Archived {
-                self.runtime.pty_agents.forget(terminal_id);
-            }
-            return match restart {
-                true => Ok(Resumed::Skipped(skip)),
-                false => Err(denied(&format!(
-                    "that agent cannot resume: {}",
-                    skip.reason()
-                ))),
-            };
-        }
+        })
+    }
+
+    async fn on_disk(&self, row: &PtyAgentRow) -> Result<bool> {
+        self.runtime
+            .terminals()
+            .session_exists(SessionExistsRequest {
+                workstream_id: row.workstream_id.clone(),
+                engine_id: row.engine_id.clone(),
+                session_id: row.provider_session_id.clone().unwrap_or_default(),
+            })
+            .await
+    }
+
+    /// Launches a stored agent under its own id; the caller holds its resume lock.
+    async fn relaunch(&self, row: PtyAgentRow, cause: ResumeCause) -> Result<Resumed> {
+        let terminal_id = row.terminal_id.as_str();
         let sid = row.provider_session_id.clone().unwrap_or_default();
         let _slot = match &row.spawned_by {
             Some(parent) => Some(
@@ -165,23 +227,17 @@ impl AgentControlService<'_> {
             ),
             None => None,
         };
-        let on_disk = self
-            .runtime
-            .terminals()
-            .session_exists(SessionExistsRequest {
-                workstream_id: row.workstream_id.clone(),
-                engine_id: row.engine_id.clone(),
-                session_id: sid.clone(),
-            })
-            .await?;
-        if !on_disk {
+        if !self.on_disk(&row).await? {
             self.runtime.pty_agents.forget(terminal_id);
             return Err(denied(&format!(
                 "its conversation {sid} is no longer on disk"
             )));
         }
-        let (db, id) = (self.runtime.db.clone(), terminal_id.to_string());
-        blocking(move || db.record_pty_resume(&id)).await?;
+        let user = matches!(cause, ResumeCause::User);
+        if !user {
+            let (db, id) = (self.runtime.db.clone(), terminal_id.to_string());
+            blocking(move || db.record_pty_resume(&id)).await?;
+        }
         let (cols, rows) = self
             .runtime
             .terminals
@@ -217,9 +273,16 @@ impl AgentControlService<'_> {
                 cols,
                 rows,
                 lineage,
-                resume_of: Some(PtyAgentRow {
-                    resumes: row.resumes + 1,
-                    ..row.clone()
+                resume_of: Some(match user {
+                    true => PtyAgentRow {
+                        resumes: 0,
+                        working: false,
+                        ..row.clone()
+                    },
+                    false => PtyAgentRow {
+                        resumes: row.resumes + 1,
+                        ..row.clone()
+                    },
                 }),
             })
             .await?;
@@ -247,10 +310,13 @@ impl AgentControlService<'_> {
             return Err(denied("it exited as soon as it was resumed"));
         };
         let text = match cause {
-            ResumeCause::Restart => nudge_text(),
-            ResumeCause::Message(text) => text,
+            ResumeCause::Restart => Some(nudge_text()),
+            ResumeCause::Message(text) => Some(text),
+            ResumeCause::User => None,
         };
-        super::spawn::send_first_prompt(agents, terminal_id, text);
+        if let Some(text) = text {
+            super::spawn::send_first_prompt(agents, terminal_id, text);
+        }
         watch_start(self.runtime.handle.clone(), row, snapshot.session);
         Ok(Resumed::Launched)
     }
@@ -260,6 +326,10 @@ impl AgentControlService<'_> {
         if self.runtime.pty_agents.snapshot(terminal_id).is_some() {
             return Ok(None);
         }
+        self.row(terminal_id).await
+    }
+
+    async fn row(&self, terminal_id: &str) -> Result<Option<PtyAgentRow>> {
         let (agents, db, id) = (
             self.runtime.pty_agents.clone(),
             self.runtime.db.clone(),

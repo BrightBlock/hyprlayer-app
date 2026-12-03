@@ -60,6 +60,8 @@ fn harness(engine: &str) -> Option<Harness> {
 #[derive(Clone)]
 pub struct Focused {
     view: Option<Entity<TerminalView>>,
+    /// The tab's terminal, whoever launched it.
+    shown: Option<Entity<TerminalView>>,
     launch: Option<AgentLaunch>,
     agent: Option<PtyAgent>,
     engine: String,
@@ -131,7 +133,8 @@ pub fn focused(nav: &Navigation, cx: &App) -> Option<Focused> {
         .map(|l| l.engine.clone())
         .or_else(|| agent.as_ref().map(|a| a.engine_id.clone()))?;
     Some(Focused {
-        view: launch.is_some().then_some(view).flatten(),
+        view: launch.is_some().then(|| view.clone()).flatten(),
+        shown: view,
         launch,
         agent,
         engine,
@@ -589,11 +592,13 @@ impl PtyControls {
     }
 
     fn restart(&mut self, f: &Focused, cx: &mut Context<Self>) {
+        // A tab left on an ended process while the server runs the agent again only follows it.
+        let live = (f.agent.as_ref()).is_some_and(|a| a.state != PtyAgentState::Exited);
+        if live && (f.shown.as_ref()).is_some_and(|v| v.update(cx, |v, cx| v.come_back(cx))) {
+            return;
+        }
         if f.adopted() {
-            self.toast(
-                "Restart not available for an agent another session launched",
-                cx,
-            );
+            self.restart_in_place(f, cx);
             return;
         }
         let keep = Keep {
@@ -602,6 +607,38 @@ impl PtyControls {
         };
         let bypass = f.launch.as_ref().is_some_and(|l| l.bypass);
         self.relaunch(f, bypass, keep, cx);
+    }
+
+    /// A relaunch here would take the agent from its spawner, so the server restarts it in place.
+    fn restart_in_place(&mut self, f: &Focused, cx: &mut Context<Self>) {
+        let Some(terminal) = f.terminal.clone() else {
+            return;
+        };
+        let (Some(client), Some(io)) = (
+            extras(cx).and_then(|e| e.connection.read(cx).client()),
+            extras(cx).map(|e| e.io.clone()),
+        ) else {
+            return;
+        };
+        if !client.server_features().pty_restart {
+            self.toast(
+                "This server can't restart an agent another session launched",
+                cx,
+            );
+            return;
+        }
+        let done = io.spawn(async move {
+            // server-compat: gated on pty_restart
+            client.restart_pty_agent(terminal).await
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(e)) = done.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.toast(&format!("Agent not restarted: {}", e.message), cx)
+                });
+            }
+        })
+        .detach();
     }
 
     fn call<Fut>(

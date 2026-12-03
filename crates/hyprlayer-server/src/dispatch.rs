@@ -2526,6 +2526,14 @@ impl Dispatch for Server {
             .wire()
     }
 
+    async fn restart_pty_agent(&self, terminal_id: String) -> Result<(), WireError> {
+        self.runtime
+            .agent_control()
+            .restart_pty_agent(&terminal_id)
+            .await
+            .wire()
+    }
+
     /// Tags the connection before the level check, so at `off` its later calls are still refused as an agent's.
     async fn announce_agent(&self, token: String) -> Result<AgentWhoami, WireError> {
         let conn = connection("announce_agent")?;

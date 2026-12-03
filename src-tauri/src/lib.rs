@@ -222,6 +222,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::terminal::pty_launch,
             commands::terminal::list_pty_agents,
             commands::terminal::pty_agent_set_model,
+            commands::terminal::restart_pty_agent,
             commands::terminal::pty_agent_set_effort,
             commands::terminal::pty_agent_set_permission_mode,
             commands::terminal::agent_resize,

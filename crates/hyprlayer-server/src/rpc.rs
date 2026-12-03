@@ -372,6 +372,7 @@ hyprlayer_proto::commands! {
     PtyAgentSetPermissionMode: pty_agent_set_permission_mode(terminal_id: String, mode: String) -> ();
     ListPtyAgents: list_pty_agents(workstream_id: Option<String>) -> Vec<PtyAgent>;
     ListStoppedPtyAgents: list_stopped_pty_agents() -> Vec<PtyAgent>;
+    RestartPtyAgent: restart_pty_agent(terminal_id: String) -> ();
     AnnounceAgent: announce_agent(token: String) -> AgentWhoami;
     NotifyUser: notify_user(title: String, body: String) -> ();
     RequestAttention: request_attention(reason: String) -> ();

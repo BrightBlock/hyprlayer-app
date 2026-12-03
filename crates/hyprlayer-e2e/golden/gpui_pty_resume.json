@@ -1,0 +1,108 @@
+{
+  "scenario": "gpui_pty_resume",
+  "steps": [
+    {
+      "step": "a Lead spawns a PTY claude",
+      "guards": [
+        {
+          "guard": "the child is idle with a conversation",
+          "ok": true,
+          "evidence": {
+            "idle": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the workstream shows the child in an attached tab",
+      "guards": [
+        {
+          "guard": "its tab shows the running agent",
+          "ok": true,
+          "evidence": {
+            "view": {
+              "exited": false,
+              "error": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "after a server restart the idle child stays stopped, and its open tab shows it ended",
+      "guards": [
+        {
+          "guard": "the child is listed stopped and its tab shows the process ended",
+          "ok": true,
+          "evidence": {
+            "lost": true,
+            "retried": true,
+            "stopped": true,
+            "view": {
+              "exited": true,
+              "error": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the Lead's message resumes the child in place, and the open tab follows it",
+      "guards": [
+        {
+          "guard": "the child is live again under the same id, on --resume of its conversation",
+          "ok": true,
+          "evidence": {
+            "sent": true,
+            "relaunched": true,
+            "resumed": true,
+            "back": true
+          }
+        },
+        {
+          "guard": "the tab shows the resumed process's output, not the old one's exit",
+          "ok": true,
+          "evidence": {
+            "view": {
+              "exited": false,
+              "error": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Restart relaunches the child in place, still under its Lead",
+      "guards": [
+        {
+          "guard": "Restart is taken: the same terminal relaunches on --resume, still spawned by the Lead",
+          "ok": true,
+          "evidence": {
+            "pressed": true,
+            "relaunched": true,
+            "resumed": true,
+            "keptUnderLead": true,
+            "toast": null
+          }
+        },
+        {
+          "guard": "the tab shows the relaunched process",
+          "ok": true,
+          "evidence": {
+            "view": {
+              "exited": false,
+              "error": false
+            }
+          }
+        },
+        {
+          "guard": "the server stops cleanly",
+          "ok": true,
+          "evidence": {
+            "exit": 0
+          }
+        }
+      ]
+    }
+  ]
+}

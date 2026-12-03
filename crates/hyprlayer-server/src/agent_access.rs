@@ -394,6 +394,7 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::PtyAgentSetModel { .. }
         | Request::PtyAgentSetEffort { .. }
         | Request::PtyAgentSetPermissionMode { .. }
+        | Request::RestartPtyAgent { .. }
         | Request::GetScripts { .. }
         | Request::SetScripts { .. }
         | Request::ScriptClearOutput { .. }

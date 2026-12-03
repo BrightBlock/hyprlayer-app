@@ -278,6 +278,19 @@ pub async fn list_pty_agents(
         .map_err(AppError::from)
 }
 
+/// Restarts another session's agent in place; `false` when the server can't.
+#[tauri::command]
+#[specta::specta]
+pub async fn restart_pty_agent(state: State<'_, AppState>, terminal_id: String) -> CmdResult<bool> {
+    let client = state.client()?;
+    if !client.server_features().pty_restart {
+        return Ok(false);
+    }
+    // server-compat: gated on pty_restart
+    let restarted = client.restart_pty_agent(terminal_id).await;
+    restarted.map(|()| true).map_err(AppError::from)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn pty_agent_set_model(
