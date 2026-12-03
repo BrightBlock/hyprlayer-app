@@ -1555,6 +1555,27 @@ printf '\033[?2004l'; stty sane
         json!({ "stopped": stopped }),
     );
 
+    j.step("Run's Configure opens the project's settings dialog; Escape closes it");
+    let opened_menu = click(&mut cx, any, "scripts-dock:options");
+    let (menu, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        painted(d, "scripts-dock:configure")
+    });
+    let configured = click(&mut cx, any, "scripts-dock:configure");
+    let (dialog, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["projectSettings"]["path"] == json!(project)
+            && painted(d, "psettings-scripts")
+            && !painted(d, "scripts-dock:menu")
+    });
+    key(&mut cx, any, "escape");
+    let (dismissed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["projectSettings"].is_null()
+    });
+    j.guard(
+        "Configure closes the menu and opens this project's settings, Scripts shown",
+        opened_menu && menu && configured && dialog && dismissed,
+        json!({ "menu": opened_menu && menu, "dialog": configured && dialog, "closed": dismissed }),
+    );
+
     j.step("Setup runs from its tab, then shows its status and output, which Clear empties");
     let picked = click(&mut cx, any, "scripts-dock:tab:setup");
     let (setup, _) = wait(&mut cx, &desktop, SETTLE, |d| {
