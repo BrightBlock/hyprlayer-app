@@ -308,6 +308,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::DocStateChanged,
             events::PrStatusChanged,
             events::WorkstreamsChanged,
+            events::WorkstreamArchiving,
             events::LeadQueueChanged,
             events::WorktreeChanged,
             events::ReviewChanged,

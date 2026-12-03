@@ -1,5 +1,7 @@
 import { ActivityDot } from "@/components/ActivityDot";
-import { rowClass } from "@/components/ui";
+import { ARCHIVING_ROW } from "@/components/Archiving";
+import { rowClass, Spinner } from "@/components/ui";
+import { useIsArchiving } from "@/lib/archiving";
 import type { WorkstreamView } from "@/lib/bindings";
 import { formatCompactAge, formatRelativeTime } from "@/lib/format";
 import {
@@ -69,16 +71,24 @@ function TriageRow({
 }) {
   const since = useAwaitingSince(live);
   const waiting = live?.activity === "needs-you";
+  const archiving = useIsArchiving(view.item.id);
   return (
     <div
       role="button"
       tabIndex={0}
       aria-label={view.item.title}
       {...cardEvents(view, live, handlers)}
-      className={rowClass({ tier: "standard", className: "flex gap-3 px-2" })}
+      aria-busy={archiving || undefined}
+      className={rowClass({ tier: "standard", className: `flex gap-3 px-2 ${archiving ? ARCHIVING_ROW : ""}` })}
     >
       <span className="flex w-2 shrink-0 justify-center">
-        {live ? <ActivityDot activity={live.activity} /> : <span className="h-1.5 w-1.5 rounded-full bg-ink-dim/40" />}
+        {archiving ? (
+          <Spinner size="xs" />
+        ) : live ? (
+          <ActivityDot activity={live.activity} />
+        ) : (
+          <span className="h-1.5 w-1.5 rounded-full bg-ink-dim/40" />
+        )}
       </span>
       <span className="w-64 shrink-0 truncate text-body font-medium text-ink">{view.item.title}</span>
       <span className="w-56 shrink-0 truncate font-mono text-meta text-ink-4">

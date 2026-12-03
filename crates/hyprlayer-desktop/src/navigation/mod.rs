@@ -289,6 +289,8 @@ pub struct Navigation {
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
+    /// Workstreams some client is archiving, from `WorkstreamArchiving`.
+    pub archiving: std::collections::BTreeSet<String>,
     pub stage_write: Option<Task<()>>,
     pub create_form: Option<WeakEntity<crate::features::workstreams::create::CreateWorkstream>>,
     /// The create dialog's reads by project, kept across opens.
@@ -465,15 +467,21 @@ impl Navigation {
                 Notice::Connected => {
                     this.lost_at = None;
                     this._tick = None;
+                    this.archiving.clear();
                     this.reconcile_spawned(cx);
                     cx.notify();
                 }
                 Notice::Runtime(event) => {
                     this.follow_lead_note(event, cx);
+                    this.follow_archiving(event, cx);
                     this.notify_runtime(event, cx);
                     this.follow_spawn(event, cx);
                 }
-                Notice::EventsMissed => this.reconcile_spawned(cx),
+                Notice::EventsMissed => {
+                    this.archiving.clear();
+                    this.reconcile_spawned(cx);
+                    cx.notify();
+                }
                 Notice::Lost => {}
             }),
             cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
@@ -576,6 +584,7 @@ impl Navigation {
             toast: None,
             lost_at: None,
             pending_stage: None,
+            archiving: Default::default(),
             stage_write: None,
             create_form: None,
             create_reads: HashMap::new(),
@@ -629,6 +638,7 @@ impl Navigation {
                 }
             }
         }
+        self.prune_archiving(cx);
         cx.notify();
     }
 
@@ -1599,6 +1609,7 @@ impl Navigation {
             "prompts": crate::features::prompts::run::dump(cx),
             "createWorkstream": self.create_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
             "renameWorkstream": self.rename_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
+            "archiving": self.archiving,
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),

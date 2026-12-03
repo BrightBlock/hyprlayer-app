@@ -12,6 +12,10 @@
               {
                 "key": "$WS",
                 "label": "Elsewhere"
+              },
+              {
+                "key": "$WS",
+                "label": "Slow"
               }
             ]
           }
@@ -104,6 +108,42 @@
               "workstream": "$WS"
             },
             "moved": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "another client's archive holds in its script, then fails",
+      "guards": [
+        {
+          "guard": "its row reads archiving, with a spinner, while still listed",
+          "ok": true,
+          "evidence": {
+            "archiving": [
+              "$WS"
+            ],
+            "listed": true
+          }
+        },
+        {
+          "guard": "the failure clears it and the row stays",
+          "ok": true,
+          "evidence": {
+            "failed": true,
+            "archiving": []
+          }
+        }
+      ]
+    },
+    {
+      "step": "archived again, the row leaves and nothing reads archiving",
+      "guards": [
+        {
+          "guard": "it reads archiving, then leaves the list",
+          "ok": true,
+          "evidence": {
+            "archived": true,
+            "archiving": []
           }
         }
       ]

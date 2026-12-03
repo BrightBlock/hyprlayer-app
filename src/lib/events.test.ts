@@ -21,6 +21,7 @@ vi.mock("./bindings", () => ({
     omarchyThemeChanged: stub("omarchyThemeChanged"),
     prStatusChanged: stub("prStatusChanged"),
     workstreamsChanged: stub("workstreamsChanged"),
+    workstreamArchiving: stub("workstreamArchiving"),
     leadQueueChanged: stub("leadQueueChanged"),
     worktreeChanged: stub("worktreeChanged"),
     reviewChanged: stub("reviewChanged"),
@@ -39,8 +40,9 @@ vi.mock("./bindings", () => ({
 
 vi.mock("./theme", () => ({ refreshOmarchyTheme: vi.fn() }));
 
-const { attachEventListeners, onEventsMissed } = await import("./events");
+const { attachEventListeners, notifyServerReconnected, onEventsMissed } = await import("./events");
 const { onWorkstreamArchived } = await import("./queries");
+const { useArchiving } = await import("./archiving");
 
 describe("binariesChanged", () => {
   beforeEach(() => {
@@ -231,5 +233,48 @@ describe("goalChanged", () => {
   it("clears an ended goal's session brief", () => {
     fire({ status: "met", step: null });
     expect(queryClient.getQueryData<{ goal: unknown }[]>(["workstream-sessions", ws])?.[0].goal).toBeNull();
+  });
+});
+
+describe("workstreamArchiving", () => {
+  const archiving = (workstreamId: string, on: boolean) =>
+    listeners.get("workstreamArchiving")?.({ payload: { workstreamId, projectPath: "/repo", archiving: on } });
+
+  beforeEach(() => {
+    listeners.clear();
+    vi.restoreAllMocks();
+    useArchiving.setState({ ids: new Set() });
+  });
+
+  it("marks a workstream archiving until its archive fails", () => {
+    attachEventListeners();
+    archiving("ws-a", true);
+    expect(useArchiving.getState().ids.has("ws-a")).toBe(true);
+    archiving("ws-a", false);
+    expect(useArchiving.getState().ids.has("ws-a")).toBe(false);
+  });
+
+  it("clears it when the list re-read drops the workstream", async () => {
+    const key = ["workstreams", "/repo"];
+    queryClient.setQueryData(key, [{ item: { id: "ws-a" } }]);
+    vi.spyOn(queryClient, "invalidateQueries").mockImplementation(async () => {
+      queryClient.setQueryData(key, []);
+    });
+    attachEventListeners();
+    archiving("ws-a", true);
+    listeners.get("workstreamsChanged")?.({ payload: { projectPath: "/repo" } });
+
+    await vi.waitFor(() => expect(useArchiving.getState().ids.has("ws-a")).toBe(false));
+  });
+
+  it("forgets every archive on a reconnect or an event gap, which may have hidden its end", () => {
+    vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
+    attachEventListeners();
+    archiving("ws-a", true);
+    notifyServerReconnected();
+    expect(useArchiving.getState().ids.size).toBe(0);
+    archiving("ws-b", true);
+    listeners.get("eventsMissed")?.({});
+    expect(useArchiving.getState().ids.size).toBe(0);
   });
 });

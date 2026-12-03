@@ -1,15 +1,22 @@
 //! `archive_retention` and `archive_ends_sessions`' archive and restore through the GPUI
 //! shell's archive panel: list, filter, restore, restore to a new path when the old one is
-//! taken, and delete behind an in-app confirm. Needs `--features gpui`.
+//! taken, and delete behind an in-app confirm. Another client's archive shows its row
+//! archiving until it fails or the row leaves. Needs `--features gpui`.
 
 use std::time::Duration;
 
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
+
+/// With `$HOME/archive-hold` present, holds an archive until `$HOME/archive-gate` names its exit code.
+const SETTINGS: &str = r#"[scripts]
+archive = '[ -f "$HOME/archive-hold" ] || exit 0; while [ ! -f "$HOME/archive-gate" ]; do sleep 0.1; done; code=$(cat "$HOME/archive-gate"); rm -f "$HOME/archive-gate"; exit $code'
+"#;
 
 fn rows(dump: &Value) -> Vec<String> {
     dump["shell"]["overlay"]["rows"]
@@ -31,7 +38,13 @@ fn gpui_archive() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_archive", &sandbox);
-    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let repo = sandbox.fixture_repo(
+        "demo",
+        &[
+            ("README.md", "# demo\n"),
+            (".hyprlayer/settings.toml", SETTINGS),
+        ],
+    );
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
     let project = io
@@ -42,6 +55,7 @@ fn gpui_archive() {
         ("Keep me", "$KEEP"),
         ("Drop me", "$DROP"),
         ("Elsewhere", "$MOVED"),
+        ("Slow", "$SLOW"),
     ] {
         let view = io
             .handle()
@@ -50,8 +64,8 @@ fn gpui_archive() {
         j.alias(&id, alias);
         made.push((id, text(&view, "/item/worktree_path")));
     }
-    let [(keep, _), (drop_id, _), (moved, moved_path)] =
-        <[(String, String); 3]>::try_from(made).expect("three");
+    let [(keep, _), (drop_id, _), (moved, moved_path), (slow, _)] =
+        <[(String, String); 4]>::try_from(made).expect("four");
     let mut shell = Shell::open(&io, &sandbox);
 
     j.step("archive two workstreams from the shell");
@@ -186,7 +200,58 @@ fn gpui_archive() {
         json!({ "route": d["shell"]["route"], "moved": path.is_some_and(|p| p.ends_with("-restored")) }),
     );
 
+    j.step("another client's archive holds in its script, then fails");
+    let hold = sandbox.home.join("archive-hold");
+    let gate = sandbox.home.join("archive-gate");
+    std::fs::write(&hold, "").expect("hold archives");
+    shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
+    let elsewhere = |io: &Io| {
+        let (c, id) = (client.clone(), slow.clone());
+        io.handle()
+            .spawn(async move { c.archive_workstream(id, false).await })
+    };
+    let failing = elsewhere(&io);
+    let (dimmed, d) = shell.wait(SETTLE, |d| {
+        archiving(d, &slow) && listed(d, &slow) && painted(d, &format!("archiving:{slow}"))
+    });
+    j.guard(
+        "its row reads archiving, with a spinner, while still listed",
+        dimmed,
+        json!({ "archiving": d["shell"]["archiving"], "listed": listed(&d, &slow) }),
+    );
+    std::fs::write(&gate, "1").expect("fail the archive");
+    let failed = io
+        .handle()
+        .block_on(failing)
+        .expect("archive task")
+        .is_err();
+    let (cleared, d) = shell.wait(SETTLE, |d| !archiving(d, &slow) && listed(d, &slow));
+    j.guard(
+        "the failure clears it and the row stays",
+        failed && cleared,
+        json!({ "failed": failed, "archiving": d["shell"]["archiving"] }),
+    );
+
+    j.step("archived again, the row leaves and nothing reads archiving");
+    let passing = elsewhere(&io);
+    let (dimmed, _) = shell.wait(SETTLE, |d| archiving(d, &slow));
+    std::fs::write(&gate, "0").expect("pass the archive");
+    let done = io.handle().block_on(passing).expect("archive task").is_ok();
+    let (gone, d) = shell.wait(SETTLE, |d| !listed(d, &slow) && !archiving(d, &slow));
+    j.guard(
+        "it reads archiving, then leaves the list",
+        dimmed && done && gone,
+        json!({ "archived": done, "archiving": d["shell"]["archiving"] }),
+    );
+    std::fs::remove_file(&hold).expect("release archives");
+
     shell.quit();
     drop(server);
     j.finish();
+}
+
+fn archiving(dump: &Value, id: &str) -> bool {
+    dump["shell"]["archiving"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(id)))
 }

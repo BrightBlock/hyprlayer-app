@@ -93,6 +93,7 @@ import {
   RowSpine,
   Spinner,
 } from "@/components/ui";
+import { ArchivingMark, ArchivingRow } from "@/components/Archiving";
 import { RepoAvatar } from "@/components/RepoAvatar";
 import { HyprlayerMark } from "@/components/Logo";
 import { WindowControls } from "@/components/WindowControls";
@@ -1259,8 +1260,8 @@ export function Root() {
                           currentProjectPath === view.item.projectPath &&
                           activeWorkstreamId === view.item.id;
                         return (
+                          <ArchivingRow key={`pin-${view.item.id}`} workstreamId={view.item.id}>
                           <Link
-                            key={`pin-${view.item.id}`}
                             to="/projects/$projectPath"
                             params={{ projectPath: view.item.projectPath }}
                             search={{ item: view.item.id }}
@@ -1276,8 +1277,9 @@ export function Root() {
                             }`}
                             title={`${projectName} · ${view.item.title} · ${view.item.branch}`}
                           >
-                            <WorkstreamActivityDot
+                            <ArchivingMark
                               workstreamId={view.item.id}
+                              fallback={<WorkstreamActivityDot workstreamId={view.item.id} />}
                             />
                             <RepoAvatar
                               source={project?.originUrl}
@@ -1305,6 +1307,7 @@ export function Root() {
                               }
                             />
                           </Link>
+                          </ArchivingRow>
                         );
                       })}
                   </div>
@@ -1449,7 +1452,7 @@ export function Root() {
                         const branchedInPlace = inplace && !detached && isOffBase(view);
                         const childrenHidden = collapsedParentIds.includes(view.item.id);
                         return (
-                          <div key={view.item.id} className="relative">
+                          <ArchivingRow key={view.item.id} workstreamId={view.item.id} className="relative">
                           {childCount > 0 && (
                             <button
                               type="button"
@@ -1500,9 +1503,9 @@ export function Root() {
                             }
                           >
                             {isActiveItem && <RowSpine />}
-                            <WorkstreamActivityDot
+                            <ArchivingMark
                               workstreamId={view.item.id}
-                              idle="dot"
+                              fallback={<WorkstreamActivityDot workstreamId={view.item.id} idle="dot" />}
                             />
                             <span className="min-w-0 flex-1 truncate">
                               {view.item.title}
@@ -1545,7 +1548,7 @@ export function Root() {
                               }
                             />
                           </Link>
-                          </div>
+                          </ArchivingRow>
                         );
                       })}
                     </div>

@@ -399,6 +399,7 @@ export const events = {
 	sshPromptsChanged: makeEvent<SshPromptsChanged>("ssh-prompts-changed"),
 	thoughtsIndexUpdated: makeEvent<ThoughtsIndexUpdated>("thoughts-index-updated"),
 	uiRequested: makeEvent<UiRequested>("ui-requested"),
+	workstreamArchiving: makeEvent<WorkstreamArchiving>("workstream-archiving"),
 	workstreamBranchChanged: makeEvent<WorkstreamBranchChanged>("workstream-branch-changed"),
 	workstreamsChanged: makeEvent<WorkstreamsChanged>("workstreams-changed"),
 	worktreeChanged: makeEvent<WorktreeChanged>("worktree-changed"),
@@ -2629,6 +2630,12 @@ export type Workstream = {
 	archivedAt: number | null,
 	/**  The workstream whose agent created this one; the app's own creates have none. */
 	parentWorkstreamId?: string | null,
+};
+
+export type WorkstreamArchiving = {
+	workstreamId: string,
+	projectPath: string,
+	archiving: boolean,
 };
 
 export type WorkstreamBases = {

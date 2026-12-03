@@ -38,6 +38,7 @@ import {
   type ThoughtsSource,
   type WorktreeFile,
 } from "./bindings";
+import { setArchiving } from "./archiving";
 import type { HostProbeResult } from "./domain/hosts";
 import { pendingModelSync, type ModelOption } from "./domain/models";
 import { unwrap } from "./ipc";
@@ -747,7 +748,9 @@ export async function refreshProjectWorkstreams(projectPath: string): Promise<vo
   await queryClient.invalidateQueries({ queryKey: ["workstreams"] });
   const after = ids();
   for (const id of before) {
-    if (!after.has(id)) for (const cleanup of workstreamArchiveCleanups) cleanup(id);
+    if (after.has(id)) continue;
+    setArchiving(id, false);
+    for (const cleanup of workstreamArchiveCleanups) cleanup(id);
   }
 }
 
@@ -909,12 +912,15 @@ export function useArchiveWorkstream() {
     }) => {
       for (const child of childIds) {
         await unwrap(commands.archiveWorkstream(child, skipScripts));
+        setArchiving(child, false);
         for (const cleanup of workstreamArchiveCleanups) cleanup(child);
         invalidateWorkstream(child);
       }
       await unwrap(commands.archiveWorkstream(id, skipScripts));
     },
+    // This window's own read can drop the row before the event's re-read sees it leave.
     onSuccess: (_data, { id }) => {
+      setArchiving(id, false);
       for (const cleanup of workstreamArchiveCleanups) cleanup(id);
       invalidateWorkstream(id);
     },
