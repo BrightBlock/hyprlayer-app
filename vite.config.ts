@@ -47,7 +47,7 @@ export default defineConfig(async () => ({
   },
 
   test: {
-    exclude: [...configDefaults.exclude, "archived-contexts/**"],
+    exclude: [...configDefaults.exclude, ".claude/**", "archived-contexts/**"],
     setupFiles: ["./src/test-setup.ts"],
   },
 }));
