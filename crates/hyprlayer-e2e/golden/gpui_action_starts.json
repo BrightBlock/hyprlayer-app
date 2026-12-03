@@ -115,6 +115,22 @@
       ]
     },
     {
+      "step": "the delivered round's toast offers Back to chat, which closes the review",
+      "guards": [
+        {
+          "guard": "the toast reads its comments sent to the agent with a Back to chat button, which shows the panes again",
+          "ok": true,
+          "evidence": {
+            "toast": {
+              "message": "0 comments sent to the agent",
+              "action": "Back to chat"
+            },
+            "reviewShown": false
+          }
+        }
+      ]
+    },
+    {
       "step": "each action's agent tab holds its title, as `launchActionInCli` opens it locked",
       "guards": [
         {
@@ -147,6 +163,25 @@
             "pingOnCodex": true,
             "validations": 1,
             "validateTabs": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "the aside's Plan footer shows Approve & build whole beside a long counts line, at 1400 and at 1180",
+      "guards": [
+        {
+          "guard": "Approve & build ends the footer's padding in from the aside's edge, unclipped, at both sizes",
+          "ok": true,
+          "evidence": {
+            "1400": {
+              "shown": true,
+              "whole": true
+            },
+            "1180": {
+              "shown": true,
+              "whole": true
+            }
           }
         }
       ]

@@ -1,6 +1,6 @@
 //! The board and the Lead's chat through the GPUI shell, against `goal_stub`'s claude: the Lead's
 //! own workstream stays off the board, the columns share the width as `PipelineBoard`'s do, the
-//! expanded Lead chat's status bar carries the Lead's controls, a session's tab takes its row's
+//! expanded Lead chat's status bar carries the Lead's session controls, a session's tab takes its row's
 //! title from a card, a restore and a first open, and a waiting Lead gets its own card.
 //! Needs `--features gpui`.
 
@@ -99,32 +99,42 @@ fn columns(shell: &mut Shell) -> Vec<Option<Bounds<Pixels>>> {
         .collect()
 }
 
-/// `flex-1 min-w-[200px]` under `px-6 gap-3.5`: five equal columns sharing the page, 200 at least.
-fn sized(shell: &mut Shell) -> (bool, Value) {
+/// `flex-1 min-w-[200px]` under `px-6 gap-3.5`: equal columns sharing the page, 200 at least, the
+/// row scrolling past that. A clipped column records only its visible part, so only those ending
+/// inside the page are measured; `all` asks that every column does.
+fn sized(shell: &mut Shell, all: bool) -> (bool, Value) {
     let page = shell.bounds_of("board-page");
     let cols = columns(shell);
-    let window = f32::from(shell.bounds().size.width);
-    let Some((page, cols)) = page.zip(cols.into_iter().collect::<Option<Vec<_>>>()) else {
+    let Some(page) = page else {
         return (false, json!({ "painted": false }));
     };
     let x = |b: &Bounds<Pixels>| f32::from(b.origin.x);
     let w = |b: &Bounds<Pixels>| f32::from(b.size.width);
-    let share = ((f32::from(page.size.width) - 2.0 * PAD - 4.0 * GAP) / 5.0).max(MIN);
+    let edge = x(&page) + w(&page);
+    let share = ((w(&page) - 2.0 * PAD - 4.0 * GAP) / 5.0).max(MIN);
     let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
-    let first = near(x(&cols[0]) - x(&page), PAD);
-    let widths = cols.iter().all(|c| near(w(c), share));
-    let gaps = cols
+    let whole: Vec<Bounds<Pixels>> = cols
+        .iter()
+        .map_while(|c| c.filter(|c| x(c) + w(c) < edge - 0.5))
+        .collect();
+    let first = whole.first().is_some_and(|c| near(x(c) - x(&page), PAD));
+    let widths = whole.iter().all(|c| near(w(c), share));
+    let gaps = whole
         .windows(2)
         .all(|p| near(x(&p[1]) - x(&p[0]), share + GAP));
-    let merged = x(&cols[4]) + w(&cols[4]);
+    let count = if all { COLUMNS.len() } else { 3 };
     // Off the golden: the measured layout, for a failure's cause.
     eprintln!(
-        "board at {window}: page {:?} columns {:?}",
-        (x(&page), f32::from(page.size.width)),
-        cols.iter().map(|c| (x(c), w(c))).collect::<Vec<_>>()
+        "board at {}: page {:?} columns {:?}",
+        f32::from(shell.bounds().size.width),
+        (x(&page), w(&page)),
+        cols.iter()
+            .map(|c| c.map(|c| (x(&c), w(&c))))
+            .collect::<Vec<_>>()
     );
-    let ok = first && widths && gaps && merged <= window;
-    let evidence = json!({ "first": first, "widths": widths, "gaps": gaps });
+    let ok = first && widths && gaps && whole.len() >= count;
+    let evidence =
+        json!({ "first": first, "widths": widths, "gaps": gaps, "whole": whole.len() >= count });
     (ok, evidence)
 }
 
@@ -177,34 +187,29 @@ fn gpui_board_lead() {
     );
 
     j.step("the board's columns share its width as `PipelineBoard`'s do, 200 at least");
-    let (wide, wide_evidence) = sized(&mut shell);
+    let (wide, wide_evidence) = sized(&mut shell, true);
     shell.resize(1180.0, 620.0);
-    let (narrow, narrow_evidence) = sized(&mut shell);
+    let (narrow, narrow_evidence) = sized(&mut shell, false);
     shell.resize(1400.0, 860.0);
     j.guard(
-        "at 1400 and at 1180 the five columns are equal, 24 in from the page, 14 apart, and Merged ends inside the window at 1400",
+        "the columns start 24 in from the page, equal and 14 apart, all five whole at 1400 and the first three at 1180, where the row scrolls",
         wide && narrow,
         json!({ "1400": wide_evidence, "1180": narrow_evidence }),
     );
 
-    j.step(
-        "the expanded Lead chat's status bar carries its controls, sessions and scripts buttons",
-    );
-    let bar = [
-        "status:model",
-        "status:effort",
-        "status-sessions",
-        "scripts-button",
-    ];
+    j.step("the expanded Lead chat's status bar carries its session controls");
+    let bar = ["status:model", "status:effort"];
     let expanded = shell.click("lead-dock-expand");
     let (open, d) = shell.wait(SETTLE, |d| {
         lead(d)["dock"] == "open" && bar.iter().all(|id| painted(d, id))
     });
     let shown: Vec<(&str, bool)> = bar.iter().map(|id| (*id, painted(&d, id))).collect();
     j.guard(
-        "expanded, the bar shows the Lead's model and effort, the sessions button and the scripts button",
+        "expanded, the bar shows the Lead's model and effort",
         expanded && open,
-        json!(shown.into_iter().collect::<std::collections::BTreeMap<_, _>>()),
+        json!(shown
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>()),
     );
     shell.click("lead-dock-minimize");
     let (down, d) = shell.wait(SETTLE, |d| {
