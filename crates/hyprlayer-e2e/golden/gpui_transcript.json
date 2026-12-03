@@ -426,11 +426,12 @@
       "step": "a long session left open while followed keeps a bounded window mounted as turns land",
       "guards": [
         {
-          "guard": "a second long turn into the open, followed session re-tails the window instead of mounting every row since it opened",
+          "guard": "a second long turn into the open, followed session re-tails the window by whole rows instead of mounting every row since it opened",
           "ok": true,
           "evidence": {
-            "topLevel": 364,
+            "topLevel": 524,
             "bounded": true,
+            "wholeRun": true,
             "following": true
           }
         }

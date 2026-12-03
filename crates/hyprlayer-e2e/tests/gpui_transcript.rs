@@ -1094,26 +1094,43 @@ fn gpui_transcript() {
 
     j.step("a long session left open while followed keeps a bounded window mounted as turns land");
     shell.clear_field();
-    goal_stub::control(&sandbox, "script", &long_turn());
+    // Ends on one folded run long enough to straddle where a re-tail by item would cut.
+    let reads = (0..160)
+        .flat_map(|i| {
+            [
+                format!(r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t-read-{i}","name":"Read","input":{{"file_path":"src/r{i}.rs"}}}}]}},"session_id":"{{sid}}"}}"#),
+                format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t-read-{i}","content":"fn r() {{}}","is_error":false}}]}},"session_id":"{{sid}}"}}"#),
+            ]
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    goal_stub::control(&sandbox, "script", &format!("{}\n{reads}", long_turn()));
     shell.type_text("E2E_LONG_AGAIN");
     let sent = shell.key("enter");
     let (replied, d) = shell.wait(SETTLE, |d| {
         row_id(d, "assistant", "counter is 2").is_some() && d["session"]["painted"] == true
     });
     goal_stub::clear(&sandbox, "script");
-    let window = &d["session"]["window"];
-    let at = |key: &str| window[key].as_u64().unwrap_or_default();
-    let mounted = at("topLevel") - at("start");
-    // Opening mounts the newest 120; a pinned start would mount both turns, about 360.
+    let top_level = d["session"]["window"]["topLevel"]
+        .as_u64()
+        .unwrap_or_default();
+    let mounted = rows(&d).len();
+    let whole = rows(&d).iter().any(|r| {
+        r["kind"] == "group"
+            && r["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Read 160 files"))
+    });
+    // Opening mounts the newest 120 rows; a pinned start would mount about 300 more.
     j.guard(
-        "a second long turn into the open, followed session re-tails the window instead of mounting every row since it opened",
+        "a second long turn into the open, followed session re-tails the window by whole rows instead of mounting every row since it opened",
         sent && replied
             && d["session"]["following"] == true
-            && at("topLevel") > 300
-            && mounted <= 150
-            && rows(&d).len() <= 150,
+            && top_level > 400
+            && mounted < 240
+            && whole,
         // How the stub's lines batch moves the count within the bound, so only the bound is kept.
-        json!({ "topLevel": at("topLevel"), "bounded": mounted <= 150, "following": d["session"]["following"] }),
+        json!({ "topLevel": top_level, "bounded": mounted < 240, "wholeRun": whole, "following": d["session"]["following"] }),
     );
 
     shell.quit();

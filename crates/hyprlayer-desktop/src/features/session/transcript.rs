@@ -57,7 +57,7 @@ use crate::keymap;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
-/// Top-level items past `TAIL_ITEMS` a followed window takes on before it re-tails.
+/// Rows past `TAIL_ITEMS` a followed window takes on before it re-tails.
 const FOLLOW_SLACK: usize = 30;
 /// `useCopyFeedback`'s 1200ms.
 const COPIED: Duration = Duration::from_millis(1200);
@@ -478,9 +478,12 @@ impl Transcript {
     /// While following, drop rows scrolled off the top, else an open session redraws all it ever showed.
     fn retail(&mut self) {
         let gap = f32::from(self.scroll.max_offset().y + self.scroll.offset().y);
-        let mounted = self.built.top_level - self.built.start;
-        if self.stuck && gap <= 2. && mounted > rows::TAIL_ITEMS + FOLLOW_SLACK {
-            self.built.first = None;
+        let rows = &self.built.rows;
+        // Whole rows, so a folded run keeps its id and count.
+        if self.stuck && gap <= 2. && rows.len() > rows::TAIL_ITEMS + FOLLOW_SLACK {
+            self.built.first = rows
+                .get(rows.len() - rows::TAIL_ITEMS)
+                .map(|r| r.id.clone());
         }
     }
 
