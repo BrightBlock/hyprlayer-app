@@ -125,19 +125,22 @@ mod tests {
             .map(|o| o.version.to_string())
     }
 
+    /// (case, channel, current, latest.json, rc.json, source, offered version)
+    type Row = (
+        &'static str,
+        ReleaseChannel,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+        InstallSource,
+        Option<&'static str>,
+    );
+
     #[test]
     fn the_offer_table() {
         use InstallSource::*;
         use ReleaseChannel::*;
-        let cases: &[(
-            &str,
-            ReleaseChannel,
-            &str,
-            Option<&str>,
-            Option<&str>,
-            InstallSource,
-            Option<&str>,
-        )] = &[
+        let cases: &[Row] = &[
             (
                 "a newer stable is offered",
                 Stable,
