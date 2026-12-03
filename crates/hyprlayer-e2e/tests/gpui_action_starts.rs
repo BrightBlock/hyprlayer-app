@@ -1,7 +1,8 @@
 //! How the app actions start through the GPUI shell, against `goal_stub`'s claude: the met goal's
 //! Validate plan when the server refuses the start, then, with the multiplexer's CLI default and a
 //! claude-code stub, Validate plan, Approve & build, a prompt's shortcut and a review's Resend each
-//! in its own agent tab, as `launchActionInCli` runs them, and an agent that fails to launch.
+//! in its own title-locked agent tab, as `launchActionInCli` runs them, an agent that fails to
+//! launch, and codex as the default engine, which takes prompts but no stage action.
 //! Needs `--features gpui`.
 #![cfg(unix)] // windows: the goal's checks are POSIX shell
 
@@ -362,9 +363,11 @@ fn gpui_action_starts() {
     );
 
     j.step("with the CLI default, a prompt's shortcut opens a claude-code tab typing its text");
-    let generals = staged(&io, &client, &ws, Stage::General).len();
     shell.open_plan_tab(&ws, &draft_path);
-    let (planned, _) = shell.wait(SETTLE, |d| active(d)["kind"] == "plan");
+    let (planned, d) = shell.wait(SETTLE, |d| active(d)["kind"] == "plan");
+    // The chord runs in the shown workstream, the one holding the plan's tab.
+    let here = text(&d, "/shell/route/workstream");
+    let generals = staged(&io, &client, &here, Stage::General).len();
     shell.key(&keymap::keystroke("mod+alt+u", mac()));
     let ping = agent_opened(&mut shell, "Ping");
     if let Some(terminal) = &ping {
@@ -374,7 +377,7 @@ fn gpui_action_starts() {
     let (started, d) = shell.wait(SETTLE, |d| {
         d["shell"]["prompts"]["last"] == json!({ "title": "Ping", "outcome": "started" })
     });
-    let native = staged(&io, &client, &ws, Stage::General).len() - generals;
+    let native = staged(&io, &client, &here, Stage::General).len() - generals;
     j.guard(
         "one claude-code agent tab titled Ping receives the prompt's text, and no general session starts",
         planned && started && ping_typed && agent_tabs(&d, "Ping").len() == 1 && native == 0,
@@ -457,6 +460,60 @@ fn gpui_action_starts() {
         "one claude-code agent tab titled Review receives the change request, the round is marked delivered, and no session starts",
         undelivered && resent && review_typed && marked && native.is_empty() && message.contains(ASK),
         json!({ "typed": review_typed, "delivered": marked, "sessions": native.len() }),
+    );
+
+    j.step("each action's agent tab holds its title, as `launchActionInCli` opens it locked");
+    let locked = shell.nav(|n, _, _| {
+        ["Validate", "Implement", "Ping", "Review"].map(|title| {
+            let held: Vec<bool> = (n.state.tabs.values())
+                .flat_map(|t| t.tabs.iter().map(|t| &t.spec))
+                .filter(|s| s.title == title)
+                .filter(|s| (s.key.as_deref()).is_some_and(|k| k.starts_with("agent:claude-code")))
+                .map(|s| s.title_locked)
+                .collect();
+            (title, held)
+        })
+    });
+    j.guard(
+        "the Validate, Implement, Ping and Review tabs are title-locked, so a PTY's title won't rename them",
+        locked.iter().all(|(_, held)| !held.is_empty() && held.iter().all(|l| *l)),
+        json!(locked.iter().cloned().collect::<std::collections::BTreeMap<_, _>>()),
+    );
+
+    j.step("with codex the default engine, Validate plan starts its native session, and a prompt still opens a codex tab");
+    io.handle().block_on(async {
+        set_engine(&mut j, &client, "codex", &pty_claude, &[]).await;
+        update_settings(&mut j, &client, |s| {
+            s.multiplexer.default_engine_id = "codex".into();
+        })
+        .await;
+    });
+    let (applied, _) = shell.wait(SETTLE, |d| d["shell"]["actionEngine"] != "claude-code");
+    shell.open_plan_tab(&ws, &draft_path);
+    let (planned, _) = shell.wait(SETTLE, |d| active(d)["kind"] == "plan");
+    shell.key(&keymap::keystroke("mod+alt+u", mac()));
+    let (pinged, _) = shell.wait(SETTLE, |d| {
+        let tab = active(d);
+        tab["title"] == "Ping"
+            && (tab["key"].as_str()).is_some_and(|k| k.starts_with("agent:codex"))
+            && d["shell"]["prompts"]["last"] == json!({ "title": "Ping", "outcome": "started" })
+    });
+    let before = validations(&io, &client, &ws).len();
+    let offered = offer(&mut shell);
+    let pressed = shell.click("goal-handoff-validate");
+    let deadline = Instant::now() + SETTLE;
+    while validations(&io, &client, &ws).len() == before && Instant::now() < deadline {
+        shell.wait(Duration::from_millis(200), |_| false);
+    }
+    let native = validations(&io, &client, &ws).len() - before;
+    let d = shell.dump();
+    let validate_tabs = (tabs(&d).into_iter())
+        .filter(|t| t["kind"] == "terminal" && t["title"] == "Validate")
+        .count();
+    j.guard(
+        "Validate plan starts one native validate session and opens no agent tab, as `actionEngine` keeps stage actions on claude-code, while Ping opens a codex tab",
+        applied && planned && pinged && offered && pressed && native == 1 && validate_tabs == 1,
+        json!({ "pingOnCodex": pinged, "validations": native, "validateTabs": validate_tabs }),
     );
 
     shell.quit();

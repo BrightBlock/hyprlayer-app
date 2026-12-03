@@ -113,6 +113,43 @@
           }
         }
       ]
+    },
+    {
+      "step": "each action's agent tab holds its title, as `launchActionInCli` opens it locked",
+      "guards": [
+        {
+          "guard": "the Validate, Implement, Ping and Review tabs are title-locked, so a PTY's title won't rename them",
+          "ok": true,
+          "evidence": {
+            "Implement": [
+              true
+            ],
+            "Ping": [
+              true
+            ],
+            "Review": [
+              true
+            ],
+            "Validate": [
+              true
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "with codex the default engine, Validate plan starts its native session, and a prompt still opens a codex tab",
+      "guards": [
+        {
+          "guard": "Validate plan starts one native validate session and opens no agent tab, as `actionEngine` keeps stage actions on claude-code, while Ping opens a codex tab",
+          "ok": true,
+          "evidence": {
+            "pingOnCodex": true,
+            "validations": 1,
+            "validateTabs": 1
+          }
+        }
+      ]
     }
   ]
 }
