@@ -8,6 +8,7 @@ use hyprlayer_client::editors::EditorTarget;
 use hyprlayer_client::hosts::{self, Target};
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::{Ssh, SshSetup};
+use hyprlayer_client::update::UpdateConfig;
 use hyprlayer_core::system::{self, FullDiskAccess};
 use hyprlayer_server::APP_IDENTIFIER;
 
@@ -167,6 +168,8 @@ pub struct Config {
     pub home: Option<PathBuf>,
     /// `main` sets it, so a test never reads the machine's privacy database.
     pub disk_access: DiskAccess,
+    /// Where updates come from; no install source, as a test or dev build has, never checks.
+    pub updates: UpdateConfig,
     /// The running version and its release notes; a test brings its own.
     pub release: Release,
 }
@@ -195,6 +198,7 @@ impl Config {
             browsers: Editors::Fixed(Vec::new()),
             home: None,
             disk_access: DiskAccess::Fixed(FullDiskAccess::Unknown),
+            updates: UpdateConfig::new(crate::update::running(), None),
             release: Release::bundled(),
             identifier,
             paths,

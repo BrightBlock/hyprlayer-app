@@ -198,6 +198,8 @@ impl Global for Services {}
 pub struct Navigation {
     pub connection: Entity<Connection>,
     pub hosts: Entity<Hosts>,
+    /// The desktop's own updates, which Settings › General draws.
+    pub updates: Entity<crate::update::Updates>,
     pub io: Io,
     pub services: crate::services::Services,
     pub workshop: Option<Entity<crate::features::workshop::WorkshopPage>>,
@@ -372,6 +374,7 @@ impl Navigation {
         workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
         store: ClientState,
+        updates: Entity<crate::update::Updates>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
@@ -463,6 +466,15 @@ impl Navigation {
                 this.status_open &= hosts.read(cx).confirm.is_none();
                 cx.notify();
             }),
+            cx.observe(&updates, |this, updates, cx| {
+                this.store.save_updates(&updates.read(cx).memory);
+            }),
+            cx.subscribe(
+                &updates,
+                |this, _, event: &crate::update::UpdateEvent, cx| {
+                    this.show_toast(crate::update::toast(event, cx.weak_entity()), cx);
+                },
+            ),
             cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| match event {
                 HostsEvent::Toast { message, bad } => {
                     let tone = if *bad { Tone::Bad } else { Tone::Ok };
@@ -536,6 +548,7 @@ impl Navigation {
         Self {
             connection,
             hosts,
+            updates,
             io,
             services,
             workshop: None,
@@ -719,7 +732,8 @@ impl Navigation {
         self.settings_view
             .get_or_insert_with(|| {
                 let (nav, store) = (cx.weak_entity(), store.clone());
-                cx.new(|cx| SettingsPage::new(nav, store, cx))
+                let updates = self.updates.clone();
+                cx.new(|cx| SettingsPage::new(nav, store, updates, cx))
             })
             .clone()
     }

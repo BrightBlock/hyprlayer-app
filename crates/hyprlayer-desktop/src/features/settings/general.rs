@@ -1,5 +1,5 @@
-//! General (`GeneralSettings.tsx`): this version's notes, the Hyprlayer card, the default harness,
-//! tab titles, recaps, quitting and the setup wizard.
+//! General (`GeneralSettings.tsx`): this version's notes, Updates, the Hyprlayer card, the default
+//! harness, tab titles, recaps, quitting and the setup wizard.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -25,6 +25,7 @@ use super::bundle::HyprlayerCard;
 use super::models;
 use super::store::Settings;
 use super::ui::{self, click, pick};
+use super::updates;
 use super::{Ctx, Section, Tab, DEFAULT_HARNESSES};
 use crate::config::Editors;
 use crate::error::UiError;
@@ -57,6 +58,7 @@ fn default_harness(s: &AppSettings) -> &str {
 impl General {
     pub fn new(ctx: &Ctx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&ctx.settings, |_, _, cx| cx.notify()).detach();
+        cx.observe(&ctx.updates, |_, _, cx| cx.notify()).detach();
         if let Some(nav) = ctx.nav.upgrade() {
             cx.observe(&nav, |this, _, cx| {
                 this.end_visit(cx);
@@ -285,6 +287,7 @@ impl Render for General {
             .gap(zpx(14.0))
             .when_some(error, |el, e| el.child(ui::note(e.message, true, cx)))
             .children(notes.map(|e| notes_card(&e, cx)))
+            .child(updates::card(&self.ctx.updates, cx))
             .child(self.hyprlayer.clone())
             .child(
                 ui::card(cx)
@@ -464,6 +467,7 @@ impl Tab for General {
             "browsers": self.browser_choices().into_iter().map(|c| json!({ "value": c.value, "label": c.label })).collect::<Vec<_>>(),
             "error": store.error.as_ref().map(|e| &e.message),
             "hyprlayer": self.hyprlayer.read(cx).dump(cx),
+            "updates": updates::dump(self.ctx.updates.read(cx)),
             "releaseNotes": self.notes_shown.filter(|shown| *shown).and(self.release_notes(cx)).map(|e| json!({ "version": e.version, "notes": e.notes.len() })),
         })
     }
