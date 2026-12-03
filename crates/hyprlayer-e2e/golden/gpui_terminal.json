@@ -256,6 +256,26 @@
       ]
     },
     {
+      "step": "files dropped from Finder paste their escaped paths, uploaded first for a remote server",
+      "guards": [
+        {
+          "guard": "a local drop is one bracketed paste of both paths, backslash-escaped and space-separated",
+          "ok": true,
+          "evidence": {
+            "bracketed": true
+          }
+        },
+        {
+          "guard": "a remote drop uploads the file and pastes the stored attachment's path",
+          "ok": true,
+          "evidence": {
+            "pasted": true,
+            "landed": true
+          }
+        }
+      ]
+    },
+    {
       "step": "the link drops; on reconnect both tabs reattach from their history counts",
       "guards": [
         {
@@ -488,6 +508,20 @@
           "ok": true,
           "evidence": {
             "stopped": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Run's Configure opens the project's settings dialog; Escape closes it",
+      "guards": [
+        {
+          "guard": "Configure closes the menu and opens this project's settings, Scripts shown",
+          "ok": true,
+          "evidence": {
+            "menu": true,
+            "dialog": true,
+            "closed": true
           }
         }
       ]

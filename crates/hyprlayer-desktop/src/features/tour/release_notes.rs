@@ -52,6 +52,8 @@ struct Persisted {
 pub struct ReleaseNotesStore {
     state: Persisted,
     pub open: Option<ReleaseNotes>,
+    /// See all changes: Settings shows this version's notes on its next visit even though they are seen.
+    reveal: Option<String>,
     stored_at_launch: bool,
     writer: Writer,
 }
@@ -63,6 +65,7 @@ impl ReleaseNotesStore {
         Self {
             state,
             open: None,
+            reveal: None,
             stored_at_launch,
             writer: Writer::new(path, io),
         }
@@ -85,6 +88,30 @@ impl ReleaseNotesStore {
     pub fn dismiss(&mut self) {
         if let Some(open) = self.open.take() {
             self.settle(open.version);
+        }
+    }
+
+    pub fn see_all(&mut self) {
+        self.reveal = self.open.as_ref().map(|e| e.version.clone());
+        self.dismiss();
+    }
+
+    /// Settings › General shows `entry` while it is unseen or revealed.
+    pub fn in_settings(&self, entry: &ReleaseNotes) -> bool {
+        self.reveal.as_deref() == Some(entry.version.as_str())
+            || self
+                .seen_version()
+                .is_none_or(|seen| compare_versions(&entry.version, seen).is_gt())
+    }
+
+    /// A Settings visit counts as seeing `entry`; it never moves the seen version back or closes the card.
+    pub fn seen_in_settings(&mut self, entry: &ReleaseNotes) {
+        self.reveal = None;
+        let newer = self
+            .seen_version()
+            .is_none_or(|seen| compare_versions(&entry.version, seen).is_gt());
+        if newer {
+            self.settle(entry.version.clone());
         }
     }
 

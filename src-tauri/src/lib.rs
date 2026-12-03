@@ -217,6 +217,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::ollama::ollama_set_selected_models,
             commands::ollama::ollama_set_default_model,
             commands::terminal::terminal_open,
+            commands::terminal::terminal_stage_drop,
             commands::terminal::agent_open,
             commands::terminal::pty_launch,
             commands::terminal::list_pty_agents,

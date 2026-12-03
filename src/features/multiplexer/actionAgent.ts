@@ -92,7 +92,7 @@ export function launchActionInCli(workstreamId: string, action: ActionAgent): Pr
   }).then((launched) => {
     if (launched) return true;
     // Left open, the tab would relaunch a bare CLI without the prompt.
-    closeAgent(workstreamId, shellId);
+    void closeAgent(workstreamId, shellId);
     updateWorkstreamTabs((all) => {
       const current = all[workstreamId];
       return current ? { ...all, [workstreamId]: removeShellState(current, shellId) } : all;

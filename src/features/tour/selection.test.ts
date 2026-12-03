@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { compareVersions, owesFirstRun, pathSteps, seenThrough, startsOwedFirstRun, whatsNewSteps } from "./selection";
+import { compareVersions } from "@/lib/version";
+import { owesFirstRun, pathSteps, seenThrough, startsOwedFirstRun, whatsNewSteps } from "./selection";
 import { PRE_TOUR_VERSION, STEPS, type TourStep } from "./steps";
 
 const step = (id: string, since: string, feature = id): TourStep => ({

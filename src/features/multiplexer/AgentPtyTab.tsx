@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { TakeSizeButton } from "@/components/TakeSizeButton";
-import { Spinner } from "@/components/ui";
+import { DropOverlay, Spinner } from "@/components/ui";
 import { monoFontStack } from "@/lib/appearance";
 import { commands } from "@/lib/bindings";
 import { onServerReconnected } from "@/lib/events";
@@ -16,6 +16,7 @@ import {
   useTerminalThemeSync,
   useTerminalZoom,
 } from "@/lib/terminal/terminalChrome";
+import { useTerminalDrop } from "@/lib/terminal/terminalDrop";
 import { createTerminalEngine, type TerminalEngine } from "@/lib/terminal/terminalEngine";
 import { xtermThemeFromCss } from "@/lib/terminal/terminalTheme";
 import { useScriptsStore } from "@/features/session/scriptsStore";
@@ -96,6 +97,8 @@ export function AgentPtyTab({
 
   const fontSize = useTerminalZoom(engineRef, idRef, sizesRef);
   useTerminalThemeSync(engineRef);
+  const dropRef = useRef<HTMLDivElement>(null);
+  const dragOver = useTerminalDrop(dropRef, engineRef, workstreamId);
 
   const agent = useAgentState(workstreamId, shellId);
   const bypassOn = !!agent?.bypass;
@@ -260,7 +263,7 @@ export function AgentPtyTab({
     restartRef.current = (opts: Omit<AgentLaunchSession, "sessionId">) => {
       if (disposed) return;
       void (async () => {
-        closeAgent(workstreamId, shellId);
+        void closeAgent(workstreamId, shellId);
         idRef.current = undefined;
         eng.reset();
         feed.restart();
@@ -480,8 +483,9 @@ export function AgentPtyTab({
           if (!refuseShared("Model")) restartRef.current?.({ resume: true, bypass: bypassOn, ...relaunch });
         }}
       />
-      <div className="relative min-h-0 flex-1">
+      <div ref={dropRef} className="relative min-h-0 flex-1">
         <div ref={hostRef} className="absolute inset-2 overflow-hidden" />
+        {dragOver && <DropOverlay icon="doc" label="Drop to paste path" />}
         {sizeOwner === false && (
           <TakeSizeButton terminalId={() => idRef.current} fit={() => engineRef.current?.fit()} />
         )}
