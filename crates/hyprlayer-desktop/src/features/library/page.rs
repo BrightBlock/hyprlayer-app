@@ -96,6 +96,20 @@ enum Prompt {
     Saving(Target),
 }
 
+impl Prompt {
+    fn dump(&self) -> Value {
+        let (state, target) = match self {
+            Self::Asking(t) => ("asking", t),
+            Self::Saving(t) => ("saving", t),
+        };
+        let target = match target {
+            Target::Doc(id) => json!({ "doc": id }),
+            Target::Project(name) => json!({ "project": name }),
+        };
+        json!({ "state": state, "target": target })
+    }
+}
+
 /// Where the blocked navigation was going: another doc, or another project's Library.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Target {
@@ -419,7 +433,12 @@ impl LibraryPage {
                         .text_color(t.ink_dim)
                         .child("This document has unsaved changes."),
                 ))
-                .children(error.map(|e| error_note(e.message, e.remedy, cx)))
+                .children(error.map(|e| {
+                    tracked(
+                        "doc-unsaved-error",
+                        error_note(e.message, e.remedy, cx).relative(),
+                    )
+                }))
                 .footer(
                     div()
                         .w_full()
@@ -821,6 +840,7 @@ impl LibraryPage {
             "breadcrumb": self.breadcrumb(&self.projects(cx), cx).dump(),
             "detail": self.shown().map(|d| d.read(cx).dump(cx)),
             "sync": self.sync.read(cx).dump(cx),
+            "prompt": self.pending.as_ref().map(Prompt::dump),
         })
     }
 

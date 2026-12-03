@@ -473,6 +473,24 @@ pub fn register(cx: &mut App) {
     kinds::register(DOC, tab::Kind, cx);
 }
 
+/// How many reads after a save fail before they reach the server.
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+pub static FAIL_SAVED_READS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+fn saved_read_fails() -> bool {
+    use std::sync::atomic::Ordering;
+    FAIL_SAVED_READS
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_ok()
+}
+
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", feature = "test-support")))]
+fn saved_read_fails() -> bool {
+    false
+}
+
 /// Keyed by the id `get_doc` resolves: an indexed id or the doc's path.
 pub(crate) struct Doc {
     pub id: String,
@@ -533,7 +551,15 @@ impl Source for Doc {
                 head,
                 ..sent
             };
-            Ok(match client.get_doc(id).await {
+            let fresh = match saved_read_fails() {
+                true => Err(UiError {
+                    code: "read_failed".into(),
+                    message: "The read after the save failed.".into(),
+                    remedy: None,
+                }),
+                false => client.get_doc(id).await.map_err(UiError::from),
+            };
+            Ok(match fresh {
                 Ok(fresh) if (fresh.mtime_ms - saved.mtime_ms).abs() < 0.5 => base(fresh),
                 _ => ours,
             })
