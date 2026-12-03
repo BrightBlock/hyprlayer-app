@@ -1,0 +1,33 @@
+# Maintainer: Jon Tsiros <jon@brightblock.ai>
+
+pkgname=@PKGNAME@
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc="@PKGDESC@"
+arch=('x86_64')
+url="@HOMEPAGE@"
+license=('LicenseRef-proprietary')
+depends=('glibc' 'gcc-libs' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'vulkan-icd-loader'
+         'fontconfig' 'freetype2' 'git' 'hicolor-icon-theme')
+optdepends=('claude-code: run Claude Code agent sessions in-app'
+            'nodejs: runtime for agent CLIs installed through npm')
+# The stable and rc packages are the two AUR channels: installing one replaces the other.
+provides=(@PROVIDES@)
+conflicts=(@CONFLICTS@)
+options=('!strip' '!debug' '!emptydirs')
+_version=@VERSION@
+_deb=@DEB@
+source=("${_deb}::https://github.com/@RELEASES_REPO@/releases/download/v${_version}/${_deb}")
+sha256sums=('@SHA256@')
+noextract=("${_deb}")
+
+package() {
+  local _unpack="${srcdir}/deb"
+  rm -rf "${_unpack}"
+  install -d "${_unpack}"
+  bsdtar -xf "${srcdir}/${_deb}" -C "${_unpack}"
+  bsdtar -xpf "${_unpack}"/data.tar* -C "${pkgdir}"
+
+  # The app reads the installed package as its update channel: it offers `paru -Syu` and the switch command.
+  echo @INSTALL_SOURCE@ > "${pkgdir}@LINUX_LIB_DIR@/install-source"
+}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=@PRODUCT_NAME@
+Comment=Spec-driven development with coding agents
+Exec=@LINUX_BIN@
+Icon=@LINUX_BIN@
+Terminal=false
+Categories=Development;
+StartupWMClass=@LINUX_WM_CLASS@
