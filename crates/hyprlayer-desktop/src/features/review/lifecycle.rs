@@ -665,7 +665,7 @@ impl LifecycleSteps {
             }
             // The webview also jumps to the report; GPUI's transcript has no jump yet.
             Act::Open { session, title } => open_session(&place, session, title, cx),
-            Act::OpenPr(url) => cx.open_url(url),
+            Act::OpenPr(url) => crate::effects::open_link(url.clone(), cx),
             Act::Ship => {
                 if let Some(ship) = seams.ship {
                     ship(&place, window, cx);

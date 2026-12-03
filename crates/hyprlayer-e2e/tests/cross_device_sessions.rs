@@ -37,11 +37,11 @@ if [ -n "$oneshot" ]; then
   exit 0
 fi
 [ -n "$mode" ] && printf 'spawn %s\n' "$mode" >> "$(dirname "$0")/../spawns.log"
-printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","permissionMode":"%s","tools":[]}\n' "$sid" "$mode"
 turn=0
 while IFS= read -r line; do
   case "$line" in *control_response*) continue ;; esac
   turn=$((turn + 1))
+  [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","permissionMode":"%s","tools":[]}\n' "$sid" "$mode"
   case "$line" in
     *ASK_PERMISSION*)
       printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo hi"}}}\n' "$turn"

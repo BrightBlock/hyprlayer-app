@@ -29,9 +29,20 @@ use hyprlayer_server::streams::StreamStartOpts;
 const IO: Duration = Duration::from_secs(20);
 
 /// Replies to every user turn and logs what it was given: each spawn's argv to
-/// `<sandbox>/argv.log` behind a `--spawn` marker, each stdin line to `harness.log`.
+/// `<sandbox>/argv.log` behind a `--spawn` marker, the appended prompt file's text in place of
+/// its path, and each stdin line to `harness.log`.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
-printf '%s\n' "--spawn" "$@" >> "$(dirname "$0")/../argv.log"
+prev=""
+{
+  printf '%s\n' "--spawn"
+  for a in "$@"; do
+    case "$prev" in
+      --append-system-prompt-file) cat "$a"; printf '\n' ;;
+      *) printf '%s\n' "$a" ;;
+    esac
+    prev="$a"
+  done
+} >> "$(dirname "$0")/../argv.log"
 sid=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -882,7 +893,9 @@ async fn review_lifecycle() {
         json!({ "rules": rules }),
     );
     let appended = spawn_of(&sandbox, &implement).and_then(|args| {
-        let flag = args.iter().position(|a| a == "--append-system-prompt")?;
+        let flag = args
+            .iter()
+            .position(|a| a == "--append-system-prompt-file")?;
         args.get(flag + 1).cloned()
     });
     j.guard(
@@ -910,7 +923,7 @@ async fn review_lifecycle() {
         "a session for any other stage gets no instruction",
         other
             .as_ref()
-            .is_some_and(|args| !args.iter().any(|a| a == "--append-system-prompt")),
+            .is_some_and(|args| !args.iter().any(|a| a == "--append-system-prompt-file")),
         json!({ "spawned": other.is_some() }),
     );
     let status = sandbox.git(&worktree, &["status", "--porcelain", "-uall"]);

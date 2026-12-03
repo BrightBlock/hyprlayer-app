@@ -16,8 +16,9 @@ use gpui::{
     Window,
 };
 use hyprlayer_client::terminal::FrameScreen;
+use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::models::TerminalEvent;
-use hyprlayer_models::{PtyLaunchSession, ScriptKind, TerminalTheme};
+use hyprlayer_models::{PtyAgentState, PtyLaunchSession, ScriptKind, TerminalTheme};
 use hyprlayer_server::client::{RpcClient, TerminalStream};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::terminal::{
@@ -30,11 +31,14 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 
+use super::detect::{self, AgentState, Tail};
 use crate::connection::{Connection, Notice};
 use crate::effects::{self, Effect};
+use crate::features::system::notifications;
 use crate::io::Io;
 use crate::keymap::COMMANDS;
-use crate::tabs::kinds::{self, TabPlace, TabUpdate};
+use crate::navigation::{Services, Toast, Tone};
+use crate::tabs::kinds::{self, Change, TabPlace, TabUpdate};
 
 /// The browsers' transient-activation window `terminalEngine.ts` gates a program's copy by.
 const USER_GESTURE: Duration = Duration::from_secs(5);
@@ -102,6 +106,14 @@ impl Kind {
         }
     }
 
+    /// The engine whose blocked prompts its output is read for; an attached PTY's is its listing's.
+    fn engine(&self) -> &str {
+        match self {
+            Self::Agent { engine, .. } => engine,
+            _ => "",
+        }
+    }
+
     /// A shell or agent PTY is the tab's own, so closing the tab ends it.
     pub(super) fn owns_pty(&self) -> bool {
         matches!(
@@ -118,6 +130,7 @@ enum Msg {
         stream: u64,
         resumed: bool,
         session: Option<String>,
+        hooked: bool,
     },
     Event(u64, TerminalEvent),
     Ended(u64),
@@ -133,6 +146,16 @@ pub enum Lifecycle {
 }
 
 impl gpui::EventEmitter<Lifecycle> for TerminalView {}
+
+/// An unhooked agent's detected state changed, so its tab's dot repaints.
+pub struct Detected;
+
+impl gpui::EventEmitter<Detected> for TerminalView {}
+
+/// An agent PTY, whose state its output tells while no hooks report it.
+fn watches(kind: &Kind) -> bool {
+    matches!(kind, Kind::Agent { .. } | Kind::Attach { .. })
+}
 
 /// The stream's own state; a reattach starts a new generation and drops the old one's messages.
 #[derive(Default)]
@@ -194,6 +217,11 @@ pub struct TerminalView {
     attaches: u64,
     resumes: u64,
     copies: Vec<String>,
+    /// An agent's output tail while no hooks report its state.
+    tail: Option<Tail>,
+    quiet: Option<Task<()>>,
+    /// A hooked agent's last reported state, for its blocked edge.
+    reported: Option<PtyAgentState>,
     _drain: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -252,10 +280,14 @@ impl TerminalView {
         };
         let view = cx.entity().downgrade();
         let subscriptions = vec![
-            cx.subscribe(&connection, |this, _, notice, cx| {
-                if matches!(notice, Notice::Connected) {
+            cx.subscribe(&connection, |this, _, notice, cx| match notice {
+                Notice::Connected => {
                     this.reattach(cx);
+                    this.reconcile_agent(cx);
                 }
+                Notice::Runtime(event) => this.follow_agent(event, cx),
+                Notice::EventsMissed => this.reconcile_agent(cx),
+                Notice::Lost => {}
             }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.on_focus_in(&focus, window, |this, _, cx| {
@@ -275,6 +307,7 @@ impl TerminalView {
                 }
             }),
         ];
+        let tail = watches(&kind).then(Tail::default);
         Self {
             kind,
             launch: PtyLaunchSession::default(),
@@ -310,9 +343,18 @@ impl TerminalView {
             attaches: 0,
             resumes: 0,
             copies: Vec::new(),
+            tail,
+            quiet: None,
+            reported: None,
             _drain: drain,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// An app action's launch, carrying its first prompt.
+    pub(super) fn with_launch(mut self, launch: PtyLaunchSession) -> Self {
+        self.launch = launch;
+        self
     }
 
     /// Ends this view's stream, and its PTY if the tab owns it; an open still in flight ends what it opens.
@@ -364,6 +406,9 @@ impl TerminalView {
             ..Link::default()
         };
         self.clear();
+        self.tail = Some(Tail::default());
+        self.quiet = None;
+        self.reported = None;
         self.start(cx);
         cx.notify();
     }
@@ -392,13 +437,14 @@ impl TerminalView {
         self.io.handle().spawn(async move {
             let opened = open(&client, kind, terminal, launch, cols, rows).await;
             match opened {
-                Ok((terminal, stream, events, session)) => {
+                Ok((terminal, stream, events, session, hooked)) => {
                     let _ = tx.send(Msg::Opened {
                         generation,
                         terminal: terminal.clone(),
                         stream,
                         resumed: false,
                         session,
+                        hooked,
                     });
                     let owned = owned.then_some(terminal);
                     relay_until_closed(&client, &tx, generation, events, stream, owned, closed)
@@ -435,6 +481,7 @@ impl TerminalView {
                         stream,
                         resumed: attached.resumed,
                         session: None,
+                        hooked: false,
                     });
                     let owned = owned.then_some(terminal);
                     relay_until_closed(
@@ -466,7 +513,12 @@ impl TerminalView {
                 stream,
                 resumed,
                 session,
+                hooked,
             } if generation == self.link.generation => {
+                if hooked {
+                    self.tail = None;
+                    self.quiet = None;
+                }
                 self.link.stream = Some(stream);
                 self.session = session.or(self.session.take());
                 self.attaches += 1;
@@ -490,6 +542,7 @@ impl TerminalView {
                 }
                 cx.emit(Lifecycle::Opened(terminal.clone()));
                 self.terminal = Some(terminal);
+                self.launch.first_prompt = None;
                 // A reattach comes on a new connection, so the old writer's client is gone.
                 self.link.writer = self.writer(cx);
                 if let Some((cols, rows)) = self.fit {
@@ -503,6 +556,9 @@ impl TerminalView {
                 log::warn!("terminal: {error}");
                 self.error = Some(error);
                 cx.emit(Lifecycle::Failed);
+                if self.launch.first_prompt.take().is_some() {
+                    self.action_failed(cx);
+                }
             }
             Msg::Ended(generation) if generation == self.link.generation => {
                 self.link.stream = None;
@@ -527,6 +583,7 @@ impl TerminalView {
                 let bytes = B64.decode(data).unwrap_or_default();
                 self.screen.write(&bytes);
                 self.frames += 1;
+                self.read_state(&bytes, cx);
                 if let Some(seq) = frame {
                     self.link.history = offset;
                     if let (Some(stream), Some(client)) = (self.link.stream, self.client(cx)) {
@@ -550,10 +607,164 @@ impl TerminalView {
             }
             TerminalEvent::Exited { code } => {
                 self.exited = Some(code);
+                self.quiet = None;
+                if let Some(tail) = self.tail.as_mut() {
+                    if std::mem::replace(&mut tail.state, AgentState::Idle) != AgentState::Idle {
+                        cx.emit(Detected);
+                    }
+                }
                 self.screen.write(b"\r\n\x1b[2m[process exited]\x1b[0m\r\n");
                 cx.emit(Lifecycle::Exited);
             }
         }
+    }
+
+    /// `onDetectEvent`: each chunk reads as working, and output stopped for `QUIET` reads again.
+    fn read_state(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let Some(tail) = self.tail.as_mut() else {
+            return;
+        };
+        tail.push(bytes);
+        self.settle(false, cx);
+        self.quiet = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(detect::QUIET).await;
+            let _ = this.update(cx, |this, cx| this.settle(true, cx));
+        }));
+    }
+
+    /// `recompute`: a change repaints the dot, and a block notifies.
+    fn settle(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        let engine = self.detect_engine(cx);
+        let Some(tail) = self.tail.as_mut() else {
+            return;
+        };
+        if !tail.settle(&engine, quiet) {
+            return;
+        }
+        let blocked = tail.state == AgentState::Blocked;
+        cx.emit(Detected);
+        if blocked {
+            self.notify_blocked(&engine, cx);
+        }
+    }
+
+    /// `rt.engine.id`: an attached PTY's engine is its listing's.
+    fn detect_engine(&self, cx: &App) -> String {
+        match &self.kind {
+            Kind::Attach { terminal } => (self.place.as_ref())
+                .zip(cx.try_global::<Services>().and_then(|s| s.nav.upgrade()))
+                .and_then(|(place, nav)| nav.read(cx).pty_agent(&place.workstream, terminal, cx))
+                .map(|a| a.engine_id)
+                .unwrap_or_default(),
+            kind => kind.engine().to_string(),
+        }
+    }
+
+    /// The server reports only hooked agents, so its first report for this PTY retires the regex.
+    fn follow_agent(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        if let RuntimeEvent::PtyAgentChanged {
+            terminal_id,
+            engine_id,
+            state,
+            ..
+        } = event
+        {
+            if self.terminal.as_deref() == Some(terminal_id.as_str()) {
+                self.reported_state(engine_id, *state, cx);
+            }
+        }
+    }
+
+    /// `reconcilePtyAgents`: a report missed while the link was down still gets its blocked edge.
+    fn reconcile_agent(&mut self, cx: &mut Context<Self>) {
+        let (Some(terminal), Some(client)) = (self.terminal.clone(), self.client(cx)) else {
+            return;
+        };
+        let listed = self
+            .io
+            .spawn(async move { client.list_pty_agents(None).await });
+        cx.spawn(async move |this, cx| {
+            let agent = (listed.await.ok().and_then(Result::ok).into_iter().flatten())
+                .find(|a| a.terminal_id == terminal && a.hooked);
+            if let Some(a) = agent {
+                let _ = this.update(cx, |this, cx| {
+                    this.reported_state(&a.engine_id, a.state, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reported_state(&mut self, engine: &str, state: PtyAgentState, cx: &mut Context<Self>) {
+        if self.tail.take().is_some() {
+            self.quiet = None;
+            cx.emit(Detected);
+        }
+        let blocked = |s: PtyAgentState| {
+            matches!(
+                s,
+                PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
+            )
+        };
+        let was = self.reported.replace(state);
+        if blocked(state) && !was.is_some_and(blocked) {
+            self.notify_blocked(engine, cx);
+        }
+    }
+
+    /// Left open, an action's tab would relaunch a bare CLI without its prompt.
+    fn action_failed(&self, cx: &mut App) {
+        let Some(place) = &self.place else {
+            return;
+        };
+        let Some(nav) = cx.try_global::<Services>().and_then(|s| s.nav.upgrade()) else {
+            return;
+        };
+        let settings = nav.read(cx).services.settings.read(cx).view();
+        let label = super::kind::engine_label(self.kind.engine(), settings.as_ref());
+        let toast = Toast::new(format!("{} didn't start", place.spec.title), Tone::Bad).body(
+            format!("{label} failed to launch. Check that it is installed."),
+        );
+        nav.update(cx, |n, cx| n.show_toast(toast, cx));
+        kinds::request(place, Change::Close, cx);
+    }
+
+    /// `maybeNotifyBlocked`: only for a tab's agent, with the window out of focus.
+    fn notify_blocked(&self, engine: &str, cx: &mut App) {
+        let Some(place) = &self.place else {
+            return;
+        };
+        let Some(nav) = cx.try_global::<Services>().and_then(|s| s.nav.upgrade()) else {
+            return;
+        };
+        if notifications::window_active(cx) {
+            return;
+        }
+        let nav = nav.read(cx);
+        let settings = nav.services.settings.read(cx).view();
+        let Some(ws) = (settings.as_ref())
+            .is_none_or(|s| s.multiplexer.notify_on_blocked)
+            .then(|| nav.workstream(&place.workstream, cx))
+            .flatten()
+        else {
+            return;
+        };
+        let label = super::kind::engine_label(engine, settings.as_ref());
+        let from = notifications::Source {
+            id: &ws.item.id,
+            title: &ws.item.title,
+        };
+        notifications::needs_attention(settings.as_ref(), from, &label, cx);
+    }
+
+    /// The PTY it shows, once opened.
+    pub fn terminal_id(&self) -> Option<&str> {
+        self.terminal.as_deref()
+    }
+
+    /// An unhooked agent's state as its output reads; `None` while hooks report it.
+    pub fn detected(&self) -> Option<AgentState> {
+        self.tail.as_ref().map(|t| t.state)
     }
 
     /// One write in flight per PTY, anything typed meanwhile batched behind it (`terminalInput.ts`).
@@ -975,7 +1186,7 @@ impl TerminalView {
             // X11 and Wayland's middle-click paste reads the primary selection.
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             if let Some(text) = self.selection.map(|s| s.text(self.screen.terminal())) {
-                cx.write_to_primary(gpui::ClipboardItem::new_string(text));
+                crate::effects::run(crate::effects::Effect::CopyPrimary { text }, cx);
             }
         }
         cx.notify();
@@ -1160,7 +1371,8 @@ fn clipboard(k: &Keystroke) -> Option<&str> {
 }
 
 /// The PTY's id, its stream, and the provider session an agent's launch reported.
-type Opened = (String, u64, TerminalStream, Option<String>);
+/// The PTY, its stream, the provider session an agent launch reported, and whether hooks report it.
+type Opened = (String, u64, TerminalStream, Option<String>, bool);
 
 async fn open(
     client: &RpcClient,
@@ -1177,13 +1389,15 @@ async fn open(
             .await
             .map_err(wire)?;
         match attached {
-            Some(attached) => return Ok((terminal, attached.stream_id, attached.events, None)),
+            Some(attached) => {
+                return Ok((terminal, attached.stream_id, attached.events, None, false))
+            }
             // As `TerminalTab.tsx` does, a restored shell whose PTY ended starts a fresh one.
             None if matches!(kind, Kind::Shell { .. }) => {}
             None => return Err(format!("terminal {terminal} has ended")),
         }
     }
-    let fresh = |(terminal, stream, events)| (terminal, stream, events, None);
+    let fresh = |(terminal, stream, events)| (terminal, stream, events, None, false);
     match kind {
         Kind::Shell { workstream } => client
             .terminal_open_stream(workstream, cols, rows)
@@ -1200,6 +1414,7 @@ async fn open(
                 stream,
                 events,
                 launched.provider_session_id,
+                launched.hooked,
             ))
         }
         // As `ScriptRunView` with no attach id: the server stops a Run already up first.

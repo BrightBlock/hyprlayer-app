@@ -1,7 +1,7 @@
 //! `lib/notifications.ts`: a notification posts when the user wants them, and on macOS the app
 //! plays its own sound once one posted (`play_sound`); elsewhere the system's carries it.
 
-use gpui::{App, Task};
+use gpui::{App, Global, Task};
 use hyprlayer_core::settings::AppSettings;
 
 use crate::effects::{self, Effect, Refused};
@@ -37,6 +37,44 @@ pub fn dispatch(
         }
     })
     .detach();
+}
+
+/// `document.hasFocus()`: whether the app's window is the user's.
+struct Focus(bool);
+
+impl Global for Focus {}
+
+pub fn set_window_active(active: bool, cx: &mut App) {
+    cx.set_global(Focus(active));
+}
+
+pub fn window_active(cx: &App) -> bool {
+    cx.try_global::<Focus>().is_none_or(|f| f.0)
+}
+
+/// A workstream's id and title, which name where a notification came from.
+pub struct Source<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+}
+
+/// `notifyNeedsAttention`.
+pub fn needs_attention(settings: Option<&AppSettings>, ws: Source, stage: &str, cx: &mut App) {
+    let title = format!("{} needs you", ws.title);
+    let body = format!("Agent paused in {stage} . Waiting for your input.");
+    dispatch(settings, title, body, Some(ws.id.to_string()), cx);
+}
+
+/// `notifyGoal` and `notifyFromAgent`.
+pub fn from_workstream(
+    settings: Option<&AppSettings>,
+    ws: Source,
+    title: &str,
+    body: String,
+    cx: &mut App,
+) {
+    let title = format!("{}: {title}", ws.title);
+    dispatch(settings, title, body, Some(ws.id.to_string()), cx);
 }
 
 /// `sendTestNotification`: the sound plays whatever the setting says.

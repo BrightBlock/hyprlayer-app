@@ -20,6 +20,9 @@ mkdir -p /build
 # Other trees build into /target too, and cargo trusts source mtimes.
 tar -xzf "$SRC_TARBALL" -C /build --touch
 cd /build
+# vendor/zig-pkg into Zig's cache: ghostty-vt's build then never fetches from deps.files.ghostty.org.
+. scripts/zig.sh
+hl_zig "$PWD"
 
 # The release leg's own invocation, so both compile the same units.
 HYPRLAYER_SIDECAR_TARGET="$TRIPLE" node scripts/build-server-sidecar.mjs

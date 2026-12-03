@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    div, AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, Window,
 };
@@ -282,7 +282,7 @@ impl CreateWorkstream {
                     <Input as gpui::Styled>::h(
                         ui::input(&self.query, window, cx)
                             .bordered(false)
-                            .rounded(px(0.0)),
+                            .rounded(zpx(0.0)),
                         zpx(30.0),
                     )
                     .disabled(pending || loading),

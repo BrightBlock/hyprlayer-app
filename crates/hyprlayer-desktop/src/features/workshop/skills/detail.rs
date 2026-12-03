@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, AnyElement, App, ClipboardItem, Context, Entity, EventEmitter,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    anchored, deferred, div, AnyElement, App, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::EditorState;
@@ -212,7 +212,7 @@ pub fn repo_link(repo: &str, cx: &App) -> AnyElement {
             .border_b_1()
             .border_color(t.edge)
             .hover(move |s| s.border_color(t.ink_dim))
-            .on_click(move |_, _, cx| cx.open_url(&url))
+            .on_click(move |_, _, cx| crate::effects::open_link(url.clone(), cx))
             .child(div().truncate().child(repo.to_string()))
             .child(icon(Key::External, IconSize::Xs)),
     )
@@ -467,7 +467,12 @@ impl SkillDetail {
 
     fn copy_path(&mut self, cx: &mut Context<Self>) {
         self.menu_open = false;
-        cx.write_to_clipboard(ClipboardItem::new_string(self.skill.dir.clone()));
+        crate::effects::run(
+            crate::effects::Effect::Copy {
+                text: self.skill.dir.clone(),
+            },
+            cx,
+        );
         self.refresh.toast("Path copied", &self.skill.dir, cx);
         cx.notify();
     }
@@ -755,8 +760,10 @@ impl SkillDetail {
             "skill-instructions",
             div()
                 .relative()
+                .flex()
+                .flex_col()
                 .text_color(t.ink)
-                .child(markdown::view(&state, cx)),
+                .child(markdown::view(&state, cx).mt(-markdown::lead(&body))),
         )
         .into_any_element()
     }

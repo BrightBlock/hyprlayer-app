@@ -264,7 +264,7 @@ impl DocDetail {
                         .text_color(t.info)
                         .underline()
                         .cursor_pointer()
-                        .on_click(move |_, _, cx| cx.open_url(&open))
+                        .on_click(move |_, _, cx| crate::effects::open_link(open.clone(), cx))
                         .child(
                             div()
                                 .flex_none()

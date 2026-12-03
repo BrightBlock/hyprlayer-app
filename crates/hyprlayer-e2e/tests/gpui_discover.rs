@@ -161,6 +161,37 @@ fn with_origin(sandbox: &Sandbox, name: &str, host_path: &str) -> PathBuf {
     repo
 }
 
+/// Add project's recent-repos reads once none is in flight. Its cached query re-reads on a
+/// reconnect or missed events, and gh logs those calls with Discover's.
+fn add_reads(shell: &mut Shell) -> u64 {
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        let (started, settled) = shell.nav(|n, _, cx| {
+            n.add_reads
+                .as_ref()
+                .map_or((0, true), |r| r.recents_reads(cx))
+        });
+        if settled || Instant::now() >= deadline {
+            return started;
+        }
+        shell.wait(Duration::from_millis(100), |_| false);
+    }
+}
+
+/// Reconnects plus missed-events gaps: each lets every cached query read once more.
+fn links(shell: &mut Shell) -> u64 {
+    shell.nav(|n, _, cx| {
+        let c = n.connection.read(cx);
+        c.live_generation().unwrap_or(0) + c.gaps()
+    })
+}
+
+/// gh's repo reads since `base`, less those Add project's query started.
+fn discover_reads(shell: &mut Shell, gh: &Path, (calls, add): (usize, u64)) -> usize {
+    let add = add_reads(shell) - add;
+    (repo_calls(gh) - calls).saturating_sub(add as usize)
+}
+
 fn owners(d: &Value) -> Value {
     discover(d)["owners"].clone()
 }
@@ -354,13 +385,15 @@ fn gpui_discover() {
 
     j.step("Discover lists gh's repos by owner and marks the one a project already has");
     // Add project's recent repos read gh too; Discover's reads count from here.
-    let base = repo_calls(&gh_state);
+    let added = add_reads(&mut shell);
+    let base = (repo_calls(&gh_state), added);
     shell.click("dashboard:discover");
     let (listed, d) = shell.wait(SETTLE, |d| read_landed(d, 1) && !rows(d).is_empty());
+    let gh_reads = discover_reads(&mut shell, &gh_state, base);
     j.guard(
         "one gh read lists every repo in gh's order",
         listed
-            && (repo_calls(&gh_state) - base) == 1
+            && gh_reads == 1
             && rows(&d)
                 == [
                     "acme/api",
@@ -372,7 +405,7 @@ fn gpui_discover() {
             && rows(&d)
                 .iter()
                 .all(|r| painted(&d, &format!("discover:repo:{r}"))),
-        json!({ "ghReads": (repo_calls(&gh_state) - base), "rows": rows(&d) }),
+        json!({ "ghReads": gh_reads, "rows": rows(&d) }),
     );
     j.guard(
         "owners count their repos, most first, a tie in first-seen order, under All",
@@ -473,6 +506,12 @@ fn gpui_discover() {
 
     j.step("a cloned row can't be picked; another hands its URL to Add project and closes");
     shell.fill("discover:filter", "");
+    // Clicks hit the last painted bounds: a stale frame puts acme/web over the backdrop.
+    shell.wait(SETTLE, |d| {
+        ["acme/api", "acme/web"]
+            .iter()
+            .all(|r| painted(d, &format!("discover:repo:{r}")))
+    });
     let before = toast(&shell.dump()).clone();
     shell.click("discover:repo:acme/api");
     let d = shell.dump();
@@ -493,13 +532,14 @@ fn gpui_discover() {
 
     j.step("reopened, Discover starts over from the cache; Refresh reads gh again");
     let (open, d) = reopen(&mut shell);
+    let gh_reads = discover_reads(&mut shell, &gh_state, base);
     j.guard(
         "All and no filter, from the cache: gh isn't asked again",
         open && discover(&d)["owner"].is_null()
             && rows(&d).len() == 5
-            && (repo_calls(&gh_state) - base) == 1
+            && gh_reads == 1
             && fetches(&d) == 1,
-        json!({ "owner": discover(&d)["owner"], "rows": rows(&d).len(), "ghReads": (repo_calls(&gh_state) - base) }),
+        json!({ "owner": discover(&d)["owner"], "rows": rows(&d).len(), "ghReads": gh_reads }),
     );
     let synced = discover(&d)["sync"]
         .as_str()
@@ -513,12 +553,13 @@ fn gpui_discover() {
     set_repos(&gh_state, &repos(false));
     shell.click("discover:refresh");
     let (read, d) = shell.wait(SETTLE, |d| read_landed(d, 2));
+    let gh_reads = discover_reads(&mut shell, &gh_state, base);
     j.guard(
         "a refresh without acme falls back to All",
-        read && (repo_calls(&gh_state) - base) == 2
+        read && gh_reads == 2
             && discover(&d)["owner"].is_null()
             && rows(&d) == ["jane/thoughts", "bob/cli"],
-        json!({ "ghReads": (repo_calls(&gh_state) - base), "owner": discover(&d)["owner"], "rows": rows(&d) }),
+        json!({ "ghReads": gh_reads, "owner": discover(&d)["owner"], "rows": rows(&d) }),
     );
     set_repos(&gh_state, &repos(true));
     shell.click("discover:refresh");
@@ -539,6 +580,7 @@ fn gpui_discover() {
 
     j.step("when gh lists nothing, Discover says how to sign in and Refresh stays, after waiting out a lost server");
     set_repos(&gh_state, &[]);
+    let (add_before, links_before) = (add_reads(&mut shell), links(&mut shell));
     reopen(&mut shell);
     shell.link().cut(true);
     let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
@@ -565,6 +607,13 @@ fn gpui_discover() {
             && discover(&d)["scoped"] == json!(0)
             && !painted(&d, "discover:cloned"),
         json!({ "body": discover(&d)["body"], "scoped": discover(&d)["scoped"] }),
+    );
+    let (add_after, links_after) = (add_reads(&mut shell), links(&mut shell));
+    let extra = (add_after - add_before).saturating_sub(links_after - links_before);
+    j.guard(
+        "Add project's recent repos re-read at most once per reconnect or gap",
+        links_after > links_before && extra == 0,
+        json!({ "reconnected": links_after > links_before, "extraReads": extra }),
     );
     shell.click("discover:close");
     let (gone, _) = closed(&mut shell);

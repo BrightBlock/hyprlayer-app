@@ -1,8 +1,11 @@
 //! Port of `toolDisplay.ts`'s naming and summaries: how a tool call reads collapsed, as Claude
 //! Code's own transcript writes it. GPUI-free.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
+use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
+use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::Harness;
 use regex::Regex;
 use serde::Serialize;
@@ -504,6 +507,245 @@ pub fn file_path(name: &str, input: &str) -> Option<String> {
     (!path.is_empty()).then_some(path)
 }
 
+const MAX_ENTRIES: usize = 200;
+
+/// `WrittenDocs`: file name to indexed path, oldest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WrittenDocs(Vec<(String, String)>);
+
+impl WrittenDocs {
+    pub const EMPTY: WrittenDocs = WrittenDocs(Vec::new());
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        (self.0.iter())
+            .find(|(n, _)| n == name)
+            .map(|(_, path)| path.as_str())
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(n, _)| n.as_str())
+    }
+
+    pub(super) fn record(&mut self, id: &str) {
+        let name = base_name(id).to_string();
+        self.0.retain(|(n, _)| *n != name);
+        self.0.push((name, id.to_string()));
+        let over = self.0.len().saturating_sub(MAX_ENTRIES);
+        self.0.drain(..over);
+    }
+
+    pub(super) fn forget(&mut self, id: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|(_, path)| path != id);
+        self.0.len() != before
+    }
+}
+
+/// `docKindForPath`: which doc a markdown path is, by its directory.
+pub fn doc_kind_for_path(path: &str) -> Option<DocType> {
+    let path = path.replace('\\', "/");
+    if !path.ends_with(".md") {
+        None
+    } else if path.contains("/research/") {
+        Some(DocType::Research)
+    } else if is_plan_path(&path) {
+        Some(DocType::Plan)
+    } else if path.contains("/handoffs/") || path.contains("/handoff/") {
+        Some(DocType::Handoff)
+    } else {
+        None
+    }
+}
+
+static MD_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^(?:'([^']+\.md)'|"([^"]+\.md)"|([^\s'"<>|;&()]+\.md))"#)
+        .expect("a valid pattern")
+});
+
+fn md_word(text: &str) -> Option<String> {
+    let c = MD_WORD.captures(text.trim_start())?;
+    c.get(1)
+        .or_else(|| c.get(2))
+        .or_else(|| c.get(3))
+        .map(|m| m.as_str().to_string())
+}
+
+// No lookbehind in `regex`: a `<<` right after another `<` (a here-string) is skipped by hand.
+static HEREDOC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"<<(-?)\s*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z0-9_.-]+))"#)
+        .expect("a valid pattern")
+});
+
+/// The first heredoc header: whether it strips tabs, its delimiter and where the header ends.
+fn heredoc_start(text: &str) -> Option<(bool, &str, usize)> {
+    let mut from = 0;
+    loop {
+        let c = HEREDOC.captures_at(text, from)?;
+        let whole = c.get(0)?;
+        if text[..whole.start()].ends_with('<') {
+            from = whole.start() + 1;
+            continue;
+        }
+        let delim = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4))?;
+        return Some((&c[1] == "-", delim.as_str(), whole.end()));
+    }
+}
+
+/// Where the body after its terminator line resumes.
+fn heredoc_end(body: &str, dash: bool, delim: &str) -> Option<usize> {
+    body.split_inclusive('\n')
+        .scan(0, |at, line| {
+            let start = *at;
+            *at += line.len();
+            Some((start, line))
+        })
+        .find(|(_, line)| {
+            let line = line.strip_suffix('\n').unwrap_or(line);
+            let line = if dash {
+                line.trim_start_matches('\t')
+            } else {
+                line
+            };
+            line == delim
+        })
+        .map(|(start, line)| start + line.len())
+}
+
+/// The command with each heredoc's body cut, so a path its text mentions is never a target.
+fn strip_heredoc_bodies(command: &str) -> String {
+    let mut out = String::new();
+    let mut rest = command;
+    loop {
+        let Some((dash, delim, header_end)) = heredoc_start(rest) else {
+            return out + rest;
+        };
+        let Some(nl) = rest[header_end..].find('\n').map(|i| header_end + i) else {
+            return out + rest;
+        };
+        out.push_str(&rest[..=nl]);
+        let body = &rest[nl + 1..];
+        match heredoc_end(body, dash, delim) {
+            Some(after) => rest = &body[after..],
+            None => return out,
+        }
+    }
+}
+
+/// `>` and `>>` targets; an fd redirect (`2>`, `&>`, `2>>`) writes no doc.
+fn redirect_targets(simple: &str) -> Vec<String> {
+    let bytes = simple.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < bytes.len() {
+        let fd = i > 0 && matches!(bytes[i - 1], b'0'..=b'9' | b'&' | b'>');
+        if bytes[i] != b'>' || fd {
+            i += 1;
+            continue;
+        }
+        let end = if bytes.get(i + 1) == Some(&b'>') {
+            i + 2
+        } else {
+            i + 1
+        };
+        out.extend(md_word(&simple[end..]));
+        i = end;
+    }
+    out
+}
+
+static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(\S+)\s*$").expect("a valid pattern")
+});
+static VAR_REF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)").expect("a valid pattern"));
+static SIMPLE_SEPARATOR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r";|&&|\|\||\||\n").expect("a valid pattern"));
+
+fn simple_command_targets(simple: &str, script_vars: &HashSet<&str>) -> Vec<String> {
+    let tokens: Vec<&str> = TOKEN.find_iter(simple).map(|m| m.as_str()).collect();
+    let operands: Vec<&str> = (tokens.iter().skip(1))
+        .filter(|t| !t.starts_with('-'))
+        .copied()
+        .collect();
+    let named: Vec<String> = match tokens.first().map(|t| command_name(t)) {
+        Some("tee") => operands.iter().filter_map(|o| md_word(o)).collect(),
+        Some("cp" | "mv" | "install" | "rsync") => operands
+            .last()
+            .and_then(|o| md_word(o))
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let assigned = (ASSIGN.captures(simple))
+        .filter(|c| script_vars.contains(&c[1]))
+        .and_then(|c| md_word(&c[2]));
+    (redirect_targets(simple).into_iter())
+        .chain(named)
+        .chain(assigned)
+        .collect()
+}
+
+/// `shellWriteTargets`: the `.md` words a command writes, by redirect, `tee`, `cp`/`mv`'s
+/// destination, or a variable a heredoc script reads.
+fn shell_write_targets(command: &str) -> Vec<String> {
+    let stripped = strip_heredoc_bodies(command);
+    let script_vars: HashSet<&str> = if stripped.contains("<<") {
+        (VAR_REF.captures_iter(&stripped))
+            .filter_map(|c| c.get(1).map(|m| m.as_str()))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    (SIMPLE_SEPARATOR.split(&stripped))
+        .flat_map(|simple| simple_command_targets(simple, &script_vars))
+        .collect()
+}
+
+fn doc_tail(path: &str) -> Vec<&str> {
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    parts[parts.len().saturating_sub(3)..].to_vec()
+}
+
+/// `canonicalDocPath`: a path written through a worktree's thoughts symlink, as the index has it.
+pub fn canonical_doc_path(path: &str, written: &WrittenDocs) -> String {
+    (written.get(base_name(path)))
+        .filter(|indexed| doc_tail(indexed) == doc_tail(path))
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// `docFromTool`: the doc an edit tool wrote, or one a shell command wrote that the index proves.
+pub fn doc_from_tool(name: &str, input: &str, written: &WrittenDocs) -> Option<(String, DocType)> {
+    match name {
+        "Write" | "Edit" | "MultiEdit" => {
+            let path = field(&parse_input(input)?, "file_path");
+            doc_kind_for_path(&path).map(|kind| (canonical_doc_path(&path, written), kind))
+        }
+        // Only an indexed name can match, so most commands skip the parse.
+        "Bash" if written.names().any(|n| input.contains(n)) => {
+            shell_write_targets(&field(&parse_input(input)?, "command"))
+                .iter()
+                .filter_map(|target| written.get(base_name(target)))
+                .find_map(|path| doc_kind_for_path(path).map(|kind| (path.to_string(), kind)))
+        }
+        _ => None,
+    }
+}
+
+/// `detectHandoffDoc`: the latest handoff doc the session wrote, unless dismissed.
+pub fn detect_handoff_doc(
+    items: &[TranscriptItem],
+    written: &WrittenDocs,
+    dismissed: &HashSet<String>,
+) -> Option<String> {
+    (items.iter().rev())
+        .filter_map(|item| match &item.kind {
+            ItemKind::Tool { name, input, .. } => doc_from_tool(name, input, written),
+            _ => None,
+        })
+        .find(|(path, kind)| *kind == DocType::Handoff && !dismissed.contains(path))
+        .map(|(path, _)| path)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DiffKind {
@@ -713,34 +955,6 @@ pub fn pretty_input(input: &str) -> String {
 pub fn is_plan_path(path: &str) -> bool {
     let mut dirs = path.rsplit(['/', '\\']).skip(1);
     path.ends_with(".md") && matches!(dirs.next(), Some("plans" | "plan"))
-}
-
-/// `docKindForPath`: which doc a markdown path is, by its directory. `changes::doc_kind` is the
-/// docs card's looser variant, which counts anything under `plans/`.
-pub fn doc_kind(path: &str) -> Option<&'static str> {
-    let slashed = path.replace('\\', "/");
-    if !slashed.ends_with(".md") {
-        return None;
-    }
-    if slashed.contains("/research/") {
-        Some("research")
-    } else if is_plan_path(&slashed) {
-        Some("plan")
-    } else if slashed.contains("/handoffs/") || slashed.contains("/handoff/") {
-        Some("handoff")
-    } else {
-        None
-    }
-}
-
-/// `docFromTool` for an edit tool: the doc a `Write`, `Edit` or `MultiEdit` wrote. A `Read` is no
-/// write, and a shell redirect needs the thoughts index this client has no copy of.
-pub fn written_doc(name: &str, input: &str) -> Option<(String, &'static str)> {
-    if !["Write", "Edit", "MultiEdit"].contains(&name) {
-        return None;
-    }
-    let path = file_path(name, input)?;
-    doc_kind(&path).map(|kind| (path, kind))
 }
 
 /// `docTitle`: a doc's file name without its date prefix.
