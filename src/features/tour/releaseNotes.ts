@@ -41,6 +41,13 @@ export function decideReleaseNotes({
   else if (entry && seenVersion === null) settleReleaseNotes(entry.version);
 }
 
+export function seeAllReleaseNotes(): void {
+  const open = useReleaseNotesStore.getState().open;
+  if (!open) return;
+  settleReleaseNotes(open.version);
+  useReleaseNotesStore.setState({ reveal: open.version });
+}
+
 export function dismissReleaseNotes(): void {
   const open = useReleaseNotesStore.getState().open;
   if (open) settleReleaseNotes(open.version);

@@ -8,10 +8,11 @@ import { compareVersions } from "@/lib/version";
 export const RELEASE_NOTES_STORE_KEY = "hyprlayer:release-notes";
 
 type Persisted = { seenVersion: string | null };
-type State = Persisted & { open: ReleaseNotes | null };
+/** `reveal`: See all changes shows that version in Settings on its next visit even though it is seen. */
+type State = Persisted & { open: ReleaseNotes | null; reveal: string | null };
 
 export const useReleaseNotesStore = create<State>()(
-  persist((): State => ({ seenVersion: null, open: null }), {
+  persist((): State => ({ seenVersion: null, open: null, reveal: null }), {
     name: RELEASE_NOTES_STORE_KEY,
     version: 1,
     storage: debouncedJSONStorage<Persisted>(),
@@ -24,10 +25,22 @@ export function settleReleaseNotes(version: string): void {
   flushPersistedWrites();
 }
 
-/** Records a version as seen without closing the tour's card; never moves backwards. */
+function unseen(version: string, seenVersion: string | null): boolean {
+  return seenVersion === null || compareVersions(version, seenVersion) > 0;
+}
+
+export function releaseNotesInSettings(version: string): boolean {
+  const { seenVersion, reveal } = useReleaseNotesStore.getState();
+  return reveal === version || unseen(version, seenVersion);
+}
+
+/** A Settings visit counts as seeing `version`; it never moves the seen version back or closes the card. */
 export function markReleaseNotesSeen(version: string): void {
   const { seenVersion } = useReleaseNotesStore.getState();
-  if (seenVersion !== null && compareVersions(version, seenVersion) <= 0) return;
-  useReleaseNotesStore.setState({ seenVersion: version });
+  if (!unseen(version, seenVersion)) {
+    useReleaseNotesStore.setState({ reveal: null });
+    return;
+  }
+  useReleaseNotesStore.setState({ seenVersion: version, reveal: null });
   flushPersistedWrites();
 }

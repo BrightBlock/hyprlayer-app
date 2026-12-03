@@ -265,6 +265,24 @@ impl Tour {
         cx.notify();
     }
 
+    fn see_all_release_notes(&mut self, cx: &mut Context<Self>) {
+        self.notes.see_all();
+        cx.notify();
+    }
+
+    pub fn release_notes_in_settings(&self, entry: &hyprlayer_models::ReleaseNotes) -> bool {
+        self.notes.in_settings(entry)
+    }
+
+    pub fn release_notes_seen_in_settings(
+        &mut self,
+        entry: &hyprlayer_models::ReleaseNotes,
+        cx: &mut Context<Self>,
+    ) {
+        self.notes.seen_in_settings(entry);
+        cx.notify();
+    }
+
     /// The card waits while the tour or its card is up.
     fn release_notes_shown(&self) -> Option<&hyprlayer_models::ReleaseNotes> {
         let busy = self.suspended || self.store.card_open || self.store.active().is_some();

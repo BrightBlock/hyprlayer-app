@@ -5,8 +5,7 @@ import { SETTINGS_CARD_DESCRIPTION, SettingsCardTitle } from "@/components/Setti
 import { Button, Card, cx } from "@/components/ui";
 import { formatRelativeTime } from "@/lib/format";
 import { bundledReleaseNotes } from "@/lib/releaseNotes";
-import { markReleaseNotesSeen, useReleaseNotesStore } from "@/lib/releaseNotesSeen";
-import { compareVersions } from "@/lib/version";
+import { markReleaseNotesSeen, releaseNotesInSettings } from "@/lib/releaseNotesSeen";
 import type { ReleaseNotes } from "@/lib/bindings";
 
 const LINUX_UPDATE_COMMANDS = [
@@ -30,9 +29,8 @@ export function UpdatesCard() {
   const current = bundledReleaseNotes();
   const busy = installing !== null;
   // Snapshot at mount so marking it seen below doesn't hide it mid-visit.
-  const [seenAtOpen] = useState(() => useReleaseNotesStore.getState().seenVersion);
-  const showCurrent =
-    !pendingVersion && current !== null && (seenAtOpen === null || compareVersions(current.version, seenAtOpen) > 0);
+  const [inSettings] = useState(() => current !== null && releaseNotesInSettings(current.version));
+  const showCurrent = !pendingVersion && current !== null && inSettings;
   const currentVersion = showCurrent ? current.version : null;
 
   useEffect(() => {
