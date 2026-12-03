@@ -288,7 +288,6 @@ impl OpenCodeTab {
             move |c| async move { c.set_opencode_default_model(model).await },
             |this: &mut Self, result, cx| {
                 this.set_default.land(result);
-                refresh_settings(&this.ctx, cx);
                 cx.notify();
             },
             cx,

@@ -60,7 +60,7 @@ const h = vi.hoisted(() => {
       }
       return ok(null);
     }),
-    terminalClose: vi.fn(async () => ok(null)),
+    terminalClose: vi.fn(async (_terminalId: string) => ok(null)),
     listPtyAgents: vi.fn(async () =>
       ok([...server.terminals].filter(([, t]) => t.hooked).map(([id]) => agent(id, "idle"))),
     ),
@@ -110,9 +110,8 @@ vi.mock("@/features/session/workstreamTabs", () => ({
   useWorkstreamTabsStore: { getState: () => ({ byWs: {} }) },
 }));
 
-const { ensureAgent, onAgentTerminalBack, onAgentTerminalGone, reconcileAgentTerminals } = await import(
-  "./agentRuntime"
-);
+const { closeAgent, ensureAgent, onAgentTerminalBack, onAgentTerminalGone, reconcileAgentTerminals } =
+  await import("./agentRuntime");
 const { ptyAgentBridge } = await import("./ptyAgentBridge");
 const { agentKey, useMultiplexerStore } = await import("./multiplexerStore");
 
@@ -264,5 +263,51 @@ describe("a server restart", () => {
     h.emit(id, "working");
     unsub();
     expect(back).not.toHaveBeenCalled();
+  });
+});
+
+// A closed tab must drop the server's resume record, or the agent's spawner revives it in a tab the person closed.
+describe("closing a PTY agent's tab", () => {
+  const closed = (id: string) => h.commands.terminalClose.mock.calls.some(([c]) => c === id);
+  const hookedTerminal = (o: ReturnType<typeof opts>, id: string) =>
+    h.server.terminals.set(id, { workstreamId: o.workstreamId, hooked: true, streams: new Set(), printed: [] });
+
+  it("ends an adopted agent that is not running", async () => {
+    const o = { ...opts(true, "adopted-exited"), adopted: true };
+    const launched = await ensureAgent(o);
+    expect(launched?.exited).toBe(true);
+    await closeAgent(o.workstreamId, 1, true);
+    expect(closed("adopted-exited")).toBe(true);
+  });
+
+  it("only detaches from an adopted agent still running", async () => {
+    const o = { ...opts(true, "adopted-live"), adopted: true };
+    hookedTerminal(o, "adopted-live");
+    await launch(o);
+    await closeAgent(o.workstreamId, 1, true);
+    expect(closed("adopted-live")).toBe(false);
+  });
+
+  it("ends a restored adopted tab's stopped agent that never got a runtime", async () => {
+    await closeAgent(opts(true).workstreamId, 1, true, "restored-stopped");
+    expect(closed("restored-stopped")).toBe(true);
+  });
+
+  it("only detaches a restored adopted tab whose agent is running", async () => {
+    const o = opts(true);
+    hookedTerminal(o, "restored-live");
+    await closeAgent(o.workstreamId, 1, true, "restored-live");
+    expect(closed("restored-live")).toBe(false);
+  });
+
+  it("only detaches when the server's list is unreadable", async () => {
+    h.commands.listPtyAgents.mockRejectedValueOnce(new Error("offline"));
+    await closeAgent(opts(true).workstreamId, 1, true, "unknown");
+    expect(closed("unknown")).toBe(false);
+  });
+
+  it("ends a restored own tab's agent by its stored id", async () => {
+    await closeAgent(opts(true).workstreamId, 1, false, "restored-own");
+    expect(closed("restored-own")).toBe(true);
   });
 });

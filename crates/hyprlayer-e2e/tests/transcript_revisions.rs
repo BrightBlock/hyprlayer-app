@@ -28,7 +28,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 log="$(dirname "$0")/../harness.log"
-printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
 turn=0
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
@@ -36,6 +35,7 @@ while IFS= read -r line; do
     *control_response*) continue ;;
   esac
   turn=$((turn + 1))
+  [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
   case "$line" in
     *ASK_QUESTION*)
       printf '{"type":"control_request","request_id":"q-%s","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Ship it?","header":"Ship","multiSelect":false,"options":[{"label":"Yes","description":"ship now"},{"label":"No","description":"hold"}]}]}}}\n' "$turn"

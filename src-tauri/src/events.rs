@@ -52,6 +52,17 @@ pub struct WorkstreamsChanged {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+pub struct SettingsChanged;
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkstreamArchiving {
+    pub workstream_id: String,
+    pub project_path: String,
+    pub archiving: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
 pub struct LeadQueueChanged {
     pub project_path: String,

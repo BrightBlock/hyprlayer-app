@@ -2081,7 +2081,7 @@ export async function stopSession(
   if (settled) return;
   log.info("session", `${sessionId} did not stop after an interrupt; killing it`);
   try {
-    await killSession(sessionId);
+    await killSession(sessionId, { forStop: true });
   } catch (e) {
     log.warn("session", `killing ${sessionId} failed`, e);
   }
@@ -2135,7 +2135,8 @@ function waitForView(
   });
 }
 
-export async function killSession(sessionId: string): Promise<void> {
+// `forStop`: Stop's escalation, which leaves the session revivable by its agents.
+export async function killSession(sessionId: string, { forStop = false } = {}): Promise<void> {
   if (!channels.has(sessionId)) {
     const current = entryOf(sessionId);
     if (current) {
@@ -2147,7 +2148,7 @@ export async function killSession(sessionId: string): Promise<void> {
     }
     return;
   }
-  await unwrap(commands.killSession(sessionId));
+  await unwrap(forStop ? commands.forceStopSession(sessionId) : commands.killSession(sessionId));
 }
 
 // Archiving or closing kills the harness, so running work would be lost; an agent parked on an ask is not working.

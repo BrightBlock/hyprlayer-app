@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
+use hyprlayer_client::terminal::drop;
 use hyprlayer_core::models::{
     PtyAgent, PtyControlOutcome, PtyLaunchSession, PtyLaunched, TerminalTheme,
 };
@@ -11,6 +13,7 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::error::{AppError, CmdResult};
+use crate::hosts::Target;
 use crate::state::AppState;
 
 /// Whether the desktop's terminals are dark, and their colours, kept so a reconnect can resend them.
@@ -433,4 +436,24 @@ pub async fn default_shell_name(state: State<'_, AppState>) -> CmdResult<String>
         .default_shell_name()
         .await
         .map_err(AppError::from)
+}
+
+/// What a file drop on a terminal pastes: the paths here, or on a remote server its uploaded copies'.
+#[tauri::command]
+#[specta::specta]
+pub async fn terminal_stage_drop(
+    state: State<'_, AppState>,
+    workstream_id: String,
+    paths: Vec<String>,
+) -> CmdResult<String> {
+    match state.target() {
+        Target::Remote(_) => {
+            let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+            let client = state.client()?;
+            drop::uploaded(&client, &workstream_id, &paths)
+                .await
+                .map_err(AppError::from)
+        }
+        Target::Own | Target::LocalProfile(_) => Ok(drop::paste_text(&paths)),
+    }
 }

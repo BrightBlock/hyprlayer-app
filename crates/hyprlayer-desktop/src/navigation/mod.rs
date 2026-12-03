@@ -204,7 +204,7 @@ pub struct Navigation {
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
-    /// For a new tab's engine; no event marks a change, so each seed re-reads it.
+    /// For a new tab's engine.
     pub settings: Entity<Query<(), AppSettings>>,
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
@@ -289,6 +289,10 @@ pub struct Navigation {
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
+    /// `workstreams.fetches()` when the route last moved to an item.
+    route_read: u64,
+    /// Workstreams some client is archiving, from `WorkstreamArchiving`.
+    pub archiving: std::collections::BTreeSet<String>,
     pub stage_write: Option<Task<()>>,
     pub create_form: Option<WeakEntity<crate::features::workstreams::create::CreateWorkstream>>,
     /// The create dialog's reads by project, kept across opens.
@@ -416,7 +420,7 @@ impl Navigation {
             cx,
         );
         let settings = list(
-            &[Topic::Bootstrap],
+            &[Topic::Bootstrap, Topic::Settings],
             fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
             &connection,
             &io,
@@ -465,15 +469,21 @@ impl Navigation {
                 Notice::Connected => {
                     this.lost_at = None;
                     this._tick = None;
+                    this.archiving.clear();
                     this.reconcile_spawned(cx);
                     cx.notify();
                 }
                 Notice::Runtime(event) => {
                     this.follow_lead_note(event, cx);
+                    this.follow_archiving(event, cx);
                     this.notify_runtime(event, cx);
                     this.follow_spawn(event, cx);
                 }
-                Notice::EventsMissed => this.reconcile_spawned(cx),
+                Notice::EventsMissed => {
+                    this.archiving.clear();
+                    this.reconcile_spawned(cx);
+                    cx.notify();
+                }
                 Notice::Lost => {}
             }),
             cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
@@ -576,6 +586,8 @@ impl Navigation {
             toast: None,
             lost_at: None,
             pending_stage: None,
+            route_read: 0,
+            archiving: Default::default(),
             stage_write: None,
             create_form: None,
             create_reads: HashMap::new(),
@@ -628,15 +640,17 @@ impl Navigation {
             path,
         } = &self.route
         {
-            // A read that started before a create can land without it; only a settled list counts.
+            // A read that started before a create can land without it; only a later, settled list counts.
             let query = self.workstreams.read(cx);
-            if let Some(list) = query.current(cx).filter(|_| query.settled()) {
+            let trusted = query.settled() && query.value_read() > self.route_read;
+            if let Some(list) = query.current(cx).filter(|_| trusted) {
                 if !list.iter().any(|w| &w.item.id == id) {
                     let board = Route::project(path);
-                    self.set_route(board);
+                    self.set_route(board, cx);
                 }
             }
         }
+        self.prune_archiving(cx);
         cx.notify();
     }
 
@@ -733,8 +747,15 @@ impl Navigation {
     // Routing
 
     /// Every route write, so each one sets `refocus`.
-    fn set_route(&mut self, route: Route) -> Route {
+    fn set_route(&mut self, route: Route, cx: &mut Context<Self>) -> Route {
         self.refocus = true;
+        if let Some(id) = route.item().filter(|id| self.route.item() != Some(*id)) {
+            self.route_read = self.workstreams.read(cx).fetches();
+            // Only a read started from here on can say the item is gone.
+            if self.workstream(id, cx).is_none() {
+                self.workstreams.update(cx, |q, cx| q.invalidate(cx));
+            }
+        }
         std::mem::replace(&mut self.route, route)
     }
 
@@ -745,7 +766,7 @@ impl Navigation {
         if route == Route::Library {
             self.arrive_library(None, cx);
         }
-        let previous = self.set_route(route);
+        let previous = self.set_route(route, cx);
         self.back.push(previous);
         self.set_overlay(None);
         self.reviewing = None;
@@ -769,7 +790,7 @@ impl Navigation {
                     route = Route::project(path);
                 }
             }
-            self.set_route(route);
+            self.set_route(route, cx);
             let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
             self.set_drawer(kept);
             self.follow_project(cx);
@@ -1619,6 +1640,7 @@ impl Navigation {
             "prompts": crate::features::prompts::run::dump(cx),
             "createWorkstream": self.create_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
             "renameWorkstream": self.rename_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
+            "archiving": self.archiving,
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),

@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use hyprlayer_models::{AgentControlLevel, Harness, PermissionMode};
+use hyprlayer_models::{AgentControlLevel, Harness, PermissionMode, RuntimeEvent};
 use serde::{Deserialize, Deserializer, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{broadcast, RwLock};
 
 use crate::agents::AgentOverlay;
 use crate::branch_prefix::BranchPrefix;
@@ -693,6 +693,7 @@ impl Engine {
 pub struct SettingsStore {
     path: PathBuf,
     cache: RwLock<AppSettings>,
+    changed: std::sync::OnceLock<broadcast::Sender<RuntimeEvent>>,
 }
 
 impl SettingsStore {
@@ -707,7 +708,13 @@ impl SettingsStore {
         Self {
             path,
             cache: RwLock::new(settings),
+            changed: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Every write that changes a value then sends `SettingsChanged` here.
+    pub fn announce_to(&self, events: broadcast::Sender<RuntimeEvent>) {
+        let _ = self.changed.set(events);
     }
 
     pub async fn get(&self) -> AppSettings {
@@ -725,7 +732,11 @@ impl SettingsStore {
         next.refollow_title_model(previous_harness.as_deref());
         next.normalize();
         persist(&self.path, &next).await?;
+        let changed = serde_json::to_value(&*guard).ok() != serde_json::to_value(&next).ok();
         *guard = next.clone();
+        if let Some(events) = self.changed.get().filter(|_| changed) {
+            let _ = events.send(RuntimeEvent::SettingsChanged);
+        }
         Ok(next)
     }
 

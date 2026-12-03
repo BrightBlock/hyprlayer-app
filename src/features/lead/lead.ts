@@ -106,6 +106,17 @@ export function setLeadDockExpanded(projectPath: string, expanded: boolean): voi
   useUiStore.getState().setLeadDockExpanded(projectPath, expanded);
 }
 
+/** Set by the guided tour's send step: its coach mark sits on the dock, so a send there leaves the chat shut. */
+let expandOnSendHeld = false;
+
+export function holdLeadExpandOnSend(held: boolean): void {
+  expandOnSendHeld = held;
+}
+
+export function leadExpandOnSendHeld(): boolean {
+  return expandOnSendHeld;
+}
+
 /** A draft another surface offers the dock (the guided tour's first task); the dock takes it once. */
 const useLeadDraftOffers = create<Record<string, string | undefined>>(() => ({}));
 

@@ -150,6 +150,8 @@ git -C "$SRC_DIR" reset --hard --quiet "$SHA"
 git -C "$SRC_DIR" clean -qfd
 
 cd "$SRC_DIR"
+. scripts/zig.sh
+hl_zig "$PWD"
 
 # package.json only bumps in the release commit, so a build off untagged main would
 # report the *previous* release and the updater would offer an upgrade to the one it

@@ -42,6 +42,8 @@ pub struct Persisted {
     pub whats_new: Progress,
     /// The project the tour last pointed at, so a later step finds it.
     pub project_path: Option<String>,
+    /// A new install's first run, waiting for its first project.
+    pub first_run_owed: bool,
 }
 
 pub struct ActiveTour {
@@ -214,6 +216,13 @@ impl TourStore {
         let path = path.or_else(|| self.active().or_else(|| self.paused()).map(|t| t.path));
         if let Some(path) = path {
             self.finish(path, Status::Skipped);
+        }
+    }
+
+    pub fn owe_first_run(&mut self, owed: bool) {
+        if self.state.first_run_owed != owed {
+            self.state.first_run_owed = owed;
+            self.save();
         }
     }
 

@@ -172,6 +172,8 @@ BUILT="$TMP/hyprlayer-server"
 
 if [[ "$MODE" == local ]]; then
   say "Building hyprlayer-server $VERSION for $TRIPLE locally…"
+  . scripts/zig.sh
+  hl_zig "$PWD"
   cargo build --release -p hyprlayer-server
   LOCAL_BIN="${CARGO_TARGET_DIR:-target}/release/hyprlayer-server"
   [[ -x "$LOCAL_BIN" ]] || die "expected binary not found: $LOCAL_BIN"

@@ -82,6 +82,7 @@ struct Resize;
 
 pub struct DockView {
     ws: String,
+    project: String,
     scripts: WeakEntity<Scripts>,
     nav: WeakEntity<Navigation>,
     shell_focus: FocusHandle,
@@ -142,7 +143,16 @@ impl DockView {
             let (connection, io) = (connection.clone(), io.clone());
             let read =
                 fetch(|c: Arc<RpcClient>, path: String| async move { c.get_scripts(path).await });
-            cx.new(|cx| Query::new(project, &[Topic::Bootstrap], read, connection, io, cx))
+            cx.new(|cx| {
+                Query::new(
+                    project.clone(),
+                    &[Topic::Bootstrap],
+                    read,
+                    connection,
+                    io,
+                    cx,
+                )
+            })
         };
         let runtime = {
             let (connection, io) = (connection.clone(), io.clone());
@@ -168,6 +178,7 @@ impl DockView {
         ];
         Self {
             ws,
+            project,
             scripts,
             nav,
             shell_focus,
@@ -494,14 +505,13 @@ impl DockView {
         let _ = self.scripts.update(cx, |s, cx| s.stop(&ws, cx));
     }
 
-    fn configure(&mut self, cx: &mut Context<Self>) {
+    /// `onEditScripts`: the project's settings dialog.
+    fn configure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = Menu::Closed(None);
-        let _ = self.nav.update(cx, |n, cx| {
-            n.note(
-                "Project settings, where scripts are edited, aren't in this client yet.",
-                cx,
-            )
-        });
+        let project = self.project.clone();
+        let _ = self
+            .nav
+            .update(cx, |n, cx| n.project_settings(&project, window, cx));
         cx.notify();
     }
 
@@ -1215,7 +1225,7 @@ impl DockView {
                             .whitespace_nowrap()
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.edge.opacity(0.6)))
-                            .on_click(cx.listener(|this, _, _, cx| this.configure(cx)))
+                            .on_click(cx.listener(|this, _, window, cx| this.configure(window, cx)))
                             .child("Configure"),
                     )),
             )
@@ -1264,7 +1274,7 @@ impl DockView {
                         .py(zpx(6.0))
                         .gap(zpx(6.0))
                         .typed(Type::Ui)
-                        .on_click(cx.listener(|this, _, _, cx| this.configure(cx)))
+                        .on_click(cx.listener(|this, _, window, cx| this.configure(window, cx)))
                         .child("Edit scripts")
                         .child(icon(Key::External, Size::Xs)),
                 ))
@@ -1369,7 +1379,7 @@ impl DockView {
                             .rounded(zpx(4.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                            .on_click(cx.listener(|this, _, _, cx| this.configure(cx)))
+                            .on_click(cx.listener(|this, _, window, cx| this.configure(window, cx)))
                             .child("Configure")
                             .child(icon(Key::External, Size::Xs)),
                     )),

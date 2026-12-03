@@ -20,19 +20,29 @@ needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
-change outside that map runs the full tier. Validators run `scripts/e2e.sh full` once: on macOS it runs everything but the gpui half on
+change outside that map runs the full tier. Validators run the same per PR or stack: `affected`, the compile gate and
+any triggered TLA+. `scripts/e2e.sh full` runs once on main after a batch of stacks merges, not per stack (the release
+gate still runs its own): on macOS it runs everything but the gpui half on
 the Linux test host (Linux's gpui leg included), with that half here at the same time, fetches the reports into
 `target/e2e/remote/` and compares them with the goldens (`E2E_HOST=local` runs it all here). `scripts/e2e.sh list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
+After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
+(verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
+Only one heavy job (full E2E, the container tier, TLC) runs at a time per host, across all agents.
 A new scenario, or one that starts covering a new area, adds its lines to `affected.toml`.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).
 `pnpm lint` runs `scripts/check-private.mjs`, which rejects private host, user and path names in tracked files.
 
-**Docker runs on the Linux test host.** The Mac has no Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at
-it (x86_64) for the shell; the verify skill's `container.sh` and `verify.sh` do it themselves.
-A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first.
+**Docker: the Linux test host for tests, the Mac's Docker Desktop for release builds.** The gate's Rust half, the
+container tier (`scripts/e2e.sh containers`), the verify skill's `container.sh` and `win-clippy` use the test host's
+Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at it (x86_64) for the shell; `container.sh` and
+`verify.sh` do it themselves. `release-local.sh`'s Windows and Linux legs (`scripts/builders/run.sh`), its Linux
+`--smoke`, and `stage-server-binary.sh`'s Linux build use the Mac's local Docker Desktop (arm64, cross-compiling).
+A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first: git's
+tracked and unignored files plus `dist/`, pruning the rest except the host's own `target/`, `src-tauri/binaries/` and
+`node_modules/`.
 `scripts/remote-host.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
 `scripts/smoke.sh codex|opencode [test filter]` runs core's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
 here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
@@ -41,7 +51,9 @@ TLA+ runs only when its skill's trigger files are touched, and each `verify-*/ch
 (`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides).
 
 Every Rust build compiles `crates/ghostty-vt`, whose build script needs Zig 0.16.0:
-`mise install` reads the pin in `mise.toml`, or set `ZIG` to the binary.
+`mise install` reads the pin in `mise.toml`, or set `ZIG` to the binary. The scripts that build Rust put the pinned
+Zig first on PATH themselves (`scripts/zig.sh`), whatever the shell's default, and seed Zig's package cache from
+`vendor/zig-pkg`, so the build fetches nothing. After updating `vendor/libghostty-vt`, run `scripts/vendor-zig-pkg.sh`.
 
 When a clippy lint is wrong for the code (a `#[tauri::command]` whose arity *is* the
 IPC contract), add `#[allow(clippy::...)]` with a comment saying why rather than

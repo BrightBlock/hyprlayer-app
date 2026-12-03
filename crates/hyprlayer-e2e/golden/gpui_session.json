@@ -804,6 +804,30 @@
       ]
     },
     {
+      "step": "a file and a screenshot dropped from Finder on the chat attach as a file and an image",
+      "guards": [
+        {
+          "guard": "the file attaches by its path and the PNG is copied in through the server",
+          "ok": true,
+          "evidence": {
+            "names": [
+              "notes.txt",
+              "screenshot.png"
+            ],
+            "kinds": [
+              "file",
+              "image"
+            ]
+          }
+        },
+        {
+          "guard": "removing them empties the tray",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
       "step": "an implement turn that changed the worktree ends with the ready card",
       "guards": [
         {

@@ -4,12 +4,12 @@
 # group line. Never start a glob with `*`: it would catch files the server embeds.
 
 # groups
-"@gpui" = ["gpui_pr_status", "gpui_pr_checks", "gpui_add_project", "gpui_agent_tab", "gpui_archive", "gpui_attach_pr", "gpui_docs", "gpui_fonts", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_library", "gpui_doc_detail", "gpui_doc_create", "gpui_doc_preview", "gpui_plan", "gpui_project_remove", "gpui_project_settings", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstream_dialogs", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_open_in", "gpui_quit", "gpui_placeholders", "gpui_system", "gpui_system_settings", "gpui_thoughts_sync", "gpui_plan_library", "gpui_session_controls", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore", "gpui_dashboard", "gpui_discover", "gpui_agents", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop", "gpui_onboarding", "gpui_onboarding_resume", "gpui_setup_offline", "gpui_tour", "gpui_whats_new"]
-"@window" = ["gpui_pr_status", "gpui_pr_checks", "gpui_add_project", "gpui_agent_tab", "gpui_archive", "gpui_attach_pr", "gpui_docs", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_library", "gpui_doc_detail", "gpui_doc_create", "gpui_doc_preview", "gpui_plan", "gpui_project_remove", "gpui_project_settings", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstream_dialogs", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_open_in", "gpui_quit", "gpui_placeholders", "gpui_system", "gpui_system_settings", "gpui_thoughts_sync", "gpui_plan_library", "gpui_session_controls", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore", "gpui_dashboard", "gpui_discover", "gpui_agents", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop", "gpui_onboarding", "gpui_onboarding_resume", "gpui_setup_offline", "gpui_tour", "gpui_whats_new"]
+"@gpui" = ["gpui_pr_status", "gpui_pr_checks", "gpui_add_project", "gpui_agent_tab", "gpui_archive", "gpui_attach_pr", "gpui_docs", "gpui_fonts", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_library", "gpui_doc_detail", "gpui_doc_create", "gpui_doc_preview", "gpui_plan", "gpui_project_remove", "gpui_project_settings", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstream_dialogs", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_open_in", "gpui_quit", "gpui_placeholders", "gpui_system", "gpui_system_settings", "gpui_thoughts_sync", "gpui_plan_library", "gpui_session_controls", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore", "gpui_dashboard", "gpui_discover", "gpui_agents", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop", "gpui_onboarding", "gpui_onboarding_resume", "gpui_setup_offline", "gpui_tour", "gpui_whats_new", "gpui_pty_close"]
+"@window" = ["gpui_pr_status", "gpui_pr_checks", "gpui_add_project", "gpui_agent_tab", "gpui_archive", "gpui_attach_pr", "gpui_docs", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_library", "gpui_doc_detail", "gpui_doc_create", "gpui_doc_preview", "gpui_plan", "gpui_project_remove", "gpui_project_settings", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstream_dialogs", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_open_in", "gpui_quit", "gpui_placeholders", "gpui_system", "gpui_system_settings", "gpui_thoughts_sync", "gpui_plan_library", "gpui_session_controls", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore", "gpui_dashboard", "gpui_discover", "gpui_agents", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop", "gpui_onboarding", "gpui_onboarding_resume", "gpui_setup_offline", "gpui_tour", "gpui_whats_new", "gpui_pty_close"]
 "@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_attach_pr", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_remove", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams", "gpui_open_in", "gpui_validate_flow", "gpui_placeholders"]
 "@workstream_page" = ["gpui_pr_status", "gpui_pr_checks", "gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_doc_preview", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_open_in", "gpui_session_controls", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore", "gpui_dashboard", "gpui_prompt_run", "gpui_prompts", "gpui_workshop", "gpui_placeholders"]
 "@editors" = ["gpui_docs", "gpui_doc_preview", "gpui_review", "gpui_worktree"]
-"@goal_stub" = ["gpui_pr_status", "agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "lead_old_claude", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap", "gpui_transcript", "gpui_session_followups", "gpui_session_controls", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore", "session_working", "agent_child_notices", "pty_folder_trust"]
+"@goal_stub" = ["gpui_pr_status", "agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "lead_old_claude", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap", "gpui_transcript", "gpui_session_followups", "gpui_session_controls", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore", "session_working", "agent_child_notices", "agent_person_stop", "pty_folder_trust"]
 
 # hyprlayer-desktop: reached by every Shell open
 "crates/hyprlayer-desktop/src/shell.rs" = ["@gpui"]
@@ -64,7 +64,7 @@
 "crates/hyprlayer-desktop/src/features/workstreams/*" = ["@window"]
 # the expanded Lead dock shows the Lead's session tab
 "crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_placeholders"]
-"crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal"]
+"crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal", "gpui_pty_close"]
 "crates/hyprlayer-desktop/src/features/web/mod.rs" = ["@window"]
 # the composer, status bar and tab strip extras; `state.extras` dumps in every window
 "crates/hyprlayer-desktop/src/features/session_extras/*" = ["@window"]
@@ -124,7 +124,7 @@
 # they stay unmapped (full). e2e.sh reads Cargo.toml itself: a changed [[test]] block runs that scenario.
 "crates/hyprlayer-e2e/src/desktop.rs" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-e2e/fixtures/transcript-showcase.jsonl" = ["gpui_transcript"]
-"crates/hyprlayer-e2e/src/agent_stub.rs" = ["agent_breadth", "agent_child_notices", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "gpui_lead_ask", "gpui_session", "gpui_terminal", "lead_stage_spawn", "library_mail", "pty_action_prompt", "pty_ask_cancelled", "pty_child_mode", "pty_folder_trust", "pty_hook_signals", "pty_restart_resume", "pty_status_bar", "shared_terminal_screen", "session_working", "gpui_placeholders"]
+"crates/hyprlayer-e2e/src/agent_stub.rs" = ["agent_breadth", "agent_child_notices", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "gpui_lead_ask", "gpui_session", "gpui_terminal", "lead_stage_spawn", "library_mail", "pty_action_prompt", "pty_ask_cancelled", "pty_child_mode", "pty_folder_trust", "pty_hook_signals", "pty_restart_resume", "pty_status_bar", "shared_terminal_screen", "session_working", "gpui_placeholders", "agent_person_stop", "gpui_pty_close"]
 "crates/hyprlayer-e2e/src/cloud.rs" = ["account_sign_in", "gpui_account"]
 "crates/hyprlayer-e2e/src/claude_stubs.rs" = ["auth_required", "gpui_session", "mid_turn_messages", "parallel_permission_asks", "plan_mode", "session_lifecycle", "gpui_dashboard", "gpui_discover", "gpui_placeholders"]
 "crates/hyprlayer-e2e/src/containers.rs" = ["remote_host", "remote_provider_auth", "remote_slow_start", "server_memory"]
@@ -159,6 +159,16 @@
 "scripts/zoomable-px.mjs" = []
 "scripts/vendor-lucide.mjs" = []
 "scripts/e2e.sh" = []
+"scripts/zig.sh" = []
+"scripts/remote-host.sh" = []
+"scripts/remote-host-prune.py" = []
+"scripts/sweep-target-volumes.sh" = []
+"scripts/vendor-zig-pkg.sh" = []
+"scripts/gate-tests.sh" = []
+"scripts/build-server-sidecar.mjs" = []
+"scripts/smoke.sh" = []
+"scripts/stage-server-binary.sh" = []
+"vendor/zig-pkg/*" = []
 "crates/hyprlayer-e2e/affected.toml" = []
 "docs/*" = []
 ".claude/*" = []
@@ -169,6 +179,7 @@
 "README.md" = []
 "LICENSE" = []
 "changelog.json" = []
+"crates/hyprlayer-core/src/runtime/release_notes.rs" = ["release_notes"]
 ".github/*" = []
 ".vscode/*" = []
 "packaging/*" = []
@@ -181,6 +192,7 @@
 # Tauri frontend. No scenario runs webview code: a feature maps to the scenarios for the server
 # behaviour it calls (its commands.* RPCs), everything else under src/ to none.
 "src/features/account/*" = ["account_sign_in"]
+"src/lib/updater*" = ["release_notes"]
 "src/features/agents/*" = ["agent_files", "skill_sources"]
 "src/features/archive/*" = ["archive_retention", "archive_ends_sessions", "attached_worktree", "workstream_lifecycle"]
 "src/features/board/*" = ["pr_lifecycle", "pr_branch_drift"]

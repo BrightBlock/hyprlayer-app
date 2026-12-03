@@ -10,11 +10,12 @@ use std::rc::Rc;
 
 use gpui::{div, AnyView, App, AppContext as _, Context, IntoElement, Render, Window};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
 use hyprlayer_desktop::tabs::tree::{Dir, TabSpec};
 use hyprlayer_e2e::desktop::{active_title, page, painted, panes, Shell};
-use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
 
@@ -52,6 +53,7 @@ fn gpui_workstreams() {
     let project = io
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let project_path = project.clone();
     let mut shell = Shell::open(&io, &sandbox);
     // Registered as G5 and G7 will register theirs.
     let probe = Probe::default();
@@ -787,6 +789,30 @@ fn gpui_workstreams() {
         "the confirm archives it, back to the board, and it leaves the sidebar",
         asked && archived,
         json!({ "route": d["shell"]["route"], "archived": d["shell"]["archived"] }),
+    );
+
+    j.step("a list read from before a create keeps the new workstream open");
+    let raced = text(
+        &io.handle()
+            .block_on(create_workstream(&mut j, &client, &project_path, "Raced")),
+        "/item/id",
+    );
+    j.alias(&raced, "$RACED");
+    // Its WorkstreamsChanged waits unprocessed, so the settled list still lacks it.
+    shell.nav(|n, _, cx| {
+        n.go(Route::workstream(&project_path, &raced), cx);
+        n.workstreams.update(cx, |_, cx| cx.notify());
+    });
+    let (kept, d) = shell.wait(SETTLE, |d| {
+        route_ws(d).as_deref() == Some(raced.as_str())
+            && d["lists"]["workstreams"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|r| r["key"].as_str() == Some(raced.as_str())))
+    });
+    j.guard(
+        "the route stays on it until a later read lists it",
+        kept,
+        json!({ "route": d["shell"]["route"] }),
     );
 
     shell.quit();

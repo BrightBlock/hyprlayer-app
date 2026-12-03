@@ -1,4 +1,5 @@
-import { compareVersions, maxVersion, pathSteps, whatsNewSteps } from "./selection";
+import { compareVersions } from "@/lib/version";
+import { maxVersion, pathSteps, whatsNewSteps } from "./selection";
 import { PRE_TOUR_VERSION, type TourStep } from "./steps";
 import { dismissWhatsNewCard, openWhatsNewCard, resumeTour, startTour, useTourStore } from "./tourStore";
 

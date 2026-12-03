@@ -409,6 +409,7 @@ fn handle_batch(
     let mut sweep_missing = false;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut created: HashSet<PathBuf> = HashSet::new();
     for event in &events {
         need_rescan |= event.need_rescan();
         if !signals_change(&event.kind) {
@@ -418,6 +419,9 @@ fn handle_batch(
             event.kind,
             EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
         );
+        if matches!(event.kind, EventKind::Create(_)) {
+            created.extend(event.paths.iter().cloned());
+        }
         for path in &event.paths {
             if seen.insert(path.clone()) {
                 paths.push(path.clone());
@@ -443,6 +447,11 @@ fn handle_batch(
                 if let Some(id) = index.upsert_path(root, &local) {
                     updated.push(id);
                 }
+            }
+            // inotify watches a new directory only once its create is read, so files written
+            // in the meantime raise no event of their own.
+            Ok(meta) if meta.is_dir() && created.contains(&path) => {
+                updated.extend(index.upsert_subtree(root, &local));
             }
             Ok(_) => {}
             Err(_) => {

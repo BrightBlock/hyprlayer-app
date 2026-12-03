@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, img, relative, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
-    ClipboardItem, Context, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
+    Context, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
 };
@@ -425,7 +425,12 @@ impl Transcript {
     }
 
     fn copy(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        crate::effects::run(
+            crate::effects::Effect::Copy {
+                text: text.to_string(),
+            },
+            cx,
+        );
         let timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED).await;
             let _ = this.update(cx, |this, cx| {

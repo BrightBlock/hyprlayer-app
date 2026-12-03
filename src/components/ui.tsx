@@ -1458,3 +1458,15 @@ export function StepRow({
     </div>
   );
 }
+
+/** A drop target's highlight while files from the OS are over it; its parent is `relative`. */
+export function DropOverlay({ icon, label }: { icon: IconName; label: string }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 z-40 m-2 flex items-center justify-center rounded-xl border-2 border-dashed border-accent bg-accent/10">
+      <div className="flex items-center gap-2 rounded-lg bg-panel px-3.5 py-2 text-body font-medium text-ink shadow-lg">
+        <Icon name={icon} />
+        {label}
+      </div>
+    </div>
+  );
+}
