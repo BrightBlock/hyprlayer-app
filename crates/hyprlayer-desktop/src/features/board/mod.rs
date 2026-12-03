@@ -13,9 +13,13 @@ use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_core::CoreError;
 use hyprlayer_models::workstream::PrState;
-use hyprlayer_models::{GoalSource, ProjectSource, SessionState, Stage, WorkstreamStatus};
+use hyprlayer_models::{
+    GoalSource, ProjectSource, SessionState, Stage, WorkstreamStatus, WorktreeMode,
+};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::fonts;
+use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{menu_item, sized_menu, tracked};
@@ -192,6 +196,20 @@ fn merged_today(archived: &[ArchivedWorkstreamView], project: &str) -> Vec<Archi
 }
 
 impl Navigation {
+    /// `ProjectPipeline`'s footer: worktree branches only, and none for a folder project.
+    fn branches_line(&self, project: &str, cx: &App) -> Option<String> {
+        let folder = self
+            .project(project, cx)
+            .is_some_and(|p| p.source == ProjectSource::Folder);
+        let branches = self
+            .project_workstreams(project, cx)
+            .iter()
+            .filter(|w| w.item.worktree_mode != WorktreeMode::Folder)
+            .count();
+        let noun = if branches == 1 { "branch" } else { "branches" };
+        (!folder).then(|| format!("{branches} {noun} active"))
+    }
+
     pub(crate) fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
         let mut list: Vec<WorkstreamView> = self
             .workstreams
@@ -450,8 +468,7 @@ impl Navigation {
                         .child(label),
                 )
             };
-        let active = self.project_workstreams(project, cx).len();
-        if active == 0 {
+        if self.project_workstreams(project, cx).is_empty() {
             return self.render_blank(project, window, cx);
         }
         let header = div()
@@ -484,11 +501,6 @@ impl Navigation {
                     .child(segment("board-view-table", "Table", BoardView::Table, cx)),
             )
             .child(tracked(
-                "board-archived",
-                button("board-archived", "Archived", Variant::Subtle, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_archive(window, cx))),
-            ))
-            .child(tracked(
                 "board-new",
                 button("board-new", "New worktree", Variant::Primary, cx)
                     .typed(Type::Body)
@@ -518,19 +530,20 @@ impl Navigation {
                         .flex()
                         .child(div().flex_1().min_w_0().flex().flex_col().child(body)),
                 )
-                .child(
+                .children(self.branches_line(project, cx).map(|line| {
                     div()
-                        .h(zpx(28.0))
-                        .px(zpx(16.0))
                         .flex()
                         .flex_none()
                         .items_center()
-                        .border_t_1()
-                        .border_color(t.edge)
+                        .gap(zpx(6.0))
+                        .px(zpx(24.0))
+                        .pb(zpx(12.0))
                         .typed(Type::Meta)
-                        .text_color(t.ink_4)
-                        .child(format!("{active} branches active")),
-                )
+                        .font_family(fonts::MONO)
+                        .text_color(t.ink_dim)
+                        .child(icon(Key::Branch, Size::Xs))
+                        .child(line)
+                }))
                 .children(dock)
                 .children(overlay),
         )
@@ -737,11 +750,10 @@ impl Navigation {
                 )
             })
             .collect();
-        let active = self.project_workstreams(project, cx).len();
-        let blank = active == 0;
+        let blank = self.project_workstreams(project, cx).is_empty();
         json!({
             "view": self.state.board_view,
-            "branches": (!blank).then(|| format!("{active} branches active")),
+            "branches": (!blank).then(|| self.branches_line(project, cx)).flatten(),
             "columns": columns,
             "blank": blank.then(|| self.blank_dump(project, cx)),
             "picker": self.picker_dump(project),
