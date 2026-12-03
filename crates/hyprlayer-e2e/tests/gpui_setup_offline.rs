@@ -3,11 +3,10 @@
 
 use std::time::Duration;
 
-use gpui::{AppContext as _, Entity};
+use gpui::Entity;
 use hyprlayer_desktop::desktop::Setup;
 use hyprlayer_desktop::features::onboarding::Onboarding;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_desktop::keymap::HelpTour;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 
@@ -177,15 +176,15 @@ fn gpui_setup_offline() {
         d["tour"]["decided"] == json!(true) && d["tour"]["firstRunOwed"] == json!(true)
     });
     let waiting = d["tour"]["active"].is_null();
-    let window = shell.window;
-    let _ = shell.cx.update_window(window.into(), |_, window, cx| {
-        window.dispatch_action(Box::new(HelpTour), cx)
-    });
+    shell.chord("search.open");
+    shell.type_text("Take the Tour");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, "search:command:help.tour"));
+    let picked = listed && shell.click("search:command:help.tour");
     let (started, _) = shell.wait(SETTLE, |d| d["tour"]["active"]["step"] == json!("fr.intro"));
     j.guard(
         "the wizard closes with no tour, and Help › Take the tour opens first run",
-        closed && owed && waiting && started,
-        json!({}),
+        closed && owed && waiting && picked && started,
+        json!({ "closed": closed, "owed": owed, "waiting": waiting, "picked": picked, "started": started }),
     );
 
     j.step("the tour's server need waits for the server");

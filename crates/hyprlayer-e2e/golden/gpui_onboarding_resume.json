@@ -51,7 +51,7 @@
       ]
     },
     {
-      "step": "finishing setup on the relaunch opens the what's-new card, not first run",
+      "step": "finishing setup on the relaunch opens the release notes card, not first run",
       "guards": [
         {
           "guard": "setup runs through to Set up",
@@ -59,28 +59,10 @@
           "evidence": {}
         },
         {
-          "guard": "the card opens with what shipped since the last release before the tour",
+          "guard": "the card opens with this version's notes, since a stored profile is an upgrade",
           "ok": true,
           "evidence": {
-            "card": {
-              "since": "0.8.24",
-              "replay": false,
-              "label": "NEW SINCE 0.8.24",
-              "title": "Meet the Lead Engineer",
-              "rows": [
-                {
-                  "id": "wn.resume",
-                  "title": "Agents resume after a restart",
-                  "line": "In their own tabs, mid-conversation."
-                },
-                {
-                  "id": "wn.server",
-                  "title": "Server stats in the status bar",
-                  "line": "CPU, memory and agents for the server you’re on."
-                }
-              ],
-              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite."
-            }
+            "open": true
           }
         },
         {

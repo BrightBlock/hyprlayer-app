@@ -227,13 +227,15 @@ fn gpui_onboarding() {
     );
 
     j.step("adding the first project starts first run");
-    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let notes = sandbox.home.join("notes");
+    std::fs::create_dir_all(&notes).expect("create a plain folder");
+    std::fs::write(notes.join("notes.md"), "# notes\n").expect("write a note");
     let project = io
         .handle()
         .block_on(j.call(
             &client,
             Request::ImportLocalFolder {
-                path: sandbox.as_given(&repo).display().to_string(),
+                path: sandbox.as_given(&notes).display().to_string(),
                 directory_name: None,
             },
         ))
