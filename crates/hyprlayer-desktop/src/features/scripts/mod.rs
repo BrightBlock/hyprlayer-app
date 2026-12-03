@@ -380,7 +380,7 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let width = self.aside_width.get();
+        let width = self.docked_aside_width();
         let project = self
             .workstream(ws, cx)
             .map(|w| w.item.project_path)
