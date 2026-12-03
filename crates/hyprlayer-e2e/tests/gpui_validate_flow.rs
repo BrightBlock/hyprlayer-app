@@ -13,6 +13,7 @@ use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::models::review::ReviewVerdict;
 use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::features::review::flow::FAIL_VALIDATE_STARTS;
 use hyprlayer_desktop::features::review::reads::{FAILED_READS, FAIL_READS};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
@@ -428,6 +429,30 @@ fn gpui_validate_flow() {
             && reclosed,
         json!({ "target": target, "runIn": run_in }),
     );
+
+    j.step("a Validate in new agent the server refuses says so, and validation is still offered");
+    FAIL_VALIDATE_STARTS.store(1, Relaxed);
+    let pressed = press(&mut shell, "validate-agent");
+    let (toasted, d) = shell.wait(SETTLE, |d| {
+        toast(d)["message"] == "Validation didn't start" && lifecycle(d)["busy"].is_null()
+    });
+    let refused = validations(&io, &client, &ws, &implement);
+    j.guard(
+        "the toast reads Validation didn't start, no validate session starts, and the choice stays",
+        pressed
+            && toasted
+            && refused.is_empty()
+            && lifecycle(&d)["phase"] == "choosing"
+            && has(&d, "validate-agent")
+            && recorded(&steps_file, &implement).is_none(),
+        json!({
+            "toast": toast(&d)["message"],
+            "validations": refused.len(),
+            "phase": lifecycle(&d)["phase"],
+            "step": recorded(&steps_file, &implement),
+        }),
+    );
+    FAIL_VALIDATE_STARTS.store(0, Relaxed);
 
     j.step("Validate in new agent starts a linked validate session");
     // A validate session reads its controls from `goal-control/validate/`.

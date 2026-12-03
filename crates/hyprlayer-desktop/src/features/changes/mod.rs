@@ -65,6 +65,7 @@ use crate::features::session::tools::doc_title;
 use crate::features::session::transcript::{harness_label, Transcript};
 use crate::features::session::{ready, rows};
 use crate::features::settings::store::Settings;
+use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::features::workshop::chrome::menu_item;
 use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
@@ -1455,6 +1456,14 @@ impl ChangesPanel {
             .detach();
             return;
         }
+        let title = match feedback {
+            ship::Feedback::Ci => "Fix CI",
+            ship::Feedback::Comments => "Address comments",
+        };
+        let action = ActionAgent::new(Stage::Revise, title).input(text.clone());
+        if launch_in_cli(&ws, action, cx).is_some() {
+            return;
+        }
         let Some(client) = self.services.connection.read(cx).client() else {
             self.toast(&UiError::disconnected(), cx);
             return;
@@ -2011,10 +2020,7 @@ impl ChangesPanel {
 
     /// `launchActionInCli`, when Settings send app actions to the default engine.
     fn in_cli(&self, stage: Stage, title: &str, cx: &mut Context<Self>) -> bool {
-        let ws = self.workstream.clone();
-        (self.services.nav.upgrade()).is_some_and(|nav| {
-            nav.update(cx, |n, cx| n.launch_action_in_cli(&ws, stage, title, cx))
-        })
+        launch_in_cli(&self.workstream, ActionAgent::new(stage, title), cx).is_some()
     }
 
     fn toast(&self, error: &UiError, cx: &mut Context<Self>) {

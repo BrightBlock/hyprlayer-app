@@ -87,6 +87,14 @@ fn active_tab(d: &Value) -> Option<(Value, String)> {
         .map(|t| (t.clone(), format!("tab:{focused}:{active}")))
 }
 
+/// Whether the desktop's session registry lists `id`.
+fn lists(shell: &mut Shell, id: &str) -> bool {
+    let id = id.to_string();
+    shell.nav(move |n, _, cx| {
+        (n.sessions.read(cx).last()).is_some_and(|rows| rows.iter().any(|a| a.session.id == id))
+    })
+}
+
 fn shows(d: &Value, step: &str) -> bool {
     at(d, step) && tour(d)["active"]["search"] == json!("found") && painted(d, "tour-highlight")
 }
@@ -313,6 +321,13 @@ fn gpui_tour() {
         session.id
     });
     j.alias(&agent, "$AGENT");
+    // Started over RPC, its row names no Lead parent, so the step falls back to the task's
+    // workstream and its newest session; listed first, or the workstream's seed opens the tab.
+    let deadline = std::time::Instant::now() + SETTLE;
+    while !lists(&mut shell, &agent) && std::time::Instant::now() < deadline {
+        shell.wait(Duration::from_millis(100), |_| false);
+    }
+    let listed = lists(&mut shell, &agent);
     shell.click("tour-next");
     let (shown, d) = shell.wait(SETTLE, |d| {
         shows(d, "fr.agent")
@@ -323,10 +338,22 @@ fn gpui_tour() {
     let tab = active_tab(&d).map(|(_, id)| id).unwrap_or_default();
     j.guard(
         "it opens the task's workstream with the agent's tab active, and outlines that tab",
-        shown
+        listed
+            && shown
             && d["shell"]["route"]["workstream"] == json!(task)
             && outlines(&mut shell, &tab),
         json!({ "route": d["shell"]["route"], "active": active(&d), "tab": active_tab(&d).map(|(t, _)| t["key"].clone()) }),
+    );
+    // The stub's title model names every session this.
+    let named = |d: &Value| {
+        active_tab(d)
+            .is_some_and(|(tab, _)| tab["key"] == json!(agent) && tab["title"] == json!("Goal E2E"))
+    };
+    let (titled, d) = shell.wait(SETTLE, named);
+    j.guard(
+        "the agent's tab takes the title the server gave its session, as Tauri's does",
+        titled,
+        json!({ "title": active_tab(&d).map(|(t, _)| t["title"].clone()) }),
     );
 
     j.step("the stats step goes back to the board's open dock and points at the host's stats");
@@ -375,6 +402,28 @@ fn gpui_tour() {
         answered && tour(&d)["view"]["canAdvance"] == json!(true),
         json!({ "tryIt": tour(&d)["active"]["tryIt"] }),
     );
+
+    j.step("back on the agent step, an archived task says its agent already finished");
+    shell.click("tour-back");
+    shell.wait(SETTLE, |d| at(d, "fr.stats"));
+    shell.click("tour-back");
+    let (notice, d) = shell.wait(SETTLE, |d| {
+        at(d, "fr.agent") && tour(d)["view"]["notice"].is_string()
+    });
+    j.guard(
+        "the step says the agent finished and its tab is closed, and points at nothing",
+        notice
+            && tour(&d)["view"]["notice"]
+                == json!("The agent has already finished, and the Lead archived its workstream, so its tab is closed.")
+            && !painted(&d, "tour-highlight"),
+        json!({ "notice": tour(&d)["view"]["notice"], "highlight": painted(&d, "tour-highlight") }),
+    );
+    shell.click("tour-next");
+    shell.wait(SETTLE, |d| at(d, "fr.stats"));
+    shell.click("tour-next");
+    shell.wait(SETTLE, |d| {
+        at(d, "fr.report") && tour(d)["active"]["tryIt"] == json!("done")
+    });
     shell.click("tour-next");
     let (finished, d) = shell.wait(SETTLE, |d| tour(d)["firstRun"]["status"] == json!("done"));
     j.guard(

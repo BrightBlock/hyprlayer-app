@@ -192,6 +192,13 @@
             },
             "tab": "$AGENT"
           }
+        },
+        {
+          "guard": "the agent's tab takes the title the server gave its session, as Tauri's does",
+          "ok": true,
+          "evidence": {
+            "title": "Goal E2E"
+          }
         }
       ]
     },
@@ -241,6 +248,19 @@
           "ok": true,
           "evidence": {
             "tryIt": "done"
+          }
+        }
+      ]
+    },
+    {
+      "step": "back on the agent step, an archived task says its agent already finished",
+      "guards": [
+        {
+          "guard": "the step says the agent finished and its tab is closed, and points at nothing",
+          "ok": true,
+          "evidence": {
+            "notice": "The agent has already finished, and the Lead archived its workstream, so its tab is closed.",
+            "highlight": false
           }
         },
         {

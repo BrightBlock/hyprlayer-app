@@ -52,6 +52,9 @@ pub struct TabSpec {
     /// `titleLocked`: a PTY agent's title no longer replaces this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub title_locked: bool,
+    /// A session tab opened before the server titled its session, which takes that title.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untitled: bool,
 }
 
 /// Tauri's shell fields: what a tab picked, over its session's row and Settings.

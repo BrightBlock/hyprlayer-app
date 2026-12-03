@@ -9,6 +9,7 @@ use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{
     Goal, GoalCheck, GoalCheckOutcome, GoalIteration, GoalPauseReason, GoalSource, GoalStatus,
+    Stage,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -24,6 +25,7 @@ use super::widgets::{self, Btn};
 use super::Review;
 use crate::features::goals::display::{self, end_label, goal_spent, pause_label, Control};
 use crate::features::goals::session_goal::SessionGoal;
+use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::navigation::toast::{self, Toast, Tone};
 use crate::tabs::kinds::TabPlace;
 
@@ -401,6 +403,18 @@ impl GoalCard {
         }
         self.validating = true;
         cx.notify();
+        let action = ActionAgent::new(Stage::Validate, "Validate").docs(vec![path.clone()]);
+        if let Some(launched) = launch_in_cli(&self.place.workstream, action, cx) {
+            cx.spawn(async move |this, cx| {
+                launched.wait().await;
+                let _ = this.update(cx, |this, cx| {
+                    this.validating = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         let (ws, from, parent) = (
             self.place.workstream.clone(),
             self.from.clone(),

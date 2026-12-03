@@ -27,6 +27,7 @@ use crate::features::changes::{self, ship};
 use crate::features::plan::{doc, tracker};
 use crate::features::session::model::Ack;
 use crate::features::session::{live, rows, store};
+use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::navigation::toast::{self, Toast, Tone};
 use crate::query::{fetch, Query};
 use crate::services::Services;
@@ -305,6 +306,24 @@ impl LaunchAs {
     }
 }
 
+/// How many validate starts fail before they reach the server.
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+pub static FAIL_VALIDATE_STARTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+fn validate_start_fails() -> bool {
+    use std::sync::atomic::Ordering;
+    FAIL_VALIDATE_STARTS
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_ok()
+}
+
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", feature = "test-support")))]
+fn validate_start_fails() -> bool {
+    false
+}
+
 /// `validatePlanInNewSession`: linked to `parent` on the row, so a desktop that never saw the click
 /// still pairs them.
 pub async fn start_validate(
@@ -314,6 +333,14 @@ pub async fn start_validate(
     from: LaunchAs,
     parent: String,
 ) -> Result<String, WireError> {
+    if validate_start_fails() {
+        return Err(WireError {
+            code: "start_refused".into(),
+            message: "The server refused the start.".into(),
+            remedy: None,
+            stale_transcript: None,
+        });
+    }
     let request = StreamRequest::StartStageSession {
         workstream_id: workstream,
         stage: Stage::Validate,
@@ -913,10 +940,20 @@ impl ValidateFlow {
                 if !self.begin(Busy::Agent, cx) {
                     return;
                 }
+                let landing = self.landing(cx);
+                // A CLI agent has no session to pair, so no step: `validatePlanInNewSession`'s null.
+                let action = ActionAgent::new(Stage::Validate, "Validate").docs(vec![plan.clone()]);
+                if let Some(launched) = launch_in_cli(&self.workstream, action, cx) {
+                    cx.spawn(async move |_, cx| {
+                        launched.wait().await;
+                        cx.update(|cx| landing.end(None, None, cx));
+                    })
+                    .detach();
+                    return;
+                }
                 let (ws, parent, place) = (self.workstream.clone(), row.id.clone(), place.clone());
                 let from = LaunchAs::of(&row);
                 let carried = plan.clone();
-                let landing = self.landing(cx);
                 self.services.call_app(
                     move |c| start_validate(c, ws, plan, from, parent),
                     move |result, cx| match result {

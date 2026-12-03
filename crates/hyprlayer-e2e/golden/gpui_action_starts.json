@@ -1,0 +1,155 @@
+{
+  "scenario": "gpui_action_starts",
+  "steps": [
+    {
+      "step": "the hand-off's Validate plan the server refuses says so, and offers it again",
+      "guards": [
+        {
+          "guard": "the toast reads Validation didn't start, no validate session starts, and Validate plan stays enabled",
+          "ok": true,
+          "evidence": {
+            "toast": "Validation didn't start",
+            "validations": 0,
+            "handoff": {
+              "buttons": [
+                "goal-handoff-validate",
+                "goal-handoff-review",
+                "goal-handoff-ship"
+              ],
+              "enabled": [
+                "goal-handoff-validate",
+                "goal-handoff-review",
+                "goal-handoff-ship"
+              ],
+              "busy": [],
+              "validating": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the CLI default, Validate plan opens a claude-code tab typing the validate prompt with the plan, and a busy one is focused, not doubled",
+      "guards": [
+        {
+          "guard": "Validate plan opens one claude-code agent tab titled Validate, which receives the validate prompt with the plan, and starts no validate session",
+          "ok": true,
+          "evidence": {
+            "tabs": 1,
+            "typed": true,
+            "validations": 0
+          }
+        },
+        {
+          "guard": "a second Validate plan while the first is busy focuses its tab and opens no other",
+          "ok": true,
+          "evidence": {
+            "tabs": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the CLI default, Approve & build makes the plan active, then opens a claude-code tab typing the implement prompt with it",
+      "guards": [
+        {
+          "guard": "the plan reads active, and one claude-code agent tab titled Implement receives the implement prompt with it, with no implement session started",
+          "ok": true,
+          "evidence": {
+            "activated": true,
+            "typed": true,
+            "implementSessions": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the CLI default, a prompt's shortcut opens a claude-code tab typing its text",
+      "guards": [
+        {
+          "guard": "one claude-code agent tab titled Ping receives the prompt's text, and no general session starts",
+          "ok": true,
+          "evidence": {
+            "last": {
+              "title": "Ping",
+              "outcome": "started"
+            },
+            "typed": true,
+            "generalSessions": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the CLI default, an action whose agent fails to launch says it didn't start and closes its tab",
+      "guards": [
+        {
+          "guard": "the toast reads Ping didn't start, the prompt's run fails, and its new tab closes",
+          "ok": true,
+          "evidence": {
+            "toast": {
+              "message": "Ping didn't start",
+              "body": "Claude Code failed to launch. Check that it is installed."
+            },
+            "last": {
+              "title": "Ping",
+              "outcome": "failed"
+            },
+            "pingTabs": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the CLI default, Resend on a change request no session holds opens a claude-code Review tab typing it, and marks the round",
+      "guards": [
+        {
+          "guard": "one claude-code agent tab titled Review receives the change request, the round is marked delivered, and no session starts",
+          "ok": true,
+          "evidence": {
+            "typed": true,
+            "delivered": true,
+            "sessions": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "each action's agent tab holds its title, as `launchActionInCli` opens it locked",
+      "guards": [
+        {
+          "guard": "the Validate, Implement, Ping and Review tabs are title-locked, so a PTY's title won't rename them",
+          "ok": true,
+          "evidence": {
+            "Implement": [
+              true
+            ],
+            "Ping": [
+              true
+            ],
+            "Review": [
+              true
+            ],
+            "Validate": [
+              true
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "with codex the default engine, Validate plan starts its native session, and a prompt still opens a codex tab",
+      "guards": [
+        {
+          "guard": "Validate plan starts one native validate session and opens no agent tab, as `actionEngine` keeps stage actions on claude-code, while Ping opens a codex tab",
+          "ok": true,
+          "evidence": {
+            "pingOnCodex": true,
+            "validations": 1,
+            "validateTabs": 1
+          }
+        }
+      ]
+    }
+  ]
+}

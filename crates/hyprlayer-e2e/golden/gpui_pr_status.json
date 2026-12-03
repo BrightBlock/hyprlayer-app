@@ -161,6 +161,19 @@
           }
         }
       ]
+    },
+    {
+      "step": "with the CLI default, Fix CI opens a claude-code tab typing the instruction",
+      "guards": [
+        {
+          "guard": "Fix CI opens a claude-code agent tab titled Fix CI, which receives the instruction, and starts no Revise session",
+          "ok": true,
+          "evidence": {
+            "typed": true,
+            "reviseSessions": 0
+          }
+        }
+      ]
     }
   ]
 }

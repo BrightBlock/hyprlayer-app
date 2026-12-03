@@ -30,6 +30,7 @@ use super::chord;
 use super::model::{is_runnable, PromptInput, RunPlan};
 use super::PromptContext;
 use crate::features::goals::Launch;
+use crate::features::terminal::ActionAgent;
 use crate::features::workshop::chrome::{text_input, Btn};
 use crate::navigation::Navigation;
 use crate::tabs::kinds::TabPlace;
@@ -463,6 +464,21 @@ impl Navigation {
         let ws = place.workstream.clone();
         if !runs(cx).starting.insert(ws.clone()) {
             runs(cx).last = Some((title, Outcome::Skipped));
+            return;
+        }
+        let action = ActionAgent::new(Stage::General, &title).input(text.clone());
+        if let Some(launched) = self.launch_action_in_cli(&ws, action, cx) {
+            cx.spawn(async move |_, cx| {
+                let outcome = match launched.wait().await {
+                    true => Outcome::Started,
+                    false => Outcome::Failed,
+                };
+                cx.update(|cx| {
+                    runs(cx).starting.remove(&ws);
+                    runs(cx).last = Some((title, outcome));
+                });
+            })
+            .detach();
             return;
         }
         let launch = Launch::from_settings(self.services.settings.read(cx).view().as_ref());

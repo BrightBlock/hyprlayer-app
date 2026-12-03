@@ -464,6 +464,20 @@ fn answer(
                 .is_ok();
             json!({ "ok": queued, "send": code })
         }
+        // A validate session's start, for a check of the toast a refused one shows.
+        "fail" if request.get("validateStart").is_some() => {
+            let n = request.get("validateStart").and_then(Value::as_u64).unwrap_or(1) as usize;
+            crate::features::review::flow::FAIL_VALIDATE_STARTS
+                .store(n, std::sync::atomic::Ordering::SeqCst);
+            json!({ "ok": true, "validateStart": n })
+        }
+        // An action agent's launch, for a check of the toast a failed one shows.
+        "fail" if request.get("actionLaunch").is_some() => {
+            let n = request.get("actionLaunch").and_then(Value::as_u64).unwrap_or(1) as usize;
+            crate::features::terminal::FAIL_ACTION_LAUNCHES
+                .store(n, std::sync::atomic::Ordering::SeqCst);
+            json!({ "ok": true, "actionLaunch": n })
+        }
         // A doc save's read-back, for a check of what a failed one leaves behind.
         "fail" if request.get("savedReads").is_some() => {
             let n = request.get("savedReads").and_then(Value::as_u64).unwrap_or(1) as usize;
