@@ -528,7 +528,7 @@ fn gpui_workstreams() {
             "stoppedAtLeftTarget": (landed - headed).abs() < 0.5,
         }),
     );
-    j.step("narrowing the window brings the active tab back into the strip");
+    // Narrowing the window brings the active tab back into the strip.
     let shown = |d: &Value| d["shell"]["tabs"]["strips"][0]["activeShown"] == true;
     shell.resize(1400.0, 620.0);
     // Moving off the last tab and back scrolls it into view.

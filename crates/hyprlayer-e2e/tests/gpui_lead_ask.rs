@@ -518,7 +518,7 @@ fn gpui_lead_ask() {
     let second = spawn(&mut mcp, "E2E_PTY_TWO");
     let missed = text(&second, "/terminalId");
     j.alias(&missed, "$PTY_TWO");
-    // `adoptSpawned` adopts an agent's PTY that has already exited, which shows how it ended.
+    // `adoptSpawned` adopts an agent's PTY whose session ended, listed while its process lives on.
     let third = spawn(&mut mcp, "E2E_PTY_THREE");
     let ended = text(&third, "/terminalId");
     j.alias(&ended, "$PTY_THREE");
@@ -532,7 +532,7 @@ fn gpui_lead_ask() {
     };
     let quit = io
         .handle()
-        .block_on(client.terminal_write(ended.clone(), hyprlayer_e2e::keystrokes("exit\n")))
+        .block_on(client.terminal_write(ended.clone(), hyprlayer_e2e::keystrokes("end\n")))
         .is_ok();
     let deadline = std::time::Instant::now() + SETTLE;
     while listed_state(&io, &ended) != Some(PtyAgentState::Exited)

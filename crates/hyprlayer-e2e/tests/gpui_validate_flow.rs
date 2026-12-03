@@ -15,6 +15,7 @@ use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::features::review::reads::{FAILED_READS, FAIL_READS};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
 use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -338,10 +339,20 @@ fn gpui_validate_flow() {
     FAIL_READS.store(false, Relaxed);
     let failed = FAILED_READS.load(Relaxed);
     eprintln!("failed session reads over 15 s: {failed}");
+    // Back as it was: the steps after this read the implement tab.
+    let spec = TabSpec {
+        adopted: true,
+        ..TabSpec::keyed(SESSION, &implement, "Implement")
+    };
+    let ws_id = ws.clone();
+    let reopened = shell
+        .nav(move |n, _, cx| n.open_tab(&ws_id, spec, cx))
+        .is_some();
+    shell.open_plan_tab(&ws, &plan_path);
     // Two surfaces' flows each read it; a 1.5 s poll made 22 reads here.
     j.guard(
         "15 s of failures reads the session a few times, not every 1.5 s",
-        detached && (1..=10).contains(&failed),
+        detached && reopened && (1..=10).contains(&failed),
         json!({ "tried": failed > 0, "backedOff": failed <= 10 }),
     );
 

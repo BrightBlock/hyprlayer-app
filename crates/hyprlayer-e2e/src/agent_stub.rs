@@ -31,6 +31,7 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// `approve` (the asked tool's `PostToolUse`, then `Stop`), `clear` (`SessionEnd`, then
 /// `SessionStart` as `<id>-cleared`), `bad` (malformed, non-object and empty payloads), `fail`
 /// (`StopFailure` for an expired login, in place of `Stop`), `exit` (`SessionEnd`, then exit),
+/// `end` (`SessionEnd` alone, the process outliving its session),
 /// `write <path>` (writes it, then a `Write`'s `PostToolUse` with the relative path and `cwd`),
 /// `shell <path> <branch> [date]` (a plan naming `branch`, through a redirect, so no hook fires),
 /// `cd <dir>`, `stream` (30 lines, one each 0.1 s, firing no hook), and `worktree <name>...`
@@ -218,6 +219,7 @@ run_line() {
     exit)
       hook SessionEnd "$(ev SessionEnd ',"reason":"prompt_input_exit"')"
       exit 0 ;;
+    end) hook SessionEnd "$(ev SessionEnd ',"reason":"other"')" ;;
   esac
 }
 rule="────────────────────────────────────────"
