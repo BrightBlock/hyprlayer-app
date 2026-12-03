@@ -260,6 +260,15 @@ fn gpui_whats_new() {
             && painted(&d, "whats-new-walkthrough"),
         json!({ "card": tour(&d)["card"] }),
     );
+    let icons: Vec<Value> = tour(&d)["card"]["rows"]
+        .as_array()
+        .map(|rows| rows.iter().map(|r| r["icon"].clone()).collect())
+        .unwrap_or_default();
+    j.guard(
+        "each row takes `WhatsNewCard`'s icon, a phone for Remote Control",
+        icons == [json!("LeadRemote"), json!("History"), json!("Server")],
+        json!({ "icons": icons }),
+    );
     shell.click("whats-new-later");
     let (closed, d) = shell.wait(SETTLE, |d| tour(d)["cardOpen"] == json!(false));
     let disk = on_disk(&shell, |v| v["lastSeenVersion"] == json!(APP_VERSION));

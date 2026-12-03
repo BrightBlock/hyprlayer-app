@@ -76,6 +76,14 @@ pub(super) struct Shown {
     can_advance: bool,
 }
 
+pub(super) fn row_icon(id: &str) -> Key {
+    match id {
+        "wn.resume" => Key::History,
+        "wn.server" => Key::Server,
+        _ => Key::Info,
+    }
+}
+
 pub(super) fn card_label(c: &super::selection::CardContent) -> String {
     if c.replay {
         format!("What’s new in {}", c.since).to_uppercase()
@@ -894,11 +902,7 @@ impl Tour {
             let id = step.id;
             let key = format!("whats-new-show:{id}");
             let all = shown.clone();
-            let glyph = match id {
-                "wn.resume" => Key::History,
-                "wn.server" => Key::Server,
-                _ => Key::Info,
-            };
+            let glyph = row_icon(id);
             div()
                 .flex()
                 .items_start()

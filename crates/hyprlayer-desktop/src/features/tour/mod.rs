@@ -646,6 +646,7 @@ impl Tour {
                     "id": s.id,
                     "title": steps::card_title(s.id).unwrap_or(s.title),
                     "line": steps::card_line(s.id),
+                    "icon": format!("{:?}", view::row_icon(s.id)),
                 })).collect::<Vec<_>>(),
                 "also": steps::also_new(first),
             })
