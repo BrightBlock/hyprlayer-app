@@ -423,7 +423,10 @@ pub enum Effect {
         declines: Vec<Decline>,
         check: bool,
     },
-    Kill,
+    /// `for_stop`: Stop's escalation, which leaves the session revivable by its agents.
+    Kill {
+        for_stop: bool,
+    },
     ReadPage {
         cursor: LogCursor,
     },
@@ -2128,12 +2131,16 @@ pub fn stop_check(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
         return Vec::new();
     }
     log::info!("{} did not stop after an interrupt; killing it", entry.id);
-    kill_session(entry, ctx)
+    end(entry, ctx, true)
 }
 
 pub fn kill_session(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
+    end(entry, ctx, false)
+}
+
+fn end(entry: &mut SessionEntry, ctx: &Ctx, for_stop: bool) -> Vec<Effect> {
     if entry.link == Link::Attached {
-        return vec![Effect::Kill];
+        return vec![Effect::Kill { for_stop }];
     }
     reduce_event(
         &mut entry.view,

@@ -604,6 +604,22 @@ pub async fn kill_session(state: State<'_, AppState>, session_id: String) -> Cmd
         .map_err(AppError::from)
 }
 
+/// Stop's escalation: a kill that a server listing `force_stop` keeps revivable by agents.
+#[tauri::command]
+#[specta::specta]
+pub async fn force_stop_session(state: State<'_, AppState>, session_id: String) -> CmdResult<()> {
+    let client = state.client()?;
+    if !client.server_features().force_stop {
+        return client
+            .kill_session(session_id)
+            .await
+            .map_err(AppError::from);
+    }
+    // server-compat: gated on force_stop
+    let stopped = client.force_stop_session(session_id).await;
+    stopped.map_err(AppError::from)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn set_session_model(

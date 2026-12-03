@@ -145,6 +145,8 @@ export const commands = {
 	interruptSession: (sessionId: string) => typedError<null, AppError>(__TAURI_INVOKE("interrupt_session", { sessionId })),
 	cancelQueuedMessage: (sessionId: string, clientMessageId: string) => typedError<boolean, AppError>(__TAURI_INVOKE("cancel_queued_message", { sessionId, clientMessageId })),
 	killSession: (sessionId: string) => typedError<null, AppError>(__TAURI_INVOKE("kill_session", { sessionId })),
+	/**  Stop's escalation: a kill that a server listing `force_stop` keeps revivable by agents. */
+	forceStopSession: (sessionId: string) => typedError<null, AppError>(__TAURI_INVOKE("force_stop_session", { sessionId })),
 	setSessionModel: (sessionId: string, model: string | null) => typedError<null, AppError>(__TAURI_INVOKE("set_session_model", { sessionId, model })),
 	setSessionEffort: (sessionId: string, effort: string | null) => typedError<null, AppError>(__TAURI_INVOKE("set_session_effort", { sessionId, effort })),
 	setSessionHarness: (sessionId: string, harness: Harness, model: string | null, effort: string | null) => typedError<null, AppError>(__TAURI_INVOKE("set_session_harness", { sessionId, harness, model, effort })),

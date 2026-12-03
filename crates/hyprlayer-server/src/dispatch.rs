@@ -1736,6 +1736,11 @@ impl Dispatch for Server {
         .wire()
     }
 
+    /// Stop's escalation ends a turn, not the agent, so it leaves no person-stop mark.
+    async fn force_stop_session(&self, session_id: String) -> Result<(), WireError> {
+        self.runtime.sessions().kill(&session_id).await.wire()
+    }
+
     async fn set_session_model(
         &self,
         session_id: String,

@@ -145,6 +145,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::sessions::interrupt_session,
             commands::sessions::cancel_queued_message,
             commands::sessions::kill_session,
+            commands::sessions::force_stop_session,
             commands::sessions::set_session_model,
             commands::sessions::set_session_effort,
             commands::sessions::set_session_harness,

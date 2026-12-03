@@ -41,6 +41,9 @@ pub const SIZE_OWNER: &str = "size_owner";
 /// A hello feature: the server fetches and caches GitHub owner avatars, and answers `get_repo_avatar`.
 pub const REPO_AVATARS: &str = "repo_avatars";
 
+/// A hello feature: the server takes `force_stop_session`, Stop's kill, which a person's stop mark leaves out.
+pub const FORCE_STOP: &str = "force_stop";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -52,6 +55,7 @@ pub struct Features {
     pub screen_frames: bool,
     pub size_owner: bool,
     pub repo_avatars: bool,
+    pub force_stop: bool,
 }
 
 impl Features {
@@ -64,6 +68,7 @@ impl Features {
         screen_frames: true,
         size_owner: true,
         repo_avatars: true,
+        force_stop: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -78,6 +83,7 @@ impl Features {
             screen_frames: has(SCREEN_FRAMES),
             size_owner: has(SIZE_OWNER),
             repo_avatars: has(REPO_AVATARS),
+            force_stop: has(FORCE_STOP),
         }
     }
 
@@ -91,6 +97,7 @@ impl Features {
             (self.screen_frames, SCREEN_FRAMES),
             (self.size_owner, SIZE_OWNER),
             (self.repo_avatars, REPO_AVATARS),
+            (self.force_stop, FORCE_STOP),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

@@ -68,6 +68,20 @@
       "guards": [
         {
           "evidence": {
+            "exited": true,
+            "reply": "\"sent\"",
+            "revived": true
+          },
+          "guard": "the lead exits, and the child's message_agent revives it",
+          "ok": true
+        }
+      ],
+      "step": "Stop's kill leaves the lead revivable by its child"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "killed": true,
             "reply": "\"sent\"",
             "revived": true

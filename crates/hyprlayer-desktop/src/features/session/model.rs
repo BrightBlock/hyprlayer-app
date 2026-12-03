@@ -1109,8 +1109,13 @@ impl SessionModel {
                     }
                 });
             }
-            Effect::Kill => self.fire(cx, move |client| async move {
-                if let Err(e) = client.kill_session(id.clone()).await {
+            Effect::Kill { for_stop } => self.fire(cx, move |client| async move {
+                let killed = match for_stop && client.server_features().force_stop {
+                    // server-compat: gated on force_stop
+                    true => client.force_stop_session(id.clone()).await,
+                    false => client.kill_session(id.clone()).await,
+                };
+                if let Err(e) = killed {
                     log::warn!("killing {id} failed: {}", e.message);
                 }
             }),

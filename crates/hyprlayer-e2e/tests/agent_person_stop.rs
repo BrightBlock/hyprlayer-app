@@ -59,8 +59,6 @@ async fn agent_person_stop() {
     );
     let mut child_mcp = driver(&mut j, &sandbox, &child, "$CHILD_TOKEN", "").await;
 
-    let spent = env_var(&agent_env(&sandbox, &lead), "HYPRLAYER_AGENT_TOKEN").to_string();
-
     j.step("a person stops the lead");
     j.call(
         &c,
@@ -136,8 +134,32 @@ async fn agent_person_stop() {
         json!({ "delivered": delivered, "reply": tool_text(&sent) }),
     );
 
+    j.step("Stop's kill leaves the lead revivable by its child");
+    let resumed = env_var(&agent_env(&sandbox, &lead), "HYPRLAYER_AGENT_TOKEN").to_string();
+    j.call(
+        &c,
+        Request::ForceStopSession {
+            session_id: lead.clone(),
+        },
+    )
+    .await
+    .expect("force_stop_session");
+    let stopped = gone(&c, &lead).await;
+    let sent = child_mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": lead, "text": "E2E_PING_STOP" }),
+        )
+        .await;
+    let revived = !tool_failed(&sent) && arrives(&c, &lead, "E2E_PING_STOP", 1, IO).await;
+    j.guard(
+        "the lead exits, and the child's message_agent revives it",
+        stopped && revived,
+        json!({ "exited": stopped, "revived": revived, "reply": tool_text(&sent) }),
+    );
+
     j.step("an agent's kill still lets a message revive the session");
-    let mut lead_mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN_2", &spent).await;
+    let mut lead_mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN_2", &resumed).await;
     let killed = lead_mcp
         .call("kill_agent", json!({ "session_id": child }))
         .await;
