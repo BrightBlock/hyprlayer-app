@@ -568,7 +568,6 @@ async fn agent_spawn_and_message() {
             json!({ "prompt": "E2E_UNSTARTED", "title": "Unstarted" }),
         )
         .await;
-    clear(&sandbox, "noinit");
     let unstarted = text(&parsed(&spawned), "/sessionId");
     j.alias(&unstarted, "$UNSTARTED");
     open_tab(&mut rx, &unstarted).await;
@@ -594,6 +593,8 @@ async fn agent_spawn_and_message() {
             && !relaunched,
         json!({ "killed": killed, "refusal": unresumable, "relaunched": relaunched }),
     );
+    // The stub reads noinit when its process starts, which can trail spawn_agent's reply.
+    clear(&sandbox, "noinit");
     drain(&mut rx);
 
     j.step("no escalation");
