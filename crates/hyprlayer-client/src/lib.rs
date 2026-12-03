@@ -1,4 +1,5 @@
-//! Desktop client logic with no UI: connection, supervisor, provisioning, hosts and ssh sign-in.
+//! Desktop client logic with no UI: connection, supervisor, provisioning, hosts, ssh sign-in and
+//! the GPUI desktop's own updates.
 
 pub mod account;
 pub mod attachments;
@@ -16,3 +17,4 @@ pub mod session;
 pub mod ssh;
 pub mod supervisor;
 pub mod terminal;
+pub mod update;

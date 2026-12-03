@@ -28,6 +28,7 @@ gethostname = "1"
 specta = { version = "=2.0.0-rc.25", features = ["derive", "serde_json"] }
 log = "0.4"
 semver = "1"
+url = "2.5"
 sha2 = "0.10"
 uuid = { version = "1.23.3", features = ["v4"] }
 png = "0.18"
