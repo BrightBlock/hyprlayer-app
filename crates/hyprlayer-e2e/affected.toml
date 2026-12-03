@@ -179,6 +179,7 @@
 "README.md" = []
 "LICENSE" = []
 "changelog.json" = []
+"crates/hyprlayer-core/src/runtime/release_notes.rs" = ["release_notes"]
 ".github/*" = []
 ".vscode/*" = []
 "packaging/*" = []
@@ -191,6 +192,7 @@
 # Tauri frontend. No scenario runs webview code: a feature maps to the scenarios for the server
 # behaviour it calls (its commands.* RPCs), everything else under src/ to none.
 "src/features/account/*" = ["account_sign_in"]
+"src/lib/updater*" = ["release_notes"]
 "src/features/agents/*" = ["agent_files", "skill_sources"]
 "src/features/archive/*" = ["archive_retention", "archive_ends_sessions", "attached_worktree", "workstream_lifecycle"]
 "src/features/board/*" = ["pr_lifecycle", "pr_branch_drift"]

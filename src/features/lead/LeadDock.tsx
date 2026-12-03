@@ -18,6 +18,7 @@ import { LeadMark } from "./LeadChip";
 import { LeadDockSplit } from "./LeadSplit";
 import {
   clearLeadNote,
+  leadExpandOnSendHeld,
   takeLeadDraftOffer,
   useFollowLead,
   useLeadDraftOffer,
@@ -188,13 +189,14 @@ export function LeadDock({
     e.preventDefault();
     const text = draft.trim();
     if (!text || send.isPending) return;
+    const expand = !leadExpandOnSendHeld();
     send.mutate(
       { projectPath, text },
       {
         onSuccess: () => {
           setDraft("");
           if (workstreamId) clearLeadNote(workstreamId);
-          setExpandOnSession(true);
+          if (expand) setExpandOnSession(true);
         },
       },
     );

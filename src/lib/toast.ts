@@ -16,6 +16,8 @@ interface ShowOptions {
   /** Let an action toast time out like a plain one; actions stay sticky by default. */
   timed?: boolean;
   onDismiss?: () => void;
+  /** A quiet text link beside the action. */
+  link?: ToastAction;
 }
 
 interface ToastState {
@@ -23,6 +25,7 @@ interface ToastState {
   shown: number;
   title: string;
   message: string;
+  link: ToastAction | null;
   tone: ToastTone;
   action: ToastAction | null;
   timed: boolean;
@@ -36,6 +39,7 @@ export const useToast = create<ToastState>((set, get) => ({
   shown: 0,
   title: "",
   message: "",
+  link: null,
   tone: "ok",
   action: null,
   timed: false,
@@ -46,6 +50,7 @@ export const useToast = create<ToastState>((set, get) => ({
       shown: s.shown + 1,
       title,
       message,
+      link: opts?.link ?? null,
       tone: opts?.tone ?? "ok",
       action: opts?.action ?? null,
       timed: opts?.timed ?? false,

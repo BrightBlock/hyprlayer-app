@@ -173,6 +173,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::attachments::save_clipboard_image,
             commands::attachments::read_attachment,
             commands::system::set_binary_override,
+            commands::system::get_release_notes,
             commands::system::set_traffic_light_inset,
             commands::system::redetect_binaries,
             commands::system::detect_cli_install_methods,

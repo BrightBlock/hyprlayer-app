@@ -165,18 +165,26 @@ fn gpui_setup_offline() {
         json!({}),
     );
 
-    j.step("with the server back, Set up finishes and first run starts");
+    j.step("with the server back, Set up finishes, and first run waits for a project until Help starts it");
     drop(server);
     let mut server = io.handle().block_on(Server::start(&sandbox));
     shell.wait(RECONNECT, |d| state(d) == "connected");
     shell.click("setup-error-dismiss");
     shell.click("setup-submit");
     let (closed, _) = shell.wait(SETTLE, |d| d["setup"].is_null());
+    let (owed, d) = shell.wait(SETTLE, |d| {
+        d["tour"]["decided"] == json!(true) && d["tour"]["firstRunOwed"] == json!(true)
+    });
+    let waiting = d["tour"]["active"].is_null();
+    shell.chord("search.open");
+    shell.type_text("Take the Tour");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, "search:command:help.tour"));
+    let picked = listed && shell.click("search:command:help.tour");
     let (started, _) = shell.wait(SETTLE, |d| d["tour"]["active"]["step"] == json!("fr.intro"));
     j.guard(
-        "the wizard closes and first run opens",
-        closed && started,
-        json!({}),
+        "the wizard closes with no tour, and Help › Take the tour opens first run",
+        closed && owed && waiting && picked && started,
+        json!({ "closed": closed, "owed": owed, "waiting": waiting, "picked": picked, "started": started }),
     );
 
     j.step("the tour's server need waits for the server");

@@ -10,6 +10,7 @@ pub mod agent;
 pub mod agent_control;
 pub mod goal;
 pub mod project;
+pub mod release;
 pub mod review;
 pub mod runtime;
 pub mod script;
@@ -33,6 +34,7 @@ pub use goal::{
     GoalSpec, GoalStatus, GoalStep,
 };
 pub use project::{CreateStep, ProjectRecord, ProjectSource, StepStatus};
+pub use release::ReleaseNotes;
 pub use review::{
     FileChangeKind, ReviewCommentState, ReviewNoteKind, ReviewSide, ReviewStatus, ReviewVerdict,
 };

@@ -29,7 +29,7 @@ export function GeneralSettings({ data }: { data: Bootstrap }) {
         <h1 className="text-h3 text-ink">General</h1>
         <span className="text-meta text-ink-dim">Hyprlayer {currentVersion || "—"}</span>
       </div>
-      {!IS_MACOS && <UpdatesCard />}
+      <UpdatesCard />
       <HyprlayerCard data={data} />
       <DefaultHarnessCard settings={data.settings} />
       <TabTitlesCard settings={data.settings} />

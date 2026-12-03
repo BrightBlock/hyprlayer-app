@@ -24,6 +24,8 @@ type Persisted = {
   taskSentAt: number | null;
   /** Workstreams that can't be this run's task: an earlier run's, and those already there at the send. */
   taskExclude: string[];
+  /** A new install's first run, waiting for its first project. */
+  firstRunOwed: boolean;
 };
 
 type TourState = Persisted & {
@@ -54,6 +56,7 @@ const initial = (): TourState => ({
   tourWorkstreamId: null,
   taskSentAt: null,
   taskExclude: [],
+  firstRunOwed: false,
   cardOpen: false,
   appVersion: "",
 });
@@ -72,6 +75,7 @@ export const useTourStore = create<TourState>()(
       tourWorkstreamId,
       taskSentAt,
       taskExclude,
+      firstRunOwed,
     }): Persisted => ({
       lastSeenVersion,
       seen,
@@ -81,6 +85,7 @@ export const useTourStore = create<TourState>()(
       tourWorkstreamId,
       taskSentAt,
       taskExclude,
+      firstRunOwed,
     }),
   }),
 );
@@ -133,6 +138,12 @@ function persistNow() {
 
 export function setAppVersion(version: string): void {
   set({ appVersion: version });
+}
+
+export function oweFirstRun(owed: boolean): void {
+  if (useTourStore.getState().firstRunOwed === owed) return;
+  set({ firstRunOwed: owed });
+  persistNow();
 }
 
 export function startTour(path: TourPath, steps: readonly TourStep[], startAt?: string): void {
