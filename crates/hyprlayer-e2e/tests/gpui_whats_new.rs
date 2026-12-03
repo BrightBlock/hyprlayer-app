@@ -249,15 +249,14 @@ fn gpui_whats_new() {
     j.step("Help › What's new opens the tour's card with what shipped since the tour");
     let picked = help(&mut shell, "What's New", "help.whatsNew");
     let (opened, d) = shell.wait(SETTLE, |d| painted(d, "whats-new"));
-    let rows = ["wn.resume", "wn.server"].map(|id| format!("whats-new-show:{id}"));
+    let rows = ["wn.remote", "wn.resume", "wn.server"].map(|id| format!("whats-new-show:{id}"));
     j.guard(
-        "it lists only the steps this client can run, with the walkthrough on top",
+        "it lists Tauri's three steps, with the walkthrough on top",
         picked
             && opened
             && tour(&d)["card"]["since"] == json!("0.8.24")
             && tour(&d)["card"]["replay"] == json!(false)
             && rows.iter().all(|r| painted(&d, r))
-            && !painted(&d, "whats-new-show:wn.remote")
             && painted(&d, "whats-new-walkthrough"),
         json!({ "card": tour(&d)["card"] }),
     );
@@ -296,7 +295,8 @@ fn gpui_whats_new() {
         anchored
             && tour(&d)["active"]["path"] == json!("whatsNew")
             && tour(&d)["active"]["step"] == json!("wn.server")
-            && tour(&d)["active"]["index"] == json!(1)
+            && tour(&d)["active"]["index"] == json!(2)
+            && tour(&d)["active"]["total"] == json!(3)
             && tour(&d)["active"]["target"] == json!("status"),
         json!({ "active": { "step": tour(&d)["active"]["step"], "index": tour(&d)["active"]["index"], "total": tour(&d)["active"]["total"], "target": tour(&d)["active"]["target"] } }),
     );
@@ -315,7 +315,9 @@ fn gpui_whats_new() {
     j.guard(
         "Done on the last step finishes what's new and marks its features seen",
         done && tour(&d)["seen"].as_array().is_some_and(|s| {
-            s.contains(&json!("server.button")) && s.contains(&json!("agents.resume"))
+            ["server.button", "agents.resume", "lead.remoteControl"]
+                .iter()
+                .all(|f| s.contains(&json!(f)))
         }),
         json!({ "whatsNew": tour(&d)["whatsNew"]["status"], "seen": tour(&d)["seen"] }),
     );

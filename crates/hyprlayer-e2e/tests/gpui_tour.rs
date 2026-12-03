@@ -1,16 +1,18 @@
-//! First run through the GPUI shell: Help starts it, each step finds its control, the Lead step
-//! sends a real message, and Esc, Resume, Start over and Skip tour keep or end its place.
+//! First run through the GPUI shell: Help starts it, each of Tauri's nine steps finds its control,
+//! the Lead step sends a real message, and Esc, Resume, Start over and Skip tour keep or end its place.
 //! Needs `--features gpui`.
 
 use std::time::Duration;
 
 use gpui::{AppContext as _, Focusable as _};
+use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::features::tour::steps::SAFE_FIRST_TASK;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
-use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::streams::StreamStartOpts;
 use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -60,6 +62,35 @@ fn outlines(shell: &mut Shell, id: &str) -> bool {
     }
 }
 
+/// The also chip's dashed outline sits on the tracked control `id`.
+fn also_at(shell: &mut Shell, d: &Value, id: &str) -> bool {
+    let want = shell.cx.read(|cx| Tracker::find(cx, id));
+    let got: Vec<f64> = (tour(d)["view"]["also"].as_array().into_iter().flatten())
+        .filter_map(Value::as_f64)
+        .collect();
+    want.is_some_and(|w| {
+        let w =
+            [w.origin.x, w.origin.y, w.size.width, w.size.height].map(|v| f64::from(f32::from(v)));
+        got.len() == 4 && w.iter().zip(&got).all(|(w, g)| (w - g).abs() < 0.5)
+    })
+}
+
+/// The focused pane's active tab and its tracker id.
+fn active_tab(d: &Value) -> Option<(Value, String)> {
+    let tabs = &d["shell"]["tabs"];
+    let focused = tabs["focused"].as_u64()?;
+    let pane = (tabs["panes"].as_array().into_iter().flatten())
+        .find(|p| p["id"].as_u64() == Some(focused))?;
+    let active = pane["active"].as_u64()?;
+    (pane["tabs"].as_array().into_iter().flatten())
+        .find(|t| t["id"].as_u64() == Some(active))
+        .map(|t| (t.clone(), format!("tab:{focused}:{active}")))
+}
+
+fn shows(d: &Value, step: &str) -> bool {
+    at(d, step) && tour(d)["active"]["search"] == json!("found") && painted(d, "tour-highlight")
+}
+
 fn help_tour(shell: &mut Shell) -> bool {
     shell.chord("search.open");
     shell.type_text("Take the Tour");
@@ -104,9 +135,21 @@ fn gpui_tour() {
         json!({ "active": active(&d), "anchored": tour(&d)["view"]["anchored"] }),
     );
     j.guard(
-        "first run is the four steps this client can run; the rest are listed with a reason",
-        tour(&d)["firstRun"]["stepIds"] == json!(["fr.intro", "fr.how", "fr.open", "fr.prompt"]),
-        json!({ "skipped": tour(&d)["skipped"] }),
+        "first run is Tauri's nine steps, with none skipped",
+        tour(&d)["firstRun"]["stepIds"]
+            == json!([
+                "fr.intro",
+                "fr.how",
+                "fr.open",
+                "fr.prompt",
+                "fr.expand",
+                "fr.handoff",
+                "fr.agent",
+                "fr.stats",
+                "fr.report"
+            ])
+            && tour(&d)["active"]["total"] == json!(9),
+        json!({ "stepIds": tour(&d)["firstRun"]["stepIds"], "skipped": tour(&d)["skipped"] }),
     );
 
     j.step("Next and Back move between steps");
@@ -166,6 +209,12 @@ fn gpui_tour() {
             && tour(&d)["view"]["side"] == json!("top"),
         json!({ "active": active(&d), "side": tour(&d)["view"]["side"] }),
     );
+    let (chip, d) = shell.wait(SETTLE, |d| !tour(d)["view"]["also"].is_null());
+    j.guard(
+        "its also chip outlines the dock's title line, which expands it",
+        chip && also_at(&mut shell, &d, "lead-dock-header"),
+        json!({ "also": !tour(&d)["view"]["also"].is_null() }),
+    );
     shell.click("tour-use-prompt");
     let d = shell.dump();
     j.guard(
@@ -178,7 +227,7 @@ fn gpui_tour() {
         d["shell"]["lead"]["ask"] == json!("") && tour(d)["active"]["tryIt"] == json!("done")
     });
     j.guard(
-        "sending it completes the step, and Finish is enabled",
+        "sending it completes the step, and Next is enabled",
         sent && d["shell"]["toast"].is_null() && tour(&d)["view"]["canAdvance"] == json!(true),
         json!({ "tryIt": tour(&d)["active"]["tryIt"], "toast": d["shell"]["toast"] }),
     );
@@ -187,12 +236,162 @@ fn gpui_tour() {
         d["shell"]["lead"]["dock"] == json!("closed") && outlines(&mut shell, "lead-dock"),
         json!({ "dock": d["shell"]["lead"]["dock"] }),
     );
+    let lead_session = d["shell"]["lead"]["session"].as_str().map(str::to_string);
+
+    j.step("the expand step points at the dock's arrow and completes when the dock opens");
+    shell.click("tour-next");
+    let (arrow, d) = shell.wait(SETTLE, |d| shows(d, "fr.expand"));
+    j.guard(
+        "it is anchored at the expand arrow, with the coach mark above it, waiting for a click",
+        arrow
+            && tour(&d)["active"]["target"] == json!("lead-dock-expand")
+            && outlines(&mut shell, "lead-dock-expand")
+            && tour(&d)["view"]["side"] == json!("top")
+            && tour(&d)["active"]["tryIt"] == json!("waiting"),
+        json!({ "active": active(&d), "side": tour(&d)["view"]["side"], "tryIt": tour(&d)["active"]["tryIt"] }),
+    );
+    shell.click("lead-dock-expand");
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        tour(d)["active"]["tryIt"] == json!("done") && d["shell"]["lead"]["dock"] == json!("open")
+    });
+    j.guard(
+        "a click on the arrow opens the dock and completes the step",
+        opened,
+        json!({ "dock": d["shell"]["lead"]["dock"], "tryIt": tour(&d)["active"]["tryIt"] }),
+    );
+
+    j.step("the handoff step points at the Running list and completes when the task's workstream appears");
+    shell.click("tour-next");
+    let (running, d) = shell.wait(SETTLE, |d| shows(d, "fr.handoff"));
+    j.guard(
+        "it is anchored at the Lead's Running list, with the coach mark to its left",
+        running
+            && tour(&d)["active"]["target"] == json!("lead-panel-running")
+            && outlines(&mut shell, "lead-panel-running")
+            && tour(&d)["view"]["side"] == json!("left")
+            && tour(&d)["active"]["tryIt"] == json!("waiting"),
+        json!({ "active": active(&d), "side": tour(&d)["view"]["side"], "tryIt": tour(&d)["active"]["tryIt"] }),
+    );
+    let task = text(
+        &io.handle()
+            .block_on(create_workstream(&mut j, &client, &project, "Tour task")),
+        "/item/id",
+    );
+    let (spawned, d) = shell.wait(SETTLE, |d| tour(d)["active"]["tryIt"] == json!("done"));
+    j.guard(
+        "the new workstream completes the step and becomes the tour's task",
+        spawned && tour(&d)["tourWorkstreamId"] == json!(task),
+        json!({ "tryIt": tour(&d)["active"]["tryIt"], "tourWorkstreamId": tour(&d)["tourWorkstreamId"] }),
+    );
+
+    j.step("the agent step opens the task agent's tab");
+    let agent = io.handle().block_on(async {
+        let (session, _, stream, events) = client
+            .start_stage_session_stream(
+                task.clone(),
+                Stage::General,
+                "Tour task".into(),
+                Vec::new(),
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    parent_session_id: lead_session.clone(),
+                    ..StreamStartOpts::default()
+                },
+            )
+            .await
+            .expect("start the task agent");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        let _ = client.cancel_stream(stream).await;
+        drop(events);
+        session.id
+    });
+    j.alias(&agent, "$AGENT");
+    shell.click("tour-next");
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        shows(d, "fr.agent")
+            && active_tab(d).is_some_and(|(tab, id)| {
+                tab["key"] == json!(agent) && tour(d)["active"]["target"] == json!(id)
+            })
+    });
+    let tab = active_tab(&d).map(|(_, id)| id).unwrap_or_default();
+    j.guard(
+        "it opens the task's workstream with the agent's tab active, and outlines that tab",
+        shown
+            && d["shell"]["route"]["workstream"] == json!(task)
+            && outlines(&mut shell, &tab),
+        json!({ "route": d["shell"]["route"], "active": active(&d), "tab": active_tab(&d).map(|(t, _)| t["key"].clone()) }),
+    );
+
+    j.step("the stats step goes back to the board's open dock and points at the host's stats");
+    shell.click("tour-next");
+    let (stats, d) = shell.wait(SETTLE, |d| {
+        shows(d, "fr.stats") && !tour(d)["view"]["also"].is_null()
+    });
+    j.guard(
+        "it is anchored at the Lead's host stats, to their left, on the board with the dock open",
+        stats
+            && d["shell"]["route"]["page"] == json!("board")
+            && d["shell"]["lead"]["dock"] == json!("open")
+            && tour(&d)["active"]["target"] == json!("lead-panel-host")
+            && outlines(&mut shell, "lead-panel-host")
+            && tour(&d)["view"]["side"] == json!("left"),
+        json!({ "page": d["shell"]["route"]["page"], "dock": d["shell"]["lead"]["dock"], "active": active(&d), "side": tour(&d)["view"]["side"] }),
+    );
+    j.guard(
+        "its also chip outlines the status bar's Server button",
+        also_at(&mut shell, &d, "status"),
+        json!({ "also": !tour(&d)["view"]["also"].is_null() }),
+    );
+
+    j.step("the report step completes once the task's workstream is archived");
+    shell.click("tour-next");
+    let (report, d) = shell.wait(SETTLE, |d| shows(d, "fr.report"));
+    j.guard(
+        "it is anchored at the Running list and waits for the Lead's report",
+        report
+            && tour(&d)["active"]["target"] == json!("lead-panel-running")
+            && tour(&d)["active"]["tryIt"] == json!("waiting"),
+        json!({ "active": active(&d), "tryIt": tour(&d)["active"]["tryIt"] }),
+    );
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::ArchiveWorkstream {
+                id: task.clone(),
+                skip_scripts: false,
+            },
+        ))
+        .expect("archive the task's workstream");
+    let (answered, d) = shell.wait(SETTLE, |d| tour(d)["active"]["tryIt"] == json!("done"));
+    j.guard(
+        "archiving the task's workstream completes the step, and Finish is enabled",
+        answered && tour(&d)["view"]["canAdvance"] == json!(true),
+        json!({ "tryIt": tour(&d)["active"]["tryIt"] }),
+    );
     shell.click("tour-next");
     let (finished, d) = shell.wait(SETTLE, |d| tour(d)["firstRun"]["status"] == json!("done"));
     j.guard(
         "Finish ends first run with each step's feature seen",
         finished
-            && tour(&d)["seen"] == json!(["lead.intro", "lead.how", "lead.open", "lead.prompt"]),
+            && tour(&d)["seen"]
+                == json!([
+                    "lead.intro",
+                    "lead.how",
+                    "lead.open",
+                    "lead.prompt",
+                    "lead.expand",
+                    "lead.panel.running",
+                    "agent.tab",
+                    "lead.panel.host",
+                    "lead.report"
+                ]),
         json!({ "firstRun": tour(&d)["firstRun"]["status"], "seen": tour(&d)["seen"] }),
     );
 
@@ -209,7 +408,7 @@ fn gpui_tour() {
         "the tour pauses where it was, and the status bar offers Resume",
         paused
             && tour(&d)["paused"]
-                == json!({ "path": "firstRun", "step": "fr.how", "index": 1, "total": 4 })
+                == json!({ "path": "firstRun", "step": "fr.how", "index": 1, "total": 9 })
             && !painted(&d, "tour-coach"),
         json!({ "paused": tour(&d)["paused"] }),
     );

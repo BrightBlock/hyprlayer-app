@@ -252,7 +252,7 @@ fn gpui_onboarding() {
         "first run opens at its intro, and is no longer owed",
         started
             && project["path"].is_string()
-            && d["tour"]["active"]["total"] == json!(4)
+            && d["tour"]["active"]["total"] == json!(9)
             && d["tour"]["firstRunOwed"] == json!(false)
             && painted(&d, "tour-coach"),
         json!({ "active": { "step": d["tour"]["active"]["step"], "index": d["tour"]["active"]["index"], "total": d["tour"]["active"]["total"] } }),
