@@ -47,6 +47,9 @@ pub const FORCE_STOP: &str = "force_stop";
 /// A hello feature: the server reads the published changelog and answers `get_release_notes`.
 pub const RELEASE_NOTES: &str = "release_notes";
 
+/// A hello feature: the server takes `restart_pty_agent`, a PTY agent's Restart in place.
+pub const PTY_RESTART: &str = "pty_restart";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -60,6 +63,7 @@ pub struct Features {
     pub repo_avatars: bool,
     pub force_stop: bool,
     pub release_notes: bool,
+    pub pty_restart: bool,
 }
 
 impl Features {
@@ -74,6 +78,7 @@ impl Features {
         repo_avatars: true,
         force_stop: true,
         release_notes: true,
+        pty_restart: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -90,6 +95,7 @@ impl Features {
             repo_avatars: has(REPO_AVATARS),
             force_stop: has(FORCE_STOP),
             release_notes: has(RELEASE_NOTES),
+            pty_restart: has(PTY_RESTART),
         }
     }
 
@@ -105,6 +111,7 @@ impl Features {
             (self.repo_avatars, REPO_AVATARS),
             (self.force_stop, FORCE_STOP),
             (self.release_notes, RELEASE_NOTES),
+            (self.pty_restart, PTY_RESTART),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

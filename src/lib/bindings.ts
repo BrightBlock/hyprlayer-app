@@ -242,6 +242,8 @@ export const commands = {
 	ptyLaunch: (workstreamId: string, engineId: string, session: PtyLaunchSession, cols: number, rows: number, onEvent: Channel<TerminalEvent>) => typedError<PtyLaunched, AppError>(__TAURI_INVOKE("pty_launch", { workstreamId, engineId, session, cols, rows, onEvent })),
 	listPtyAgents: (workstreamId: string | null) => typedError<PtyAgent[], AppError>(__TAURI_INVOKE("list_pty_agents", { workstreamId })),
 	ptyAgentSetModel: (terminalId: string, model: string) => typedError<PtyControlOutcome, AppError>(__TAURI_INVOKE("pty_agent_set_model", { terminalId, model })),
+	/**  Restarts another session's agent in place; `false` when the server can't. */
+	restartPtyAgent: (terminalId: string) => typedError<boolean, AppError>(__TAURI_INVOKE("restart_pty_agent", { terminalId })),
 	ptyAgentSetEffort: (terminalId: string, effort: string) => typedError<null, AppError>(__TAURI_INVOKE("pty_agent_set_effort", { terminalId, effort })),
 	ptyAgentSetPermissionMode: (terminalId: string, mode: string) => typedError<null, AppError>(__TAURI_INVOKE("pty_agent_set_permission_mode", { terminalId, mode })),
 	agentResize: (terminalId: string, cols: number, rows: number) => typedError<null, AppError>(__TAURI_INVOKE("agent_resize", { terminalId, cols, rows })),

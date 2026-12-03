@@ -57,8 +57,11 @@ the same) and the same rule names, so each rule is checked per provider.
   its `pty_agents` row (kept by `PtyAgents::server_stopping`, deleted by
   `release` on an exit while the server runs and by `TerminalService::close`),
   the startup pass (`resume::resume_after_restart`, `restart_skip`), a
-  spawner's `message_agent` to it while it is exited, and a desktop launch
-  resuming the same conversation (`TerminalService::supersede`). Each resume
+  spawner's `message_agent` to it while it is exited, a desktop launch
+  resuming the same conversation (`TerminalService::supersede`), and a
+  person's Restart (`AgentControlService::restart_pty_agent`, whose
+  `end_running` kills a running agent and waits out its exit watcher before
+  the relaunch takes the same id). Each resume
   goes through `resume_pty`, which takes the terminal's lock in
   `pty_resume_locks`, re-checks the row and liveness, and launches while still
   holding it. `launch_agent`'s `hold_unarchived` refuses an archived
@@ -93,7 +96,7 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `RestartWake.WakeBounded` | A session cut off mid-turn is woken at most `MAX_RESTART_RESUMES` (3) times before it finishes a turn. | A crash loop: every restart wakes the session again. |
 | `RestartWake.NoWakeWhenArchived` | No restart wake starts a harness in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `RestartWake.NoWakeWhenPersonStopped` | No restart wake starts a harness a person stopped (`sessions.person_stopped_at`). | An agent you stopped comes back after a server restart and carries on. |
-| `PtyResume.NoDoubleResume` | No conversation ever has two live PTY processes: the startup pass, a spawner's message, a desktop relaunch and a tab close all take the terminal's resume lock, a resume finds a live agent live, and a desktop's relaunch ends the stored agent before it launches its own. | Two claudes write to one conversation and worktree, each thinking it owns the task. |
+| `PtyResume.NoDoubleResume` | No conversation ever has two live PTY processes: the startup pass, a spawner's message, a desktop relaunch, a person's Restart and a tab close all take the terminal's resume lock, a resume finds a live agent live, and a desktop's relaunch ends the stored agent before it launches its own. | Two claudes write to one conversation and worktree, each thinking it owns the task. |
 | `PtyResume.ResumeBounded` | A restart resumes a PTY agent at most `MAX_PTY_RESUMES` (3) times before it finishes a turn or a person relaunches it. | A crash loop: every restart brings the agent that kills the server back. |
 | `PtyResume.NoResumeWhenArchived` | No resume starts a PTY agent in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `PtyResume.NoResumeOfIdle` | A restart resumes only a PTY agent that was mid-turn or still owed its nudge; an idle or finished one stays exited with its Restart button. | Every idle agent tab restarts on its own after each server restart. |
@@ -148,7 +151,7 @@ average 1 to 12 from other runs, at 785ce817; `OpenCodeTurns` 22 min,
 `SessionTurns` 4 min, `SessionSync` 1 min, the rest seconds).
 Distinct states in each model's passing run: `SessionTurns` 117.8 M,
 `CodexTurns` 2.28 M, `OpenCodeTurns` 365.7 M (`-stop` 3.25 M, `-death` 856),
-`SessionSync` 52.0 M, `RestartWake` 251, `PtyResume` 34.7 k. `OUT=dir` keeps the logs:
+`SessionSync` 52.0 M, `RestartWake` 251, `PtyResume` 68.4 k. `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
 run every PASS shares. `check.sh CodexTurns` checks one model and skips the
 comparison.

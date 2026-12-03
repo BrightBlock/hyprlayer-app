@@ -726,6 +726,9 @@ impl TerminalView {
         } = event
         {
             if self.terminal.as_deref() == Some(terminal_id.as_str()) {
+                if *state != PtyAgentState::Exited {
+                    self.come_back(cx);
+                }
                 self.reported_state(engine_id, *state, cx);
             }
         }
@@ -741,14 +744,37 @@ impl TerminalView {
             .spawn(async move { client.list_pty_agents(None).await });
         cx.spawn(async move |this, cx| {
             let agent = (listed.await.ok().and_then(Result::ok).into_iter().flatten())
-                .find(|a| a.terminal_id == terminal && a.hooked);
+                .find(|a| a.terminal_id == terminal && a.state != PtyAgentState::Exited);
             if let Some(a) = agent {
                 let _ = this.update(cx, |this, cx| {
-                    this.reported_state(&a.engine_id, a.state, cx)
+                    this.come_back(cx);
+                    if a.hooked {
+                        this.reported_state(&a.engine_id, a.state, cx)
+                    }
                 });
             }
         })
         .detach();
+    }
+
+    /// `onAgentTerminalBack`: the server runs this terminal again, so an ended view reattaches.
+    pub fn come_back(&mut self, cx: &mut Context<Self>) -> bool {
+        if (self.exited.is_none() && self.error.is_none()) || *self.closed.borrow() {
+            return false;
+        }
+        self.exited = None;
+        self.error = None;
+        self.link = Link {
+            generation: self.link.generation,
+            ..Link::default()
+        };
+        self.clear();
+        self.tail = watches(&self.kind).then(Tail::default);
+        self.quiet = None;
+        self.reported = None;
+        self.reattach(cx);
+        cx.notify();
+        true
     }
 
     fn reported_state(&mut self, engine: &str, state: PtyAgentState, cx: &mut Context<Self>) {

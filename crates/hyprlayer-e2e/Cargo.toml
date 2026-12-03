@@ -227,6 +227,10 @@ name = "gpui_pty_close"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_pty_resume"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_workshop"
 required-features = ["gpui"]
 

@@ -6,7 +6,7 @@ import { DropOverlay, Spinner } from "@/components/ui";
 import { monoFontStack } from "@/lib/appearance";
 import { commands } from "@/lib/bindings";
 import { onServerReconnected } from "@/lib/events";
-import { unwrap } from "@/lib/ipc";
+import { errorMessage, unwrap } from "@/lib/ipc";
 import { log } from "@/lib/log";
 import { useToast } from "@/lib/toast";
 import { TerminalFeed } from "@/lib/terminal/terminalFeed";
@@ -456,8 +456,18 @@ export function AgentPtyTab({
 
   // Restart and the bypass toggle resume the conversation when one exists.
   const relaunch = async (bypass: boolean, keep: RelaunchKeep) => {
+    if (adopted && (await restartShared())) return;
     const resume = await resolveResume(engine.id, sessionIdRef.current, workstreamId, started);
     restartRef.current?.({ resume, bypass, ...keep });
+  };
+  // Another session's agent restarts in place, kept under its spawner; the tab follows it back.
+  const restartShared = async (): Promise<boolean> => {
+    const id = idRef.current;
+    if (!id) return false;
+    return unwrap(commands.restartPtyAgent(id)).catch((e) => {
+      useToast.getState().show("Agent not restarted", errorMessage(e), { tone: "bad" });
+      return true;
+    });
   };
   // A relaunch kills the terminal, which an adopted agent shares with its parent and every desktop.
   const refuseShared = (what: string): boolean => {

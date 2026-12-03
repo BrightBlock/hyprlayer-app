@@ -38,6 +38,11 @@ const labels: Record<string, string> = {
   DeskLock: "the desktop's launch takes the terminal's lock",
   DeskEnd: "the desktop's launch ends the stored agent",
   DeskLaunch: "the desktop launches its own agent",
+  UserWant: "you press Restart",
+  UserLock: "the Restart takes the terminal's lock",
+  UserCheck: "the Restart checks the row under the lock",
+  UserEnd: "the Restart ends the running agent",
+  UserLaunch: "the Restart relaunches it in place",
   Close: "you close the tab",
   Archive: "you archive the workstream",
 };
