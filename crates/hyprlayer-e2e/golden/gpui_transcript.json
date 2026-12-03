@@ -436,6 +436,36 @@
           }
         }
       ]
+    },
+    {
+      "step": "read scrolled up, turns that land elsewhere neither grow the window nor move what the reader sees",
+      "guards": [
+        {
+          "guard": "two long turns from another client land while the reader is scrolled up: the window holds its end, a row in view stays put, and a pill leads to the latest",
+          "ok": true,
+          "evidence": {
+            "bounded": true,
+            "held": true,
+            "stayedPut": true,
+            "pill": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "scrolling back down pages through the held turns in a bounded window, then re-tails at the bottom",
+      "guards": [
+        {
+          "guard": "back at the bottom the window holds the newest reply and re-tails without another turn",
+          "ok": true,
+          "evidence": {
+            "back": true,
+            "retailed": true,
+            "newest": true,
+            "pagedBounded": true
+          }
+        }
+      ]
     }
   ]
 }

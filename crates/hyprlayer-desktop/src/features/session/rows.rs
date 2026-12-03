@@ -380,18 +380,32 @@ pub fn tail_start(top: &[&TranscriptItem], first: Option<&str>) -> usize {
         .unwrap_or(top.len().saturating_sub(TAIL_ITEMS))
 }
 
-/// The rows a list mounts from `first`; returns them with where the window starts among the
-/// top-level items, and how many there are.
+/// The rows a list mounts from `first` through `last`; returns them with where the window starts
+/// and ends among the top-level items, and how many there are.
 #[derive(Default)]
 pub struct Built {
     pub rows: Vec<Row>,
     pub start: usize,
+    /// One past the last top-level item mounted: short of `top_level` while newer ones are held.
+    pub end: usize,
     pub top_level: usize,
     /// The top-level item the window starts at, which stays put as items arrive.
     pub first: Option<String>,
+    /// The last top-level item mounted.
+    pub last: Option<String>,
+    /// The user turns past `end`.
+    pub hidden_turns: usize,
+    /// Where a page further down would end; `None` when that reaches the newest.
+    pub next_page: Option<String>,
 }
 
-pub fn build(items: &[TranscriptItem], first: Option<&str>, ctx: Ctx) -> Built {
+impl Built {
+    pub fn hidden(&self) -> bool {
+        self.end < self.top_level
+    }
+}
+
+pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, ctx: Ctx) -> Built {
     let mut children: HashMap<&str, Vec<&TranscriptItem>> = HashMap::new();
     for item in items {
         // An empty parent id is neither top level nor anyone's child, as in TS.
@@ -401,6 +415,10 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, ctx: Ctx) -> Built {
     }
     let top: Vec<&TranscriptItem> = items.iter().filter(|it| is_top_level(it)).collect();
     let start = tail_start(&top, first);
+    // A held end that is gone (a rewind, a reload) holds nothing back, as a lost `first` does.
+    let end = last
+        .and_then(|id| top.iter().position(|it| it.id == id))
+        .map_or(top.len(), |at| (at + 1).max(start));
     let fold = Fold {
         children: &children,
         plans: plan_revisions(items),
@@ -411,10 +429,19 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, ctx: Ctx) -> Built {
         ctx,
     };
     Built {
-        rows: fold.list(&top[start..], false),
+        rows: fold.list(&top[start..end], false),
         start,
+        end,
         top_level: top.len(),
         first: top.get(start).map(|it| it.id.clone()),
+        last: end
+            .checked_sub(1)
+            .and_then(|at| top.get(at))
+            .map(|it| it.id.clone()),
+        hidden_turns: (top[end..].iter())
+            .filter(|it| matches!(it.kind, ItemKind::User { .. }))
+            .count(),
+        next_page: top.get(end + EARLIER_ITEMS - 1).map(|it| it.id.clone()),
     }
 }
 

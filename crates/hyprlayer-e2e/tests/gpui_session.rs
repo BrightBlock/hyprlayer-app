@@ -166,7 +166,7 @@ impl Run {
             harness_label: harness_label(Some(Harness::Claude)),
             auth_open: store::open_auth_prompt(folded),
         };
-        rows::build(&folded.items, None, ctx).rows
+        rows::build(&folded.items, None, None, ctx).rows
     }
 
     fn dump(&mut self) -> Value {
