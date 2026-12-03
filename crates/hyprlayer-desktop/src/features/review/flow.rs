@@ -305,6 +305,11 @@ impl LaunchAs {
     }
 }
 
+/// How many validate starts fail before they reach the server.
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+pub static FAIL_VALIDATE_STARTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// `validatePlanInNewSession`: linked to `parent` on the row, so a desktop that never saw the click
 /// still pairs them.
 pub async fn start_validate(
