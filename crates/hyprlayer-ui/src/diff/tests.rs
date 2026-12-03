@@ -463,7 +463,8 @@ fn the_view_paints_the_model_rows_with_a_block_and_reports_adds(cx: &mut TestApp
         )
     });
     draw(cx);
-    click("diff-add:o:13", cx);
+    // Tauri's unified view offers comments on the modified side only.
+    assert_eq!(cx.update(|_, cx| Tracker::find(cx, "diff-add:o:13")), None);
     click("diff-add:m:20", cx);
 
     view.update(cx, |v, cx| v.set_mode(Mode::Split, cx));
@@ -486,7 +487,6 @@ fn the_view_paints_the_model_rows_with_a_block_and_reports_adds(cx: &mut TestApp
     assert_eq!(
         *added.borrow(),
         vec![
-            (Side::Original, 13),
             (Side::Modified, 20),
             (Side::Modified, 13),
             (Side::Original, 20),
