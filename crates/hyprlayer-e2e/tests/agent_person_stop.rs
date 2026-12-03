@@ -59,6 +59,8 @@ async fn agent_person_stop() {
     );
     let mut child_mcp = driver(&mut j, &sandbox, &child, "$CHILD_TOKEN", "").await;
 
+    let spent = env_var(&agent_env(&sandbox, &lead), "HYPRLAYER_AGENT_TOKEN").to_string();
+
     j.step("a person stops the lead");
     j.call(
         &c,
@@ -135,7 +137,6 @@ async fn agent_person_stop() {
     );
 
     j.step("an agent's kill still lets a message revive the session");
-    let spent = env_var(&agent_env(&sandbox, &lead), "HYPRLAYER_AGENT_TOKEN").to_string();
     let mut lead_mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN_2", &spent).await;
     let killed = lead_mcp
         .call("kill_agent", json!({ "session_id": child }))
@@ -152,6 +153,35 @@ async fn agent_person_stop() {
         "the lead kills its child, and its message revives it",
         killed && revived,
         json!({ "killed": killed, "revived": revived, "reply": tool_text(&sent) }),
+    );
+
+    j.step("a goal from the lead does not revive a child a person stopped");
+    j.call(
+        &c,
+        Request::KillSession {
+            session_id: child.clone(),
+        },
+    )
+    .await
+    .expect("kill_session");
+    let stopped = gone(&c, &child).await;
+    let goal = lead_mcp
+        .call(
+            "start_goal",
+            json!({
+                "session_id": child,
+                "condition": "E2E_GOAL_UP",
+                "work_prompt": "Raise the counter.",
+                "checks": [{ "kind": "evaluator" }],
+            }),
+        )
+        .await;
+    let refused = tool_failed(&goal) && tool_text(&goal).contains("a person stopped");
+    let still = !live(&c, &child).await;
+    j.guard(
+        "start_goal says a person stopped it, and the child stays down",
+        stopped && refused && still,
+        json!({ "exited": stopped, "refused": refused, "stillStopped": still }),
     );
     j.finish();
 }

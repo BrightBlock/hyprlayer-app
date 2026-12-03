@@ -77,6 +77,20 @@
         }
       ],
       "step": "an agent's kill still lets a message revive the session"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exited": true,
+            "refused": true,
+            "stillStopped": true
+          },
+          "guard": "start_goal says a person stopped it, and the child stays down",
+          "ok": true
+        }
+      ],
+      "step": "a goal from the lead does not revive a child a person stopped"
     }
   ]
 }
