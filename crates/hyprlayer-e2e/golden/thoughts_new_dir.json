@@ -1,0 +1,28 @@
+{
+  "scenario": "thoughts_new_dir",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {},
+          "guard": "the note is indexed",
+          "ok": true
+        }
+      ],
+      "step": "a note marks out the project's shared thoughts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "indexed": true,
+            "wrote": true
+          },
+          "guard": "the doc is indexed",
+          "ok": true
+        }
+      ],
+      "step": "one shell command makes handoffs/ and writes a doc into it"
+    }
+  ]
+}
