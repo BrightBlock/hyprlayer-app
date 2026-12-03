@@ -8,6 +8,8 @@ mod view;
 #[cfg(feature = "test-support")]
 pub use view::HOLD_USER_GESTURE;
 
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+pub use action::FAIL_ACTION_LAUNCHES;
 pub use action::{
     action_engine, follow_started, launch_in_cli, launches_pending, runs_in_cli, ActionAgent,
     Launched,

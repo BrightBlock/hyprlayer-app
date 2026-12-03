@@ -1,7 +1,8 @@
 //! How the app actions start through the GPUI shell, against `goal_stub`'s claude: the met goal's
 //! Validate plan when the server refuses the start, then, with the multiplexer's CLI default and a
 //! claude-code stub, Validate plan, Approve & build, a prompt's shortcut and a review's Resend each
-//! in its own agent tab, as `launchActionInCli` runs them. Needs `--features gpui`.
+//! in its own agent tab, as `launchActionInCli` runs them, and an agent that fails to launch.
+//! Needs `--features gpui`.
 #![cfg(unix)] // windows: the goal's checks are POSIX shell
 
 use std::sync::atomic::Ordering::Relaxed;
@@ -15,6 +16,7 @@ use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::features::review::flow::FAIL_VALIDATE_STARTS;
+use hyprlayer_desktop::features::terminal::FAIL_ACTION_LAUNCHES;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_e2e::agent_stub::{
@@ -377,6 +379,27 @@ fn gpui_action_starts() {
         "one claude-code agent tab titled Ping receives the prompt's text, and no general session starts",
         planned && started && ping_typed && agent_tabs(&d, "Ping").len() == 1 && native == 0,
         json!({ "last": d["shell"]["prompts"]["last"], "typed": ping_typed, "generalSessions": native }),
+    );
+
+    j.step("with the CLI default, an action whose agent fails to launch says it didn't start and closes its tab");
+    shell.open_plan_tab(&ws, &draft_path);
+    let (planned, _) = shell.wait(SETTLE, |d| active(d)["kind"] == "plan");
+    FAIL_ACTION_LAUNCHES.store(1, Relaxed);
+    shell.key(&keymap::keystroke("mod+alt+u", mac()));
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        toast(d)["message"] == "Ping didn't start"
+            && d["shell"]["prompts"]["last"] == json!({ "title": "Ping", "outcome": "failed" })
+    });
+    FAIL_ACTION_LAUNCHES.store(0, Relaxed);
+    let shown = json!({ "message": toast(&d)["message"], "body": toast(&d)["body"] });
+    let (closed, d) = shell.wait(SETTLE, |d| agent_tabs(d, "Ping").len() == 1);
+    j.guard(
+        "the toast reads Ping didn't start, the prompt's run fails, and its new tab closes",
+        planned
+            && failed
+            && closed
+            && shown["body"] == "Claude Code failed to launch. Check that it is installed.",
+        json!({ "toast": shown, "last": d["shell"]["prompts"]["last"], "pingTabs": agent_tabs(&d, "Ping").len() }),
     );
 
     j.step("with the CLI default, Resend on a change request no session holds opens a claude-code Review tab typing it, and marks the round");

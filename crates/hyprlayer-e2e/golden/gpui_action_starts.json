@@ -81,6 +81,26 @@
       ]
     },
     {
+      "step": "with the CLI default, an action whose agent fails to launch says it didn't start and closes its tab",
+      "guards": [
+        {
+          "guard": "the toast reads Ping didn't start, the prompt's run fails, and its new tab closes",
+          "ok": true,
+          "evidence": {
+            "toast": {
+              "message": "Ping didn't start",
+              "body": "Claude Code failed to launch. Check that it is installed."
+            },
+            "last": {
+              "title": "Ping",
+              "outcome": "failed"
+            },
+            "pingTabs": 1
+          }
+        }
+      ]
+    },
+    {
       "step": "with the CLI default, Resend on a change request no session holds opens a claude-code Review tab typing it, and marks the round",
       "guards": [
         {

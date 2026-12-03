@@ -458,6 +458,10 @@ impl TerminalView {
         self.started = true;
         self.link.generation += 1;
         let (generation, tx, kind) = (self.link.generation, self.tx.clone(), self.kind.clone());
+        if self.launch.first_prompt.is_some() && super::action::action_launch_fails() {
+            let _ = tx.send(Msg::Failed(generation, "The launch was refused.".into()));
+            return;
+        }
         let (terminal, closed, owned, launch) = (
             self.terminal.clone(),
             self.closed.subscribe(),

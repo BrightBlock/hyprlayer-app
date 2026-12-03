@@ -49,6 +49,24 @@ impl ActionAgent {
     }
 }
 
+/// How many action agents' launches fail before they reach the server.
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+pub static FAIL_ACTION_LAUNCHES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(any(debug_assertions, feature = "drive-bridge", feature = "test-support"))]
+pub(super) fn action_launch_fails() -> bool {
+    use std::sync::atomic::Ordering;
+    FAIL_ACTION_LAUNCHES
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_ok()
+}
+
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", feature = "test-support")))]
+pub(super) fn action_launch_fails() -> bool {
+    false
+}
+
 /// `launchActionInCli`'s promise: whether the action's agent launched.
 pub struct Launched(oneshot::Receiver<bool>);
 
