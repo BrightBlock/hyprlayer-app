@@ -208,7 +208,10 @@ fn gpui_project_remove() {
 
     j.step("an empty repository's board is the blank state, with its restore offer");
     shell.click(&rows[1]);
-    let (shown, d) = shell.wait(SETTLE, |d| on_board(d, &b) && painted(d, "board-blank-new"));
+    // The restore offer comes from the archived worktrees' own query, which can land after the board.
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        on_board(d, &b) && painted(d, "board-blank-new") && painted(d, "board-blank-restore")
+    });
     j.guard(
         "no active workstream: the blank state replaces the board, header and all",
         shown

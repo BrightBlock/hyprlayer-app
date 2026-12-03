@@ -24,7 +24,7 @@ use hyprlayer_core::hyprcli::{AiStatus, AiVersions, CliUpdateCheck};
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::models::goal::{Goal, GoalDetail, GoalSpec};
 use hyprlayer_core::models::session::QuestionAnswers;
-use hyprlayer_core::models::{SkillScope, SkillTarget};
+use hyprlayer_core::models::{ReleaseNotes, SkillScope, SkillTarget};
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{
     OpencodeAuthEntry, OpencodeSignInAttempt, OpencodeSignInMethod, OpencodeSignInStatus,
@@ -733,6 +733,10 @@ impl Dispatch for Server {
             format: avatar.format,
             data: B64.encode(&avatar.bytes),
         }))
+    }
+
+    async fn get_release_notes(&self) -> Result<Vec<ReleaseNotes>, WireError> {
+        Ok(self.runtime.release_notes().latest().await)
     }
 
     async fn query_docs(&self, query: ThoughtQuery) -> Result<QueryResult, WireError> {

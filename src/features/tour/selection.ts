@@ -1,4 +1,5 @@
-import { PRE_TOUR_VERSION, STEPS, type TourPath, type TourStep } from "./steps";
+import { STEPS, type TourPath, type TourStep } from "./steps";
+import type { TourStatus } from "./tourStore";
 
 /** Numeric dotted compare; a pre-release or build suffix is ignored. */
 export function compareVersions(a: string, b: string): number {
@@ -34,29 +35,22 @@ export function whatsNewSteps(
   );
 }
 
-export type Launch = { path: "firstRun" } | { path: "whatsNew"; steps: TourStep[] } | null;
+/** A new install with no projects owes first run; what's new is the release notes card. */
+export function owesFirstRun({ stored, hasProjects }: { stored: boolean; hasProjects: boolean }): boolean {
+  return !stored && !hasProjects;
+}
 
-/**
- * Decides what opens on its own at launch. `stored` is whether a tour store existed before this launch; an
- * upgrade from before the tour has projects but no store, and counts as having seen PRE_TOUR_VERSION.
- */
-export function launchPlan({
-  stored,
-  lastSeen,
-  seen,
+/** An owed first run starts once a project exists, unless Help already ran the tour. */
+export function startsOwedFirstRun({
+  owed,
   hasProjects,
-  firstRunStatus,
+  status,
 }: {
-  stored: boolean;
-  lastSeen: string | null;
-  seen: readonly string[];
+  owed: boolean;
   hasProjects: boolean;
-  firstRunStatus: string;
-}): Launch {
-  if (!stored && !hasProjects) return { path: "firstRun" };
-  if (firstRunStatus === "active" || firstRunStatus === "paused") return null;
-  const steps = whatsNewSteps(lastSeen ?? PRE_TOUR_VERSION, seen);
-  return steps.length ? { path: "whatsNew", steps } : null;
+  status: TourStatus;
+}): boolean {
+  return owed && hasProjects && status === "new";
 }
 
 /** The version a finished what's-new run records, so the same steps don't come back on the next launch. */

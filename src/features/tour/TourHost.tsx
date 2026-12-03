@@ -15,7 +15,13 @@ import {
 } from "@/lib/queries";
 import { queryClient } from "@/lib/queryClient";
 import { useUiStore } from "@/lib/uiStore";
-import { offerLeadDraft, setLeadDockExpanded, useLeadDockExpanded, useProjectLead } from "@/features/lead/lead";
+import {
+  holdLeadExpandOnSend,
+  offerLeadDraft,
+  setLeadDockExpanded,
+  useLeadDockExpanded,
+  useProjectLead,
+} from "@/features/lead/lead";
 import {
   focusShell,
   openSessionTab,
@@ -127,6 +133,13 @@ function ActiveStep({ tour }: { tour: ActiveTour }) {
     engine: hasEngine(bootstrap?.binaries),
     leadPanel: !leadPanelHidden,
   });
+
+  const sendStep = step.tryIt?.signal === "leadMessageSent";
+  useEffect(() => {
+    if (!sendStep) return;
+    holdLeadExpandOnSend(true);
+    return () => holdLeadExpandOnSend(false);
+  }, [sendStep]);
 
   const signal = useSignal(step.tryIt?.signal ?? null, {
     projectPath,
