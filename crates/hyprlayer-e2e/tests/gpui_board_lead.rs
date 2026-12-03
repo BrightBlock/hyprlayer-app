@@ -559,6 +559,13 @@ fn gpui_board_lead() {
         sent && working && asked && waiting,
         json!({ "waiting": column(&d, "waiting").contains(&blocked), "implementing": column(&d, "implementing").contains(&blocked) }),
     );
+    let row_dot = |d: &Value| d["shell"]["rowActivity"][blocked.as_str()].clone();
+    let (dotted, dot) = shell.wait(SETTLE, |d| row_dot(d) == "needs-you");
+    j.guard(
+        "its sidebar row's dot shows the PTY's needs-you, as `useServerActivity` folds it",
+        dotted,
+        json!({ "dot": row_dot(&dot) }),
+    );
     let clicked = painted(&d, &card_key) && shell.click(&card_key);
     let (opened, _) = shell.wait(SETTLE, |d| {
         d["shell"]["route"]["workstream"] == json!(blocked) && !tab_set(d).is_empty()
