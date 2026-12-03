@@ -1,18 +1,23 @@
 //! The Changes panel's PR bar (`PrStatusBar`) through the GPUI shell, against the stub `gh` and
 //! `goal_stub`'s claude: Fix CI, Address comments, Merge and its methods, Auto-merge, the reason
-//! under a disabled Merge, a failed merge, and Archive once merged. Needs `--features gpui`.
+//! under a disabled Merge, a failed merge, Archive once merged, and Fix CI in a claude-code agent
+//! tab with the CLI default. Needs `--features gpui`.
 #![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::path::Path;
 use std::time::Duration;
 
+use hyprlayer_core::pipeline::{self, ActionPromptBodies};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::agent_stub::{
+    delivered, install, launch_log, lines, set_engine, update_settings, PTY_CLAUDE,
+};
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -107,6 +112,22 @@ fn shown_tab(dump: &Value) -> Option<String> {
                 .filter_map(|t| t["key"].as_str().map(str::to_string))
         })
         .next()
+}
+
+/// The tab any pane shows, if it is a terminal.
+fn shown_terminal(dump: &Value) -> Value {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|p| {
+        let active = p["active"].clone();
+        (p["tabs"].as_array().into_iter().flatten())
+            .filter(move |t| t["id"] == active && t["kind"] == "terminal")
+            .cloned()
+    })
+    .next()
+    .unwrap_or(Value::Null)
 }
 
 fn merges(gh: &Path) -> Vec<String> {
@@ -386,6 +407,58 @@ fn gpui_pr_status() {
         "every session ends",
         failures.is_empty(),
         json!({ "failures": failures }),
+    );
+
+    j.step("with the CLI default, Fix CI opens a claude-code tab typing the instruction");
+    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    io.handle().block_on(async {
+        set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
+        update_settings(&mut j, &client, |s| s.multiplexer.enabled = true).await;
+    });
+    let (cli, _) = shell.wait(SETTLE, |d| d["shell"]["actionEngine"] == "claude-code");
+    let failing = vec![run("COMPLETED", Some("FAILURE"))];
+    publish(&mut j, &io, &client, &gh, &ws, &branch, pr(failing, ""));
+    let (offered, _) = shell.wait(SETTLE, |d| painted(d, "changes-pr-fix-ci"));
+    let revises = sessions(&io, &client, &ws, Stage::Revise).len();
+    let clicked = shell.click("changes-pr-fix-ci");
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        let tab = shown_terminal(d);
+        tab["title"] == "Fix CI" && tab["view"]["terminalId"].is_string()
+    });
+    let tab = shown_terminal(&d);
+    let terminal = tab["view"]["terminalId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.alias(&terminal, "$CLI_FIX_CI");
+    let instruction = format!(
+        "{FIX_CI} Investigate the failures (`gh pr checks`, `gh run view --log-failed`), fix \
+         them, then commit and push to this branch."
+    );
+    let base = text(&created, "/item/baseBranch");
+    let bodies = ActionPromptBodies::default();
+    let first = pipeline::pty_prompt(
+        Stage::Revise,
+        &instruction,
+        &base,
+        &bodies,
+        Some(Harness::Claude),
+        &ws,
+    );
+    let stdin = launch_log(&sandbox, &terminal).join("stdin.log");
+    let typed = io
+        .handle()
+        .block_on(eventually(SETTLE, || lines(&stdin) == delivered(&first)));
+    let native = sessions(&io, &client, &ws, Stage::Revise).len() - revises;
+    j.guard(
+        "Fix CI opens a claude-code agent tab titled Fix CI, which receives the instruction, and starts no Revise session",
+        cli && offered
+            && clicked
+            && shown
+            && tab["key"].as_str().is_some_and(|k| k.starts_with("agent:claude-code"))
+            && typed
+            && native == 0,
+        json!({ "typed": typed, "reviseSessions": native }),
     );
     shell.quit();
     drop(server);

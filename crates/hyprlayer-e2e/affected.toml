@@ -64,15 +64,15 @@
 "crates/hyprlayer-desktop/src/features/workstreams/*" = ["@window"]
 # the expanded Lead dock shows the Lead's session tab
 "crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_placeholders"]
-# Commit and Ship run through action.rs
-"crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal", "gpui_worktree", "gpui_pty_close"]
+# every action in the CLI (Commit, Ship, Fix CI, prompts, Implement, Validate) runs through action.rs
+"crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal", "gpui_worktree", "gpui_pty_close", "gpui_action_starts", "gpui_pr_status"]
 "crates/hyprlayer-desktop/src/features/web/mod.rs" = ["@window"]
 # the composer, status bar and tab strip extras; `state.extras` dumps in every window
 "crates/hyprlayer-desktop/src/features/session_extras/*" = ["@window"]
 "crates/hyprlayer-desktop/src/features/web/*" = ["gpui_workstreams", "gpui_workspace_extras"]
 # every workstream page mounts the dock, and the status bar its button
 "crates/hyprlayer-desktop/src/features/scripts/*" = ["@window"]
-"crates/hyprlayer-desktop/src/features/plan/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan", "gpui_plan_library", "gpui_validate_flow", "gpui_ready_validate", "gpui_session"]
+"crates/hyprlayer-desktop/src/features/plan/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan", "gpui_plan_library", "gpui_validate_flow", "gpui_ready_validate", "gpui_session", "gpui_action_starts"]
 "crates/hyprlayer-desktop/src/features/goals/*" = ["gpui_agent_tab", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_goal_start", "gpui_plan", "gpui_validate_flow", "gpui_ready_validate"]
 "crates/hyprlayer-desktop/src/features/archive/*" = ["gpui_archive", "gpui_dashboard", "gpui_placeholders"]
 "crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams", "gpui_dashboard", "gpui_doc_preview", "gpui_placeholders"]
@@ -80,7 +80,7 @@
 "crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_quick_settings", "gpui_settings", "gpui_system", "gpui_system_settings", "gpui_project_settings", "gpui_workshop", "gpui_agent_tab"]
 "crates/hyprlayer-desktop/src/catalog.rs" = ["@workstream_page", "gpui_settings"]
 "crates/hyprlayer-desktop/src/features/agents/*" = ["gpui_agents", "gpui_system_agents", "gpui_workshop"]
-"crates/hyprlayer-desktop/src/features/prompts/*" = ["gpui_prompt_run", "gpui_prompts", "gpui_workshop", "gpui_placeholders"]
+"crates/hyprlayer-desktop/src/features/prompts/*" = ["gpui_prompt_run", "gpui_prompts", "gpui_workshop", "gpui_placeholders", "gpui_action_starts"]
 "crates/hyprlayer-desktop/src/features/workshop/*" = ["gpui_agents", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop"]
 "crates/hyprlayer-desktop/src/features/changes/*" = ["@workstream_page", "gpui_lead_ask", "gpui_workspace_extras"]
 "crates/hyprlayer-desktop/src/features/files/*" = ["@editors", "gpui_doc_detail"]
