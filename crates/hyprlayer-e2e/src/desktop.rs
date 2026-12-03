@@ -13,6 +13,7 @@ use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::SshSetup;
+use hyprlayer_core::models::ReleaseNotes;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::drive;
@@ -30,6 +31,20 @@ use crate::Sandbox;
 /// The desktop's tour store, in its config dir.
 pub const TOUR_FILE: &str = "native-tour.json";
 pub const RELEASE_NOTES_FILE: &str = "native-release-notes.json";
+
+/// A release and its notes, which `Shell::open_fresh_on` runs in place of this build's, so a
+/// scenario never needs a changelog entry for this crate's version.
+pub fn release(version: &str, summary: &str, notes: &[&str]) -> Release {
+    Release {
+        version: version.into(),
+        notes: Some(ReleaseNotes {
+            version: version.into(),
+            date: "2026-12-03".into(),
+            summary: summary.into(),
+            notes: notes.iter().map(|n| n.to_string()).collect(),
+        }),
+    }
+}
 
 /// An ssh for the desktop that reaches nothing and asks nothing of the user's `~/.ssh`;
 /// `program` is the test's `CARGO_BIN_EXE_fake-ssh`.

@@ -6,10 +6,9 @@
 use std::time::Duration;
 
 use gpui::AppContext as _;
-use hyprlayer_core::models::ReleaseNotes;
 use hyprlayer_desktop::features::tour::release_notes::{self, Release};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{page, painted, Shell, RELEASE_NOTES_FILE};
+use hyprlayer_e2e::desktop::{page, painted, release, Shell, RELEASE_NOTES_FILE};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 use hyprlayer_ui::track::Tracker;
@@ -19,18 +18,6 @@ const SETTLE: Duration = Duration::from_secs(30);
 const RC1: &str = "1.4.0-rc.1";
 const RC2: &str = "1.4.0-rc.2";
 const FINAL: &str = "1.4.0";
-
-fn release(version: &str, summary: &str, notes: &[&str]) -> Release {
-    Release {
-        version: version.into(),
-        notes: Some(ReleaseNotes {
-            version: version.into(),
-            date: "2026-12-03".into(),
-            summary: summary.into(),
-            notes: notes.iter().map(|n| n.to_string()).collect(),
-        }),
-    }
-}
 
 /// More notes than the card shows, so See all changes has something to add.
 fn rc1() -> Release {
