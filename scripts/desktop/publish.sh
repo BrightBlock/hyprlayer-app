@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Publishes the desktop release tagged at HEAD (scripts/desktop/release.sh cuts it):
-#   scripts/desktop/publish.sh [--rebuild] [--dry-run [--fixtures <dir>] [--sign-key <file>]]
+#   scripts/desktop/publish.sh [--yes] [--rebuild] [--dry-run [--fixtures <dir>] [--sign-key <file>]]
 # Builds all three platforms, minisigns the updater artifacts, pushes main and the tags, makes the GitHub
 # releases, then moves the update manifest, the cask, the AUR packages and, on a stable release whose
 # server is newer than theirs, the server's formula and AUR package. A step whose target is already
 # current changes nothing, so a failed publish is re-run as is; a build is reused while its source matches.
+# It asks once before its first push; --yes doesn't.
 #
 # A real publish runs on the Mac. It takes APPLE_SIGNING_IDENTITY, APPLE_API_KEY, APPLE_API_ISSUER and
 # APPLE_API_KEY_PATH, and the updater key at TAURI_SIGNING_PRIVATE_KEY_PATH (~/.tauri/hyprlayer_updater.key).
@@ -29,10 +30,11 @@ ok() { printf '\033[1;32m✓ %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m! %s\033[0m\n' "$*" >&2; }
 die() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
-DRY_RUN=0 REBUILD=0 FIXTURES='' SIGN_KEY=''
+DRY_RUN=0 REBUILD=0 ASSUME_YES=0 FIXTURES='' SIGN_KEY=''
 while (($#)); do
   case $1 in
     --dry-run) DRY_RUN=1; shift ;;
+    -y | --yes) ASSUME_YES=1; shift ;;
     --rebuild) REBUILD=1; shift ;;
     --fixtures) FIXTURES="$(cd "${2:?}" && pwd)"; shift 2 ;;
     --sign-key) SIGN_KEY="$(cd "$(dirname "${2:?}")" && pwd)/$(basename "$2")"; shift 2 ;;
@@ -46,7 +48,7 @@ V=scripts/desktop/version.sh
 VERSION="$("$V" current)"
 TAG="v$VERSION"
 IS_RC=0
-! "$V" is-rc "$VERSION" || IS_RC=1
+if "$V" is-rc "$VERSION"; then IS_RC=1; fi
 OUT="$ROOT/target/desktop-release"
 WORK="$OUT/publish"
 rm -rf "$WORK"
@@ -65,9 +67,10 @@ say "Publishing $PRODUCT_NAME $TAG$( ((IS_RC)) && echo " (release candidate)")$(
 TOOLS=(git docker node pnpm)
 ((DRY_RUN)) || TOOLS+=(gh curl ssh ruby)
 for tool in "${TOOLS[@]}"; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
-grep -qE '^packaged *=' crates/hyprlayer-desktop/Cargo.toml \
-  || { ((DRY_RUN)) && warn "hyprlayer-desktop has no packaged feature: these builds have no updater, so a real publish refuses them"; } \
-  || die "hyprlayer-desktop has no packaged feature: that build has no updater"
+if ! grep -qE '^packaged *=' crates/hyprlayer-desktop/Cargo.toml; then
+  ((DRY_RUN)) || die "hyprlayer-desktop has no packaged feature: that build has no updater"
+  warn "hyprlayer-desktop has no packaged feature: these builds have no updater, so a real publish refuses them"
+fi
 if ((DRY_RUN)); then
   [[ -z "$(git status --porcelain)" ]] \
     || warn "uncommitted changes: the Linux and Windows legs build HEAD, a macOS leg builds the working tree"
@@ -174,6 +177,14 @@ ASSETS=("$DMG" "$TARBALL" "$SETUP" "$DEB" "$RPM")
 for file in "${ASSETS[@]}"; do
   [[ "$(basename "$file")" =~ ^[A-Za-z0-9._+-]+$ ]] || die "$(basename "$file") is no plain ASCII asset name"
 done
+
+if ((DRY_RUN == 0 && ASSUME_YES == 0)); then
+  echo ""
+  echo "About to publish $TAG: push main and the tags, the GitHub release$( ((SHIP_SERVER)) && echo "s ($TAG, $SERVER_TAG)"),"
+  echo "updates/$( ((IS_RC)) && echo rc.json || echo "latest.json, the cask") and the AUR (${AUR_PACKAGES[*]})."
+  read -r -p "Proceed? [y/N] " reply
+  [[ $reply == [yY] ]] || die "stopped before publishing anything; the builds stay under $OUT"
+fi
 
 say "Pushing main and the tags"
 REFS=(main "refs/tags/$TAG")
@@ -381,5 +392,5 @@ if ((DRY_RUN)); then
 else
   ok "Published $PRODUCT_NAME $TAG"
   echo "  Release: https://github.com/$RELEASES_REPO/releases/tag/$TAG"
-  echo "  AUR:     https://aur.archlinux.org/packages/${AUR_PACKAGES[*]}"
+  for pkg in "${AUR_PACKAGES[@]}"; do echo "  AUR:     https://aur.archlinux.org/packages/$pkg"; done
 fi
