@@ -20,10 +20,15 @@ needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
-change outside that map runs the full tier. Validators run `scripts/e2e.sh full` once: on macOS it runs everything but the gpui half on
+change outside that map runs the full tier. Validators run the same per PR or stack: `affected`, the compile gate and
+any triggered TLA+. `scripts/e2e.sh full` runs once on main after a batch of stacks merges, not per stack (the release
+gate still runs its own): on macOS it runs everything but the gpui half on
 the Linux test host (Linux's gpui leg included), with that half here at the same time, fetches the reports into
 `target/e2e/remote/` and compares them with the goldens (`E2E_HOST=local` runs it all here). `scripts/e2e.sh list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
+After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
+(verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
+Only one heavy job (full E2E, the container tier, TLC) runs at a time per host, across all agents.
 A new scenario, or one that starts covering a new area, adds its lines to `affected.toml`.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
