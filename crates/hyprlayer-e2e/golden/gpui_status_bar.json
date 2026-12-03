@@ -1,0 +1,206 @@
+{
+  "scenario": "gpui_status_bar",
+  "steps": [
+    {
+      "step": "the session's tab shows the branch, the diff and the session controls in the bar",
+      "guards": [
+        {
+          "guard": "at a roomy width every item of the bar paints",
+          "ok": true,
+          "evidence": {
+            "shown": true,
+            "painted": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a 1400px window at zoom step 0 with the aside dragged to 420px",
+      "guards": [
+        {
+          "guard": "at the zoom asked for, the bar's items sit side by side inside it, the branch keeps room to read, and the server side always shows",
+          "ok": true,
+          "evidence": {
+            "zoomed": true,
+            "shown": [
+              "status-branch",
+              "status-diff",
+              "status:ctx",
+              "status:permission",
+              "status:model",
+              "status:effort",
+              "scripts-button",
+              "status-sync"
+            ],
+            "overlaps": [],
+            "inside": true,
+            "branchReadable": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a 1400px window at zoom step 0 with the aside dragged to 700px",
+      "guards": [
+        {
+          "guard": "at the zoom asked for, the bar's items sit side by side inside it, the branch keeps room to read, and the server side always shows",
+          "ok": true,
+          "evidence": {
+            "zoomed": true,
+            "shown": [
+              "status-branch",
+              "status-diff",
+              "status:ctx",
+              "status:permission",
+              "status:model",
+              "status:effort",
+              "scripts-button",
+              "status-sync"
+            ],
+            "overlaps": [],
+            "inside": true,
+            "branchReadable": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a 1100px window at zoom step 0 with the aside dragged to 700px",
+      "guards": [
+        {
+          "guard": "at the zoom asked for, the bar's items sit side by side inside it, the branch keeps room to read, and the server side always shows",
+          "ok": true,
+          "evidence": {
+            "zoomed": true,
+            "shown": [
+              "status-branch",
+              "status:ctx",
+              "status:permission",
+              "status:model",
+              "status:effort",
+              "scripts-button",
+              "status-sync"
+            ],
+            "overlaps": [],
+            "inside": true,
+            "branchReadable": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a 900px window at zoom step 0 with the aside dragged to 700px",
+      "guards": [
+        {
+          "guard": "at the zoom asked for, the bar's items sit side by side inside it, the branch keeps room to read, and the server side always shows",
+          "ok": true,
+          "evidence": {
+            "zoomed": true,
+            "shown": [
+              "status-branch",
+              "status:permission",
+              "status:model",
+              "status:effort",
+              "scripts-button",
+              "status-sync"
+            ],
+            "overlaps": [],
+            "inside": true,
+            "branchReadable": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a 700px window at zoom step 0 with the aside dragged to 420px",
+      "guards": [
+        {
+          "guard": "at the zoom asked for, the bar's items sit side by side inside it, the branch keeps room to read, and the server side always shows",
+          "ok": true,
+          "evidence": {
+            "zoomed": true,
+            "shown": [
+              "status-branch",
+              "status:permission",
+              "status:model",
+              "scripts-button",
+              "status-sync"
+            ],
+            "overlaps": [],
+            "inside": true,
+            "branchReadable": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a 520px window at zoom step 0 with the aside dragged to 420px",
+      "guards": [
+        {
+          "guard": "at the zoom asked for, the bar's items sit side by side inside it, the branch keeps room to read, and the server side always shows",
+          "ok": true,
+          "evidence": {
+            "zoomed": true,
+            "shown": [
+              "status-branch",
+              "status:permission",
+              "status:model",
+              "scripts-button",
+              "status-sync"
+            ],
+            "overlaps": [],
+            "inside": true,
+            "branchReadable": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a 1320px window at zoom step 1 with the aside dragged to 700px",
+      "guards": [
+        {
+          "guard": "at the zoom asked for, the bar's items sit side by side inside it, the branch keeps room to read, and the server side always shows",
+          "ok": true,
+          "evidence": {
+            "zoomed": true,
+            "shown": [
+              "status-branch",
+              "status:ctx",
+              "status:permission",
+              "status:model",
+              "status:effort",
+              "scripts-button",
+              "status-sync"
+            ],
+            "overlaps": [],
+            "inside": true,
+            "branchReadable": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a 1080px window at zoom step 1 with the aside dragged to 700px",
+      "guards": [
+        {
+          "guard": "at the zoom asked for, the bar's items sit side by side inside it, the branch keeps room to read, and the server side always shows",
+          "ok": true,
+          "evidence": {
+            "zoomed": true,
+            "shown": [
+              "status-branch",
+              "status:permission",
+              "status:model",
+              "status:effort",
+              "scripts-button",
+              "status-sync"
+            ],
+            "overlaps": [],
+            "inside": true,
+            "branchReadable": true
+          }
+        }
+      ]
+    }
+  ]
+}
