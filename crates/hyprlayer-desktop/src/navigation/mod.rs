@@ -169,6 +169,8 @@ pub(crate) struct TabScroll {
     pub(crate) handle: gpui::ScrollHandle,
     pub(crate) shown: Option<u32>,
     pub(crate) glide: Option<crate::tabs::view::Glide>,
+    /// The strip's width as last laid out, which a resize moves.
+    pub(crate) width: Option<f32>,
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
@@ -479,6 +481,8 @@ impl Navigation {
                     this.follow_archiving(event, cx);
                     this.notify_runtime(event, cx);
                     this.follow_spawn(event, cx);
+                    this.follow_pty_title(event, cx);
+                    crate::features::terminal::follow_started(event, cx);
                 }
                 Notice::EventsMissed => {
                     this.archiving.clear();

@@ -297,6 +297,14 @@ fn registry_activity(session: &Session) -> Option<Activity> {
     })
 }
 
+/// `useServerActivity`: the registry's most urgent activity in `workstream`.
+pub fn server_activity(rows: &[ActiveSession], workstream: &str) -> Option<Activity> {
+    (rows.iter())
+        .filter(|a| a.session.workstream_id == workstream)
+        .filter_map(|a| registry_activity(&a.session))
+        .max()
+}
+
 struct Registered<'a> {
     activity: Activity,
     session_id: &'a str,

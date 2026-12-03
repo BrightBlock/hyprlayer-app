@@ -543,6 +543,14 @@
           }
         },
         {
+          "guard": "the active tab, in view at 1400, is in view again at 1180",
+          "ok": true,
+          "evidence": {
+            "wide": true,
+            "narrow": true
+          }
+        },
+        {
           "guard": "closing them leaves the four tabs the strip started with",
           "ok": true,
           "evidence": {

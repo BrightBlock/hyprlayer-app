@@ -22,6 +22,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use crate::features::dashboard::{self, fleet::Activity};
 use crate::features::workstreams;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 
@@ -501,7 +502,7 @@ impl Navigation {
                 .map(|p| p.mapped_name.clone())
                 .unwrap_or_default();
             let active = self.route.item() == Some(id.as_str());
-            let needs_you = self.needs_you(&id, cx);
+            let dot = self.row_dot(&id, format!("pins-dot:{id}"), &t, cx);
             let key = format!("pins:{id}");
             tracked(
                 key.clone(),
@@ -523,17 +524,7 @@ impl Navigation {
                     )
                     .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_workstream(&id, cx)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(zpx(6.0))
-                            .rounded_full()
-                            .bg(if needs_you {
-                                t.warn
-                            } else {
-                                t.ink_dim.opacity(0.4)
-                            }),
-                    )
+                    .child(dot)
                     .child(avatar(&project, picture, 16.0, 4.0, "pin", &w.item.id, t))
                     .child(
                         div()
@@ -825,7 +816,6 @@ impl Navigation {
             .count();
         let collapsed = self.state.collapsed_parents.contains(&id);
         let pinned = self.state.pins.contains(&id);
-        let needs_you = self.needs_you(&id, cx);
         let archiving = self.archiving.contains(&id);
         let toggle = (children > 0).then(|| {
             let id = id.clone();
@@ -898,16 +888,7 @@ impl Navigation {
             .child(if archiving {
                 Navigation::archiving_mark(format!("archiving:{id}"), &t)
             } else {
-                div()
-                    .flex_none()
-                    .size(zpx(6.0))
-                    .rounded_full()
-                    .bg(if needs_you {
-                        t.warn
-                    } else {
-                        t.ink_dim.opacity(0.4)
-                    })
-                    .into_any_element()
+                self.row_dot(&id, format!("workstreams-dot:{id}"), &t, cx)
             })
             .child(
                 div()
@@ -991,9 +972,10 @@ impl Navigation {
         cx.notify();
     }
 
-    /// The sidebar row dot's activity, as its dump names it.
-    pub fn row_activity(&self, workstream: &str, cx: &App) -> Option<&'static str> {
-        self.needs_you(workstream, cx).then_some("needs-you")
+    /// The sidebar row dot's activity: `WorkstreamActivityDot`'s registry candidate.
+    pub fn row_activity(&self, workstream: &str, cx: &App) -> Option<Activity> {
+        let rows = self.sessions.read(cx).last()?;
+        dashboard::fleet::server_activity(rows, workstream)
     }
 
     /// A session of `workstream` waits on the user.
@@ -1005,6 +987,20 @@ impl Navigation {
                     && matches!(a.session.state, S::AwaitingPermission | S::AwaitingQuestion)
             })
         })
+    }
+
+    /// `ActivityDot idle="dot"`; a running one pulses as `animate-work-pulse` does.
+    fn row_dot(&self, workstream: &str, key: String, t: &Tokens, cx: &App) -> AnyElement {
+        let activity = self.row_activity(workstream, cx);
+        let fill = match activity {
+            Some(Activity::NeedsYou) => t.warn,
+            Some(Activity::Working) => t.stages.working,
+            Some(Activity::Background) => t.tints.background,
+            Some(Activity::Error) => t.bad,
+            Some(Activity::Review) => t.ok,
+            None => t.ink_dim.opacity(0.4),
+        };
+        dashboard::dot(key, 6.0, fill, activity.is_some_and(Activity::running))
     }
 
     /// A non-git folder imports as a folder project; git setup stays AddProjectDialog's opt-in.

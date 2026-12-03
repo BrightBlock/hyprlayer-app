@@ -221,6 +221,13 @@
           }
         },
         {
+          "guard": "the background tab takes the title its spawn gave the PTY, not its engine's id",
+          "ok": true,
+          "evidence": {
+            "title": "E2E_PTY_ONE"
+          }
+        },
+        {
           "guard": "closed here, it detaches and the sessions button lists it as a running agent",
           "ok": true,
           "evidence": {
@@ -236,6 +243,15 @@
             "lost": true,
             "adopted": true,
             "closedStaysClosed": true
+          }
+        },
+        {
+          "guard": "it adopts the one that exited meanwhile too, without relaunching it",
+          "ok": true,
+          "evidence": {
+            "exited": true,
+            "adopted": true,
+            "relaunched": false
           }
         }
       ]

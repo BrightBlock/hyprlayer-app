@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{App, AppContext as _, Context, Entity, Subscription};
+use gpui::{App, AppContext as _, Context, Entity, Subscription, WeakEntity};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::pipeline::fix_findings_prompt;
@@ -18,7 +18,7 @@ use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 
 use super::reads::SessionRead;
 use super::report::{FoundReport, FIX_VALIDATION_PROMPT, VALIDATE_PROMPT};
-use super::steps::{linked_step, ValidateStep};
+use super::steps::{linked_step, Steps, ValidateStep};
 use super::Review;
 use crate::connection::Notice;
 use crate::error::UiError;
@@ -27,6 +27,7 @@ use crate::features::changes::{self, ship};
 use crate::features::plan::{doc, tracker};
 use crate::features::session::model::Ack;
 use crate::features::session::{live, rows, store};
+use crate::navigation::toast::{self, Toast, Tone};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
@@ -359,6 +360,62 @@ pub fn open_plan_session(place: &TabPlace, session: &str, title: &str, plan: &st
     kinds::request(place, Change::Open(spec), cx);
 }
 
+/// `None` until the implement tab's model has its entry.
+fn try_send(implement: &str, text: &str, prompt: &str, cx: &mut App) -> Option<u64> {
+    let model = live::get(implement, cx).filter(|m| m.read(cx).entry().is_some())?;
+    model.update(cx, |m, cx| {
+        m.send_tracked(text.to_string(), Some(prompt.to_string()), cx)
+    })
+}
+
+/// A closed tab dropped the send.
+fn ack(implement: &str, ticket: u64, cx: &mut App) -> Ack {
+    live::get(implement, cx).map_or(Ack::Dropped, |model| {
+        model.update(cx, |m, _| m.take_ack(ticket))
+    })
+}
+
+fn sent_step(busy: Busy) -> ValidateStep {
+    let sent_at = now_ms();
+    match busy {
+        Busy::Fix => ValidateStep::Fixing {
+            sent_at,
+            finished: false,
+        },
+        Busy::Agent | Busy::Inline => ValidateStep::Inline {
+            sent_at: Some(sent_at),
+            finished: false,
+            accepted: false,
+        },
+    }
+}
+
+/// A start's end, kept apart from the flow so a plan tab closed mid-start still records it.
+struct Landing {
+    flow: WeakEntity<ValidateFlow>,
+    steps: Entity<Steps>,
+    implement: String,
+}
+
+impl Landing {
+    /// `guarded`'s end: the step a start reached, or the toast its failure shows.
+    fn end(&self, step: Option<ValidateStep>, failed: Option<(&str, UiError)>, cx: &mut App) {
+        self.steps.update(cx, |s, cx| {
+            if let Some(step) = step {
+                s.set_step(&self.implement, step, cx);
+            }
+            s.finish(&self.implement);
+        });
+        if let Some((title, e)) = failed {
+            toast::show(Toast::new(title.to_string(), Tone::Bad).body(e.message), cx);
+        }
+        let _ = self.flow.update(cx, |f, cx| {
+            f.busy = None;
+            cx.notify();
+        });
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Facts {
     tasks_done: bool,
@@ -380,8 +437,6 @@ pub struct ValidateFlow {
     implement_read: Entity<SessionRead>,
     validate_read: Option<(Entity<SessionRead>, Subscription)>,
     busy: Option<Busy>,
-    /// The failed start's toast title, and why.
-    error: Option<(&'static str, UiError)>,
     polling: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -419,13 +474,6 @@ impl ValidateFlow {
             pr_changed,
             cx.observe(&implement_read, |this, _, cx| this.follow(cx)),
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
-            // A surface closed mid-start must not hold the next one off.
-            cx.on_release(|this, cx| {
-                if this.busy.is_some() {
-                    let implement = this.implement.clone();
-                    this.review.steps.update(cx, |s, _| s.finish(&implement));
-                }
-            }),
         ];
         let mut this = Self {
             services,
@@ -439,7 +487,6 @@ impl ValidateFlow {
             implement_read,
             validate_read: None,
             busy: None,
-            error: None,
             polling: false,
             _subscriptions: subscriptions,
         };
@@ -648,24 +695,6 @@ impl ValidateFlow {
         self.implement_row(cx).is_some() && self.busy.is_none()
     }
 
-    /// The plan tab's inline note: the title and the reason in one line.
-    pub fn error(&self) -> Option<UiError> {
-        self.error.as_ref().map(|(title, e)| UiError {
-            message: format!("{title}: {}", e.message),
-            ..e.clone()
-        })
-    }
-
-    /// The ready card's toast, as `guarded` shows it.
-    pub fn failure(&self) -> Option<(&'static str, &UiError)> {
-        self.error.as_ref().map(|(title, e)| (*title, e))
-    }
-
-    pub fn clear_error(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
-        cx.notify();
-    }
-
     pub fn pr_lookup<'a>(&self, cx: &'a App) -> Option<&'a PrLookup> {
         self.pr.read(cx).last()
     }
@@ -847,17 +876,16 @@ impl ValidateFlow {
             return false;
         }
         self.busy = Some(busy);
-        self.error = None;
         cx.notify();
         true
     }
 
-    fn end(&mut self, failed: Option<(&'static str, UiError)>, cx: &mut Context<Self>) {
-        let implement = self.implement.clone();
-        self.review.steps.update(cx, |s, _| s.finish(&implement));
-        self.busy = None;
-        self.error = failed;
-        cx.notify();
+    fn landing(&self, cx: &Context<Self>) -> Landing {
+        Landing {
+            flow: cx.weak_entity(),
+            steps: self.review.steps.clone(),
+            implement: self.implement.clone(),
+        }
     }
 
     pub fn run(&mut self, how: How, place: &TabPlace, cx: &mut Context<Self>) {
@@ -882,21 +910,19 @@ impl ValidateFlow {
                 let (ws, parent, place) = (self.workstream.clone(), row.id.clone(), place.clone());
                 let from = LaunchAs::of(&row);
                 let carried = plan.clone();
-                self.services.call(
+                let landing = self.landing(cx);
+                self.services.call_app(
                     move |c| start_validate(c, ws, plan, from, parent),
-                    move |this: &mut Self, result, cx| match result {
+                    move |result, cx| match result {
                         Ok(session) => {
-                            this.set_step(
-                                ValidateStep::Agent {
-                                    session_id: session.clone(),
-                                    accepted: false,
-                                },
-                                cx,
-                            );
+                            let step = ValidateStep::Agent {
+                                session_id: session.clone(),
+                                accepted: false,
+                            };
+                            landing.end(Some(step), None, cx);
                             open_plan_session(&place, &session, "Validate", &carried, cx);
-                            this.end(None, cx);
                         }
-                        Err(e) => this.end(Some(("Validation didn't start", e)), cx),
+                        Err(e) => landing.end(None, Some(("Validation didn't start", e)), cx),
                     },
                     cx,
                 );
@@ -939,26 +965,28 @@ impl ValidateFlow {
             Busy::Fix => "Fix didn't start",
             Busy::Agent | Busy::Inline => "Validation didn't start",
         };
-        cx.spawn(async move |this, cx| {
+        let landing = self.landing(cx);
+        // On the app, not the flow, so a plan tab closed meanwhile still lands the send.
+        cx.spawn(async move |_, cx| {
             // Only the wait for the model counts down: a resume and a send always settle.
             let (mut ticket, mut ticks) = (None, 0);
             let failed = loop {
-                let ack = this.update(cx, |this, cx| match ticket {
-                    None => this.try_send(&text, prompt, cx).map(|t| {
+                let ack = cx.update(|cx| match ticket {
+                    None => try_send(&landing.implement, &text, prompt, cx).map(|t| {
                         ticket = Some(t);
                         Ack::Pending
                     }),
-                    Some(t) => Some(this.ack(t, cx)),
+                    Some(t) => Some(ack(&landing.implement, t, cx)),
                 });
                 match ack {
-                    Ok(Some(Ack::Sent | Ack::Queued)) => {
-                        let _ = this.update(cx, |this, cx| this.advance(busy, cx));
-                        return;
+                    Some(Ack::Sent | Ack::Queued) => {
+                        let step = sent_step(busy);
+                        return cx.update(|cx| landing.end(Some(step), None, cx));
                     }
-                    Ok(Some(Ack::Failed(e))) => break e,
-                    Ok(Some(Ack::Pending)) => {}
-                    Ok(None) if ticks < SEND_TICKS => ticks += 1,
-                    Ok(Some(Ack::Dropped) | None) | Err(_) => {
+                    Some(Ack::Failed(e)) => break e,
+                    Some(Ack::Pending) => {}
+                    None if ticks < SEND_TICKS => ticks += 1,
+                    Some(Ack::Dropped) | None => {
                         break UiError {
                             code: "dropped".into(),
                             message: DROPPED.into(),
@@ -968,41 +996,9 @@ impl ValidateFlow {
                 }
                 cx.background_executor().timer(SEND_TICK).await;
             };
-            let _ = this.update(cx, |this, cx| this.end(Some((title, failed)), cx));
+            cx.update(|cx| landing.end(None, Some((title, failed)), cx));
         })
         .detach();
-    }
-
-    /// `None` until the implement tab's model has its entry.
-    fn try_send(&mut self, text: &str, prompt: &str, cx: &mut Context<Self>) -> Option<u64> {
-        let model = live::get(&self.implement, cx).filter(|m| m.read(cx).entry().is_some())?;
-        model.update(cx, |m, cx| {
-            m.send_tracked(text.to_string(), Some(prompt.to_string()), cx)
-        })
-    }
-
-    /// A closed tab dropped the send.
-    fn ack(&self, ticket: u64, cx: &mut App) -> Ack {
-        live::get(&self.implement, cx).map_or(Ack::Dropped, |model| {
-            model.update(cx, |m, _| m.take_ack(ticket))
-        })
-    }
-
-    fn advance(&mut self, busy: Busy, cx: &mut Context<Self>) {
-        let sent_at = now_ms();
-        let step = match busy {
-            Busy::Fix => ValidateStep::Fixing {
-                sent_at,
-                finished: false,
-            },
-            Busy::Agent | Busy::Inline => ValidateStep::Inline {
-                sent_at: Some(sent_at),
-                finished: false,
-                accepted: false,
-            },
-        };
-        self.set_step(step, cx);
-        self.end(None, cx);
     }
 
     pub fn accept(&mut self, cx: &mut Context<Self>) {

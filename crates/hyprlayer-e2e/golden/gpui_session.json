@@ -1707,6 +1707,13 @@
           }
         },
         {
+          "guard": "Down from the filter, clicked back into, returns to the row last walked to",
+          "ok": true,
+          "evidence": {
+            "back": 1
+          }
+        },
+        {
           "guard": "the current list holds both, the open one marked, and Archive archives the other",
           "ok": true,
           "evidence": {

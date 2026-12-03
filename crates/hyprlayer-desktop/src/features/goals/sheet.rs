@@ -170,16 +170,15 @@ pub fn model_choices(settings: Option<&AppSettings>, harness: Harness) -> Vec<St
             )
             .collect(),
     };
-    let mut choices: Vec<String> = Vec::new();
-    for id in default_model(settings, harness)
-        .into_iter()
+    (default_model(settings, harness).into_iter())
         .chain(configured)
-    {
-        if !id.is_empty() && !choices.contains(&id) {
-            choices.push(id);
-        }
-    }
-    choices
+        .filter(|id| !id.is_empty())
+        .fold(Vec::new(), |mut choices, id| {
+            if !choices.contains(&id) {
+                choices.push(id);
+            }
+            choices
+        })
 }
 
 impl GoalForm {
@@ -190,43 +189,27 @@ impl GoalForm {
         validation: Option<&str>,
         settings: Option<&AppSettings>,
     ) -> Self {
-        let mut rows: Vec<CheckRow> = spec
-            .checks
-            .iter()
+        let has = |kind: fn(&GoalCheck) -> bool| spec.checks.iter().any(kind);
+        let evaluator = (!has(|c| matches!(c, GoalCheck::Evaluator { .. })))
+            .then_some((GoalCheck::Evaluator { model: None }, false));
+        let validated = has(|c| matches!(c, GoalCheck::Validation { .. }));
+        let validation = validation.filter(|_| !validated).map(|plan_path| {
+            let check = GoalCheck::Validation {
+                plan_path: plan_path.to_string(),
+            };
+            (check, true)
+        });
+        let rows: Vec<CheckRow> = (spec.checks.iter().map(|c| (c.clone(), true)))
+            .chain(evaluator)
+            .chain(validation)
             .enumerate()
-            .map(|(id, check)| CheckRow {
+            .map(|(id, (check, on))| CheckRow {
                 id: id as u32,
-                check: check.clone(),
-                on: true,
+                check,
+                on,
                 added: false,
             })
             .collect();
-        if !spec
-            .checks
-            .iter()
-            .any(|c| matches!(c, GoalCheck::Evaluator { .. }))
-        {
-            rows.push(CheckRow {
-                id: rows.len() as u32,
-                check: GoalCheck::Evaluator { model: None },
-                on: false,
-                added: false,
-            });
-        }
-        let validated = spec
-            .checks
-            .iter()
-            .any(|c| matches!(c, GoalCheck::Validation { .. }));
-        if let Some(plan_path) = validation.filter(|_| !validated) {
-            rows.push(CheckRow {
-                id: rows.len() as u32,
-                check: GoalCheck::Validation {
-                    plan_path: plan_path.to_string(),
-                },
-                on: true,
-                added: false,
-            });
-        }
         let launch = Launch::from_settings(settings);
         let goals = settings.map(|s| &s.goals);
         Self {

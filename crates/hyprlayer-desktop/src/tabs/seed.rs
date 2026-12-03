@@ -7,10 +7,10 @@ use gpui::{App, Context};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::{AppSettings, MultiplexerSettings};
 use hyprlayer_core::RuntimeEvent;
-use hyprlayer_models::{PtyAgent, PtyAgentState, SessionOrigin, UiRequest};
+use hyprlayer_models::{PtyAgent, SessionOrigin, UiRequest};
 use hyprlayer_proto::WireError;
 
-use crate::features::terminal::{agent_tab, attached_tab, TERMINAL};
+use crate::features::terminal::{agent_tab, attached_tab, is_agent_tab, TERMINAL};
 use crate::navigation::Navigation;
 use crate::tabs::tree::{TabSpec, WsTabs, SESSION};
 
@@ -47,7 +47,16 @@ fn spawned_session(id: &str, title: Option<String>) -> TabSpec {
     }
 }
 
-/// What a missed spawn leaves to adopt: live agent sessions, and PTY agents an agent spawned.
+/// A PTY agent's tab, titled as the agent is, which then holds that title.
+fn pty_tab(p: PtyAgent) -> TabSpec {
+    TabSpec {
+        title_locked: p.title.is_some(),
+        ..attached_tab(&p.terminal_id, p.title.unwrap_or(p.engine_id))
+    }
+}
+
+/// What a missed spawn leaves to adopt: live agent sessions, and every PTY agent, whose titles land
+/// in their tabs once those spawned by an agent, ended or not, are adopted.
 async fn spawned(
     client: &hyprlayer_client::client::RpcClient,
 ) -> Result<(Vec<ActiveSession>, Vec<PtyAgent>), WireError> {
@@ -57,9 +66,7 @@ async fn spawned(
         (sessions.into_iter())
             .filter(|a| a.session.origin == SessionOrigin::Agent && a.session.archived_at.is_none())
             .collect(),
-        ptys.into_iter()
-            .filter(|p| p.spawned_by.is_some() && p.state != PtyAgentState::Exited)
-            .collect(),
+        ptys,
     ))
 }
 
@@ -118,10 +125,7 @@ fn first_tabs(
                 .ptys
                 .into_iter()
                 .filter(|p| open(&p.terminal_id))
-                .map(|p| {
-                    let title = p.title.unwrap_or(p.engine_id);
-                    attached_tab(&p.terminal_id, title)
-                }),
+                .map(pty_tab),
         )
         .collect();
     if !adopted.is_empty() || child {
@@ -276,19 +280,62 @@ impl Navigation {
                     let s = a.session;
                     (s.workstream_id.clone(), spawned_session(&s.id, s.title))
                 });
-                let ptys = ptys.into_iter().map(|p| {
-                    let title = p.title.unwrap_or(p.engine_id);
-                    (p.workstream_id, attached_tab(&p.terminal_id, title))
-                });
-                let adopted = (sessions.chain(ptys).collect::<Vec<_>>().into_iter())
+                let titles: Vec<_> = (ptys.iter())
+                    .filter_map(|p| {
+                        Some((
+                            p.workstream_id.clone(),
+                            p.terminal_id.clone(),
+                            p.title.clone()?,
+                        ))
+                    })
+                    .collect();
+                let spawned = (ptys.into_iter())
+                    .filter(|p| p.spawned_by.is_some())
+                    .map(|p| (p.workstream_id.clone(), pty_tab(p)));
+                let adopted = (sessions.chain(spawned).collect::<Vec<_>>().into_iter())
                     .fold(false, |any, (ws, spec)| this.adopt(&ws, spec, false) || any);
-                if adopted {
+                let titled = (titles.into_iter()).fold(false, |any, (ws, t, title)| {
+                    this.adopt_pty_title(&ws, &t, &title) || any
+                });
+                if adopted || titled {
                     this.save();
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// `adoptPtyTitle` from a PTY agent's report.
+    pub fn follow_pty_title(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        let RuntimeEvent::PtyAgentChanged {
+            workstream_id,
+            terminal_id,
+            title: Some(title),
+            ..
+        } = event
+        else {
+            return;
+        };
+        if self.adopt_pty_title(workstream_id, terminal_id, title) {
+            self.save();
+            cx.notify();
+        }
+    }
+
+    /// `adoptPtyTitle`: into the agent tab bound to `terminal`, unless an action's or already held.
+    fn adopt_pty_title(&mut self, workstream: &str, terminal: &str, title: &str) -> bool {
+        let Some(tabs) = self.state.tabs.get_mut(workstream) else {
+            return false;
+        };
+        (tabs.tabs.iter_mut().map(|t| &mut t.spec))
+            .filter(|s| is_agent_tab(s) && s.action.is_none() && !s.title_locked)
+            .filter(|s| running(s) == Some(terminal))
+            .fold(false, |_, spec| {
+                spec.title = title.to_string();
+                spec.title_locked = true;
+                true
+            })
     }
 
     /// Once per desktop, as `agentTabSeen` is: a tab here, archived or closed here holds it. A

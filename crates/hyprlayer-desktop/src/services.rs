@@ -55,6 +55,23 @@ impl Services {
         .detach();
     }
 
+    /// `call` for a `done` that must run even after the view that asked is gone.
+    pub fn call_app<T: Send + 'static, Fut>(
+        &self,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+        done: impl FnOnce(Result<T, UiError>, &mut App) + 'static,
+        cx: &App,
+    ) where
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
+        let landed = self.land(call, cx);
+        cx.spawn(async move |cx| {
+            let result = landed.await;
+            cx.update(|cx| done(result, cx));
+        })
+        .detach();
+    }
+
     /// `call` for a `done` that needs the window, to close a dialog or move focus.
     pub fn call_in<V: 'static, T: Send + 'static, Fut>(
         &self,

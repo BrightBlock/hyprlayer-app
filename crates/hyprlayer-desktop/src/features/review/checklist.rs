@@ -11,6 +11,7 @@ use gpui::{
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::review::{ReviewCommentState, ReviewStatus, ReviewVerdict};
 use hyprlayer_models::Harness;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -218,7 +219,7 @@ fn diff(additions: u32, deletions: u32, cx: &Context<LifecycleSteps>) -> gpui::D
 
 pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> {
     let t = tokens(cx);
-    let mut out: Vec<AnyElement> = vec![tracked("review-progress", div().relative())
+    let progress = tracked("review-progress", div().relative())
         .h(zpx(4.0))
         .w_full()
         .rounded(zpx(3.0))
@@ -230,8 +231,8 @@ pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> 
                 .rounded(zpx(3.0))
                 .bg(t.ink),
         )
-        .into_any_element()];
-    if let Some(resend) = &body.resend {
+        .into_any_element();
+    let resend = body.resend.as_ref().map(|resend| {
         let badge = div()
             .id(SharedString::from(resend.id.clone()))
             .relative()
@@ -252,43 +253,87 @@ pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> 
             }
             false => badge.opacity(0.6),
         };
-        out.push(
+        div()
+            .flex()
+            .child(tracked(resend.id.clone(), badge))
+            .into_any_element()
+    });
+    let comments = body.comments.map(|(addressed, sent)| {
+        div()
+            .flex()
+            .gap(zpx(4.0))
+            .typed(Type::Ui)
+            .text_color(t.ink_2)
+            .child("Your comments")
+            .child(
+                div()
+                    .tabular()
+                    .text_color(t.ink)
+                    .child(format!("{addressed} / {sent}")),
+            )
+            .child("addressed")
+            .into_any_element()
+    });
+    let notes = body.notes.as_ref().map(|notes| {
+        div()
+            .typed(Type::Ui)
+            .text_color(t.ink_2)
+            .child(notes.clone())
+            .into_any_element()
+    });
+    let changed = (!body.changed.is_empty()).then(|| changed_list(&body.changed, cx));
+    let untouched = body.untouched.as_ref().map(|untouched| {
+        div()
+            .typed(Type::Meta)
+            .text_color(t.ink_dim)
+            .child(untouched.clone())
+            .into_any_element()
+    });
+    let review = body
+        .review
+        .as_ref()
+        .map(|b| widgets::render(b, LifecycleSteps::act, cx));
+    let footer = tracked("review-footer", div().relative())
+        .flex()
+        .items_center()
+        .gap(zpx(8.0))
+        .child(
             div()
-                .flex()
-                .child(tracked(resend.id.clone(), badge))
-                .into_any_element(),
-        );
-    }
-    if let Some((addressed, sent)) = body.comments {
-        out.push(
-            div()
+                .min_w_0()
+                .flex_1()
                 .flex()
                 .gap(zpx(4.0))
-                .typed(Type::Ui)
-                .text_color(t.ink_2)
-                .child("Your comments")
-                .child(
-                    div()
-                        .tabular()
-                        .text_color(t.ink)
-                        .child(format!("{addressed} / {sent}")),
-                )
-                .child("addressed")
-                .into_any_element(),
-        );
-    }
-    if let Some(notes) = &body.notes {
-        out.push(
-            div()
-                .typed(Type::Ui)
-                .text_color(t.ink_2)
-                .child(notes.clone())
-                .into_any_element(),
-        );
-    }
-    if !body.changed.is_empty() {
-        let mut list = div().flex().flex_col();
-        for (file, row) in &body.changed {
+                .overflow_hidden()
+                .typed(Type::Meta)
+                .tabular()
+                .text_color(t.ink_dim)
+                .child(div().flex_none().child(body.files.clone()))
+                .child(diff(body.additions, body.deletions, cx)),
+        )
+        .when_some(review, |el, b| el.child(b))
+        .into_any_element();
+    [
+        Some(progress),
+        resend,
+        comments,
+        notes,
+        changed,
+        untouched,
+        Some(footer),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// "Changed since your review", each file's name in the code font as Tauri's `font-mono`.
+fn changed_list(
+    changed: &[(ChangedFile, Btn<Act>)],
+    cx: &mut Context<LifecycleSteps>,
+) -> AnyElement {
+    let t = tokens(cx);
+    let rows: Vec<AnyElement> = (changed.iter())
+        .map(|(file, row)| {
             let el = div()
                 .id(SharedString::from(row.id.clone()))
                 .relative()
@@ -305,6 +350,7 @@ pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> 
                         .flex_1()
                         .truncate()
                         .typed(Type::Meta)
+                        .font_family(fonts::mono().family)
                         .text_color(t.ink)
                         .child(row.label.clone()),
                 )
@@ -322,56 +368,19 @@ pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> 
                 }
                 false => el.opacity(0.5),
             };
-            list = list.child(tracked(row.id.clone(), el));
-        }
-        out.push(
+            tracked(row.id.clone(), el).into_any_element()
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap(zpx(4.0))
+        .child(
             div()
-                .flex()
-                .flex_col()
-                .gap(zpx(4.0))
-                .child(
-                    div()
-                        .typed(Type::Label)
-                        .text_color(t.ink_dim)
-                        .child("CHANGED SINCE YOUR REVIEW"),
-                )
-                .child(list)
-                .into_any_element(),
-        );
-    }
-    if let Some(untouched) = &body.untouched {
-        out.push(
-            div()
-                .typed(Type::Meta)
+                .typed(Type::Label)
                 .text_color(t.ink_dim)
-                .child(untouched.clone())
-                .into_any_element(),
-        );
-    }
-    let review = body
-        .review
-        .as_ref()
-        .map(|b| widgets::render(b, LifecycleSteps::act, cx));
-    out.push(
-        tracked("review-footer", div().relative())
-            .flex()
-            .items_center()
-            .gap(zpx(8.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .gap(zpx(4.0))
-                    .overflow_hidden()
-                    .typed(Type::Meta)
-                    .tabular()
-                    .text_color(t.ink_dim)
-                    .child(div().flex_none().child(body.files.clone()))
-                    .child(diff(body.additions, body.deletions, cx)),
-            )
-            .when_some(review, |el, b| el.child(b))
-            .into_any_element(),
-    );
-    out
+                .child("CHANGED SINCE YOUR REVIEW"),
+        )
+        .child(div().flex().flex_col().children(rows))
+        .into_any_element()
 }

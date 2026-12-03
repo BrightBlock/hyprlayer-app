@@ -49,6 +49,9 @@ pub struct TabSpec {
     /// `ptyAgent.action`: the app action an agent tab runs, which keeps one run of it at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<Stage>,
+    /// `titleLocked`: a PTY agent's title no longer replaces this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_locked: bool,
 }
 
 /// Tauri's shell fields: what a tab picked, over its session's row and Settings.

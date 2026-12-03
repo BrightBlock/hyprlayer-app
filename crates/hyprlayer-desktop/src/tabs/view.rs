@@ -443,9 +443,11 @@ impl Navigation {
                 .entry((workstream.to_string(), pane))
                 .or_default();
             let mut glides = false;
+            let at = (tabs.in_pane(pane).iter()).position(|t| Some(t.id) == active);
+            let width = f32::from(scroller.handle.bounds().size.width);
+            let resized = (scroller.width.replace(width)).is_some_and(|w| (w - width).abs() > 0.5);
             if scroller.shown != active {
                 scroller.shown = active;
-                let at = (tabs.in_pane(pane).iter()).position(|t| Some(t.id) == active);
                 let handle = &scroller.handle;
                 // A tab the strip has yet to lay out, a new one or the first shown, jumps in.
                 match at.map(|at| (at, reveal_offset(handle, at, count))) {
@@ -462,6 +464,12 @@ impl Navigation {
                     }
                     Some((at, None)) => handle.scroll_to_item(at),
                     None => {}
+                }
+            } else if resized && scroller.glide.is_none() {
+                // A resize brings the active tab back into view at once, not as a glide.
+                let handle = &scroller.handle;
+                if let Some(to) = at.and_then(|at| reveal_offset(handle, at, count)) {
+                    handle.set_offset(gpui::point(gpui::px(to), handle.offset().y));
                 }
             }
             let handle = scroller.handle.clone();
@@ -597,9 +605,10 @@ impl Navigation {
         // paint's, so this measures again after the strip lays out and repaints on a change.
         let settle = {
             let handle = scroll.clone();
+            let width = handle.bounds().size.width;
             gpui::canvas(
                 move |_, _, cx: &mut App| {
-                    if overflow(&handle) != edges {
+                    if overflow(&handle) != edges || handle.bounds().size.width != width {
                         cx.refresh_windows();
                     }
                 },

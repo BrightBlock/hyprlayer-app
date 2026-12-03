@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use super::flow::{open_session, start_validate, LaunchAs};
 use super::seams;
 use super::steps::ValidateStep;
-use super::widgets::{self, card_shadow, Btn};
+use super::widgets::{self, Btn};
 use super::Review;
 use crate::error::UiError;
 use crate::features::goals::display::{self, end_label, goal_spent, pause_label, Control};
@@ -589,6 +589,6 @@ impl Render for GoalCard {
             .children(row("goal-card-buttons", buttons))
             .children(row("goal-card-actions", handoff))
             .children(error)
-            .shadow(card_shadow(cx))
+            .shadow(hyprlayer_ui::elevation::card(cx))
     }
 }

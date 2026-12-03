@@ -40,7 +40,6 @@ use crate::features::review::steps::ValidateStep;
 use crate::features::review::widgets::{self, Btn};
 use crate::features::review::Review;
 use crate::io::Io;
-use crate::navigation::{Toast, Tone};
 use crate::query::{fetch, Query};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::tree::TabSpec;
@@ -262,8 +261,7 @@ impl Ready {
                 let (services, ws) = (review.services.clone(), self.workstream.id.clone());
                 let implement = id.clone();
                 let flow = cx.new(|cx| ValidateFlow::build(services, sessions, ws, implement, cx));
-                let observed = cx.observe(&flow, |this, flow, cx| {
-                    this.toast(&flow, cx);
+                let observed = cx.observe(&flow, |this, _, cx| {
                     this.follow_review(cx);
                     cx.notify();
                 });
@@ -272,24 +270,6 @@ impl Ready {
             cx.notify();
         }
         self.follow_review(cx);
-    }
-
-    /// Tauri toasts a card's failed start; the plan tab keeps its own inline.
-    fn toast(&mut self, flow: &Entity<ValidateFlow>, cx: &mut Context<Self>) {
-        let Some(toast) = flow
-            .read(cx)
-            .failure()
-            .map(|(title, e)| Toast::new(title, Tone::Bad).body(e.message.clone()))
-        else {
-            return;
-        };
-        flow.update(cx, |f, cx| f.clear_error(cx));
-        if let Some(nav) = cx
-            .try_global::<crate::navigation::Services>()
-            .map(|s| s.nav.clone())
-        {
-            let _ = nav.update(cx, |n, cx| n.show_toast(toast, cx));
-        }
     }
 
     fn follow_review(&mut self, cx: &mut Context<Self>) {

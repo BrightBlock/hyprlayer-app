@@ -2,6 +2,12 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "
 
 import { Icon } from "./Icon";
 
+function reveal(viewport: HTMLElement, activeId: number | null | undefined, behavior: ScrollBehavior) {
+  if (activeId == null) return;
+  const pill = viewport.querySelector<HTMLElement>(`[data-tab-id="${activeId}"]`);
+  pill?.scrollIntoView({ inline: "nearest", block: "nearest", behavior });
+}
+
 export function ScrollableTabStrip({
   children,
   trailing,
@@ -15,6 +21,7 @@ export function ScrollableTabStrip({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const activeRef = useRef(activeId);
   const [canLeft, setCanLeft] = useState(false);
   const [canRight, setCanRight] = useState(false);
 
@@ -30,17 +37,23 @@ export function ScrollableTabStrip({
     const content = contentRef.current;
     if (!viewport || !content) return;
     sync();
-    const ro = new ResizeObserver(sync);
+    // The observer's first call is its observe; only a later width change can hide the active tab.
+    let width: number | null = null;
+    const ro = new ResizeObserver(() => {
+      sync();
+      const next = viewport.clientWidth;
+      if (width !== null && next !== width) reveal(viewport, activeRef.current, "auto");
+      width = next;
+    });
     ro.observe(viewport);
     ro.observe(content);
     return () => ro.disconnect();
   }, [sync]);
 
   useLayoutEffect(() => {
+    activeRef.current = activeId;
     const el = scrollRef.current;
-    if (!el || activeId == null) return;
-    const pill = el.querySelector<HTMLElement>(`[data-tab-id="${activeId}"]`);
-    pill?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
+    if (el) reveal(el, activeId, "smooth");
   }, [activeId]);
 
   const nudge = (direction: -1 | 1) => {

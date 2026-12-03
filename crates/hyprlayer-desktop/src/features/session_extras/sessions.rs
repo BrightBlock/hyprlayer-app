@@ -193,6 +193,8 @@ pub struct AgentSessions {
     filter: Option<Entity<InputState>>,
     /// The row the keys are on; `None` while the filter has them.
     cursor: Option<String>,
+    /// `active`: the row Down from the filter goes back to, kept across a filter change.
+    active: usize,
     rows_focus: FocusHandle,
     _filter: Option<Subscription>,
     _follow: Vec<Subscription>,
@@ -222,6 +224,7 @@ impl AgentSessions {
             ptys: None,
             filter: None,
             cursor: None,
+            active: 0,
             rows_focus: cx.focus_handle(),
             _filter: None,
             _follow: follow,
@@ -279,6 +282,7 @@ impl AgentSessions {
         let opening = open && !self.open;
         self.open = open;
         self.cursor = None;
+        self.active = 0;
         self.view = view;
         if !open || opening {
             self.clear_filter(window, cx);
@@ -588,15 +592,17 @@ impl AgentSessions {
             .collect()
     }
 
-    /// `onSearchKey`: Down from the filter takes the first row.
+    /// `onSearchKey`: Down from the filter takes the active row, clamped to what still shows.
     fn enter_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let first = (self.view == View::Current)
-            .then(|| self.visible(cx).first().map(Current::key))
-            .flatten();
-        let Some(first) = first else {
+        let rows = match self.view {
+            View::Current => self.visible(cx),
+            _ => Vec::new(),
+        };
+        let Some(at) = rows.len().checked_sub(1).map(|last| self.active.min(last)) else {
             return false;
         };
-        self.cursor = Some(first);
+        self.active = at;
+        self.cursor = Some(rows[at].key());
         self.rows_focus.focus(window, cx);
         cx.notify();
         true
@@ -618,7 +624,10 @@ impl AgentSessions {
                 }
             }
             _ => match popover::roving_step(at, rows.len(), key) {
-                Some(to) => self.cursor = Some(rows[to].key()),
+                Some(to) => {
+                    self.active = to;
+                    self.cursor = Some(rows[to].key());
+                }
                 None => return false,
             },
         }
