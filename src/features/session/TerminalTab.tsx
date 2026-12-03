@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { TakeSizeButton } from "@/components/TakeSizeButton";
+import { DropOverlay } from "@/components/ui";
 import { monoFontStack } from "@/lib/appearance";
 import { commands } from "@/lib/bindings";
 import { onServerReconnected } from "@/lib/events";
@@ -14,6 +15,7 @@ import {
   useTerminalThemeSync,
   useTerminalZoom,
 } from "@/lib/terminal/terminalChrome";
+import { useTerminalDrop } from "@/lib/terminal/terminalDrop";
 import { createTerminalEngine, type TerminalEngine } from "@/lib/terminal/terminalEngine";
 import { xtermThemeFromCss } from "@/lib/terminal/terminalTheme";
 import { noteActivity } from "@/features/hosts/serverAutoUpdate";
@@ -38,6 +40,8 @@ export function TerminalTab({
 
   const fontSize = useTerminalZoom(engineRef, idRef);
   useTerminalThemeSync(engineRef);
+  const dropRef = useRef<HTMLDivElement>(null);
+  const dragOver = useTerminalDrop(dropRef, engineRef, workstreamId);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -182,9 +186,10 @@ export function TerminalTab({
   }, [workstreamId, shellId]);
 
   return (
-    <div className="relative min-h-0 min-w-0 flex-1 bg-surface">
+    <div ref={dropRef} className="relative min-h-0 min-w-0 flex-1 bg-surface">
       <div ref={hostRef} className="absolute inset-2 overflow-hidden" />
       {sizeOwner === false && <TakeSizeButton terminalId={() => idRef.current} />}
+      {dragOver && <DropOverlay icon="doc" label="Drop to paste path" />}
     </div>
   );
 }
