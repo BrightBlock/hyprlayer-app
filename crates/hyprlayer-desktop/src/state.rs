@@ -141,6 +141,9 @@ struct File {
     /// The Browser card's `open_with` (`hyprlayer:browser`); `None` is the system default.
     #[serde(default)]
     browser: Option<String>,
+    /// Machine-wide: the desktop's last update check and the version last announced.
+    #[serde(default)]
+    updates: crate::update::Memory,
 }
 
 pub struct ClientState {
@@ -207,6 +210,17 @@ impl ClientState {
     pub fn save_browser(&mut self, browser: Option<String>) {
         if self.file.browser != browser {
             self.file.browser = browser;
+            self.writer.save(&self.file);
+        }
+    }
+
+    pub fn updates(&self) -> crate::update::Memory {
+        self.file.updates.clone()
+    }
+
+    pub fn save_updates(&mut self, memory: &crate::update::Memory) {
+        if &self.file.updates != memory {
+            self.file.updates = memory.clone();
             self.writer.save(&self.file);
         }
     }

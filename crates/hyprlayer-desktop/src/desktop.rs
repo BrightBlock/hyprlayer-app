@@ -40,6 +40,7 @@ use crate::services::Services;
 use crate::state::ClientState;
 use crate::tabs::kinds;
 use crate::tabs::tree::SESSION;
+use crate::update::Updates;
 
 /// Setup is state, not derived: it opens on a missing CLI config and stays up until closed.
 pub enum Setup {
@@ -111,6 +112,16 @@ impl Desktop {
         set_text_scale(look_as.text_size.scale());
         terminal::set_font_size(look_as.terminal_font_size, cx);
         let config_dir = config.paths.config.clone();
+        let release = config.release.clone();
+        let updates = {
+            let (cfg, paths, memory, io) = (
+                config.updates.clone(),
+                config.paths.clone(),
+                store.updates(),
+                io.clone(),
+            );
+            cx.new(|cx| Updates::new(cfg, &paths, memory, io, cx))
+        };
         let setup_gate = config.setup_gate;
         let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
         let kept = cx.new(|_| Kept::load(&config_dir, io.clone()));
@@ -152,7 +163,7 @@ impl Desktop {
         crate::features::goals::register(services.clone(), cx);
         let navigation = cx.new(|cx| {
             let (p, w, s) = (projects.clone(), workstreams.clone(), sessions.clone());
-            let mut nav = Navigation::new(services.clone(), p, w, s, store, cx);
+            let mut nav = Navigation::new(services.clone(), p, w, s, store, updates, cx);
             nav.omarchy = omarchy;
             nav
         });
@@ -192,7 +203,7 @@ impl Desktop {
         );
         let tour = cx.new(|cx| {
             let (n, c, b) = (navigation.clone(), connection.clone(), bootstrap.clone());
-            Tour::new(&config_dir, &io, n, c, b, cx)
+            Tour::new(&config_dir, release, &io, n, c, b, cx)
         });
         navigation.update(cx, |n, _| n.tour = Some(tour.downgrade()));
         crate::features::system::notifications::set_window_active(window.is_window_active(), cx);
@@ -458,6 +469,7 @@ impl Desktop {
             "effects": crate::effects::dump(cx),
             "shell": self.navigation.read(cx).dump(cx),
             "tour": self.tour.read(cx).dump(cx),
+            "updates": self.navigation.read(cx).updates.read(cx).dump(),
             "setup": match &self.setup {
                 Setup::Shown(wizard, _) => wizard.read(cx).dump(cx),
                 Setup::Hidden => Value::Null,

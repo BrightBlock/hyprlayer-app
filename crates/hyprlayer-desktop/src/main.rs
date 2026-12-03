@@ -4,7 +4,7 @@ use hyprlayer_client::hosts::Target;
 use hyprlayer_desktop::config::{Config, DiskAccess, Editors, Launch, USAGE};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::single_instance::{self, Instance};
-use hyprlayer_desktop::{logging, shell};
+use hyprlayer_desktop::{logging, shell, update};
 
 fn main() {
     // ssh runs this binary as its SSH_ASKPASS; that must answer before anything else starts.
@@ -36,6 +36,7 @@ fn main() {
     config.browsers = Editors::for_launch("HYPRLAYER_BROWSERS");
     config.home = dirs::home_dir();
     config.disk_access = DiskAccess::for_launch();
+    config.updates = update::config_for_launch();
     log::info!(
         "hyprlayer-native starting: pid {}, {}, {} build, {}/{}, protocol {}, server: {}, data {}, logs {}",
         std::process::id(),
@@ -59,5 +60,6 @@ fn main() {
             std::process::exit(1);
         }
     };
+    update::recover(&config.updates);
     shell::run(config, Io::start(), guard, relaunch_args);
 }

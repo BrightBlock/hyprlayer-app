@@ -17,6 +17,7 @@ mod models;
 mod notifications;
 pub mod store;
 pub mod ui;
+pub mod updates;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -167,6 +168,7 @@ pub struct Ctx {
     pub nav: WeakEntity<Navigation>,
     pub page: WeakEntity<SettingsPage>,
     pub menus: Entity<Menus>,
+    pub updates: Entity<crate::update::Updates>,
 }
 
 /// A section's page and its slice of the drive bridge's `state`.
@@ -201,6 +203,7 @@ impl SettingsPage {
     pub fn new(
         nav: WeakEntity<Navigation>,
         settings: Entity<Settings>,
+        updates: Entity<crate::update::Updates>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (connection, io) = {
@@ -217,6 +220,7 @@ impl SettingsPage {
                 nav,
                 page: cx.weak_entity(),
                 menus,
+                updates,
             },
             section: Section::General,
             harness: HarnessTab::Claude,

@@ -8,8 +8,8 @@
           "guard": "nothing opens on its own, and this version is recorded as seen",
           "ok": true,
           "evidence": {
-            "seenVersion": "$VERSION",
-            "onDisk": "$VERSION"
+            "seenVersion": "1.4.0-rc.1",
+            "onDisk": "1.4.0-rc.1"
           }
         },
         {
@@ -59,7 +59,7 @@
           "guard": "the card closes and records this version, in memory and on disk",
           "ok": true,
           "evidence": {
-            "onDisk": "$VERSION"
+            "onDisk": "1.4.0-rc.1"
           }
         },
         {
@@ -79,7 +79,7 @@
           "ok": true,
           "evidence": {
             "section": "general",
-            "seenVersion": "$VERSION"
+            "seenVersion": "1.4.0-rc.1"
           }
         },
         {
@@ -98,7 +98,7 @@
           "guard": "the card closes, and with more notes than it shows, General lists them all",
           "ok": true,
           "evidence": {
-            "seenVersion": "$VERSION"
+            "seenVersion": "1.4.0-rc.1"
           }
         }
       ]
@@ -154,8 +154,8 @@
           "guard": "Later closes it and records this version as seen, in memory and on disk",
           "ok": true,
           "evidence": {
-            "lastSeenVersion": "$VERSION",
-            "onDisk": "$VERSION"
+            "lastSeenVersion": "1.4.0-rc.1",
+            "onDisk": "1.4.0-rc.1"
           }
         }
       ]
@@ -235,6 +235,45 @@
               "lead.remoteControl",
               "agents.resume"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "each release candidate shows its own notes, then the release shows its",
+      "guards": [
+        {
+          "guard": "1.4.0-rc.2 opens the card with its own summary and notes",
+          "ok": true,
+          "evidence": {
+            "label": "WHAT’S NEW IN V1.4.0-RC.2",
+            "notes": [
+              "Fixed what the first candidate broke."
+            ]
+          }
+        },
+        {
+          "guard": "its ✕ records 1.4.0-rc.2 as seen",
+          "ok": true,
+          "evidence": {
+            "onDisk": "1.4.0-rc.2"
+          }
+        },
+        {
+          "guard": "1.4.0 opens the card with its own summary and notes",
+          "ok": true,
+          "evidence": {
+            "label": "WHAT’S NEW IN V1.4.0",
+            "notes": [
+              "Everything from both candidates."
+            ]
+          }
+        },
+        {
+          "guard": "its ✕ records 1.4.0 as seen",
+          "ok": true,
+          "evidence": {
+            "onDisk": "1.4.0"
           }
         }
       ]

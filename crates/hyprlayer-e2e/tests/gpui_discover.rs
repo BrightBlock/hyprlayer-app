@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hyprlayer_core::runtime::projects::ThoughtsSource;
+use hyprlayer_desktop::features::tour::APP_VERSION;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Route;
@@ -216,20 +217,6 @@ fn closed(shell: &mut Shell) -> (bool, Value) {
     }
 }
 
-/// The workspace's version, which the desktop crate inherits.
-fn workspace_version() -> String {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
-    let manifest = std::fs::read_to_string(manifest).expect("read the workspace manifest");
-    (manifest.split("[workspace.package]").nth(1))
-        .and_then(|section| {
-            section.lines().find_map(|line| {
-                let quoted = line.strip_prefix("version = \"")?;
-                quoted.strip_suffix('"').map(str::to_string)
-            })
-        })
-        .expect("a workspace version")
-}
-
 #[test]
 fn gpui_discover() {
     let io = Io::start();
@@ -263,7 +250,7 @@ fn gpui_discover() {
     let f = first_run(&d).clone();
     j.guard(
         "the eyebrow names this build, and the hint shows project.open's and nav.settings' chords",
-        f["version"] == json!(format!("Hyprlayer {}", workspace_version()))
+        f["version"] == json!(format!("Hyprlayer {APP_VERSION}"))
             && f["openChord"] == json!(hint_chord("project.open"))
             && f["settingsChord"] == json!(hint_chord("nav.settings"))
             && f["openChord"].is_string()

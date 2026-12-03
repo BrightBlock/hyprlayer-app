@@ -21,8 +21,8 @@ const LAUNCH_SETTLE: Duration = Duration::from_secs(2);
 pub const RETRY: Duration = Duration::from_secs(30 * 60);
 /// A server not back by then is an outage.
 pub const SETTLE: Duration = Duration::from_secs(30);
-/// Opt-in until the client ships (G13): a dev build reads every rebuild as outdated, and a
-/// drive-bridge release exe would restart whatever server it was pointed at.
+/// On in a packaged build; anywhere else only with this set: a dev build reads every rebuild as
+/// outdated, and a drive-bridge release exe would restart whatever server it was pointed at.
 const OPT_IN: &str = "HYPRLAYER_AUTO_UPDATE_SERVER";
 
 pub struct AutoUpdate {
@@ -38,7 +38,7 @@ pub struct AutoUpdate {
 impl Default for AutoUpdate {
     fn default() -> Self {
         Self {
-            enabled: std::env::var_os(OPT_IN).is_some(),
+            enabled: cfg!(feature = "packaged") || std::env::var_os(OPT_IN).is_some(),
             idle_since: None,
             retry_after: None,
             last_tick: Instant::now(),
