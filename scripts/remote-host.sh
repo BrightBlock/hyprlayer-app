@@ -14,10 +14,20 @@ SRC=hl-src/$(basename "$ROOT")
 on_host() { PATH=$SHIM:$PATH ssh -p 22 "$DEST" "$@"; }
 
 # rsync, not a bind mount: a -v path names a dir on the test host, not on this Mac.
+# Only git's tracked and unignored files, plus dist (src-tauri's frontendDist must exist to compile): an ignored dir
+# (agents' worktrees, archived contexts) can hold tens of GB. The prune replaces --delete, which macOS's openrsync skips
+# under --files-from.
 sync_tree() {
+  local list
+  list=$(mktemp)
+  { git -C "$ROOT" ls-files -co --exclude-standard -z; [[ ! -d $ROOT/dist ]] || (cd "$ROOT" && find dist -type f -print0); } |
+    while IFS= read -r -d '' f; do
+      [[ -e $ROOT/$f || -L $ROOT/$f ]] && printf '%s\0' "$f"
+    done >"$list"
   home=$(on_host "mkdir -p $SRC && pwd")
-  rsync -a --delete -e "$SHIM/ssh -p 22" --exclude /target/ --exclude /src-tauri/binaries/ --exclude node_modules/ --exclude .git \
-    "$ROOT/" "$DEST:$SRC/"
+  rsync -a -0 --files-from="$list" -e "$SHIM/ssh -p 22" "$ROOT/" "$DEST:$SRC/"
+  on_host "python3 -c \"\$(echo $(base64 <"$ROOT/scripts/remote-host-prune.py" | tr -d '\n') | base64 -d)\" $SRC" <"$list"
+  rm -f "$list"
   echo "$home/$SRC"
 }
 

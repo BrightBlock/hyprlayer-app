@@ -25,6 +25,9 @@ mkdir -p "$BUILD_DIR"
 # Dev stages build into /target too, and cargo trusts source mtimes.
 tar -xzf "$SRC_TARBALL" -C "$BUILD_DIR" --touch
 cd "$BUILD_DIR"
+# vendor/zig-pkg into Zig's cache: ghostty-vt's build then never fetches from deps.files.ghostty.org.
+. scripts/zig.sh
+hl_zig "$PWD"
 
 step "Disabling updater artifacts (Linux installs update through their package manager)"
 CONF="src-tauri/tauri.conf.json"

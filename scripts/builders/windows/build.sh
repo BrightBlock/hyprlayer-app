@@ -19,6 +19,9 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 tar -xzf "$SRC_TARBALL" -C "$BUILD_DIR"
 cd "$BUILD_DIR"
+# vendor/zig-pkg into Zig's cache: ghostty-vt's build then never fetches from deps.files.ghostty.org.
+. scripts/zig.sh
+hl_zig "$PWD"
 
 step "Disabling updater artifacts (signing happens on the Mac)"
 CONF="src-tauri/tauri.conf.json"
