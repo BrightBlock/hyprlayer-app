@@ -5,6 +5,14 @@
       "guards": [
         {
           "evidence": {
+            "promptInFile": true,
+            "underBound": true
+          },
+          "guard": "the Lead's argv stays far under cmd.exe's cap, its prompt in the file --agents names",
+          "ok": true
+        },
+        {
+          "evidence": {
             "permissionMode": "auto"
           },
           "guard": "whoami reports a General Lead in auto",

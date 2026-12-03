@@ -251,6 +251,8 @@ impl Navigation {
                     Ok(_) => {
                         let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
                         this.lead.clear_note(ws.as_deref());
+                        this.lead.expand_on_send = Some(path);
+                        cx.notify();
                     }
                     Err(e) => this.fail(&e, cx),
                 }
@@ -324,6 +326,9 @@ impl Navigation {
             "dock": self.lead.phase.name(),
             "reply": self.lead_reply(cx),
             "chat": self.chat_dump(cx),
+            "busy": self.lead_model(cx).and_then(|m| {
+                m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
+            }),
             "question": self.question_dump(cx),
             "note": note.map(|n| json!({ "title": n.title, "body": n.body })),
             "width": self.state.lead.width,

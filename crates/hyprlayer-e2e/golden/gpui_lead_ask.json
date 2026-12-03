@@ -35,8 +35,16 @@
       ]
     },
     {
-      "step": "the collapsed dock expands onto the Lead's transcript beside its panel",
+      "step": "the send expands the dock onto the Lead's chat, and a minimized dock stays down as the Lead replies",
       "guards": [
+        {
+          "guard": "the send opens the dock on the Lead's chat with the sent message in it",
+          "ok": true,
+          "evidence": {
+            "phase": "open",
+            "asked": true
+          }
+        },
         {
           "guard": "the collapsed header shows the Lead's latest reply",
           "ok": true,
@@ -46,12 +54,17 @@
           }
         },
         {
-          "guard": "the ask bar keeps focus while the Lead's chat opens in the background",
+          "guard": "the ask bar keeps what's typed while the dock is down",
           "ok": true,
           "evidence": {
             "ask": "E2E_NEXT"
           }
-        },
+        }
+      ]
+    },
+    {
+      "step": "the collapsed dock expands onto the Lead's transcript beside its panel",
+      "guards": [
         {
           "guard": "expand grows the dock open on the Lead's own transcript",
           "ok": true,
@@ -157,6 +170,28 @@
       ]
     },
     {
+      "step": "Esc in the Lead's composer interrupts a running turn, and with none running minimizes the dock",
+      "guards": [
+        {
+          "guard": "with a turn running, Esc interrupts it and the dock stays open",
+          "ok": true,
+          "evidence": {
+            "busy": true,
+            "stopped": true,
+            "interrupts": 1,
+            "phase": "open"
+          }
+        },
+        {
+          "guard": "with none running, Esc minimizes the dock",
+          "ok": true,
+          "evidence": {
+            "phase": "closed"
+          }
+        }
+      ]
+    },
+    {
       "step": "on the Lead's own tab the aside is the Lead's: the third segment reads Lead",
       "guards": [
         {
@@ -168,6 +203,118 @@
               "$WS"
             ],
             "offLead": "Changes"
+          }
+        }
+      ]
+    },
+    {
+      "step": "an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect",
+      "guards": [
+        {
+          "guard": "the spawned PTY agent's tab opens behind the shown one",
+          "ok": true,
+          "evidence": {
+            "terminal": true,
+            "hasSessionId": false,
+            "adopted": true,
+            "focusKept": true
+          }
+        },
+        {
+          "guard": "closed here, it detaches and the sessions button lists it as a running agent",
+          "ok": true,
+          "evidence": {
+            "primed": true,
+            "closed": true,
+            "listed": true
+          }
+        },
+        {
+          "guard": "a reconnect adopts the one spawned while the link was down, and not the one closed here",
+          "ok": true,
+          "evidence": {
+            "lost": true,
+            "adopted": true,
+            "closedStaysClosed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip",
+      "guards": [
+        {
+          "guard": "notify_user and request_attention each post once, titled with the workstream",
+          "ok": true,
+          "evidence": {
+            "posted": [
+              [
+                "Driven: Build finished",
+                "tests pass"
+              ],
+              [
+                "Driven: An agent needs you",
+                "pick a database"
+              ]
+            ]
+          }
+        },
+        {
+          "guard": "an ask from a session no tab streams posts its workstream's needs-you with its stage",
+          "ok": true,
+          "evidence": {
+            "posted": [
+              [
+                "Driven needs you",
+                "Agent paused in general . Waiting for your input."
+              ]
+            ]
+          }
+        },
+        {
+          "guard": "an ask from the session the shown tab streams posts nothing",
+          "ok": true,
+          "evidence": {
+            "posted": []
+          }
+        },
+        {
+          "guard": "the Lead's own notify_user reaches the dock's strip and posts once",
+          "ok": true,
+          "evidence": {
+            "note": {
+              "title": "Lead says",
+              "body": "look here"
+            },
+            "posted": [
+              [
+                "Lead Engineer: Lead says",
+                "look here"
+              ]
+            ]
+          }
+        },
+        {
+          "guard": "killed, the shown session's tab ends and drops its ask",
+          "ok": true,
+          "evidence": {
+            "state": "killed",
+            "ask": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar",
+      "guards": [
+        {
+          "guard": "the expanded dock shows the ended Lead's transcript, not a spinner, and typing stayed in the ask bar",
+          "ok": true,
+          "evidence": {
+            "ended": true,
+            "ask": "E2E_AFTER",
+            "restored": true,
+            "rows": 17
           }
         }
       ]

@@ -26,10 +26,12 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
 while IFS= read -r line; do
   case "$line" in
     *control_response*) continue ;;
+  esac
+  [ -n "$inited" ] || { inited=1; printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"; }
+  case "$line" in
     *'"/compact"'*) sed "s/SESSION_ID/$sid/g" "$(dirname "$0")/../compact.jsonl" ;;
     *'"/clear"'*) sed "s/SESSION_ID/$sid/g" "$(dirname "$0")/../clear.jsonl" ;;
     *)

@@ -2213,11 +2213,18 @@ impl SessionService<'_> {
                     claude_config_dir: Some(self.runtime.paths.claude_config_dir.clone()),
                     mcp_config,
                     plugin_dir: endpoint.and_then(|endpoint| endpoint.plugin_dir.clone()),
+                    launch_dir: self.runtime.pty_agents.chat_launch_dir(),
+                    claude_version: self.claude_version().await,
                 })?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode)))
             }
         }
+    }
+
+    async fn claude_version(&self) -> Option<[u64; 3]> {
+        let status = self.runtime.binaries.status(BinaryKind::Claude).await;
+        status.version.as_deref().and_then(parse_semver)
     }
 
     /// The MCP `-c` keys were probed on 0.164; nothing proves older codex accepts them.

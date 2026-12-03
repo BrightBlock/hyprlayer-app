@@ -218,18 +218,18 @@ impl Navigation {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let px = |v: f32| zpx(v).to_pixels(window.rem_size());
+        let len = |v: f32| zpx(v).to_pixels(window.rem_size());
         let overflowing = self.page_scroll.max_offset().y > gpui::px(0.);
         let bar = overflowing.then(|| {
             Scrollbar::vertical(&self.page_scroll)
                 .mode(ScrollbarMode::Always)
                 .styles(|s| {
-                    s.track(|s| s.bg(gpui::transparent_black()).width(px(SCROLLBAR)))
+                    s.track(|s| s.bg(gpui::transparent_black()).width(len(SCROLLBAR)))
                         .thumb(|s| {
                             s.bg(t.panel_2)
-                                .width(px(SCROLLBAR - 4.))
-                                .inset(px(2.))
-                                .radius(px(SCROLLBAR))
+                                .width(len(SCROLLBAR - 4.))
+                                .inset(len(2.))
+                                .radius(len(SCROLLBAR))
                         })
                         .thumb_hover(|s| s.bg(t.edge))
                         .thumb_active(|s| s.bg(t.edge))

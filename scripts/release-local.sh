@@ -159,6 +159,11 @@ fi
 
 rustup target list --installed 2>/dev/null | grep -q '^aarch64-apple-darwin$' \
   || rustup target add aarch64-apple-darwin
+# The macOS leg compiles here; the container legs bring their own Zig.
+if [[ "$MAC_CACHED" != "1" ]]; then
+  . scripts/zig.sh
+  hl_zig "$PWD" || exit 1
+fi
 
 BUILD_WINDOWS=0; BUILD_LINUX=0
 [[ "$INCLUDE_WINDOWS" == "1" && "$WIN_CACHED" != "1" ]] && BUILD_WINDOWS=1

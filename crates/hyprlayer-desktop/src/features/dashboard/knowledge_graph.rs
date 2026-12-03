@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, fill, font, linear_color_stop, linear_gradient, point, px, quad, size, App, Background,
+    canvas, fill, font, linear_color_stop, linear_gradient, point, quad, size, App, Background,
     BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, CursorStyle, DispatchPhase,
     Edges, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Render, RenderImage, Rgba, ScrollEvent,
@@ -425,8 +425,8 @@ impl Geom {
     fn screen(self, p: Point) -> gpui::Point<Pixels> {
         let b = self.fit.to_box(p);
         point(
-            self.origin.x + px(b.x as f32),
-            self.origin.y + px(b.y as f32),
+            self.origin.x + gpui::px(b.x as f32),
+            self.origin.y + gpui::px(b.y as f32),
         )
     }
 
@@ -438,7 +438,7 @@ impl Geom {
     }
 
     fn len(self, stage_units: f64) -> Pixels {
-        px((stage_units * self.fit.s) as f32)
+        gpui::px((stage_units * self.fit.s) as f32)
     }
 }
 
@@ -512,7 +512,7 @@ fn edge_gradient(offset: f64, n: &Nebula) -> Hsla {
 
 impl Frame {
     fn paint(self, bounds: Bounds<Pixels>, hitbox: &Hitbox, window: &mut Window, cx: &mut App) {
-        if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
+        if bounds.size.width <= gpui::px(0.0) || bounds.size.height <= gpui::px(0.0) {
             return;
         }
         let g = Geom::new(bounds);
@@ -713,10 +713,10 @@ impl Frame {
         let reach = g.len(1.25);
         let diagonal = reach * std::f32::consts::FRAC_1_SQRT_2;
         for (dx, dy) in [
-            (reach, px(0.0)),
-            (-reach, px(0.0)),
-            (px(0.0), reach),
-            (px(0.0), -reach),
+            (reach, gpui::px(0.0)),
+            (-reach, gpui::px(0.0)),
+            (gpui::px(0.0), reach),
+            (gpui::px(0.0), -reach),
             (diagonal, diagonal),
             (diagonal, -diagonal),
             (-diagonal, diagonal),
@@ -786,7 +786,7 @@ impl Frame {
         let this = self.this;
         window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && over(e.position, window) {
-                let delta_y = -f64::from(f32::from(e.delta.pixel_delta(px(WHEEL_LINE)).y));
+                let delta_y = -f64::from(f32::from(e.delta.pixel_delta(gpui::px(WHEEL_LINE)).y));
                 let _ = this.update(cx, |k, cx| k.wheel(g.stage(e.position), delta_y, cx));
             }
         });
@@ -836,7 +836,10 @@ fn curve_bounds(
     };
     let (x0, x1) = axis(f32::from(p0.x), f32::from(ctrl.x), f32::from(p2.x));
     let (y0, y1) = axis(f32::from(p0.y), f32::from(ctrl.y), f32::from(p2.y));
-    Bounds::from_corners(point(px(x0), px(y0)), point(px(x1), px(y1)))
+    Bounds::from_corners(
+        point(gpui::px(x0), gpui::px(y0)),
+        point(gpui::px(x1), gpui::px(y1)),
+    )
 }
 
 /// A two-stop gradient that GPUI's path shader resolves to `ca` at `a` and `cb` at `b`. The shader
@@ -894,9 +897,9 @@ fn paint_glow(
             Corners::all(radius),
             &[BoxShadow {
                 color,
-                offset: point(px(0.0), px(0.0)),
+                offset: point(gpui::px(0.0), gpui::px(0.0)),
                 blur_radius: sigma,
-                spread_radius: px(0.0),
+                spread_radius: gpui::px(0.0),
                 inset: false,
             }],
         );
@@ -911,8 +914,8 @@ fn paint_grain(region: Bounds<Pixels>, clip: Bounds<Pixels>, window: &mut Window
     }
     // Texel for device pixel, from a pixel-aligned origin, so tile edges sample no padding.
     let scale = window.scale_factor();
-    let tile = px(GRAIN_TILE as f32 / scale);
-    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    let tile = gpui::px(GRAIN_TILE as f32 / scale);
+    let snap = |v: Pixels| gpui::px((f32::from(v) * scale).round() / scale);
     let (x0, y0) = (snap(region.origin.x), snap(region.origin.y));
     let first = |from: Pixels, at: Pixels| ((at - from) / tile).floor() as i32;
     let last = |from: Pixels, to: Pixels| ((to - from) / tile).ceil() as i32;

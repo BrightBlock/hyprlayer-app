@@ -227,6 +227,12 @@ run() {
   return $status
 }
 
+# As journey.rs compares them: JSON values, key order aside (gpui's preserve_order reorders keys).
+same_json() {
+  node -e 'const read = (p) => JSON.parse(require("fs").readFileSync(p, "utf8"));
+    process.exit(require("util").isDeepStrictEqual(read(process.argv[1]), read(process.argv[2])) ? 0 : 1)' "$1" "$2"
+}
+
 # full on the Linux test host: every invocation there (Linux's gpui leg included), and the gpui one here, at once.
 # The tests compare with their goldens there; the reports land in target/e2e/remote and are compared here too.
 remote_full() {
@@ -248,7 +254,7 @@ remote_full() {
   [[ -z ${HYPRLAYER_E2E_BLESS:-} ]] || "$nd" fetch crates/hyprlayer-e2e/golden/ "$root/$e2e/golden/"
   for r in "$root"/target/e2e/remote/*/report.json; do
     g=$root/$e2e/golden/$(basename "$(dirname "$r")").json
-    [[ ! -f $g ]] || cmp -s "$r" "$g" || { say "remote: $r differs from $g"; remote=1; }
+    [[ ! -f $g ]] || same_json "$r" "$g" || { say "remote: $r differs from $g"; remote=1; }
   done
   tail -n 40 "$root/target/e2e-remote.log" | grep -E '^ *(Summary|FAIL|SIGSEGV|TIMEOUT)' >&2 || true
   ((remote == 0)) || { say "The remote run failed; see target/e2e-remote.log"; status=1; }
@@ -261,13 +267,13 @@ selection() {
   if grep -qx full <<<"$sel"; then echo full; else echo "$sel"; fi
 }
 
-# ghostty-vt's build script needs the Zig mise.toml pins, for the server and the tests alike.
-zig=$(mise which zig 2>/dev/null) && export PATH="${zig%/*}:$PATH"
+. "$root/scripts/zig.sh"
 
 cmd=${1:-}
 shift || true
 case $cmd in
   affected)
+    hl_zig "$root"
     b=$(base)
     sel=$(selection "$b")
     [[ -z $sel ]] && { say "no scenario covers this branch's changes"; exit 0; }
@@ -275,6 +281,7 @@ case $cmd in
     run "$b" $sel -- "$@"
     ;;
   full)
+    hl_zig "$root"
     if [[ $(uname -s) == Darwin && ${E2E_HOST:-} != local ]]; then
       remote_full "$(base)" "$@"
     else
@@ -298,7 +305,7 @@ case $cmd in
       exit \$s"
     ;;
   check) load_map && say "$map: ${#globs[@]} paths, all tracked" ;;
-  server) shared_server "$(base)" ;;
-  __build) build_locked "$1" ;;
+  server) hl_zig "$root" && shared_server "$(base)" ;;
+  __build) hl_zig "$root" && build_locked "$1" ;;
   *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

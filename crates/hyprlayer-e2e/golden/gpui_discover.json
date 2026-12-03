@@ -334,6 +334,14 @@
           }
         },
         {
+          "guard": "Add project's recent repos re-read at most once per reconnect or gap",
+          "ok": true,
+          "evidence": {
+            "reconnected": true,
+            "extraReads": 0
+          }
+        },
+        {
           "guard": "the close button closes it",
           "ok": true,
           "evidence": {
