@@ -1,15 +1,16 @@
 //! A workstream's first tabs: `initialTabState`. Tab state is the client's own, so a workstream
 //! this client has not used yet also adopts the sessions and PTY agents already running in it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{App, Context};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::{AppSettings, MultiplexerSettings};
 use hyprlayer_core::RuntimeEvent;
-use hyprlayer_models::{PtyAgent, SessionOrigin, UiRequest};
+use hyprlayer_models::{PtyAgent, Session, SessionOrigin, UiRequest};
 use hyprlayer_proto::WireError;
 
+use crate::features::session_extras::sessions::session_title;
 use crate::features::terminal::{agent_tab, attached_tab, is_agent_tab, TERMINAL};
 use crate::navigation::Navigation;
 use crate::tabs::tree::{TabSpec, WsTabs, SESSION};
@@ -43,7 +44,17 @@ fn spawned_session(id: &str, title: Option<String>) -> TabSpec {
     TabSpec {
         origin: Some(SessionOrigin::Agent),
         adopted: true,
+        untitled: title.is_none(),
         ..TabSpec::keyed(SESSION, id, title.unwrap_or_else(|| "Agent".into()))
+    }
+}
+
+/// `openSessionTab`'s tab for a listed session, titled as its row is.
+pub fn session_tab(s: &Session) -> TabSpec {
+    TabSpec {
+        origin: Some(s.origin),
+        untitled: s.title.is_none(),
+        ..TabSpec::keyed(SESSION, &s.id, session_title(s))
     }
 }
 
@@ -321,6 +332,33 @@ impl Navigation {
             self.save();
             cx.notify();
         }
+    }
+
+    /// `adoptServerTitles`: an untitled session tab takes its session's title once it lists.
+    pub fn adopt_session_titles(&mut self, cx: &mut Context<Self>) {
+        let titles: HashMap<String, String> = (self.sessions.read(cx).last().into_iter())
+            .flatten()
+            .filter_map(|a| Some((a.session.id.clone(), a.session.title.clone()?)))
+            .collect();
+        let adopted = (self.state.tabs.values_mut())
+            .flat_map(|t| t.tabs.iter_mut().map(|t| &mut t.spec))
+            .filter(|s| s.untitled && s.kind == SESSION)
+            .filter_map(|s| Some((titles.get(s.key.as_deref()?)?, s)))
+            .fold(false, |_, (title, spec)| {
+                spec.title = title.clone();
+                spec.untitled = false;
+                true
+            });
+        if adopted {
+            self.save();
+        }
+    }
+
+    /// `openSessionTab`: focuses `session`'s tab, else opens one titled as its row is.
+    pub fn open_session_tab(&mut self, session: &Session, cx: &mut Context<Self>) {
+        self.tabs(&session.workstream_id).open(session_tab(session));
+        self.save();
+        cx.notify();
     }
 
     /// `adoptPtyTitle`: into the agent tab bound to `terminal`, unless an action's or already held.

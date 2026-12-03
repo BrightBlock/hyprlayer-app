@@ -450,7 +450,10 @@ impl Navigation {
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |this, _, cx| this.drop_gone_item(cx)),
-            cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.observe(&sessions, |this, _, cx| {
+                this.adopt_session_titles(cx);
+                cx.notify();
+            }),
             cx.observe(&archived, |_, _, cx| cx.notify()),
             cx.observe(&leads, |_, _, cx| cx.notify()),
             cx.observe(&hosts, |this, hosts, cx| {

@@ -171,7 +171,7 @@ fn compact_age(epoch_ms: f64) -> String {
     }
 }
 
-fn session_title(s: &Session) -> String {
+pub(crate) fn session_title(s: &Session) -> String {
     s.title
         .clone()
         .or_else(|| s.preview.clone())

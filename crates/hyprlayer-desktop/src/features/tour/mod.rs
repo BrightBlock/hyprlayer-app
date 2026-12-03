@@ -15,6 +15,7 @@ use std::time::Duration;
 use gpui::{App, Bounds, Context, Entity, FocusHandle, Pixels, Size, Subscription, Task, Window};
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
+use hyprlayer_models::Session;
 use serde_json::{json, Value};
 
 use crate::connection::{Connection, Status as Link};
@@ -467,14 +468,7 @@ impl Tour {
             .and_then(|sent| {
                 let sessions = nav.sessions.read(cx).last().map_or(&[][..], |s| &s[..]);
                 let lead_session = lead_view.as_ref().and_then(|l| l.session_id.as_deref());
-                task::task_agent(sent as f64, lead_session, sessions).map(|a| {
-                    let s = &a.session;
-                    (
-                        s.workstream_id.clone(),
-                        s.id.clone(),
-                        s.stage.as_str().to_string(),
-                    )
-                })
+                task::task_agent(sent as f64, lead_session, sessions).map(|a| a.session.clone())
             });
         let task_gone = tour_ws
             .as_ref()
@@ -534,7 +528,7 @@ impl Tour {
             Some(Signal::ProjectAdded | Signal::LeadPanelAdjusted) | None => false,
         };
         let done = run.done;
-        let agent = task_agent.as_ref().map(|(_, session, _)| session.clone());
+        let agent = task_agent.as_ref().map(|s| s.id.clone());
         let reveal = !blocked && (run.revealed != Some(run.attempt) || run.revealed_agent != agent);
         run.revealed = (!blocked).then_some(run.attempt);
         run.revealed_agent = agent;
@@ -754,13 +748,13 @@ fn agent_tab(tab: &crate::tabs::tree::Tab) -> bool {
 fn reveal_agent(
     nav: &mut Navigation,
     project: &str,
-    agent: Option<(String, String, String)>,
+    agent: Option<Session>,
     workstream: Option<String>,
     cx: &mut Context<Navigation>,
 ) {
-    if let Some((ws, session, title)) = agent {
-        nav.go(Route::workstream(project, &ws), cx);
-        nav.select_agent_tab(&ws, &session, &title, cx);
+    if let Some(session) = agent {
+        nav.go(Route::workstream(project, &session.workstream_id), cx);
+        nav.open_session_tab(&session, cx);
         return;
     }
     let Some(ws) = workstream else {
@@ -779,7 +773,7 @@ fn reveal_agent(
             .iter()
             .filter(|a| a.session.workstream_id == ws)
             .max_by(|a, b| a.session.started_at.total_cmp(&b.session.started_at))
-            .map(|a| (a.session.id.clone(), a.session.stage.as_str().to_string()))
+            .map(|a| a.session.clone())
     };
     match (shown, shown.is_none().then(newest).flatten()) {
         (Some(tab), _) => {
@@ -787,7 +781,7 @@ fn reveal_agent(
             nav.save();
             cx.notify();
         }
-        (None, Some((session, title))) => nav.select_agent_tab(&ws, &session, &title, cx),
+        (None, Some(session)) => nav.open_session_tab(&session, cx),
         (None, None) => {}
     }
 }

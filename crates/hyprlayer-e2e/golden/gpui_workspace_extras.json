@@ -74,6 +74,18 @@
       ]
     },
     {
+      "step": "a session spawned into an open workstream takes its title in its tab",
+      "guards": [
+        {
+          "guard": "its background tab reads the title the spawn gave it, not Agent",
+          "ok": true,
+          "evidence": {
+            "title": "Second child"
+          }
+        }
+      ]
+    },
+    {
       "step": "the scripts dock's buttons carry Tauri's titles, docked at the bottom and on the right",
       "guards": [
         {
