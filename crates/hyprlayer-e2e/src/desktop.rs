@@ -59,9 +59,18 @@ pub fn mac() -> bool {
 /// Every tour seen through a version far ahead, so no scenario but the tour's own meets it.
 const SETTLED_TOUR: &str = r#"{"lastSeenVersion":"999.0.0","seen":[],"firstRun":{"status":"done","stepIds":[],"index":0},"whatsNew":{"status":"done","stepIds":[],"index":0},"projectPath":null}"#;
 
-/// A profile for a scenario about something else: its tour settled and setup's gate off.
+/// Notes seen through the same far-ahead version: a settled tour store reads as an upgrade.
+const SETTLED_RELEASE_NOTES: &str = r#"{"seenVersion":"999.0.0"}"#;
+
+/// A profile for a scenario about something else: its tour and release notes settled and setup's
+/// gate off.
 pub fn settle(config: Config) -> Config {
     std::fs::write(config.paths.config.join(TOUR_FILE), SETTLED_TOUR).expect("settle the tour");
+    std::fs::write(
+        config.paths.config.join(RELEASE_NOTES_FILE),
+        SETTLED_RELEASE_NOTES,
+    )
+    .expect("settle the release notes");
     Config {
         setup_gate: false,
         ..config
