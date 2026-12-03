@@ -43,6 +43,12 @@ pub enum RuntimeEvent {
     WorkstreamsChanged {
         project_path: String,
     },
+    /// An archive started, or failed; a finished one is `WorkstreamsChanged` dropping the row.
+    WorkstreamArchiving {
+        workstream_id: String,
+        project_path: String,
+        archiving: bool,
+    },
     LeadQueueChanged {
         project_path: String,
     },
@@ -120,6 +126,8 @@ pub enum RuntimeEvent {
     },
     /// Re-read `account_status`; carries no identity or token.
     AccountChanged,
+    /// App settings changed; re-read them.
+    SettingsChanged,
     PtyAgentChanged {
         terminal_id: String,
         workstream_id: String,

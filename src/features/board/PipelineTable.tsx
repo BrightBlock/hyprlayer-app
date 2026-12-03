@@ -1,4 +1,7 @@
 import { ActivityDot } from "@/components/ActivityDot";
+import { ARCHIVING_ROW } from "@/components/Archiving";
+import { Spinner } from "@/components/ui";
+import { useArchiving } from "@/lib/archiving";
 import type { WorkstreamView } from "@/lib/bindings";
 import { stageLabel } from "@/lib/domain/stages";
 import { formatCompactCount, formatRelativeTime } from "@/lib/format";
@@ -28,6 +31,7 @@ export function PipelineTable({
   now: number;
   handlers: PipelineCardHandlers;
 }) {
+  const archiving = useArchiving((s) => s.ids);
   return (
     <div className="min-h-0 flex-1 overflow-auto px-6 pt-3 pb-5">
       <table className="w-full min-w-[880px] border-collapse">
@@ -58,9 +62,17 @@ export function PipelineTable({
                 tabIndex={0}
                 aria-label={view.item.title}
                 {...cardEvents(view, l, handlers)}
-                className="cursor-pointer border-b border-edge/60 hover:bg-edge/40 focus:outline-none focus-visible:bg-edge/40"
+                aria-busy={archiving.has(view.item.id) || undefined}
+                className={`cursor-pointer border-b border-edge/60 hover:bg-edge/40 focus:outline-none focus-visible:bg-edge/40 ${
+                  archiving.has(view.item.id) ? ARCHIVING_ROW : ""
+                }`}
               >
-                <td className={`${CELL} max-w-64 truncate text-body font-medium text-ink`}>{view.item.title}</td>
+                <td className={`${CELL} max-w-64 truncate text-body font-medium text-ink`}>
+                  <span className="flex items-center gap-1.5">
+                    {archiving.has(view.item.id) && <Spinner size="xs" />}
+                    <span className="min-w-0 truncate">{view.item.title}</span>
+                  </span>
+                </td>
                 <td className={`${CELL} max-w-48 truncate font-mono text-meta text-ink-dim`}>{workstreamPlace(view)}</td>
                 <td className={CELL}>
                   <span className="flex items-center gap-1.5 text-ui text-ink-2">

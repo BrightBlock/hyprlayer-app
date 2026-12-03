@@ -119,7 +119,6 @@ impl OllamaTab {
             move |c| async move { c.ollama_set_endpoint(next).await },
             |this: &mut Self, result, cx| {
                 this.set_endpoint.land(result);
-                refresh_settings(&this.ctx, cx);
                 cx.notify();
             },
             cx,

@@ -254,6 +254,7 @@ impl Navigation {
         let t = tokens(cx);
         let id = w.item.id.clone();
         let key = format!("card:{id}");
+        let archiving = self.archiving.contains(&id);
         let children = self
             .project_workstreams(&w.item.project_path, cx)
             .into_iter()
@@ -281,13 +282,25 @@ impl Navigation {
                 .gap(zpx(4.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.panel_2))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
+                .when(archiving, |el| el.opacity(0.5))
+                .on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _, _, cx| this.open_card(&id, cx)
+                }))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(zpx(6.0))
-                        .child(div().size(zpx(6.0)).rounded_full().bg(column.dot(t)))
+                        .child(if archiving {
+                            Navigation::archiving_mark(format!("card-archiving:{id}"), &t)
+                        } else {
+                            div()
+                                .size(zpx(6.0))
+                                .rounded_full()
+                                .bg(column.dot(t))
+                                .into_any_element()
+                        })
                         .child(
                             div()
                                 .flex_1()

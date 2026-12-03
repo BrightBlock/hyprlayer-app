@@ -3,6 +3,7 @@ interface Vars {
   waker: string;
   wsArchived: boolean;
   received: number;
+  personStopped: boolean;
 }
 
 export const title = "Waking a session after server restarts";
@@ -11,7 +12,8 @@ export const state = (v: Vars) => {
   const harness = v.alive ? "claude running" : "no claude";
   const waker = v.waker === "due" ? ", a wake is due" : "";
   const ws = v.wsArchived ? ", workstream archived" : "";
-  return `${harness}${waker}${ws}, ${v.received} unanswered wakes`;
+  const stopped = v.personStopped ? ", stopped by you" : "";
+  return `${harness}${waker}${ws}${stopped}, ${v.received} unanswered wakes`;
 };
 
 export const group = (v: Vars) => (v.wsArchived ? "archived" : "active");
@@ -25,6 +27,9 @@ const labels: Record<string, string> = {
   StoreEcho: "the wake turn is stored",
   ClaudeFinishes: "claude finishes a turn",
   Archive: "you archive the workstream",
+  PersonStop: "you stop the session",
+  StoreExit: "its exit is stored",
+  PersonResume: "you resume the session",
 };
 
 export const step = (action: string) => labels[action] ?? action;

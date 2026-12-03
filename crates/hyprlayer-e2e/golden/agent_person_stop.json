@@ -1,0 +1,110 @@
+{
+  "scenario": "agent_person_stop",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": true
+          },
+          "guard": "the turn-end notice reaches the lead",
+          "ok": true
+        }
+      ],
+      "step": "the lead spawns a child, and hears its first turn end"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exited": true
+          },
+          "guard": "the lead exits",
+          "ok": true
+        }
+      ],
+      "step": "a person stops the lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "childTurnDone": true,
+            "revived": false
+          },
+          "guard": "the child's turn ends, and the lead is neither revived nor sent the notice",
+          "ok": true
+        }
+      ],
+      "step": "the child's next turn end leaves the lead stopped"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refused": true,
+            "stillStopped": true
+          },
+          "guard": "message_agent says a person stopped it, and the lead stays down",
+          "ok": true
+        }
+      ],
+      "step": "the child's message_agent to the lead is refused"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "delivered": true,
+            "reply": "\"sent\""
+          },
+          "guard": "the resumed lead takes the child's message",
+          "ok": true
+        }
+      ],
+      "step": "a person resumes the lead, and the child's message reaches it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exited": true,
+            "reply": "\"sent\"",
+            "revived": true
+          },
+          "guard": "the lead exits, and the child's message_agent revives it",
+          "ok": true
+        }
+      ],
+      "step": "Stop's kill leaves the lead revivable by its child"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "killed": true,
+            "reply": "\"sent\"",
+            "revived": true
+          },
+          "guard": "the lead kills its child, and its message revives it",
+          "ok": true
+        }
+      ],
+      "step": "an agent's kill still lets a message revive the session"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exited": true,
+            "refused": true,
+            "stillStopped": true
+          },
+          "guard": "start_goal says a person stopped it, and the child stays down",
+          "ok": true
+        }
+      ],
+      "step": "a goal from the lead does not revive a child a person stopped"
+    }
+  ]
+}

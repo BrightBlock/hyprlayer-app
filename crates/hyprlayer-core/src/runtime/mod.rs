@@ -271,6 +271,7 @@ impl HyprlayerRuntime {
         );
 
         let (events, _) = broadcast::channel(EVENT_CAP);
+        settings.announce_to(events.clone());
         let attribution = Arc::new(DocAttribution::new(
             db.clone(),
             config.clone(),

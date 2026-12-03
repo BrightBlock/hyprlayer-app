@@ -155,7 +155,9 @@ pub(crate) fn access(request: &Request) -> Access {
             Access::Full(Scope::Session(session_id.clone()))
         }
         Request::InterruptSession { session_id } => descendant(session_id),
-        Request::KillSession { session_id } => descendant(session_id),
+        Request::KillSession { session_id } | Request::ForceStopSession { session_id } => {
+            descendant(session_id)
+        }
         Request::SetSessionArchived { session_id, .. } => descendant(session_id),
         Request::AnswerQuestion { session_id, .. } => descendant(session_id),
         Request::DeleteSession { session_id } => descendant(session_id),
