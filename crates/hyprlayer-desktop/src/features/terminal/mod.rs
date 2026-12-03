@@ -6,7 +6,7 @@ mod kind;
 mod view;
 
 #[cfg(feature = "test-support")]
-pub use view::HOLD_USER_GESTURE;
+pub use view::{HOLD_USER_GESTURE, UPLOAD_DROPS};
 
 pub use action::action_engine;
 pub use detect::AgentState;
