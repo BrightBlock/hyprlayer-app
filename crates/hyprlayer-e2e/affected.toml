@@ -63,7 +63,7 @@
 "crates/hyprlayer-desktop/src/features/lead/*" = ["@project_page", "gpui_placeholders", "gpui_tour", "gpui_whats_new"]
 "crates/hyprlayer-desktop/src/features/workstreams/*" = ["@window"]
 # the expanded Lead dock shows the Lead's session tab
-"crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_placeholders"]
+"crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_placeholders", "gpui_board_lead"]
 # every action in the CLI (Commit, Ship, Fix CI, prompts, Implement, Validate) runs through action.rs
 "crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal", "gpui_worktree", "gpui_pty_close", "gpui_action_starts", "gpui_pr_status"]
 "crates/hyprlayer-desktop/src/features/web/mod.rs" = ["@window"]
@@ -93,8 +93,8 @@
 "crates/hyprlayer-desktop/src/features/hosts/*" = ["@window", "gpui_hosts", "remote_gpui_hosts"]
 "crates/hyprlayer-desktop/src/features/system/*" = ["gpui_quit", "gpui_system"]
 "crates/hyprlayer-desktop/src/features/settings/ui.rs" = ["gpui_add_project", "gpui_workstream_dialogs", "gpui_ready_validate", "gpui_quit"]
-# the sidebar dot folds fleet.rs's server activity
-"crates/hyprlayer-desktop/src/features/dashboard/*" = ["gpui_dashboard", "gpui_discover", "gpui_validate_flow"]
+# the sidebar dot folds fleet.rs's server activity; the board's Lead card reads its pending line
+"crates/hyprlayer-desktop/src/features/dashboard/*" = ["gpui_dashboard", "gpui_discover", "gpui_validate_flow", "gpui_board_lead"]
 # hyprlayer-ui
 "crates/hyprlayer-ui/Cargo.toml" = ["@gpui"]
 "crates/hyprlayer-ui/assets/*" = ["@gpui"]
