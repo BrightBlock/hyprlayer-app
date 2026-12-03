@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::{
     div, App, Div, Entity, ParentElement as _, PathPromptOptions, Styled as _, WeakEntity, Window,
 };
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::Target;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::track::tracked;
@@ -74,8 +74,7 @@ fn native(title: &'static str, input: &Entity<InputState>, window: &mut Window, 
             };
             if let Some(path) = paths.into_iter().next() {
                 let path = path.display().to_string();
-                let _ =
-                    cx.update(|window, cx| input.update(cx, |i, cx| i.set_value(path, window, cx)));
+                let _ = cx.update(|window, cx| pick(&input, path, window, cx));
             }
         })
         .detach();
@@ -90,7 +89,14 @@ fn server(
 ) {
     let start = Some(input.read(cx).value().trim().to_string()).filter(|s| !s.is_empty());
     let input = input.clone();
-    let pick: browse::Pick =
-        Rc::new(move |path, window, cx| input.update(cx, |i, cx| i.set_value(path, window, cx)));
-    browse::open(title, start, nav, pick, window, cx);
+    let picked: browse::Pick = Rc::new(move |path, window, cx| pick(&input, path, window, cx));
+    browse::open(title, start, nav, picked, window, cx);
+}
+
+/// Fills the field with a Browse pick, heard as typing is: `set_value` emits no `Change`.
+pub fn pick(input: &Entity<InputState>, path: String, window: &mut Window, cx: &mut App) {
+    input.update(cx, |i, cx| {
+        i.set_value(path, window, cx);
+        cx.emit(InputEvent::Change);
+    });
 }

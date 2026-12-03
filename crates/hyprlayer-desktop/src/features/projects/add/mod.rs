@@ -540,7 +540,12 @@ impl Form {
     }
 
     fn disk_note(&self) -> Option<(&'static str, bool)> {
-        if self.needs_init() {
+        let probing = matches!(self.source, Source::Disk { .. })
+            && !self.primary_input().is_empty()
+            && self.probe.is_none();
+        if probing {
+            Some(("Checking this path…", false))
+        } else if self.needs_init() {
             Some(if self.as_folder() {
                 ("Added as a plain folder. No git, no thoughts.", false)
             } else {
@@ -1371,6 +1376,12 @@ impl AddProject {
                 !retry.publishing && self.retry_target(cx).is_some(),
             ),
         }
+    }
+
+    /// The disk path field, for a test to fill as Browse does.
+    #[cfg(feature = "test-support")]
+    pub fn path_input(&self) -> Entity<InputState> {
+        self.inputs.path.clone()
     }
 
     pub fn dump(&self, cx: &App) -> Value {
