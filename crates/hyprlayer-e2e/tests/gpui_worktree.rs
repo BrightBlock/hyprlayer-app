@@ -673,11 +673,16 @@ fn cli_step(
         let _ = io.handle().block_on(client.terminal_close(extra));
     }
 
-    // A prompt up keeps it busy past any launch window.
+    // A prompt up keeps it busy past any launch window, once the desktop has its report.
     let asked = io
         .handle()
         .block_on(client.terminal_write(commit.clone(), keystrokes("ask\n")))
-        .is_ok();
+        .is_ok()
+        && shell
+            .wait(SETTLE, |d| {
+                commit_dot(d, &commit_key).as_deref() == Some("warn")
+            })
+            .0;
     let first = (d["shell"]["tabs"]["panes"][0]["tabs"].as_array())
         .and_then(|tabs| tabs.iter().find(|t| t["title"] != json!("Commit")))
         .and_then(|t| t["id"].as_u64())
@@ -733,6 +738,17 @@ fn cli_step(
             .0,
         "the desktop drops the CLI default"
     );
+}
+
+/// The dot tone of the tab keyed by any of `key`.
+fn commit_dot(dump: &Value, key: &[String]) -> Option<String> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+    .find(|t| key.iter().any(|k| t["key"].as_str() == Some(k)))
+    .and_then(|t| t["dot"]["tone"].as_str().map(str::to_string))
 }
 
 /// Each Commit tab's session, in tab order.
