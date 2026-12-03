@@ -256,6 +256,27 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
     clicked
 }
 
+/// Finder's drop of `paths` on `id`, through the OS file-drop events.
+fn drop_on(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: &str,
+    paths: Vec<std::path::PathBuf>,
+) -> bool {
+    let Some(at) = bounds(cx, id).map(|b| b.center()) else {
+        return false;
+    };
+    // The pointer crosses the window before it lets go, as a real drag's does.
+    let dropped = cx
+        .update_window(window, |_, window, cx| {
+            hyprlayer_desktop::drive::hover(window, at, cx);
+            hyprlayer_desktop::drive::drop_paths(window, at, paths, cx)
+        })
+        .is_ok();
+    cx.run_until_parked();
+    dropped
+}
+
 /// Presses `id`'s centre and drags it `dy` down: a nudge starts the drag, then the move.
 fn drag_y(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, dy: f32) -> bool {
     let Some(from) = bounds(cx, id).map(|b| b.center()) else {
@@ -961,6 +982,89 @@ printf '\033[?2004l'; stty sane
         json!({ "ready": up, "pasted": pasted }),
     );
 
+    j.step(
+        "files dropped from Finder paste their escaped paths, uploaded first for a remote server",
+    );
+    let probe = sandbox.root.join("drop.sh");
+    std::fs::write(
+        &probe,
+        READ_KEYS.to_string()
+            + r#"stty raw -echo
+printf '\033[?2004h'; printf '%s_READY\r\n' "$2"; read_keys > "$1"; printf '%s_DONE\r\n' "$2"
+printf '\033[?2004l'; stty sane
+"#,
+    )
+    .expect("write the drop probe");
+    let notes = sandbox.root.join("notes.txt");
+    let shot = sandbox.root.join("drop it (1).png");
+    std::fs::write(&notes, "dropped\n").expect("write the dropped file");
+    let pixel =
+        hyprlayer_client::attachments::encode_png(1, 1, &[0, 0, 255, 255]).expect("encode a pixel");
+    std::fs::write(&shot, &pixel).expect("write the dropped image");
+    let mut probe_drop = |label: &str, paths: Vec<std::path::PathBuf>| -> Option<String> {
+        let out = sandbox.root.join(format!("{label}.hex"));
+        cx.write_to_clipboard(ClipboardItem::new_string(format!(
+            "sh '{}' '{}' {label}",
+            probe.display(),
+            out.display()
+        )));
+        key(&mut cx, any, paste);
+        key(&mut cx, any, "enter");
+        let ready = format!("{label}_READY");
+        wait(&mut cx, &desktop, SETTLE, |d| shows(tab(d, 1), &ready))
+            .0
+            .then_some(())?;
+        drop_on(&mut cx, any, "terminal-grid", paths).then_some(())?;
+        let done = format!("{label}_DONE");
+        wait(&mut cx, &desktop, SETTLE, |d| shows(tab(d, 1), &done))
+            .0
+            .then_some(())?;
+        let hex = std::fs::read_to_string(&out).ok()?;
+        let bytes = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16))
+            .collect::<Result<Vec<u8>, _>>()
+            .ok()?;
+        String::from_utf8(bytes).ok()
+    };
+    let local = probe_drop("LOCAL", vec![notes.clone(), shot.clone()]);
+    let root = sandbox.root.display().to_string();
+    j.guard(
+        "a local drop is one bracketed paste of both paths, backslash-escaped and space-separated",
+        local.as_deref()
+            == Some(&*format!(
+                "\x1b[200~{root}/notes.txt {root}/drop\\ it\\ \\(1\\).png\x1b[201~"
+            )),
+        json!({ "bracketed": local.as_deref().is_some_and(|l| l.starts_with("\x1b[200~") && l.ends_with("\x1b[201~")) }),
+    );
+    terminal::UPLOAD_DROPS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let remote = probe_drop("REMOTE", vec![shot.clone()]);
+    terminal::UPLOAD_DROPS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let stored = remote
+        .as_deref()
+        .and_then(|r| r.strip_prefix("\x1b[200~")?.strip_suffix("\x1b[201~"))
+        .map(|quoted| {
+            let mut escaped = false;
+            quoted
+                .chars()
+                .filter(|&c| {
+                    let keep = escaped || c != '\\';
+                    escaped = !escaped && c == '\\';
+                    keep
+                })
+                .collect::<String>()
+        })
+        .map(std::path::PathBuf::from);
+    let landed = stored.as_ref().is_some_and(|p| {
+        p != &shot
+            && p.components().any(|c| c.as_os_str() == "attachments")
+            && std::fs::read(p).is_ok_and(|b| b == pixel)
+    });
+    j.guard(
+        "a remote drop uploads the file and pastes the stored attachment's path",
+        landed,
+        json!({ "pasted": remote.is_some(), "landed": landed }),
+    );
+
     j.step("the link drops; on reconnect both tabs reattach from their history counts");
     let before: Vec<u64> = (0..2)
         .map(|n| tab(&dump, n)["attaches"].as_u64().unwrap_or(0))
@@ -1562,6 +1666,27 @@ while :; do sleep 600 & wait $!; done
         "the Run exits in place and nothing reads as running",
         stopped,
         json!({ "stopped": stopped }),
+    );
+
+    j.step("Run's Configure opens the project's settings dialog; Escape closes it");
+    let opened_menu = click(&mut cx, any, "scripts-dock:options");
+    let (menu, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        painted(d, "scripts-dock:configure")
+    });
+    let configured = click(&mut cx, any, "scripts-dock:configure");
+    let (dialog, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["projectSettings"]["path"] == json!(project)
+            && painted(d, "psettings-scripts")
+            && !painted(d, "scripts-dock:menu")
+    });
+    key(&mut cx, any, "escape");
+    let (dismissed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["projectSettings"].is_null()
+    });
+    j.guard(
+        "Configure closes the menu and opens this project's settings, Scripts shown",
+        opened_menu && menu && configured && dialog && dismissed,
+        json!({ "menu": opened_menu && menu, "dialog": configured && dialog, "closed": dismissed }),
     );
 
     j.step("Setup runs from its tab, then shows its status and output, which Clear empties");

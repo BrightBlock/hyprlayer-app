@@ -236,6 +236,8 @@ export const commands = {
 	ollamaSetSelectedModels: (models: string[]) => typedError<null, AppError>(__TAURI_INVOKE("ollama_set_selected_models", { models })),
 	ollamaSetDefaultModel: (model: string | null) => typedError<null, AppError>(__TAURI_INVOKE("ollama_set_default_model", { model })),
 	terminalOpen: (workstreamId: string, cols: number, rows: number, onEvent: Channel<TerminalEvent>) => typedError<string, AppError>(__TAURI_INVOKE("terminal_open", { workstreamId, cols, rows, onEvent })),
+	/**  What a file drop on a terminal pastes: the paths here, or on a remote server its uploaded copies'. */
+	terminalStageDrop: (workstreamId: string, paths: string[]) => typedError<string, AppError>(__TAURI_INVOKE("terminal_stage_drop", { workstreamId, paths })),
 	agentOpen: (workstreamId: string, command: string, args: string[], cols: number, rows: number, onEvent: Channel<TerminalEvent>) => typedError<string, AppError>(__TAURI_INVOKE("agent_open", { workstreamId, command, args, cols, rows, onEvent })),
 	ptyLaunch: (workstreamId: string, engineId: string, session: PtyLaunchSession, cols: number, rows: number, onEvent: Channel<TerminalEvent>) => typedError<PtyLaunched, AppError>(__TAURI_INVOKE("pty_launch", { workstreamId, engineId, session, cols, rows, onEvent })),
 	listPtyAgents: (workstreamId: string | null) => typedError<PtyAgent[], AppError>(__TAURI_INVOKE("list_pty_agents", { workstreamId })),

@@ -866,13 +866,18 @@ impl Render for SessionTab {
             .is_some_and(|e| store::is_busy(&e.view));
         let body = match (&self.view, &self.pending) {
             (Some(view), _) => view.clone().into_any_element(),
-            (None, Some(composer)) => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0())
-                .child(composer.clone())
-                .into_any_element(),
+            (None, Some(composer)) => super::view::droppable(
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0())
+                    .child(composer.clone()),
+                composer.clone(),
+                cx,
+            )
+            .into_any_element(),
             (None, None) => self.fallback.clone().into_any_element(),
         };
         div()
