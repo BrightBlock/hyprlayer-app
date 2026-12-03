@@ -1186,7 +1186,7 @@ impl TerminalView {
             // X11 and Wayland's middle-click paste reads the primary selection.
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             if let Some(text) = self.selection.map(|s| s.text(self.screen.terminal())) {
-                cx.write_to_primary(gpui::ClipboardItem::new_string(text));
+                crate::effects::run(crate::effects::Effect::CopyPrimary { text }, cx);
             }
         }
         cx.notify();

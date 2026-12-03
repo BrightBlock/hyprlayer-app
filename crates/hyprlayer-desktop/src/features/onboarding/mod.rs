@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    PathPromptOptions, Subscription, Window,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, PathPromptOptions,
+    Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::agents::HarnessCounts;
@@ -477,7 +477,12 @@ impl Onboarding {
     }
 
     fn copy(&mut self, method: &CliInstallMethod, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(method.command.clone()));
+        crate::effects::run(
+            crate::effects::Effect::Copy {
+                text: method.command.clone(),
+            },
+            cx,
+        );
         let id = method.id;
         self.cli.copied = Some(id);
         cx.spawn(async move |this, cx| {
