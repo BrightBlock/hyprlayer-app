@@ -89,7 +89,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click`, `right_click`, `hover` and `state` first draw one frame in place, since the window may draw none on its own |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click`, `right_click`, `hover`, `drop` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `right_click {id}` | the same with the right button, which opens a `context_menu`; its items built with `track::menu_item` are then found and clicked by id |
@@ -98,6 +98,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
 | `type {text, target?}` | text typed into the open session's composer, which it focuses; with `target: "editor"`, into the focused pane's doc or file tab at its cursor |
 | `paste` | pastes from the drive bridge's in-app clipboard into the composer |
+| `drop {id, paths}` | the OS file-drop events (enter, over, drop) for `paths` at the element's centre, as a Finder or Explorer drop |
 | `clipboard {image?, text?}` | stages an image file or text in the bridge and answers what it holds |
 | `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`, the recorded `effects`), the window's `bounds` and whether it is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
