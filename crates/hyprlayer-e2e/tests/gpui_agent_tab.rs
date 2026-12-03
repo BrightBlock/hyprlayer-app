@@ -1,5 +1,5 @@
 //! A workstream's Agent tab in the GPUI client: a fresh one starts a chat from its own composer
-//! with real typing, one with a live session adopts it, and with the multiplexer's CLI default it
+//! with real typing, one with an agent-spawned session adopts it, and with the multiplexer's CLI default it
 //! opens a terminal agent, whose model and effort the status bar's shared cluster drives. Against
 //! `goal_stub`'s claude, and `agent_stub`'s TUI claude for the terminal agent's model and effort.
 //! Needs `--features gpui`.
@@ -13,7 +13,8 @@ use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_e2e::agent_stub::{
-    install, launch_log, set_engine, set_level, type_line, update_settings, PTY_CLAUDE,
+    agent_env, env_var, install, launch_log, set_engine, set_level, tool_text, type_line,
+    update_settings, McpDriver, PTY_CLAUDE,
 };
 use hyprlayer_e2e::desktop::{notified, notified_since, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -213,6 +214,24 @@ fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) ->
     start_with(io, j, client, ws, Stage::General, input, Vec::new())
 }
 
+/// A child `parent` spawns through `spawn_agent` into its own workstream.
+fn spawn_child(io: &Io, sandbox: &Sandbox, parent: &str) -> String {
+    let deadline = Instant::now() + SETTLE;
+    while env_var(&agent_env(sandbox, parent), "HYPRLAYER_AGENT_TOKEN").is_empty()
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    io.handle().block_on(async {
+        let mut mcp = McpDriver::start(&agent_env(sandbox, parent), false);
+        mcp.initialize("2025-06-18").await;
+        let args = json!({ "prompt": "E2E_CHILD", "title": "Child" });
+        let spawned = mcp.call("spawn_agent", args).await;
+        let spawned: Value = serde_json::from_str(&tool_text(&spawned)).unwrap_or_default();
+        text(&spawned, "/sessionId")
+    })
+}
+
 fn start_with(
     io: &Io,
     j: &mut Journey,
@@ -337,8 +356,14 @@ fn gpui_agent_tab() {
     };
     let fresh = created(&mut j, "Fresh chat", "$WS_FRESH");
     let busy = created(&mut j, "Has a session", "$WS_BUSY");
-    let live = start(&io, &mut j, &client, &busy, "E2E_EARLIER");
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
+    let parent = start(&io, &mut j, &client, &busy, "E2E_EARLIER");
+    j.alias(&parent, "$PARENT_SESSION");
+    let live = spawn_child(&io, &sandbox, &parent);
     j.alias(&live, "$LIVE_SESSION");
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Read));
 
     let mut shell = Shell::open(&io, &sandbox);
     let project_row = format!("projects:{project}");
@@ -414,14 +439,14 @@ fn gpui_agent_tab() {
         json!({ "drawer": d["shell"]["drawer"], "composer": d["session"]["composer"]["text"] }),
     );
 
-    j.step("a workstream with a live session adopts it as its tab, not a fresh composer");
+    j.step("a workstream with an agent-spawned session adopts it as its tab, not the user's own session or a fresh composer");
     let shown = open(&mut shell, &busy);
     let (adopted, d) = shell.wait(SETTLE, |d| {
         tabs(d) == [("session".to_string(), Some(live.clone()))]
             && d["session"]["id"] == live.as_str()
     });
     j.guard(
-        "its one tab is the live session's",
+        "its one tab is the spawned session's",
         shown && adopted,
         json!({ "tabs": tabs(&d).len() }),
     );
@@ -433,7 +458,9 @@ fn gpui_agent_tab() {
         json!({ "tone": dot_tone(&d) }),
     );
 
-    j.step("closing the adopted tab only detaches: the session keeps running on the server");
+    j.step(
+        "closing the adopted tab only detaches: the spawned session keeps running on the server",
+    );
     // `tab.close` keeps a workstream's last tab, so another opens first.
     let (_, added) = shell.chord("tab.new");
     let (_, back) = shell.chord("tab.next");

@@ -1,11 +1,12 @@
 //! The board and the Lead's chat through the GPUI shell, against `goal_stub`'s claude: the Lead's
 //! own workstream stays off the board, the columns share the width as `PipelineBoard`'s do, the
-//! expanded Lead chat's status bar carries the Lead's session controls, Send anyway past another
-//! client's Lead turn leaves no New from line, a session's tab takes its row's title from a card, a
-//! restore and a first open, and a waiting Lead gets its own card.
+//! expanded Lead chat's status bar carries the Lead's session controls, sessions and scripts, Send
+//! anyway past another client's Lead turn leaves no New from line, a card opens a tab only for a
+//! working session, a restore and a first open get Tauri's first tabs, and a waiting Lead gets its
+//! own card.
 //! Needs `--features gpui`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Focusable as _, Pixels};
 use hyprlayer_core::models::AgentControlLevel;
@@ -51,10 +52,49 @@ fn tab_title(dump: &Value, key: &str) -> Option<String> {
     .and_then(|t| t["title"].as_str().map(str::to_string))
 }
 
-fn has_session(dump: &Value, session: &str) -> bool {
-    (dump["lists"]["sessions"].as_array().into_iter())
-        .flatten()
-        .any(|s| s["key"] == session)
+/// The shown workstream's tabs as (key, title), in order.
+fn tab_set(dump: &Value) -> Vec<(Option<String>, String)> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+    .map(|t| {
+        (
+            t["key"].as_str().map(str::to_string),
+            t["title"].as_str().unwrap_or_default().to_string(),
+        )
+    })
+    .collect()
+}
+
+fn agent_tab() -> (Option<String>, String) {
+    (None, "Agent".into())
+}
+
+/// Polls the desktop's live list until it reads `session` as working, or not.
+fn listed(shell: &mut Shell, session: &str, working: bool) -> bool {
+    let deadline = Instant::now() + SETTLE;
+    std::iter::from_fn(|| {
+        (Instant::now() < deadline).then(|| {
+            shell.wait(Duration::from_millis(200), |_| false);
+            let id = session.to_string();
+            shell.nav(move |n, _, cx| {
+                (n.sessions.read(cx).last().into_iter().flatten())
+                    .any(|a| a.session.id == id && a.session.working == working)
+            })
+        })
+    })
+    .any(|hit| hit)
+}
+
+fn scripts_shown(dump: &Value) -> bool {
+    dump["shell"]["scripts"]["dock"]["shown"] == "open"
+}
+
+fn dock_painted(dump: &Value) -> bool {
+    (dump["painted"].as_array().into_iter().flatten())
+        .any(|p| p.as_str().is_some_and(|p| p.starts_with("scripts-dock")))
 }
 
 /// A started session with no text of its own, so its row has neither title nor preview.
@@ -198,27 +238,52 @@ fn gpui_board_lead() {
         json!({ "1400": wide_evidence, "1180": narrow_evidence }),
     );
 
-    j.step("the expanded Lead chat's status bar carries its session controls");
-    let bar = ["status:model", "status:effort"];
+    j.step("the expanded Lead chat's status bar carries its session controls, and its sessions and scripts as `scriptsActiveWs`'s");
+    let bar = [
+        "status:model",
+        "status:effort",
+        "status-sessions",
+        "scripts-button",
+    ];
     let expanded = shell.click("lead-dock-expand");
     let (open, d) = shell.wait(SETTLE, |d| {
         lead(d)["dock"] == "open" && bar.iter().all(|id| painted(d, id))
     });
     let shown: Vec<(&str, bool)> = bar.iter().map(|id| (*id, painted(&d, id))).collect();
     j.guard(
-        "expanded, the bar shows the Lead's model and effort",
+        "expanded, the bar shows the Lead's model and effort, and the sessions and scripts buttons",
         expanded && open,
         json!(shown
             .into_iter()
             .collect::<std::collections::BTreeMap<_, _>>()),
     );
     let lead_session = text(lead(&d), "/session");
+    let lead_row = format!("sessions:{lead_session}");
+    let opened = shell.click("status-sessions");
+    let (lists, _) = shell.wait(SETTLE, |d| painted(d, &lead_row));
+    shell.click("status-sessions");
+    shell.wait(SETTLE, |d| !painted(d, &lead_row));
+    j.guard(
+        "the sessions list it opens holds the Lead's session",
+        opened && lists,
+        json!({ "opened": opened, "listed": lists }),
+    );
+    let flipped = shell.click("scripts-button");
+    let (flagged, d) = shell.wait(SETTLE, scripts_shown);
+    let docked = dock_painted(&d);
+    shell.click("scripts-button");
+    let (unflagged, _) = shell.wait(SETTLE, |d| !scripts_shown(d));
+    j.guard(
+        "the scripts button opens and closes the Lead's dock, which the board never mounts",
+        flipped && flagged && !docked && unflagged,
+        json!({ "flagged": flagged, "docked": docked, "unflagged": unflagged }),
+    );
     shell.click("lead-dock-minimize");
     let (down, d) = shell.wait(SETTLE, |d| {
         lead(d)["dock"] == "closed" && bar.iter().all(|id| !painted(d, id))
     });
     j.guard(
-        "minimized, the bar shows none of them, as the board alone has no focused session",
+        "minimized, the bar shows none of them, as the board alone has no workstream",
         down,
         json!({ "dock": lead(&d)["dock"] }),
     );
@@ -279,22 +344,60 @@ fn gpui_board_lead() {
     shell.click("lead-dock-minimize");
     shell.wait(SETTLE, |d| lead(d)["dock"] == "closed");
 
-    j.step("a card's session opens in a tab titled as its row is, which takes the server's title");
+    j.step("a card on an idle session opens its workstream with no session tab, as `openSession` gets no live sessionId");
+    let idle = workstream(&io, &mut j, &client, &project, "Idle card");
+    j.alias(&idle, "$IDLE");
+    let idle_session = start(&io, &mut j, &client, &idle, Stage::Implement);
+    j.alias(&idle_session, "$IDLE_SESSION");
+    let idle_card = format!("card:{idle}");
+    let settled = listed(&mut shell, &idle_session, false);
+    let (carded, _) = shell.wait(SETTLE, |d| painted(d, &idle_card));
+    let clicked = settled && carded && shell.click(&idle_card);
+    let (seeded, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(idle) && !tab_set(d).is_empty()
+    });
+    j.guard(
+        "its tabs are only the default Agent tab",
+        clicked && seeded && tab_set(&d) == [agent_tab()],
+        json!({ "tabs": tab_set(&d) }),
+    );
+    let row = format!("projects:{project}");
+    shell.click(&row);
+    shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+
+    j.step("a card on a working session opens its tab after the default one, titled as its row is, which takes the server's title");
     let card = workstream(&io, &mut j, &client, &project, "Card");
     j.alias(&card, "$CARD");
     let card_session = start(&io, &mut j, &client, &card, Stage::Implement);
     j.alias(&card_session, "$CARD_SESSION");
     let card_id = format!("card:{card}");
-    // The card opens the newest session the live list holds.
-    let (listed, _) = shell.wait(SETTLE, |d| {
-        painted(d, &card_id) && has_session(d, &card_session)
-    });
-    let clicked = listed && shell.click(&card_id);
+    // The stub holds the turn until `release`, so the card's session stays working.
+    goal_stub::control_for(&sandbox, &card_session, "hold", "");
+    let sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            card_session.clone(),
+            "E2E_HOLD".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let working = listed(&mut shell, &card_session, true);
+    let (carded, _) = shell.wait(SETTLE, |d| painted(d, &card_id));
+    let clicked = sent && working && carded && shell.click(&card_id);
     let (titled, d) = shell.wait(SETTLE, |d| tab_title(d, &card_session).is_some());
     j.guard(
-        "with neither title nor preview, the tab reads its stage's label, Implement",
-        clicked && titled && tab_title(&d, &card_session).as_deref() == Some("Implement"),
-        json!({ "title": tab_title(&d, &card_session) }),
+        "with neither title nor preview, its tab reads its stage's label, Implement, after Agent",
+        clicked
+            && titled
+            && tab_set(&d)
+                == [
+                    agent_tab(),
+                    (Some(card_session.clone()), "Implement".into()),
+                ],
+        json!({ "tabs": tab_set(&d) }),
     );
     io.handle()
         .block_on(j.call(
@@ -315,8 +418,10 @@ fn gpui_board_lead() {
         retitled,
         json!({ "title": tab_title(&d, &card_session) }),
     );
+    std::fs::write(sandbox.root.join("goal-control").join("release"), "")
+        .expect("release the turn");
 
-    j.step("a restored workstream opens its newest session in a tab titled as its row is");
+    j.step("a restored workstream opens on its newest session's tab alone, as `openSessionTab`'s blank state does");
     let restored = workstream(&io, &mut j, &client, &project, "Restored");
     j.alias(&restored, "$RESTORED");
     let restored_session = start(&io, &mut j, &client, &restored, Stage::General);
@@ -339,13 +444,13 @@ fn gpui_board_lead() {
             && tab_title(d, &restored_session).is_some()
     });
     j.guard(
-        "the restored session's tab reads General, its stage's label",
-        reopened && tab_title(&d, &restored_session).as_deref() == Some("General"),
-        json!({ "title": tab_title(&d, &restored_session) }),
+        "its one tab is the restored session's, reading General, its stage's label",
+        reopened && tab_set(&d) == [(Some(restored_session.clone()), "General".into())],
+        json!({ "tabs": tab_set(&d) }),
     );
 
     j.step(
-        "a workstream first opened from the sidebar titles its running session's tab as its row is",
+        "a workstream first opened from the sidebar shows its default Agent tab, not the session the user started",
     );
     let adopted = workstream(&io, &mut j, &client, &project, "Adopted");
     j.alias(&adopted, "$ADOPTED");
@@ -354,11 +459,13 @@ fn gpui_board_lead() {
     let row = format!("workstreams:{adopted}");
     let (listed, _) = shell.wait(SETTLE, |d| painted(d, &row));
     let clicked = listed && shell.click(&row);
-    let (seeded, d) = shell.wait(SETTLE, |d| tab_title(d, &adopted_session).is_some());
+    let (seeded, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(adopted) && !tab_set(d).is_empty()
+    });
     j.guard(
-        "the adopted tab reads Implement, not Agent",
-        clicked && seeded && tab_title(&d, &adopted_session).as_deref() == Some("Implement"),
-        json!({ "title": tab_title(&d, &adopted_session) }),
+        "its tabs are only the default Agent tab",
+        clicked && seeded && tab_set(&d) == [agent_tab()],
+        json!({ "tabs": tab_set(&d) }),
     );
 
     j.step("the Lead waiting on a question about nothing on the board shows as its own card in Waiting");
