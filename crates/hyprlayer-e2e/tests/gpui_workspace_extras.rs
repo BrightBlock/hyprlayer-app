@@ -1,6 +1,7 @@
 //! Workspace extras against the real server: Remote Control's three tooltips, the Lead split's
 //! live resize and clamp, the session badges' tooltips, the scripts dock's tooltips, ⌘⇧B from a
-//! focused dock shell, the web preview's tooltips, and an archived workstream's dock view going.
+//! focused dock shell, the dock strip's start after a move, the web preview's tooltips, and an
+//! archived workstream's dock view going.
 //! Needs `--features gpui`.
 // windows: the agent is a `#!/bin/sh` stub.
 #![cfg(unix)]
@@ -381,6 +382,37 @@ fn gpui_workspace_extras() {
         shown && hid && back,
         json!({ "hid": hid, "back": back }),
     );
+
+    j.step("a dock that moves starts its tab strip at the first tab, as ScriptDock's remount does");
+    shell.resize(1180.0, 900.0);
+    for _ in 0..4 {
+        shell.click("scripts-dock:new-terminal");
+    }
+    let (over, _) = shell.wait(SETTLE, |d| {
+        scripts(d)["dock"]["shells"].as_array().map(Vec::len) == Some(5)
+            && painted(d, "scripts-dock:tabs-right")
+    });
+    shell.click("scripts-dock:tabs-right");
+    let (scrolled, _) = shell.wait(SETTLE, |d| painted(d, "scripts-dock:tabs-left"));
+    shell.click("scripts-dock:position");
+    let (moved, d) = shell.wait(SETTLE, |d| {
+        scripts(d)["position"] == json!("bottom") && painted(d, "scripts-dock:tabs-right")
+    });
+    j.guard(
+        "at the bottom the strip shows its first tabs, with only the right arrow",
+        over && scrolled && moved && !painted(&d, "scripts-dock:tabs-left"),
+        json!({ "overflowed": over, "scrolled": scrolled, "left": painted(&d, "scripts-dock:tabs-left") }),
+    );
+    shell.click("scripts-dock:tab:run");
+    let (picked, d) = shell.wait(SETTLE, |d| scripts(d)["dock"]["tab"] == json!("run"));
+    j.guard(
+        "a click on the Run tab picks it rather than scrolling the strip",
+        picked,
+        json!({ "tab": scripts(&d)["dock"]["tab"] }),
+    );
+    shell.click("scripts-dock:position");
+    shell.wait(SETTLE, |d| scripts(d)["position"] == json!("right"));
+    shell.resize(1440.0, 900.0);
 
     j.step("the web preview's Reload and Open in browser carry their titles");
     let pane = shell.dump()["shell"]["tabs"]["focused"]
