@@ -298,7 +298,7 @@ pub fn aside(
         return None;
     }
     let t = tokens(cx);
-    let width = nav.aside_width.get();
+    let width = nav.docked_aside_width();
     // A right-hand scripts dock sits between the panel and CI Checks.
     let docked = nav.scripts.read(cx).right_dock(workstream);
     let panel = panel(nav, workstream, !docked, cx)?;
@@ -324,7 +324,7 @@ pub fn aside(
             "changes",
             div()
                 .relative()
-                .w(zpx(nav.aside_width.get()))
+                .w(zpx(width))
                 .flex_none()
                 .h_full()
                 .border_l_1()
@@ -2792,21 +2792,29 @@ impl ChangesPanel {
                 cx,
             )
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap(zpx(8.0))
-            .rounded(zpx(8.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel_2)
-            .p(zpx(10.0))
-            .child(
-                div()
-                    .typed(Type::Label)
-                    .text_color(t.ink_dim)
-                    .child("PULL REQUEST"),
-            )
+        tracked(
+            "changes-pr-card",
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .rounded(zpx(8.0))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel_2)
+                .p(zpx(10.0)),
+        )
+        .child(tracked(
+            "changes-pr-heading",
+            div()
+                .relative()
+                .min_w_0()
+                .truncate()
+                .typed(Type::Label)
+                .text_color(t.ink_dim)
+                .child("PULL REQUEST"),
+        ))
             .child(self.branch_target(view, &pr_base, cx))
             .child(
                 div()
@@ -2872,6 +2880,7 @@ impl ChangesPanel {
         };
         let chip = div()
             .id("changes-branch")
+            .relative()
             .flex()
             .min_w_0()
             .flex_1()
@@ -3015,7 +3024,7 @@ impl ChangesPanel {
                     .flex()
                     .items_center()
                     .gap(zpx(6.0))
-                    .child(chip)
+                    .child(tracked("changes-branch", chip))
                     .child(
                         div()
                             .flex_none()

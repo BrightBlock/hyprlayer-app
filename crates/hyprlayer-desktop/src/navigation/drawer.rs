@@ -129,6 +129,18 @@ impl Navigation {
         })
     }
 
+    /// The page's width beside the rail and the docked sidebar.
+    pub fn page_width(&self) -> f32 {
+        self.viewport.0 - RAIL - self.sidebar_width().unwrap_or(0.)
+    }
+
+    /// The docked aside's width: the drawer's rule, so a wide drag on a narrower page leaves the
+    /// panes their peek rather than running off the window. A docked page is at least
+    /// `NARROW - RAIL - SIDEBAR` wide, so this never drops below the aside's minimum.
+    pub fn docked_aside_width(&self) -> f32 {
+        drawer_width(self.aside_width.get(), self.page_width())
+    }
+
     /// The scrim and the open drawer, over the body row; the scrim sits right of the sidebar.
     pub(crate) fn render_drawers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(open) = self.drawer else {
@@ -153,8 +165,7 @@ impl Navigation {
             Drawer::Project => None,
             Drawer::Library => None,
             Drawer::Diff => {
-                let page = self.viewport.0 - left;
-                let width = drawer_width(self.aside_width.get(), page);
+                let width = drawer_width(self.aside_width.get(), self.page_width());
                 let item = (self.route.item().map(str::to_string))
                     .filter(|_| !crate::features::review::shown(self));
                 (item.and_then(|ws| crate::features::changes::panel(self, &ws, true, cx))).map(
@@ -253,5 +264,18 @@ impl Navigation {
             )
             .children(bar)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drawer_width, NARROW, PEEK, RAIL, SIDEBAR};
+
+    #[test]
+    fn a_docked_aside_fits_the_narrowest_docked_page() {
+        let page = NARROW - RAIL - SIDEBAR;
+        assert_eq!(drawer_width(700., page), page - PEEK);
+        assert!(drawer_width(700., page) >= 380.);
+        assert_eq!(drawer_width(700., 1180. - RAIL - SIDEBAR), 700.);
     }
 }
