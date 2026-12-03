@@ -297,8 +297,8 @@ pub struct Navigation {
     pub add_dialog: Option<WeakEntity<AddProject>>,
     pub add_reads: Option<crate::features::projects::add::Reads>,
     pub remove_dialog: Option<WeakEntity<crate::features::projects::remove::RemoveProject>>,
-    /// The board title's Switch project menu is open.
-    pub project_picker: bool,
+    /// The board title's open Switch project menu, with its trigger's bounds.
+    pub project_picker: Option<gpui::Bounds<gpui::Pixels>>,
     /// Draws the status bar's Resume while a tour is paused.
     pub tour: Option<gpui::WeakEntity<crate::features::tour::Tour>>,
     /// The CLI config isn't ready, so the sidebar offers setup.
@@ -408,8 +408,9 @@ impl Navigation {
             &io,
             cx,
         );
+        // A project import changes the config (Bootstrap); its Lead lists before any session runs.
         let leads = list(
-            &[Topic::Workstreams, Topic::ActiveSessions],
+            &[Topic::Workstreams, Topic::ActiveSessions, Topic::Bootstrap],
             fetch(|c: Arc<RpcClient>, ()| async move { c.list_leads().await }),
             &connection,
             &io,
@@ -583,7 +584,7 @@ impl Navigation {
             add_dialog: None,
             add_reads: None,
             remove_dialog: None,
-            project_picker: false,
+            project_picker: None,
             tour: None,
             setup_required: false,
             focus,
@@ -622,20 +623,26 @@ impl Navigation {
     }
 
     /// An item that is no longer an active workstream is cleared once the list is read.
+    /// Archived workstreams' script docks go too.
     fn drop_gone_item(&mut self, cx: &mut Context<Self>) {
-        if let Route::Project {
-            item: Some(id),
-            path,
-        } = &self.route
-        {
-            // A read that started before a create can land without it; only a settled list counts.
-            let query = self.workstreams.read(cx);
-            if let Some(list) = query.current(cx).filter(|_| query.settled()) {
-                if !list.iter().any(|w| &w.item.id == id) {
+        // A read that started before a create can land without it; only a settled list counts.
+        let query = self.workstreams.read(cx);
+        let live: Option<HashSet<String>> = query
+            .current(cx)
+            .filter(|_| query.settled())
+            .map(|list| list.iter().map(|w| w.item.id.clone()).collect());
+        if let Some(live) = live {
+            if let Route::Project {
+                item: Some(id),
+                path,
+            } = &self.route
+            {
+                if !live.contains(id) {
                     let board = Route::project(path);
                     self.set_route(board);
                 }
             }
+            self.scripts.update(cx, |s, _| s.retain(&live));
         }
         cx.notify();
     }
@@ -751,7 +758,7 @@ impl Navigation {
         self.reviewing = None;
         let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
         self.set_drawer(kept);
-        self.project_picker = false;
+        self.project_picker = None;
         self.status_open = false;
         self.follow_project(cx);
         cx.notify();
@@ -1243,7 +1250,7 @@ impl Navigation {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_overlay(None);
-        self.project_picker = false;
+        self.project_picker = None;
         self.status_open = false;
         session_extras::sessions::close(cx);
         self.focus.focus(window, cx);
@@ -1749,8 +1756,8 @@ impl Render for Navigation {
             .on_action(cx.listener(|this, _: &WsShip, window, cx| {
                 crate::features::changes::ship(this, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleChangesSidebar, _, cx| {
-                crate::features::changes::toggle(this, cx)
+            .on_action(cx.listener(|this, _: &ToggleChangesSidebar, window, cx| {
+                crate::features::changes::toggle(this, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, _, cx| {
                 crate::features::files::toggle_preview(this, cx)

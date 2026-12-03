@@ -6,11 +6,12 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
-    EventEmitter, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    anchored, deferred, div, Anchor, AnyElement, App, AppContext as _, Bounds, Context, Div, Edges,
+    ElementId, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::{zpx, BASE_REM};
@@ -590,17 +591,16 @@ pub struct Menus {
 
 impl Menus {
     /// The open list's box and how far it scrolls.
-    pub fn dump(&self) -> Value {
-        let (b, offset, max) = (
-            self.scroll.bounds(),
-            self.scroll.offset(),
-            self.scroll.max_offset(),
-        );
+    pub fn dump(&self, cx: &App) -> Value {
+        let list = self
+            .open
+            .as_ref()
+            .and_then(|id| Tracker::find(cx, &format!("{id}:list")));
         json!({
             "open": self.open,
-            "bounds": self.open.as_ref().map(|_| [b.left(), b.top(), b.right(), b.bottom()].map(f32::from)),
-            "offset": -f32::from(offset.y),
-            "max": f32::from(max.y),
+            "bounds": list.map(|b| [b.left(), b.top(), b.right(), b.bottom()].map(f32::from)),
+            "offset": -f32::from(self.scroll.offset().y),
+            "max": f32::from(self.scroll.max_offset().y),
         })
     }
 }
@@ -611,6 +611,10 @@ struct Placement {
     up: bool,
     max_h: Option<Pixels>,
     rem: Option<Pixels>,
+    /// The trigger's border box, the list's `minWidth`.
+    min_w: Option<Pixels>,
+    /// `maxWidth: calc(100vw - 16px)`.
+    max_w: Option<Pixels>,
 }
 
 /// `DropdownSelect`'s `GAP` and `MARGIN`: the list sits 4px off its trigger and 8px inside the window.
@@ -634,6 +638,8 @@ fn placement(trigger: Option<Bounds<Pixels>>, window: &Window) -> Placement {
         up,
         max_h: Some(max_h),
         rem: Some(window.rem_size()),
+        min_w: Some(b.size.width + gpui::px(2.0)),
+        max_w: Some(window.viewport_size().width - margin * 2.0),
     }
 }
 
@@ -744,7 +750,13 @@ pub fn select_as(
             })
             .collect();
         let m = menus.read(cx);
-        let Placement { up, max_h, rem } = m.place;
+        let Placement {
+            up,
+            max_h,
+            rem,
+            min_w,
+            max_w,
+        } = m.place;
         let len = |v: f32| zpx(v).to_pixels(rem.unwrap_or(gpui::px(BASE_REM)));
         // Rows are 30px, group headings about 22; index.css's 8px scrollbar takes from the rows.
         let content = 10.0 + 30.0 * (items.len() - headers) as f32 + 22.0 * headers as f32;
@@ -756,55 +768,94 @@ pub fn select_as(
         }
         let scroll = m.scroll.clone();
         let (menus, trigger) = (menus.clone(), id.clone());
-        // Insets resolve against the trigger's padding box: the frame steps out over its 1px
-        // border, so the list is at least the trigger's border box wide, as `minWidth` is.
-        deferred(
+        let max_h = max_h.unwrap_or(len(288.0));
+        let margin = len(8.0);
+        // index.css's 8px track and 4px thumb, as the page's scrollbar draws them.
+        let (track, thumb, inset) = (len(8.0), len(4.0), len(2.0));
+        let bar = tall.then(|| {
+            tracked(
+                format!("{id}:scrollbar"),
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(track)
+                    .child(
+                        Scrollbar::vertical(&scroll)
+                            .mode(ScrollbarMode::Always)
+                            .styles(move |s| {
+                                s.track(|s| s.bg(gpui::transparent_black()).width(track))
+                                    .thumb(|s| {
+                                        s.bg(t.panel_2).width(thumb).inset(inset).radius(track)
+                                    })
+                                    .thumb_hover(|s| s.bg(t.edge))
+                                    .thumb_active(|s| s.bg(t.edge))
+                            }),
+                    ),
+            )
+        });
+        // The frame holds the border, so the list scrolls its last row clear of it, as a
+        // scrollport inside a border does. `Popover`'s clamp keeps it 8px inside the window.
+        let frame = tracked(
+            format!("{id}:list"),
             div()
-                .absolute()
-                .map(|el| match up {
-                    true => el.bottom_full().mb(zpx(5.0)),
-                    false => el.top_full().mt(zpx(5.0)),
+                .relative()
+                .when_some(min_w, |el, w| el.min_w(w))
+                .when_some(max_w, |el, w| el.max_w(w))
+                .occlude()
+                .bg(t.panel)
+                .border_1()
+                .border_color(t.edge)
+                .rounded(zpx(5.0))
+                .shadow_lg()
+                // A press on the trigger is its own toggle, which closes the list.
+                .on_mouse_down_out(move |e, _, cx| {
+                    let on_trigger =
+                        Tracker::find(cx, &trigger).is_some_and(|b| b.contains(&e.position));
+                    if !on_trigger {
+                        menus.update(cx, |m, cx| {
+                            m.open = None;
+                            cx.notify();
+                        })
+                    }
                 })
-                .left(zpx(-1.0))
-                .right(zpx(-1.0))
                 .child(
                     div()
                         .id(ElementId::Name(format!("{id}:list").into()))
-                        // Out of flow, a list wider than a narrow trigger grows past the frame.
-                        .absolute()
-                        .left_0()
-                        .map(|el| match up {
-                            true => el.bottom_0(),
-                            false => el.top_0(),
-                        })
-                        .min_w_full()
                         .whitespace_nowrap()
-                        .map(|el| match max_h {
-                            Some(h) => el.max_h(h),
-                            None => el.max_h(zpx(288.0)),
-                        })
+                        .max_h(max_h - gpui::px(2.0))
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
-                        .occlude()
                         .p(zpx(4.0))
                         .when(tall, |el| el.pr(zpx(12.0)))
-                        .bg(t.panel)
-                        .border_1()
-                        .border_color(t.edge)
-                        .rounded(zpx(5.0))
-                        .shadow_lg()
-                        // A press on the trigger is its own toggle, which closes the list.
-                        .on_mouse_down_out(move |e, _, cx| {
-                            let on_trigger = Tracker::find(cx, &trigger)
-                                .is_some_and(|b| b.contains(&e.position));
-                            if !on_trigger {
-                                menus.update(cx, |m, cx| {
-                                    m.open = None;
-                                    cx.notify();
-                                })
-                            }
-                        })
                         .children(items),
+                )
+                .children(bar),
+        );
+        let corner = if up {
+            Anchor::BottomLeft
+        } else {
+            Anchor::TopLeft
+        };
+        // The wrapper sits on the trigger's border box, 5px off the side the list opens on.
+        deferred(
+            div()
+                .absolute()
+                .left(zpx(-1.0))
+                .map(|el| match up {
+                    true => el.top(zpx(-5.0)),
+                    false => el.top_full().mt(zpx(5.0)),
+                })
+                .child(
+                    anchored()
+                        .anchor(corner)
+                        .snap_to_window_with_margin(Edges {
+                            left: margin,
+                            right: margin,
+                            ..Edges::default()
+                        })
+                        .child(frame),
                 ),
         )
         // gpui-base's POPUP_PRIORITY: dialogs defer at 10 and up, and a list in one must paint over it.

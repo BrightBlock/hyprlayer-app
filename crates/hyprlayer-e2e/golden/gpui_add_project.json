@@ -16,6 +16,13 @@
               "enabled": false
             }
           }
+        },
+        {
+          "guard": "while the recent repos load, their row turns Spinner's glyph",
+          "ok": true,
+          "evidence": {
+            "spinning": true
+          }
         }
       ]
     },
@@ -78,6 +85,13 @@
               "workstream": null
             },
             "source": "clone"
+          }
+        },
+        {
+          "guard": "its board shows the Lead dock without a restart",
+          "ok": true,
+          "evidence": {
+            "leadDock": true
           }
         }
       ]
@@ -286,6 +300,19 @@
       ]
     },
     {
+      "step": "Enter in the stalled panel's name submits the form again, as Tauri's does",
+      "guards": [
+        {
+          "guard": "create_project goes out again and its refusal shows on the Thoughts step",
+          "ok": true,
+          "evidence": {
+            "phase": "thoughts",
+            "error": true
+          }
+        }
+      ]
+    },
+    {
       "step": "the server picker lists the server's folders, filters, descends and hands one back",
       "guards": [
         {
@@ -319,6 +346,19 @@
           "evidence": {
             "mode": "clone",
             "url": "$SANDBOX/home/remotes/upstream.git"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a repository imported by another client shows its Lead dock",
+      "guards": [
+        {
+          "guard": "the projects change that lists it refreshes the Leads too",
+          "ok": true,
+          "evidence": {
+            "listed": true,
+            "leadDock": true
           }
         }
       ]

@@ -358,11 +358,9 @@ impl Navigation {
                     "titlebar-changes",
                     control("titlebar-changes", t)
                         .tooltip(move |window, cx| Tooltip::new(shown_label).build(window, cx))
-                        .on_click(
-                            cx.listener(|this, _, _, cx| {
-                                crate::features::changes::toggle(this, cx)
-                            }),
-                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            crate::features::changes::toggle(this, window, cx)
+                        }))
                         .child(icon(Key::Panels, Size::Md)),
                 )
             });

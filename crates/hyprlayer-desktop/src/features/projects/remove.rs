@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AppContext as _, Context, Div, ElementId, FocusHandle, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity, Window,
+    actions, div, App, AppContext as _, Context, Div, ElementId, FocusHandle, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledText, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::projects::ProjectView;
@@ -24,6 +25,22 @@ use crate::error::UiError;
 use crate::features::settings::ui::{self, Click};
 use crate::navigation::{Navigation, Route};
 
+actions!(hyprlayer_remove_project, [TabNext, TabPrev]);
+
+pub(crate) fn register(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", TabNext, Some("RemoveProject")),
+        KeyBinding::new("shift-tab", TabPrev, Some("RemoveProject")),
+    ]);
+}
+
+struct Controls {
+    delete: FocusHandle,
+    dismiss: FocusHandle,
+    cancel: FocusHandle,
+    confirm: FocusHandle,
+}
+
 pub struct RemoveProject {
     nav: WeakEntity<Navigation>,
     project: ProjectView,
@@ -31,6 +48,12 @@ pub struct RemoveProject {
     pending: bool,
     error: Option<UiError>,
     focus: FocusHandle,
+    controls: Controls,
+}
+
+/// Enter or Space on a focused button presses it, as a native `<button>` does.
+fn pressed(e: &KeyDownEvent) -> bool {
+    matches!(e.keystroke.key.as_str(), "enter" | "space")
 }
 
 fn on(
@@ -66,6 +89,41 @@ impl RemoveProject {
             ProjectSource::Clone => "Permanent.",
             _ => "Your own directory. Can't be undone.",
         })
+    }
+
+    /// `useFocusTrap`'s tabbables in DOM order: the box, the error's Dismiss, Cancel, Remove.
+    fn order(&self) -> Vec<&FocusHandle> {
+        let c = &self.controls;
+        self.can_delete()
+            .then_some(&c.delete)
+            .into_iter()
+            .chain(self.error.is_some().then_some(&c.dismiss))
+            .chain([&c.cancel, &c.confirm])
+            .collect()
+    }
+
+    fn cycle(&self, backward: bool, window: &mut Window, cx: &mut App) {
+        if self.pending {
+            return;
+        }
+        let order = self.order();
+        let len = order.len();
+        let next = match (order.iter().position(|h| h.is_focused(window)), backward) {
+            (Some(at), false) => (at + 1) % len,
+            (Some(at), true) => (at + len - 1) % len,
+            (None, false) => 0,
+            (None, true) => len - 1,
+        };
+        order[next].focus(window, cx);
+    }
+
+    /// A focused Dismiss unmounts with the note; the dialog keeps the trap's keys.
+    fn clear_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controls.dismiss.is_focused(window) {
+            self.focus.focus(window, cx);
+        }
+        self.error = None;
+        cx.notify();
     }
 
     fn toggle(&mut self, cx: &mut Context<Self>) {
@@ -163,6 +221,18 @@ impl RemoveProject {
                     "remove-project-checkbox",
                     div()
                         .relative()
+                        .track_focus(&self.controls.delete)
+                        .when(!self.pending, |el| {
+                            el.tab_index(0)
+                                .focus(move |s| s.border_color(t.accent))
+                                .on_key_down(cx.listener(|r, e: &KeyDownEvent, _, cx| {
+                                    // A native checkbox takes Space; Enter presses nothing.
+                                    if e.keystroke.key == "space" {
+                                        r.toggle(cx);
+                                        cx.stop_propagation();
+                                    }
+                                }))
+                        })
                         .flex_none()
                         .mt(zpx(2.0))
                         .size(zpx(16.0))
@@ -245,23 +315,45 @@ impl RemoveProject {
                     )
                 })
                 .child(self.confirm_label())
+                .track_focus(&self.controls.confirm)
                 .when(!pending, |el| {
                     el.cursor_pointer()
+                        .tab_index(0)
                         .hover(move |s| s.bg(t.bad.opacity(0.1)))
+                        .focus(move |s| s.border_color(t.bad_ink).bg(t.bad.opacity(0.15)))
                         .on_click(move |_, window, cx| confirm(window, cx))
+                        .on_key_down(cx.listener(|r, e: &KeyDownEvent, window, cx| {
+                            if pressed(e) {
+                                r.confirm(window, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
                 }),
         );
         div()
             .flex()
             .justify_end()
             .gap(zpx(8.0))
-            .child(ui::button(
-                "remove-project-cancel",
-                "Cancel",
-                pending,
-                on(&this, |r, window, cx| r.close(window, cx)),
-                cx,
-            ))
+            .child(
+                ui::button(
+                    "remove-project-cancel",
+                    "Cancel",
+                    pending,
+                    on(&this, |r, window, cx| r.close(window, cx)),
+                    cx,
+                )
+                .track_focus(&self.controls.cancel)
+                .when(!pending, |el| {
+                    el.tab_index(0)
+                        .focus(move |s| s.border_color(t.accent).bg(t.panel_2))
+                        .on_key_down(cx.listener(|r, e: &KeyDownEvent, window, cx| {
+                            if pressed(e) {
+                                r.close(window, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                }),
+            )
             .child(danger)
     }
 }
@@ -283,11 +375,18 @@ impl Render for RemoveProject {
             },
         )]);
         let error = self.error.as_ref().map(|e| {
-            let dismiss = on(&this, |r, _, cx| {
-                r.error = None;
-                cx.notify();
-            });
-            ui::error_note("remove-project-error", e, Some(dismiss), cx)
+            let clear = on(&this, |r, window, cx| r.clear_error(window, cx));
+            let dismiss = ui::dismiss_error("remove-project-error:dismiss".into(), clear, cx)
+                .track_focus(&self.controls.dismiss)
+                .tab_index(0)
+                .focus(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
+                .on_key_down(cx.listener(|r, e: &KeyDownEvent, window, cx| {
+                    if pressed(e) {
+                        r.clear_error(window, cx);
+                        cx.stop_propagation();
+                    }
+                }));
+            ui::error_note_with("remove-project-error", e, dismiss, cx)
         });
         let option = if self.can_delete() {
             self.render_delete(cx).into_any_element()
@@ -311,12 +410,9 @@ impl Render for RemoveProject {
                 .id("remove-project")
                 .relative()
                 .track_focus(&self.focus)
-                // A native checkbox takes Space; Enter confirms nothing, as in the webview.
-                .on_key_down(cx.listener(|r, e: &KeyDownEvent, _, cx| {
-                    if e.keystroke.key == "space" {
-                        r.toggle(cx);
-                    }
-                }))
+                .key_context("RemoveProject")
+                .on_action(cx.listener(|r, _: &TabNext, window, cx| r.cycle(false, window, cx)))
+                .on_action(cx.listener(|r, _: &TabPrev, window, cx| r.cycle(true, window, cx)))
                 .w_full()
                 .pt(zpx(20.0))
                 .flex()
@@ -357,13 +453,20 @@ impl Navigation {
             pending: false,
             error: None,
             focus: cx.focus_handle(),
+            controls: Controls {
+                delete: cx.focus_handle(),
+                dismiss: cx.focus_handle(),
+                cancel: cx.focus_handle(),
+                confirm: cx.focus_handle(),
+            },
         });
         self.remove_dialog = Some(dialog.downgrade());
         let first = Rc::new(Cell::new(true));
         window.open_dialog(cx, move |d, window, cx| {
+            // `useFocusTrap` focuses the first tabbable on open.
             if first.replace(false) {
-                let focus = dialog.read(cx).focus.clone();
-                focus.focus(window, cx);
+                let first = dialog.read(cx).order()[0].clone();
+                first.focus(window, cx);
             }
             let pending = dialog.read(cx).pending;
             sized(d, Size::Md, window)

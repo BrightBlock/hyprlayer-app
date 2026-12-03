@@ -783,7 +783,7 @@ impl CreateWorkstream {
             "error": self.create.error.as_ref().filter(|_| self.dirty().is_none()).map(|e| json!({ "code": e.code, "message": e.message })),
             "dirty": self.dirty().map(|count| count.map_or(Value::Null, |n| json!(n))),
             "discard": self.dirty().map(|count| format!("Discard {}", change_count(count))),
-            "menu": self.menus.read(cx).dump(),
+            "menu": self.menus.read(cx).dump(cx),
         })
     }
 

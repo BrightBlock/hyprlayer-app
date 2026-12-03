@@ -18,7 +18,7 @@ use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -271,7 +271,7 @@ impl DockView {
     }
 
     /// A hidden terminal keeps focus otherwise, and no chord would reach the shell.
-    fn release_focus(&self, window: &mut Window, cx: &mut App) {
+    pub(super) fn release_focus(&self, window: &mut Window, cx: &mut App) {
         if self.holds_focus(window, cx) {
             let focus = self.shell_focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
@@ -830,6 +830,11 @@ impl DockView {
                 },
                 t,
             )
+            .tooltip(tip(match (right, folded) {
+                (true, true) => "Expand",
+                (true, false) => "Collapse",
+                (false, _) => "Minimize to sidebar",
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let folding = right && !folded;
                 this.update_ws(cx, |d| {
@@ -850,6 +855,11 @@ impl DockView {
                 if right { Key::PanelBottom } else { Key::Panels },
                 t,
             )
+            .tooltip(tip(if right {
+                "Dock to bottom"
+            } else {
+                "Dock to right sidebar"
+            }))
             .on_click(cx.listener(|this, _, _, cx| {
                 let _ = this.scripts.update(cx, |s, cx| {
                     s.dock.toggle_position();
@@ -928,6 +938,7 @@ impl DockView {
         let new_terminal = tracked(
             "scripts-dock:new-terminal",
             icon_button("scripts-dock:new-terminal", Key::Add, t)
+                .tooltip(tip("New terminal"))
                 .on_click(cx.listener(|this, _, _, cx| this.add_shell(cx))),
         );
         let tabs = div()
@@ -981,7 +992,8 @@ impl DockView {
                 icon_button("scripts-dock:clear", Key::Clear, t)
                     .when(!can, |el| el.opacity(0.4).cursor_default())
                     .when(can, |el| {
-                        el.on_click(cx.listener(move |this, _, _, cx| this.clear(kind, cx)))
+                        el.tooltip(tip("Clear output"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.clear(kind, cx)))
                     }),
             )
         });
@@ -1107,10 +1119,23 @@ impl DockView {
         let enabled = running || self.can_run(main, cx);
         let open = self.menu == Menu::Open;
         let run_key = self.run_key(cx);
+        let title = match (enabled, compact) {
+            (false, _) => Some("No script configured. Use Configure to add one".to_string()),
+            (true, true) => Some(format!(
+                "{}{}",
+                if running { "Stop" } else { label },
+                run_key
+                    .as_ref()
+                    .map(|k| format!(" ({k})"))
+                    .unwrap_or_default()
+            )),
+            (true, false) => None,
+        };
         let button = tracked(
             "scripts-dock:run",
             div()
                 .id("scripts-dock:run")
+                .when_some(title, |el, title| el.tooltip(tip(title)))
                 .relative()
                 .flex_none()
                 .h(zpx(28.0))
@@ -1155,6 +1180,7 @@ impl DockView {
             "scripts-dock:options",
             div()
                 .id("scripts-dock:options")
+                .tooltip(tip("Script options"))
                 .relative()
                 .flex_none()
                 .h(zpx(28.0))

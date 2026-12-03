@@ -1007,7 +1007,10 @@ impl Navigation {
                 }
             },
             |this, result, _, cx| match result {
-                Ok(project) => this.go(Route::project(&project.path), cx),
+                Ok(project) => {
+                    this.leads.update(cx, |q, cx| q.invalidate(cx));
+                    this.go(Route::project(&project.path), cx)
+                }
                 Err(e) => this.fail(&e, cx),
             },
             window,

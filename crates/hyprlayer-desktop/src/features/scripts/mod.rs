@@ -4,7 +4,7 @@
 mod dock;
 pub mod state;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -177,6 +177,18 @@ impl Scripts {
         view
     }
 
+    /// The aside hid `ws`'s right dock, and a terminal in it hands focus back to the shell.
+    pub fn release_focus(&self, ws: &str, window: &mut Window, cx: &mut App) {
+        if let Some(view) = self.views.get(ws) {
+            view.update(cx, |v, cx| v.release_focus(window, cx));
+        }
+    }
+
+    /// Drops the docks of workstreams no longer listed.
+    pub fn retain(&mut self, live: &HashSet<String>) {
+        self.views.retain(|ws, _| live.contains(ws));
+    }
+
     /// The dock shows on the right of `ws`'s aside.
     pub fn right_dock(&self, ws: &str) -> bool {
         self.dock.position == Position::Right && self.dock.ws(ws).open()
@@ -313,7 +325,7 @@ impl Navigation {
                 .update(cx, |s, cx| s.toggle(&ws, &project, window, cx));
         }
         if reveal {
-            crate::features::changes::toggle(self, cx);
+            crate::features::changes::toggle(self, window, cx);
         }
     }
 

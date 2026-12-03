@@ -1,16 +1,18 @@
 //! `LeadDock.tsx` and `LeadSplit.tsx`: the board's Lead dock, its header and Remote Control, and
 //! the expanded panel that slides over the board with the Lead's chat beside the Lead panel.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::f32::consts::PI;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, radians, svg, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _,
-    Context, DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    canvas, div, radians, svg, Animation, AnimationExt as _, AnyElement, AnyView, App,
+    AppContext as _, Context, DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
     TimedTransformation, Transformation, Window,
 };
 use gpui_component::{IconName, IconNamed as _};
@@ -20,7 +22,7 @@ use hyprlayer_models::{HostStats, LeadView};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{tracked, Tracker};
+use hyprlayer_ui::track::{tip, tracked, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::phase::{DockEvent, DockPhase, QUICK};
@@ -74,6 +76,10 @@ pub struct LeadDock {
     settle: Option<Task<()>>,
     /// The panel's width and the pointer's x when an edge drag started.
     resize_from: Option<(f32, f32)>,
+    /// The width an edge drag holds until release, which saves it (`useDraggedSize`).
+    dragging: Option<f32>,
+    /// The split row's width in css px, measured each prepaint; 0 until it lays out.
+    split: Rc<Cell<f32>>,
     host: Option<HostPoll>,
     chat: Option<Chat>,
     question: Option<Entity<Question>>,
@@ -600,9 +606,10 @@ impl Navigation {
         let t = tokens(cx);
         let on = lead.remote_control;
         let link = lead.remote_control_url.clone().filter(|_| on);
+        let link_shown = link.is_some();
         let pending = self.lead.remote_pending;
         let actions = link.map(|url| {
-            let (open_url, copy_url) = (url.clone(), url);
+            let (title, open_url, copy_url) = (url.clone(), url.clone(), url);
             let open_id = format!("{prefix}-open");
             let copy_id = format!("{prefix}-copy");
             [
@@ -616,6 +623,7 @@ impl Navigation {
                         .text_color(t.ink_dim)
                         .cursor_pointer()
                         .hover(move |s| s.text_color(t.ink).underline())
+                        .tooltip(tip(title))
                         .on_click(move |_, _, cx| crate::effects::open_link(open_url.clone(), cx))
                         .child("Open in Claude"),
                 )
@@ -623,6 +631,7 @@ impl Navigation {
                 tracked(
                     copy_id.clone(),
                     icon_button(copy_id, false, t)
+                        .tooltip(tip("Copy link"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.copy_remote_link(copy_url.clone(), cx)
                         }))
@@ -632,9 +641,15 @@ impl Navigation {
             ]
         });
         let toggle_id = format!("{prefix}-remote");
+        let title = match (on, link_shown) {
+            (false, _) => "Turn on Remote Control to reach this Lead from the Claude app",
+            (true, true) => "Remote Control is on. Click to turn it off.",
+            (true, false) => "Remote Control is on. The Claude app link appears when the Lead is running. Click to turn it off.",
+        };
         let toggle = tracked(
             toggle_id.clone(),
             icon_button(toggle_id, on, t)
+                .tooltip(tip(title))
                 .when(pending, |el| {
                     el.opacity(0.5).cursor_default().child(spinner(t))
                 })
@@ -826,7 +841,7 @@ impl Navigation {
         let header = self.header(&lead, true, cx);
         let content = self.lead.mounted().then(|| {
             let note = self.note_strip(lead.workstream_id.as_deref(), cx);
-            let split = self.render_split(project, &lead, window, cx);
+            let split = self.render_split(project, &lead, cx);
             let body = div()
                 .flex_1()
                 .min_h_0()
@@ -907,20 +922,23 @@ impl Navigation {
         f32::from(zpx(1.0).to_pixels(window.rem_size()))
     }
 
-    fn split_row(&self, window: &Window, cx: &App) -> f32 {
-        Tracker::find(cx, "lead-dock-split")
-            .map_or(0.0, |b| f32::from(b.size.width) / Self::css_px(window))
-    }
-
     fn resize_lead(&mut self, x: f32, window: &mut Window, cx: &mut Context<Self>) {
         let Some((width, from)) = self.lead.resize_from else {
             return;
         };
-        let max = max_beside(self.split_row(window, cx));
+        let max = max_beside(self.lead.split.get());
         // The panel sits right of the edge, so dragging left widens it.
         let next = (width - (x - from) / Self::css_px(window)).clamp(WIDTH_MIN, max);
-        if next != self.state.lead.width {
-            self.state.lead.width = next;
+        if self.lead.dragging != Some(next) {
+            self.lead.dragging = Some(next);
+            cx.notify();
+        }
+    }
+
+    fn end_resize(&mut self, cx: &mut Context<Self>) {
+        self.lead.resize_from = None;
+        if let Some(width) = self.lead.dragging.take() {
+            self.state.lead.width = width;
             self.save();
             cx.notify();
         }
@@ -931,11 +949,30 @@ impl Navigation {
         &mut self,
         project: &str,
         lead: &LeadView,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let width = self.state.lead.width_in(self.split_row(window, cx));
+        let row = self.lead.split.get();
+        let width = self
+            .lead
+            .dragging
+            .unwrap_or_else(|| self.state.lead.width_in(row));
+        // Read in render, the tracker is empty; the row's width comes from the last prepaint.
+        let measure = {
+            let (split, nav) = (self.lead.split.clone(), cx.entity_id());
+            canvas(
+                move |bounds, window, cx| {
+                    let row = f32::from(bounds.size.width) / Self::css_px(window);
+                    if (split.get() - row).abs() > 0.5 {
+                        split.set(row);
+                        cx.defer(move |cx| cx.notify(nav));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
         // A tab still waiting on its row keeps the spinner, not the tab's placeholder.
         let opened = self.lead_model(cx).is_some();
         let chat = match self.lead.chat.as_ref().filter(|_| opened) {
@@ -1001,6 +1038,15 @@ impl Navigation {
                         this.resize_lead(f32::from(e.event.position.x), window, cx)
                     },
                 ))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_resize(cx)),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_resize(cx)),
+                )
+                .child(measure)
                 .child(
                     div()
                         .relative()

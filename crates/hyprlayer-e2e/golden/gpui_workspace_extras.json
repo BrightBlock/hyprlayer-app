@@ -1,0 +1,184 @@
+{
+  "scenario": "gpui_workspace_extras",
+  "steps": [
+    {
+      "step": "Remote Control's toggle names its state while the Lead is not running",
+      "guards": [
+        {
+          "guard": "off, then on with no link yet, in Tauri's words",
+          "ok": true,
+          "evidence": {
+            "off": [
+              "Turn on Remote Control to reach this Lead from the Claude app"
+            ],
+            "waiting": [
+              "Remote Control is on. The Claude app link appears when the Lead is running. Click to turn it off."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the Lead running and its link in, the toggle says how to turn it off",
+      "guards": [
+        {
+          "guard": "the open dock's toggle reads on, with no link wording",
+          "ok": true,
+          "evidence": {
+            "live": [
+              "Remote Control is on. Click to turn it off."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the splitter resizes the Lead panel live and saves on release, as useDraggedSize does",
+      "guards": [
+        {
+          "guard": "while held the panel follows the pointer and nothing is saved; the release saves it",
+          "ok": true,
+          "evidence": {
+            "before": 300.0,
+            "heldSaved": 300.0,
+            "heldShown": 359.0,
+            "after": 360.0
+          }
+        }
+      ]
+    },
+    {
+      "step": "a narrower window keeps the chat at 360 at least",
+      "guards": [
+        {
+          "guard": "the panel gives way so the chat beside it keeps 360",
+          "ok": true,
+          "evidence": {
+            "chatKeeps360": true,
+            "panelAtLeast240": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a session the Lead spawned names it on hover, and so does the presence badge",
+      "guards": [
+        {
+          "guard": "Spawned by names the parent, and presence lists every viewing device",
+          "ok": true,
+          "evidence": {
+            "spawned": true,
+            "devices": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "the scripts dock's buttons carry Tauri's titles, docked at the bottom and on the right",
+      "guards": [
+        {
+          "guard": "minimize, position, new terminal, clear, Run and options read as Tauri's",
+          "ok": true,
+          "evidence": {
+            "bottom": [
+              {
+                "id": "scripts-dock:minimize",
+                "tips": [
+                  "Minimize to sidebar"
+                ]
+              },
+              {
+                "id": "scripts-dock:position",
+                "tips": [
+                  "Dock to right sidebar"
+                ]
+              },
+              {
+                "id": "scripts-dock:new-terminal",
+                "tips": [
+                  "New terminal"
+                ]
+              },
+              {
+                "id": "scripts-dock:clear",
+                "tips": []
+              },
+              {
+                "id": "scripts-dock:run",
+                "tips": []
+              },
+              {
+                "id": "scripts-dock:options",
+                "tips": [
+                  "Script options"
+                ]
+              }
+            ],
+            "afterRun": {
+              "clear": [
+                "Clear output"
+              ]
+            },
+            "right": {
+              "position": [
+                "Dock to bottom"
+              ],
+              "minimize": [
+                "Collapse"
+              ],
+              "runIsLabelAndKey": true,
+              "unset": [
+                "No script configured. Use Configure to add one"
+              ],
+              "folded": [
+                "Expand"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "⌘⇧B from the right dock's focused shell hides the aside and leaves the chords working",
+      "guards": [
+        {
+          "guard": "the first chord hides the aside, and the next one shows it again",
+          "ok": true,
+          "evidence": {
+            "hid": true,
+            "back": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the web preview's Reload and Open in browser carry their titles",
+      "guards": [
+        {
+          "guard": "Reload and Open in browser, as WebPreviewTab's titles",
+          "ok": true,
+          "evidence": {
+            "reload": [
+              "Reload"
+            ],
+            "open": [
+              "Open in browser"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "archiving the workstream drops its dock view",
+      "guards": [
+        {
+          "guard": "the view is held while the workstream is live, and gone once it is archived",
+          "ok": true,
+          "evidence": {
+            "views": []
+          }
+        }
+      ]
+    }
+  ]
+}

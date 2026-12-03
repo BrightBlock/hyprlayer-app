@@ -73,6 +73,8 @@ pub struct KnowledgeGraph {
     gesture: Gesture,
     fade: Option<Fade>,
     pulse_origin: Instant,
+    /// The hub the pulse runs under; Tauri keys `kg-pulse` to it, so another hub restarts it.
+    pulse_hub: Option<String>,
     /// When this view was made; the dump measures `pulse_origin` from it.
     born: Instant,
     /// The phase the pulse paused at when the window went inactive.
@@ -102,6 +104,7 @@ impl KnowledgeGraph {
             gesture: Gesture::Idle,
             fade: None,
             pulse_origin: cx.background_executor().now(),
+            pulse_hub: None,
             born: cx.background_executor().now(),
             pulse_frozen: None,
             pulses: 0,
@@ -134,6 +137,12 @@ impl KnowledgeGraph {
                 .spawn(async move { graph::lay_out(&full) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let hub = layout.hub.map(|i| layout.nodes[i].id.clone());
+                if hub != this.pulse_hub {
+                    this.pulse_origin = cx.background_executor().now();
+                    this.pulse_frozen = this.pulse_frozen.map(|_| 0.0);
+                    this.pulse_hub = hub;
+                }
                 this.layout = Some(Arc::new(layout));
                 cx.notify();
             });

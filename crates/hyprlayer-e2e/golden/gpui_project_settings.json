@@ -225,6 +225,19 @@
       ]
     },
     {
+      "step": "a branch type committed unchanged is saved again, as Tauri's editor does",
+      "guards": [
+        {
+          "guard": "Enter on an unchanged row sends the list, so the read-only dir refuses it",
+          "ok": true,
+          "evidence": {
+            "sent": true,
+            "rowClosed": true
+          }
+        }
+      ]
+    },
+    {
       "step": "a refused script save shows its note, not Saving…, and close sends the edit again",
       "guards": [
         {
