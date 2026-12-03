@@ -27,14 +27,28 @@ fn tab_keys(dump: &Value) -> Vec<String> {
         .collect()
 }
 
+fn tab_count(dump: &Value) -> usize {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .count()
+}
+
 fn open(shell: &mut Shell, ws: &str) -> bool {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
 }
 
 /// Shows the tab keyed `key` and closes it; `tab.close` keeps a workstream's last tab, so another opens first.
+/// The `+` is clicked: off macOS a focused terminal takes `tab.new`'s ctrl+t, as xterm does.
 fn close_tab(shell: &mut Shell, key: &str) -> bool {
-    let added = shell.chord("tab.new").1;
+    let d = shell.dump();
+    let count = tab_count(&d);
+    let pane = d["shell"]["tabs"]["focused"].as_u64().unwrap_or(1);
+    let added =
+        shell.click(&format!("tab-new:{pane}")) && shell.wait(SETTLE, |d| tab_count(d) > count).0;
     let back = select(shell, key);
     let closing = shell.chord("tab.close").1;
     let gone = shell
