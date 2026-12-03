@@ -270,6 +270,12 @@ impl DockView {
             .any(|v| v.focus_handle(cx).contains_focused(window, cx))
     }
 
+    /// `ScriptDock` remounts per workstream and position, so its strip starts at the first tab.
+    pub(super) fn restart_strip(&mut self) {
+        self.tabs_scroll = ScrollHandle::new();
+        self.tabs_overflow = (false, false);
+    }
+
     /// A hidden terminal keeps focus otherwise, and no chord would reach the shell.
     pub(super) fn release_focus(&self, window: &mut Window, cx: &mut App) {
         if self.holds_focus(window, cx) {

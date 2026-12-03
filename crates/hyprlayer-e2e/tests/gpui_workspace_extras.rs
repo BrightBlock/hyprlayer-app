@@ -385,12 +385,13 @@ fn gpui_workspace_extras() {
 
     j.step("a dock that moves starts its tab strip at the first tab, as ScriptDock's remount does");
     shell.resize(1180.0, 900.0);
+    let shells = |d: &Value| scripts(d)["dock"]["shells"].as_array().map_or(0, Vec::len);
+    let before = shells(&shell.dump());
     for _ in 0..4 {
         shell.click("scripts-dock:new-terminal");
     }
     let (over, _) = shell.wait(SETTLE, |d| {
-        scripts(d)["dock"]["shells"].as_array().map(Vec::len) == Some(5)
-            && painted(d, "scripts-dock:tabs-right")
+        shells(d) == before + 4 && painted(d, "scripts-dock:tabs-right")
     });
     shell.click("scripts-dock:tabs-right");
     let (scrolled, _) = shell.wait(SETTLE, |d| painted(d, "scripts-dock:tabs-left"));

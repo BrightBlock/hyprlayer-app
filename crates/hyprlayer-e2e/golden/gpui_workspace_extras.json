@@ -152,6 +152,27 @@
       ]
     },
     {
+      "step": "a dock that moves starts its tab strip at the first tab, as ScriptDock's remount does",
+      "guards": [
+        {
+          "guard": "at the bottom the strip shows its first tabs, with only the right arrow",
+          "ok": true,
+          "evidence": {
+            "overflowed": true,
+            "scrolled": true,
+            "left": false
+          }
+        },
+        {
+          "guard": "a click on the Run tab picks it rather than scrolling the strip",
+          "ok": true,
+          "evidence": {
+            "tab": "run"
+          }
+        }
+      ]
+    },
+    {
       "step": "the web preview's Reload and Open in browser carry their titles",
       "guards": [
         {
