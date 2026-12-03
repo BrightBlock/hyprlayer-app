@@ -282,16 +282,7 @@ fn terminal_box(view: &Entity<TerminalView>, height: f32, t: Tokens) -> Div {
         .border_1()
         .border_color(t.edge)
         .bg(t.surface)
-        .child(
-            div()
-                .absolute()
-                .top(zpx(8.0))
-                .bottom(zpx(8.0))
-                .left(zpx(8.0))
-                .right(zpx(8.0))
-                .overflow_hidden()
-                .child(view.clone()),
-        )
+        .child(view.clone())
 }
 
 struct Shell {

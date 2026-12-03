@@ -73,6 +73,23 @@ impl Metrics {
             count(area.height, self.cell.height),
         )
     }
+
+    /// Where the grid that fits `area` sits: centred, so what no whole cell fills splits evenly.
+    pub fn place(&self, area: Bounds<Pixels>) -> Bounds<Pixels> {
+        let (cols, rows) = self.fit(area.size);
+        let grid = size(
+            self.cell.width * f32::from(cols),
+            self.cell.height * f32::from(rows),
+        );
+        let half = |room: Pixels, used: Pixels| px((f32::from(room - used) / 2.0).round().max(0.0));
+        Bounds::new(
+            point(
+                area.origin.x + half(area.size.width, grid.width),
+                area.origin.y + half(area.size.height, grid.height),
+            ),
+            grid,
+        )
+    }
 }
 
 /// Each painted row's text, laid by column: what the E2E tier and the drive bridge read back.
@@ -178,7 +195,7 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let origin = bounds.origin;
+    let origin = m.place(bounds).origin;
     window.paint_quad(fill(bounds, colors.background));
     for (y, runs) in s.lines.iter().enumerate() {
         for run in runs {

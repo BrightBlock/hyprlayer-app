@@ -34,6 +34,16 @@
           }
         },
         {
+          "guard": "the grid fits inside Tauri's 8px inset, centred: left gap equals right, top equals bottom",
+          "ok": true,
+          "evidence": {
+            "fit": true,
+            "even": true,
+            "uneven": true,
+            "uneven_rows": false
+          }
+        },
+        {
           "guard": "frames are acked once written into the FrameScreen",
           "ok": true,
           "evidence": {
@@ -287,6 +297,33 @@
             },
             "kind": "agent"
           }
+        },
+        {
+          "guard": "the agent's full-width ruler sits centred inside the 8px inset at each size",
+          "ok": true,
+          "evidence": {
+            "1400x900": {
+              "fit": true,
+              "even": true,
+              "uneven": true,
+              "uneven_rows": false,
+              "ruler": true
+            },
+            "1400x860": {
+              "fit": true,
+              "even": true,
+              "uneven": true,
+              "uneven_rows": true,
+              "ruler": true
+            },
+            "1180x620": {
+              "fit": true,
+              "even": true,
+              "uneven": true,
+              "uneven_rows": false,
+              "ruler": true
+            }
+          }
         }
       ]
     },
@@ -331,8 +368,8 @@
             "drawerOffTerminal": null,
             "leakedAfterOverlay": 0,
             "refit": [
-              150,
-              56
+              148,
+              55
             ]
           }
         }
@@ -442,6 +479,16 @@
             "hidden_before": true,
             "shown": true,
             "typed": true
+          }
+        },
+        {
+          "guard": "the dock's shell sits centred inside the same 8px inset",
+          "ok": true,
+          "evidence": {
+            "fit": true,
+            "even": true,
+            "uneven": true,
+            "uneven_rows": true
           }
         }
       ]
