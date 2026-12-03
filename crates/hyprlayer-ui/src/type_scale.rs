@@ -5,7 +5,10 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use gpui::{div, DefiniteLength, Div, FontFeatures, FontWeight, ParentElement, Rems, Styled};
+use gpui::{
+    div, App, DefiniteLength, Div, FontFeatures, FontWeight, ParentElement, Pixels, Rems, Styled,
+    Window,
+};
 
 use crate::scale::zpx;
 
@@ -86,6 +89,21 @@ impl Type {
 
     pub fn leading(self, ratio: f32) -> DefiniteLength {
         line_height(self.spec().size * text_scale() * ratio)
+    }
+
+    /// CSS's `ch`: the advance of "0" in this token's face, at the window's zoom.
+    pub fn ch(self, window: &Window, cx: &App) -> Pixels {
+        let spec = self.spec();
+        let text = cx.text_system();
+        let font = gpui::Font {
+            weight: spec.weight,
+            ..gpui::font(spec.family)
+        };
+        text.ch_advance(
+            text.resolve_font(&font),
+            self.size().to_pixels(window.rem_size()),
+        )
+        .unwrap_or_default()
     }
 }
 

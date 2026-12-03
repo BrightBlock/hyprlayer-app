@@ -73,6 +73,8 @@ pub struct KnowledgeGraph {
     gesture: Gesture,
     fade: Option<Fade>,
     pulse_origin: Instant,
+    /// When this view was made; the dump measures `pulse_origin` from it.
+    born: Instant,
     /// The phase the pulse paused at when the window went inactive.
     pulse_frozen: Option<f64>,
     /// Frames the pulse asked for, so a test can tell them from the slow clock's.
@@ -100,6 +102,7 @@ impl KnowledgeGraph {
             gesture: Gesture::Idle,
             fade: None,
             pulse_origin: cx.background_executor().now(),
+            born: cx.background_executor().now(),
             pulse_frozen: None,
             pulses: 0,
             edge_peak: Rc::default(),
@@ -331,6 +334,7 @@ impl KnowledgeGraph {
             "view": { "scale": self.view.scale, "tx": self.view.tx, "ty": self.view.ty },
             "pulse": layout.and_then(|l| l.hub).map(|_| self.pulse_state),
             "pulses": self.pulses,
+            "pulseOrigin": self.pulse_origin.saturating_duration_since(self.born).as_millis() as u64,
             "edgePeak": self.edge_peak.get(),
             "opened": self.opened,
         })

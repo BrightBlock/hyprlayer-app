@@ -38,6 +38,18 @@ const DOCS: [(&str, &str); 3] = [
     ),
 ];
 
+/// Two more docs relating to the note, which then outranks the research doc as the hub.
+const HUB_DOCS: [(&str, &str); 2] = [
+    (
+        "notes/dashboard-log.md",
+        "---\ntitle: Dashboard log\ntype: note\nrelated:\n  - Dashboard note\n---\n\n# Log\n",
+    ),
+    (
+        "notes/dashboard-spec.md",
+        "---\ntitle: Dashboard spec\ntype: note\nrelated:\n  - Dashboard note\n---\n\n# Spec\n",
+    ),
+];
+
 /// The tables `list_all_workstreams` and `query_docs` read, renamed away so both reads fail.
 fn hide_tables(db: &rusqlite::Connection, hidden: bool) {
     for table in ["workstreams", "doc_agents"] {
@@ -528,6 +540,28 @@ fn gpui_dashboard() {
         "the pulse draws its own frames, capped, and nothing else draws",
         pulsed > 0 && pulsed <= cap && drawn <= ticked + pulsed,
         json!({ "pulses": pulsed > 0, "capped": pulsed <= cap, "unaccounted": drawn.saturating_sub(ticked + pulsed) }),
+    );
+
+    j.step("a doc that moves the hub restarts its pulse, as Tauri's ring remounts on the new node");
+    let origin = |d: &Value| graph(d)["pulseOrigin"].as_f64();
+    let before = origin(&shell.dump());
+    for (i, (rel, body)) in (DOCS.len() as u64..).zip(HUB_DOCS) {
+        let path = shared.join(rel);
+        std::fs::write(&path, body).expect("write a doc");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i * 60)))
+            .expect("pin the doc's mtime");
+    }
+    let (moved, d) = shell.wait(SETTLE, |d| {
+        graph(d)["hub"] == json!(note_doc) && graph(d)["pulse"] == json!("running")
+    });
+    let after = origin(&d);
+    j.guard(
+        "the note becomes the hub, and its pulse starts later than the old hub's",
+        moved && before.is_some() && after > before,
+        json!({ "hub": graph(&d)["hub"], "restarted": after > before }),
     );
     // The fleet's own frames are measured below with the pulse paused.
     shell.set_active(false);

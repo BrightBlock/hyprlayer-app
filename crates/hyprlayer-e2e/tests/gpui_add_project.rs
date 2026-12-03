@@ -127,6 +127,7 @@ fn gpui_add_project() {
     });
 
     j.step("the sidebar's add button opens the wizard on Clone, at the server's repos root");
+    std::fs::write(gh.join("SLOW_REPOS"), "4").expect("hold the recent repos read");
     shell.click("projects-add");
     // Location arrives with the bootstrap read.
     let (opened, d) = shell.wait(SETTLE, |d| {
@@ -146,6 +147,13 @@ fn gpui_add_project() {
             "location": add(&d)["location"],
             "primary": add(&d)["primary"],
         }),
+    );
+    let (spinning, _) = shell.wait(SETTLE, |d| painted(d, "add-recents-loading:spinner"));
+    std::fs::remove_file(gh.join("SLOW_REPOS")).expect("let the repos read through");
+    j.guard(
+        "while the recent repos load, their row turns Spinner's glyph",
+        spinning,
+        json!({ "spinning": spinning }),
     );
 
     j.step("a clone of a URL that does not exist shows its error and the dialog stays");
@@ -208,6 +216,12 @@ fn gpui_add_project() {
                 .as_deref()
                 == Some("# upstream\n"),
         json!({ "route": d["shell"]["route"], "source": source(&io, &client, &cloned) }),
+    );
+    let (docked, _) = shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+    j.guard(
+        "its board shows the Lead dock without a restart",
+        docked,
+        json!({ "leadDock": docked }),
     );
 
     j.step("project.open opens the wizard on disk; a git repository imports in place");
@@ -435,6 +449,38 @@ fn gpui_add_project() {
         json!({ "route": d["shell"]["route"], "pushed": has_branch(&sandbox, &renamed, "main") }),
     );
 
+    j.step("Enter in the stalled panel's name submits the form again, as Tauri's does");
+    shell.click("projects-add");
+    shell.wait(SETTLE, |d| painted(d, "add-mode-create"));
+    shell.click("add-mode-create");
+    shell.wait(SETTLE, |d| {
+        add(d)["owners"] == json!("ready") && painted(d, "add-name")
+    });
+    fill(&mut shell, "add-name", "cosmos");
+    fill(&mut shell, "add-create-location", &path(&made));
+    shell.wait(SETTLE, |d| primary(d) == ("Next", true));
+    shell.click("add-next");
+    shell.wait(SETTLE, |d| phase(d) == "thoughts" && primary(d).1);
+    std::fs::write(gh.join("FAIL"), "").expect("fail gh");
+    shell.click("add-submit");
+    let (stalled, _) = shell.wait(SETTLE, |d| {
+        phase(d) == "stalled" && add(d)["progress"]["push"] == json!("skipped")
+    });
+    std::fs::remove_file(gh.join("FAIL")).expect("let gh through");
+    shell.click("add-retry-name");
+    shell.key("enter");
+    // The folder from the first create is taken, so the resend fails on step 2.
+    let (resent, d) = shell.wait(SETTLE, |d| {
+        phase(d) == "thoughts" && add(d)["error"].is_string()
+    });
+    j.guard(
+        "create_project goes out again and its refusal shows on the Thoughts step",
+        stalled && resent && painted(&d, "add-error"),
+        json!({ "phase": phase(&d), "error": add(&d)["error"].is_string() }),
+    );
+    shell.key("escape");
+    shell.dismissed(|d| add(d).is_null());
+
     j.step("the server picker lists the server's folders, filters, descends and hands one back");
     // Browse opens it only for a remote host, which this sandbox is not, so it is opened directly.
     let chosen = Rc::new(RefCell::new(None::<String>));
@@ -503,6 +549,25 @@ fn gpui_add_project() {
     );
     shell.click("add-cancel");
     shell.wait(SETTLE, |d| add(d).is_null());
+
+    j.step("a repository imported by another client shows its Lead dock");
+    let outside = sandbox.fixture_repo("outside", &[("README.md", "# outside\n")]);
+    let outside_path = io
+        .handle()
+        .block_on(client.import_project(path(&outside), None, None, None, None, None))
+        .map(|p| p.path)
+        .unwrap_or_default();
+    let row = format!("projects:{outside_path}");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+    let (docked, d) = shell.wait(SETTLE, |d| {
+        open_at(d, &outside_path) && painted(d, "lead-dock")
+    });
+    j.guard(
+        "the projects change that lists it refreshes the Leads too",
+        listed && docked,
+        json!({ "listed": listed, "leadDock": painted(&d, "lead-dock") }),
+    );
 
     shell.quit();
     drop(server);

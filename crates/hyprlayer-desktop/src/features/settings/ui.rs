@@ -588,6 +588,23 @@ pub struct Menus {
     reveal: Cell<bool>,
 }
 
+impl Menus {
+    /// The open list's box and how far it scrolls.
+    pub fn dump(&self) -> Value {
+        let (b, offset, max) = (
+            self.scroll.bounds(),
+            self.scroll.offset(),
+            self.scroll.max_offset(),
+        );
+        json!({
+            "open": self.open,
+            "bounds": self.open.as_ref().map(|_| [b.left(), b.top(), b.right(), b.bottom()].map(f32::from)),
+            "offset": -f32::from(offset.y),
+            "max": f32::from(max.y),
+        })
+    }
+}
+
 /// `DropdownSelect`'s placement, measured from the trigger when the list opens.
 #[derive(Clone, Copy, Default)]
 struct Placement {

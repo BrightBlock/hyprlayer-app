@@ -277,6 +277,7 @@ impl Scripts {
             "maximized": self.dock.size == state::Size::Maximized,
             "running": !self.running.is_empty(),
             "dock": dock,
+            "views": self.views.keys().collect::<std::collections::BTreeSet<_>>(),
         })
     }
 }
