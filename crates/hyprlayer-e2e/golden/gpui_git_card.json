@@ -2,27 +2,38 @@
   "scenario": "gpui_git_card",
   "steps": [
     {
-      "step": "the workstream page opens with the GIT section in its aside",
       "guards": [
         {
+          "evidence": {},
           "guard": "the GIT section's Pull Request card paints",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "the workstream page opens with the GIT section in its aside"
     },
     {
-      "step": "a 900px window with the aside dragged to 420px",
       "guards": [
         {
-          "guard": "the aside sits inside the window, the card inside the aside, and the heading, branch chip, merge target and attach link inside the card",
-          "ok": true,
           "evidence": {
-            "window": 900.0,
             "aside": {
               "left": 481.0,
               "right": 900.0,
               "width": 419.0
+            },
+            "attach": {
+              "left": 504.0,
+              "right": 669.0,
+              "width": 165.0
+            },
+            "base": {
+              "left": 817.0,
+              "right": 876.0,
+              "width": 59.0
+            },
+            "branch": {
+              "left": 505.0,
+              "right": 795.0,
+              "width": 290.0
             },
             "card": {
               "left": 494.0,
@@ -34,37 +45,37 @@
               "right": 877.0,
               "width": 373.0
             },
-            "branch": {
-              "left": 505.0,
-              "right": 795.0,
-              "width": 290.0
+            "window": 900.0
+          },
+          "guard": "the aside sits inside the window, the card inside the aside, and the heading, branch chip, merge target and attach link inside the card",
+          "ok": true
+        }
+      ],
+      "step": "a 900px window with the aside dragged to 420px"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "aside": {
+              "left": 389.0,
+              "right": 900.0,
+              "width": 511.0
+            },
+            "attach": {
+              "left": 412.0,
+              "right": 577.0,
+              "width": 165.0
             },
             "base": {
               "left": 817.0,
               "right": 876.0,
               "width": 59.0
             },
-            "attach": {
-              "left": 504.0,
-              "right": 669.0,
-              "width": 165.0
-            }
-          }
-        }
-      ]
-    },
-    {
-      "step": "a 900px window with the aside dragged to 700px",
-      "guards": [
-        {
-          "guard": "the aside sits inside the window, the card inside the aside, and the heading, branch chip, merge target and attach link inside the card",
-          "ok": true,
-          "evidence": {
-            "window": 900.0,
-            "aside": {
-              "left": 389.0,
-              "right": 900.0,
-              "width": 511.0
+            "branch": {
+              "left": 413.0,
+              "right": 795.0,
+              "width": 382.0
             },
             "card": {
               "left": 402.0,
@@ -76,37 +87,37 @@
               "right": 877.0,
               "width": 465.0
             },
-            "branch": {
-              "left": 413.0,
-              "right": 795.0,
-              "width": 382.0
-            },
-            "base": {
-              "left": 817.0,
-              "right": 876.0,
-              "width": 59.0
-            },
-            "attach": {
-              "left": 412.0,
-              "right": 577.0,
-              "width": 165.0
-            }
-          }
+            "window": 900.0
+          },
+          "guard": "the aside sits inside the window, the card inside the aside, and the heading, branch chip, merge target and attach link inside the card",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a 900px window with the aside dragged to 700px"
     },
     {
-      "step": "a 1400px window with the aside dragged to 420px",
       "guards": [
         {
-          "guard": "the aside sits inside the window, the card inside the aside, and the heading, branch chip, merge target and attach link inside the card",
-          "ok": true,
           "evidence": {
-            "window": 1400.0,
             "aside": {
               "left": 981.0,
               "right": 1400.0,
               "width": 419.0
+            },
+            "attach": {
+              "left": 1004.0,
+              "right": 1169.0,
+              "width": 165.0
+            },
+            "base": {
+              "left": 1317.0,
+              "right": 1376.0,
+              "width": 59.0
+            },
+            "branch": {
+              "left": 1005.0,
+              "right": 1295.0,
+              "width": 290.0
             },
             "card": {
               "left": 994.0,
@@ -118,37 +129,37 @@
               "right": 1377.0,
               "width": 373.0
             },
-            "branch": {
-              "left": 1005.0,
-              "right": 1295.0,
-              "width": 290.0
+            "window": 1400.0
+          },
+          "guard": "the aside sits inside the window, the card inside the aside, and the heading, branch chip, merge target and attach link inside the card",
+          "ok": true
+        }
+      ],
+      "step": "a 1400px window with the aside dragged to 420px"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "aside": {
+              "left": 701.0,
+              "right": 1400.0,
+              "width": 699.0
+            },
+            "attach": {
+              "left": 724.0,
+              "right": 889.0,
+              "width": 165.0
             },
             "base": {
               "left": 1317.0,
               "right": 1376.0,
               "width": 59.0
             },
-            "attach": {
-              "left": 1004.0,
-              "right": 1169.0,
-              "width": 165.0
-            }
-          }
-        }
-      ]
-    },
-    {
-      "step": "a 1400px window with the aside dragged to 700px",
-      "guards": [
-        {
-          "guard": "the aside sits inside the window, the card inside the aside, and the heading, branch chip, merge target and attach link inside the card",
-          "ok": true,
-          "evidence": {
-            "window": 1400.0,
-            "aside": {
-              "left": 701.0,
-              "right": 1400.0,
-              "width": 699.0
+            "branch": {
+              "left": 725.0,
+              "right": 1295.0,
+              "width": 570.0
             },
             "card": {
               "left": 714.0,
@@ -160,24 +171,13 @@
               "right": 1377.0,
               "width": 653.0
             },
-            "branch": {
-              "left": 725.0,
-              "right": 1295.0,
-              "width": 570.0
-            },
-            "base": {
-              "left": 1317.0,
-              "right": 1376.0,
-              "width": 59.0
-            },
-            "attach": {
-              "left": 724.0,
-              "right": 889.0,
-              "width": 165.0
-            }
-          }
+            "window": 1400.0
+          },
+          "guard": "the aside sits inside the window, the card inside the aside, and the heading, branch chip, merge target and attach link inside the card",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a 1400px window with the aside dragged to 700px"
     }
   ]
 }

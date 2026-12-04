@@ -2,116 +2,116 @@
   "scenario": "gpui_sign_in_focus",
   "steps": [
     {
-      "step": "Discover, open and empty, lists the repositories on the way back",
       "guards": [
         {
-          "guard": "signed in elsewhere: the rows appear with no click",
-          "ok": true,
           "evidence": {
-            "empty": true,
             "body": {
               "kind": "rows",
               "repos": [
                 {
+                  "age": "",
+                  "cloned": false,
+                  "description": null,
+                  "name": "aurora",
                   "nameWithOwner": "e2e/aurora",
                   "owner": "e2e",
-                  "name": "aurora",
-                  "description": null,
                   "private": false,
-                  "url": "https://github.com/e2e/aurora",
-                  "cloned": false,
-                  "age": ""
+                  "url": "https://github.com/e2e/aurora"
                 }
               ]
-            }
-          }
+            },
+            "empty": true
+          },
+          "guard": "signed in elsewhere: the rows appear with no click",
+          "ok": true
         },
         {
-          "guard": "a list just read is not read again",
-          "ok": true,
           "evidence": {
             "same": true
-          }
+          },
+          "guard": "a list just read is not read again",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Discover, open and empty, lists the repositories on the way back"
     },
     {
-      "step": "Add project's owners and recent repos are read again on the way back",
       "guards": [
         {
-          "guard": "the owners arrive",
-          "ok": true,
           "evidence": {
             "before": true,
             "owners": "ready"
-          }
+          },
+          "guard": "the owners arrive",
+          "ok": true
         },
         {
-          "guard": "the recent repos arrive",
-          "ok": true,
           "evidence": {
             "before": true,
             "listed": true
-          }
+          },
+          "guard": "the recent repos arrive",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Add project's owners and recent repos are read again on the way back"
     },
     {
-      "step": "the GitHub login is read again on the way back",
       "guards": [
         {
-          "guard": "the login appears",
-          "ok": true,
           "evidence": {
             "before": true,
             "github": {
-              "username": "{\"login\":\"e2e\"}",
+              "error": null,
               "loaded": true,
-              "error": null
+              "username": "{\"login\":\"e2e\"}"
             }
-          }
+          },
+          "guard": "the login appears",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the GitHub login is read again on the way back"
     },
     {
-      "step": "the Claude tab's account and models are read again on the way back",
       "guards": [
         {
-          "guard": "connected, with the account's model",
-          "ok": true,
           "evidence": {
             "before": true,
             "connected": true,
             "models": 1
-          }
+          },
+          "guard": "connected, with the account's model",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the Claude tab's account and models are read again on the way back"
     },
     {
-      "step": "the Codex tab's account is read again on the way back",
       "guards": [
         {
-          "guard": "signed in",
-          "ok": true,
           "evidence": {
             "before": true,
             "method": "chatgpt"
-          }
+          },
+          "guard": "signed in",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the Codex tab's account is read again on the way back"
     },
     {
-      "step": "the OpenCode tab's keys are read again on the way back",
       "guards": [
         {
-          "guard": "the key is listed",
-          "ok": true,
           "evidence": {
             "before": true,
             "listed": 1
-          }
+          },
+          "guard": "the key is listed",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the OpenCode tab's keys are read again on the way back"
     }
   ]
 }

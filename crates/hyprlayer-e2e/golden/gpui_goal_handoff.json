@@ -2,167 +2,173 @@
   "scenario": "gpui_goal_handoff",
   "steps": [
     {
-      "step": "a met plan goal's card hands off to validation, review and ship",
       "guards": [
         {
-          "guard": "the goal is met, and its card says so with the condition and Validate plan, Review changes and Ship",
-          "ok": true,
           "evidence": {
-            "status": "met",
-            "title": "Goal met",
             "body": true,
             "buttons": [
               "goal-handoff-validate",
               "goal-handoff-review",
               "goal-handoff-ship"
-            ]
-          }
+            ],
+            "status": "met",
+            "title": "Goal met"
+          },
+          "guard": "the goal is met, and its card says so with the condition and Validate plan, Review changes and Ship",
+          "ok": true
         },
         {
-          "guard": "the ready card steps aside while the met goal offers the next step",
-          "ok": true,
           "evidence": {
-            "phase": "choosing",
             "held": true,
+            "phase": "choosing",
             "ready": false
-          }
+          },
+          "guard": "the ready card steps aside while the met goal offers the next step",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a met plan goal's card hands off to validation, review and ship"
     },
     {
-      "step": "the goal's iteration divider counts it against the limit, and its checks close it",
       "guards": [
         {
-          "guard": "the divider reads Iteration 1 of the goal's limit with its time and spend, and a strip closes it with its checks",
-          "ok": true,
           "evidence": {
-            "first": "Iteration 1 of 10",
-            "parts": 3,
             "checks": [
               {
+                "failed": false,
                 "n": 1,
-                "summary": "All 2 passed",
-                "failed": false
+                "summary": "All 2 passed"
               }
-            ]
-          }
+            ],
+            "first": "Iteration 1 of 10",
+            "parts": 3
+          },
+          "guard": "the divider reads Iteration 1 of the goal's limit with its time and spend, and a strip closes it with its checks",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the goal's iteration divider counts it against the limit, and its checks close it"
     },
     {
-      "step": "Validate plan starts a validate session linked to the goal's session, even one whose harness won't launch",
       "guards": [
         {
-          "guard": "one linked validate session, its tab opens with no toast, and the hand-off leaves the card",
-          "ok": true,
           "evidence": {
-            "validations": 1,
             "handoff": null,
-            "toast": null
-          }
+            "toast": null,
+            "validations": 1
+          },
+          "guard": "one linked validate session, its tab opens with no toast, and the hand-off leaves the card",
+          "ok": true
         },
         {
-          "guard": "once a validate step exists the goal no longer owns the next step, and the ready card returns",
-          "ok": true,
           "evidence": {
             "held": false,
             "ready": true
-          }
+          },
+          "guard": "once a validate step exists the goal no longer owns the next step, and the ready card returns",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Validate plan starts a validate session linked to the goal's session, even one whose harness won't launch"
     },
     {
-      "step": "a goal that carried a Validation check offers no Validate plan",
       "guards": [
         {
-          "guard": "met out of view, it posts Goal met under the workstream's title once",
-          "ok": true,
           "evidence": {
             "posted": [
               "Hand off: Goal met"
             ]
-          }
+          },
+          "guard": "met out of view, it posts Goal met under the workstream's title once",
+          "ok": true
         },
         {
-          "guard": "the card offers Review changes and Ship only",
-          "ok": true,
           "evidence": {
-            "status": "met",
             "buttons": [
               "goal-handoff-review",
               "goal-handoff-ship"
-            ]
-          }
+            ],
+            "status": "met"
+          },
+          "guard": "the card offers Review changes and Ship only",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a goal that carried a Validation check offers no Validate plan"
     },
     {
-      "step": "Ship opens G10's Ship check and Review changes opens the review",
       "guards": [
         {
-          "guard": "with work in the worktree both are enabled, Ship opens the check, and Review changes opens the review",
-          "ok": true,
           "evidence": {
             "enabled": [
               "goal-handoff-review",
               "goal-handoff-ship"
             ],
-            "shipCheck": true,
-            "review": true
-          }
+            "review": true,
+            "shipCheck": true
+          },
+          "guard": "with work in the worktree both are enabled, Ship opens the check, and Review changes opens the review",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Ship opens G10's Ship check and Review changes opens the review"
     },
     {
-      "step": "Ship follows one gate: a newer ended implement session outranks an older one still working",
       "guards": [
         {
-          "guard": "as Tauri's gate reads the newest implement session, Ship is enabled on the card and in the Changes panel, and the press opens the check",
-          "ok": true,
           "evidence": {
-            "settled": true,
             "enabled": [
               "goal-handoff-review",
               "goal-handoff-ship"
             ],
             "panel": {
+              "blocked": null,
               "livePr": false,
               "ready": true,
-              "blocked": null,
               "shipping": false
             },
+            "settled": true,
             "shipCheck": true
-          }
+          },
+          "guard": "as Tauri's gate reads the newest implement session, Ship is enabled on the card and in the Changes panel, and the press opens the check",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Ship follows one gate: a newer ended implement session outranks an older one still working"
     },
     {
-      "step": "the hand-off's Ship shows busy while a ship starts",
       "guards": [
         {
-          "guard": "Ship draws its spinner until the Ship session has started",
-          "ok": true,
           "evidence": {
-            "ship": {
-              "livePr": false,
-              "ready": true,
-              "blocked": null,
-              "shipping": true
-            },
             "busy": [
               "goal-handoff-ship"
-            ]
-          }
+            ],
+            "ship": {
+              "blocked": null,
+              "livePr": false,
+              "ready": true,
+              "shipping": true
+            }
+          },
+          "guard": "Ship draws its spinner until the Ship session has started",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the hand-off's Ship shows busy while a ship starts"
     },
     {
-      "step": "a goal out of view posts once as it pauses for a human, waits on an ask or fails; met in view posts nothing",
       "guards": [
         {
-          "guard": "a human pause, an ask and broken checks each post Tauri's title once",
-          "ok": true,
           "evidence": {
+            "failed": [
+              "Hand off: Goal failed: checks broken"
+            ],
+            "paused": [
+              [
+                "Hand off: Goal needs you: a decision is needed",
+                "which database?"
+              ]
+            ],
             "statuses": [
               [
                 "paused",
@@ -177,75 +183,69 @@
                 null
               ]
             ],
-            "paused": [
-              [
-                "Hand off: Goal needs you: a decision is needed",
-                "which database?"
-              ]
-            ],
             "waiting": [
               [
                 "Hand off: Goal needs you",
                 "Bash"
               ]
-            ],
-            "failed": [
-              "Hand off: Goal failed: checks broken"
             ]
-          }
+          },
+          "guard": "a human pause, an ask and broken checks each post Tauri's title once",
+          "ok": true
         },
         {
-          "guard": "met while its tab is shown and the window active, nothing posts",
-          "ok": true,
           "evidence": {
-            "opened": true,
-            "status": "met",
             "card": true,
-            "posted": []
-          }
+            "opened": true,
+            "posted": [],
+            "status": "met"
+          },
+          "guard": "met while its tab is shown and the window active, nothing posts",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a goal out of view posts once as it pauses for a human, waits on an ask or fails; met in view posts nothing"
     },
     {
-      "step": "a goal paused by harness crashes opens from the sessions popover on its transcript, and a reply relaunches it",
       "guards": [
         {
-          "guard": "the crash-paused session's tab shows its transcript and composer, not a blank placeholder",
-          "ok": true,
           "evidence": {
+            "opened": true,
             "pauseReason": "harness_crashes",
             "state": "crashed",
-            "opened": true,
             "view": true
-          }
+          },
+          "guard": "the crash-paused session's tab shows its transcript and composer, not a blank placeholder",
+          "ok": true
         },
         {
-          "guard": "a reply from that composer relaunches the session",
-          "ok": true,
           "evidence": {
             "live": true
-          }
+          },
+          "guard": "a reply from that composer relaunches the session",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a goal paused by harness crashes opens from the sessions popover on its transcript, and a reply relaunches it"
     },
     {
-      "step": "the sessions end",
       "guards": [
         {
-          "guard": "every session ended",
-          "ok": true,
           "evidence": {
             "failures": []
-          }
+          },
+          "guard": "every session ended",
+          "ok": true
         },
         {
-          "guard": "the server shuts down cleanly",
-          "ok": true,
           "evidence": {
             "exit": 0
-          }
+          },
+          "guard": "the server shuts down cleanly",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the sessions end"
     }
   ]
 }

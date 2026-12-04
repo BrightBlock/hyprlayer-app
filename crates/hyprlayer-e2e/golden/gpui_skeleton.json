@@ -2,28 +2,25 @@
   "scenario": "gpui_skeleton",
   "steps": [
     {
-      "step": "the desktop attaches and lists the imported project",
       "guards": [
         {
-          "guard": "it attaches to the running server through hyprlayer-client",
-          "ok": true,
           "evidence": {
             "connection": {
-              "state": "connected",
-              "outdated": false
+              "outdated": false,
+              "state": "connected"
             }
-          }
+          },
+          "guard": "it attaches to the running server through hyprlayer-client",
+          "ok": true
         },
         {
-          "guard": "the server answered the announce",
-          "ok": true,
           "evidence": {
             "transcriptSync": true
-          }
+          },
+          "guard": "the server answered the announce",
+          "ok": true
         },
         {
-          "guard": "the project is listed",
-          "ok": true,
           "evidence": {
             "projects": [
               {
@@ -31,109 +28,109 @@
                 "label": "demo"
               }
             ]
-          }
+          },
+          "guard": "the project is listed",
+          "ok": true
         },
         {
-          "guard": "its row is painted",
-          "ok": true,
           "evidence": {
             "row": "projects:$SANDBOX/home/code/demo"
-          }
+          },
+          "guard": "its row is painted",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the desktop attaches and lists the imported project"
     },
     {
-      "step": "a WorkstreamsChanged re-reads the workstreams list",
       "guards": [
         {
-          "guard": "the new workstream is listed",
-          "ok": true,
           "evidence": {
             "workstreams": [
               "GPUI refresh"
             ]
-          }
+          },
+          "guard": "the new workstream is listed",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "by a re-read the event asked for",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "its row is painted",
-          "ok": true,
           "evidence": {
             "row": "workstreams:$WS"
-          }
+          },
+          "guard": "its row is painted",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a WorkstreamsChanged re-reads the workstreams list"
     },
     {
-      "step": "a gap in runtime events re-reads every list",
       "guards": [
         {
-          "guard": "the stalled link drops events, and the desktop hears the gap",
-          "ok": true,
           "evidence": {
             "flooded_with": "LeadQueueChanged, which no list listens to"
-          }
+          },
+          "guard": "the stalled link drops events, and the desktop hears the gap",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "every list is read again after it",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "over the same connection",
-          "ok": true,
           "evidence": {
             "connection": {
-              "state": "connected",
-              "outdated": false
+              "outdated": false,
+              "state": "connected"
             }
-          }
+          },
+          "guard": "over the same connection",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a gap in runtime events re-reads every list"
     },
     {
-      "step": "the desktop shows a lost-link notice when its server is killed, then reconnects",
       "guards": [
         {
+          "evidence": {},
           "guard": "the server is gone",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "a lost-link notice shows over the shell, which stays up",
-          "ok": true,
           "evidence": {
             "state": "lost"
-          }
+          },
+          "guard": "a lost-link notice shows over the shell, which stays up",
+          "ok": true
         },
         {
-          "guard": "no list from the lost connection is reported as current",
-          "ok": true,
           "evidence": {
             "lists": {
               "projects": null,
-              "workstreams": null,
-              "sessions": null
+              "sessions": null,
+              "workstreams": null
             }
-          }
+          },
+          "guard": "no list from the lost connection is reported as current",
+          "ok": true
         },
         {
-          "guard": "it reconnects on its own pacing",
-          "ok": true,
           "evidence": {
             "connection": {
-              "state": "connected",
-              "outdated": false
+              "outdated": false,
+              "state": "connected"
             }
-          }
+          },
+          "guard": "it reconnects on its own pacing",
+          "ok": true
         },
         {
-          "guard": "the lists are read again on the new connection",
-          "ok": true,
           "evidence": {
             "projects": [
               "$SANDBOX/home/code/demo"
@@ -141,39 +138,42 @@
             "workstreams": [
               "GPUI refresh"
             ]
-          }
+          },
+          "guard": "the lists are read again on the new connection",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "the notice is gone",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "the desktop shows a lost-link notice when its server is killed, then reconnects"
     },
     {
-      "step": "Retry on the notice reconnects without waiting for the pacer",
       "guards": [
         {
+          "evidence": {},
           "guard": "the notice shows Retry while the server is down",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "the click starts an attempt itself, in the same turn",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "and reconnects",
-          "ok": true,
           "evidence": {
             "connection": {
-              "state": "connected",
-              "outdated": false
+              "outdated": false,
+              "state": "connected"
             }
-          }
+          },
+          "guard": "and reconnects",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Retry on the notice reconnects without waiting for the pacer"
     }
   ]
 }

@@ -2,237 +2,234 @@
   "scenario": "gpui_validate_flow",
   "steps": [
     {
-      "step": "while the implement turn runs, the plan waits on the build",
       "guards": [
         {
-          "guard": "the steps attach to the plan's implement session and show Implement, with no body",
-          "ok": true,
           "evidence": {
-            "stage": "implement",
-            "phase": "waiting",
             "badge": {
-              "label": "Implement",
-              "detail": "Phase 1 of 1"
+              "detail": "Phase 1 of 1",
+              "label": "Implement"
             },
-            "buttons": []
-          }
+            "buttons": [],
+            "phase": "waiting",
+            "stage": "implement"
+          },
+          "guard": "the steps attach to the plan's implement session and show Implement, with no body",
+          "ok": true
         },
         {
-          "guard": "the sidebar row's dot shows the turn running in it",
-          "ok": true,
           "evidence": {
             "dot": "working"
-          }
+          },
+          "guard": "the sidebar row's dot shows the turn running in it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "while the implement turn runs, the plan waits on the build"
     },
     {
-      "step": "a read of the running implement session that keeps failing backs off",
       "guards": [
         {
+          "evidence": {
+            "backedOff": true,
+            "tried": true
+          },
           "guard": "15 s of failures reads the session a few times, not every 1.5 s",
-          "ok": true,
-          "evidence": {
-            "tried": true,
-            "backedOff": true
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "a read of the running implement session that keeps failing backs off"
     },
     {
-      "step": "once the build ends, validation is offered",
       "guards": [
         {
-          "guard": "the Validate stage offers a new agent, a subagent, Skip and Implement until validated",
-          "ok": true,
           "evidence": {
-            "stage": "validate",
             "badge": {
-              "label": "Validate",
-              "detail": null
+              "detail": null,
+              "label": "Validate"
             },
             "buttons": [
               "validate-agent",
               "validate-inline",
               "validate-skip",
               "goal-implement-until-validated"
-            ]
-          }
+            ],
+            "stage": "validate"
+          },
+          "guard": "the Validate stage offers a new agent, a subagent, Skip and Implement until validated",
+          "ok": true
         },
         {
-          "guard": "with the finished turn's tab open, the row's dot reads ready for review",
-          "ok": true,
           "evidence": {
             "dot": "review"
-          }
+          },
+          "guard": "with the finished turn's tab open, the row's dot reads ready for review",
+          "ok": true
         }
-      ]
+      ],
+      "step": "once the build ends, validation is offered"
     },
     {
-      "step": "Implement until validated, reached by Tab and pressed with Space, opens the goal sheet with a validation check",
       "guards": [
         {
-          "guard": "the sheet starts from the plan with Validation on, in the implement session",
-          "ok": true,
           "evidence": {
-            "source": "plan",
-            "withValidation": true,
-            "validationRow": true,
-            "runIn": "this"
-          }
-        }
-      ]
-    },
-    {
-      "step": "Run until met… from the board's card reuses the live implement session building the plan",
-      "guards": [
-        {
-          "guard": "the sheet targets that session, not a new one",
-          "ok": true,
-          "evidence": {
-            "target": {
-              "kind": "session",
-              "id": "$IMPLEMENT"
-            },
             "runIn": "this",
-            "reusedPane": true
-          }
+            "source": "plan",
+            "validationRow": true,
+            "withValidation": true
+          },
+          "guard": "the sheet starts from the plan with Validation on, in the implement session",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Implement until validated, reached by Tab and pressed with Space, opens the goal sheet with a validation check"
     },
     {
-      "step": "a Validate in new agent the server refuses says so, and validation is still offered",
       "guards": [
         {
-          "guard": "the toast reads Validation didn't start, no validate session starts, and the choice stays",
-          "ok": true,
           "evidence": {
-            "toast": "Validation didn't start",
-            "validations": 0,
+            "reusedPane": true,
+            "runIn": "this",
+            "target": {
+              "id": "$IMPLEMENT",
+              "kind": "session"
+            }
+          },
+          "guard": "the sheet targets that session, not a new one",
+          "ok": true
+        }
+      ],
+      "step": "Run until met… from the board's card reuses the live implement session building the plan"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "phase": "choosing",
-            "step": null
-          }
+            "step": null,
+            "toast": "Validation didn't start",
+            "validations": 0
+          },
+          "guard": "the toast reads Validation didn't start, no validate session starts, and the choice stays",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a Validate in new agent the server refuses says so, and validation is still offered"
     },
     {
-      "step": "Validate in new agent starts a linked validate session",
       "guards": [
         {
-          "guard": "a start whose Plan panel left the screen mid-flight still opens the validate tab and records the step",
-          "ok": true,
           "evidence": {
-            "starting": true,
             "landed": true,
+            "starting": true,
             "step": "agent"
-          }
+          },
+          "guard": "a start whose Plan panel left the screen mid-flight still opens the validate tab and records the step",
+          "ok": true
         },
         {
-          "guard": "one validate session links to the implement session, its tab opens, and the steps say it runs in a new agent",
-          "ok": true,
           "evidence": {
-            "validations": 1,
             "badge": {
-              "label": "Validate",
-              "detail": "Running in a new agent"
+              "detail": "Running in a new agent",
+              "label": "Validate"
             },
             "buttons": [
               "validate-open"
             ],
-            "tabOpened": true
-          }
+            "tabOpened": true,
+            "validations": 1
+          },
+          "guard": "one validate session links to the implement session, its tab opens, and the steps say it runs in a new agent",
+          "ok": true
         },
         {
+          "evidence": {
+            "namesPlan": true,
+            "validatePlan": true
+          },
           "guard": "its first turn asks /validate_plan for this plan",
-          "ok": true,
-          "evidence": {
-            "validatePlan": true,
-            "namesPlan": true
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "Validate in new agent starts a linked validate session"
     },
     {
-      "step": "while the summary is out, the step holds on Summarizing",
       "guards": [
         {
-          "guard": "the report is read, and the badge says Summarizing until the summary lands",
-          "ok": true,
           "evidence": {
-            "held": true,
             "badge": {
-              "label": "Validate",
-              "detail": "Summarizing"
+              "detail": "Summarizing",
+              "label": "Validate"
             },
+            "held": true,
             "report": null
-          }
+          },
+          "guard": "the report is read, and the badge says Summarizing until the summary lands",
+          "ok": true
         }
-      ]
+      ],
+      "step": "while the summary is out, the step holds on Summarizing"
     },
     {
-      "step": "the summary's issues block, with the first four checks shown",
       "guards": [
         {
-          "guard": "two summarized issues, four of six checks and a more line, a note, a manual check",
-          "ok": true,
           "evidence": {
             "badge": {
-              "label": "Validate",
-              "detail": "2 issues"
+              "detail": "2 issues",
+              "label": "Validate"
             },
             "findings": [
               "render() ignores the theme",
               "The theme cache never expires"
             ],
             "report": {
-              "judged": true,
-              "gate": "2 issues block the merge",
               "checks": [
                 {
-                  "text": "test -f counter.txt",
+                  "fix": false,
                   "outcome": "pass",
-                  "fix": false
+                  "text": "test -f counter.txt"
                 },
                 {
-                  "text": "cargo fmt",
+                  "fix": false,
                   "outcome": "pass",
-                  "fix": false
+                  "text": "cargo fmt"
                 },
                 {
-                  "text": "cargo clippy",
+                  "fix": false,
                   "outcome": "pass",
-                  "fix": false
+                  "text": "cargo clippy"
                 },
                 {
-                  "text": "unit tests",
+                  "fix": false,
                   "outcome": "pass",
-                  "fix": false
+                  "text": "unit tests"
                 }
               ],
-              "shown": 4,
-              "more": "2 more checks",
+              "gate": "2 issues block the merge",
               "issues": [
                 {
-                  "text": "render() ignores the theme",
-                  "fix": true
+                  "fix": true,
+                  "text": "render() ignores the theme"
                 },
                 {
-                  "text": "The theme cache never expires",
-                  "fix": true
+                  "fix": true,
+                  "text": "The theme cache never expires"
                 }
               ],
+              "judged": true,
+              "manual": [
+                "The theme looks right"
+              ],
+              "more": "2 more checks",
               "notes": [
                 "The theme file was already large"
               ],
-              "manual": [
-                "The theme looks right"
-              ]
+              "shown": 4
             }
-          }
+          },
+          "guard": "two summarized issues, four of six checks and a more line, a note, a manual check",
+          "ok": true
         },
         {
-          "guard": "Full report, Accept, Fix until met and Fix all, a fix per issue and none per passed check",
-          "ok": true,
           "evidence": {
             "buttons": [
               "validation-fix:issue:0",
@@ -242,98 +239,82 @@
               "goal-fix-until-met",
               "validation-fix-all"
             ]
-          }
+          },
+          "guard": "Full report, Accept, Fix until met and Fix all, a fix per issue and none per passed check",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the summary's issues block, with the first four checks shown"
     },
     {
-      "step": "the steps file keeps what it could read of another build's entries",
       "guards": [
         {
+          "evidence": {
+            "kept": "skipped",
+            "wrote": true
+          },
           "guard": "after this client's writes, the entry it could read is still there",
-          "ok": true,
-          "evidence": {
-            "wrote": true,
-            "kept": "skipped"
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "the steps file keeps what it could read of another build's entries"
     },
     {
-      "step": "Fix until met opens the goal sheet on the findings",
       "guards": [
         {
-          "guard": "the sheet starts from the validation, carrying both findings, in the implement session",
-          "ok": true,
           "evidence": {
-            "source": "validation",
             "findings": [
               "render() ignores the theme",
               "The theme cache never expires"
             ],
-            "runIn": "this"
-          }
+            "runIn": "this",
+            "source": "validation"
+          },
+          "guard": "the sheet starts from the validation, carrying both findings, in the implement session",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Fix until met opens the goal sheet on the findings"
     },
     {
-      "step": "Fix with agent sends one finding to the implement chat",
       "guards": [
         {
-          "guard": "a send whose Plan panel left the screen mid-flight still reaches the chat and records the fix",
-          "ok": true,
           "evidence": {
-            "sending": true,
             "landed": true,
+            "sending": true,
             "step": "fixing"
-          }
+          },
+          "guard": "a send whose Plan panel left the screen mid-flight still reaches the chat and records the fix",
+          "ok": true
         },
         {
-          "guard": "the implement session's next turn is the fix prompt with only the second finding",
-          "ok": true,
           "evidence": {
+            "first": false,
             "fixPrompt": true,
-            "second": true,
-            "first": false
-          }
+            "second": true
+          },
+          "guard": "the implement session's next turn is the fix prompt with only the second finding",
+          "ok": true
         },
         {
-          "guard": "the step turns to fixing, and once that turn ends validation is offered again",
-          "ok": true,
           "evidence": {
+            "phase": "choosing",
             "step": {
+              "finished": false,
               "kind": "fixing",
-              "sentAt": "$TIME",
-              "finished": false
-            },
-            "phase": "choosing"
-          }
+              "sentAt": "$TIME"
+            }
+          },
+          "guard": "the step turns to fixing, and once that turn ends validation is offered again",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Fix with agent sends one finding to the implement chat"
     },
     {
-      "step": "a failed summary falls back to the report's own parse",
       "guards": [
         {
-          "guard": "the parse's issue and its failed check become the findings, with a fix on the failed check",
-          "ok": true,
           "evidence": {
-            "findings": [
-              "render() ignores the theme",
-              "Failed check: widget tests"
-            ],
-            "checks": [
-              {
-                "text": "test -f counter.txt",
-                "outcome": "pass",
-                "fix": false
-              },
-              {
-                "text": "widget tests",
-                "outcome": "fail",
-                "fix": true
-              }
-            ],
             "buttons": [
               "validation-fix:check:1",
               "validation-fix:issue:0",
@@ -341,172 +322,191 @@
               "validation-accept",
               "goal-fix-until-met",
               "validation-fix-all"
+            ],
+            "checks": [
+              {
+                "fix": false,
+                "outcome": "pass",
+                "text": "test -f counter.txt"
+              },
+              {
+                "fix": true,
+                "outcome": "fail",
+                "text": "widget tests"
+              }
+            ],
+            "findings": [
+              "render() ignores the theme",
+              "Failed check: widget tests"
             ]
-          }
+          },
+          "guard": "the parse's issue and its failed check become the findings, with a fix on the failed check",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a failed summary falls back to the report's own parse"
     },
     {
-      "step": "a fix the ended implement chat can't take leaves the step alone",
       "guards": [
         {
-          "guard": "the send is dropped: the step stays on its issues, and a toast, not the plan, says the chat couldn't be resumed",
-          "ok": true,
           "evidence": {
+            "inline": null,
             "phase": "issues",
             "step": "agent",
             "toast": [
               "Fix didn't start",
               "The implementation chat couldn't be resumed."
-            ],
-            "inline": null
-          }
+            ]
+          },
+          "guard": "the send is dropped: the step stays on its issues, and a toast, not the plan, says the chat couldn't be resumed",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a fix the ended implement chat can't take leaves the step alone"
     },
     {
-      "step": "Fix all sends every finding, and validation is offered again",
       "guards": [
         {
-          "guard": "the fix prompt carries the issue and the failed check, then the choice returns",
-          "ok": true,
           "evidence": {
+            "failedCheck": true,
             "fixPrompt": true,
             "issue": true,
-            "failedCheck": true,
             "offered": true
-          }
+          },
+          "guard": "the fix prompt carries the issue and the failed check, then the choice returns",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Fix all sends every finding, and validation is offered again"
     },
     {
-      "step": "a clean validation settles, and the plan's promotion reads as passed",
       "guards": [
         {
-          "guard": "the Review stage says the plan wasn't promoted, then Validation passed once it is",
-          "ok": true,
           "evidence": {
-            "before": "Validation finished, plan not promoted",
-            "line": "Validation passed",
             "badge": {
-              "label": "Review",
-              "detail": "0 / 1 viewed"
+              "detail": "0 / 1 viewed",
+              "label": "Review"
             },
+            "before": "Validation finished, plan not promoted",
             "buttons": [
               "validation-report",
               "review-changes"
-            ]
-          }
+            ],
+            "line": "Validation passed"
+          },
+          "guard": "the Review stage says the plan wasn't promoted, then Validation passed once it is",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a clean validation settles, and the plan's promotion reads as passed"
     },
     {
-      "step": "Resend on the plan's checklist delivers a change request no surface delivered",
       "guards": [
         {
-          "guard": "the round is marked delivered, the implement chat takes it once, and Resend leaves the checklist",
-          "ok": true,
           "evidence": {
-            "offered": true,
-            "delivered": true,
-            "copies": 1,
             "buttons": [
               "validation-report",
               "review-file:counter.txt",
               "review-changes"
-            ]
-          }
+            ],
+            "copies": 1,
+            "delivered": true,
+            "offered": true
+          },
+          "guard": "the round is marked delivered, the implement chat takes it once, and Resend leaves the checklist",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Resend on the plan's checklist delivers a change request no surface delivered"
     },
     {
-      "step": "an approved review moves the plan to Ship, whose Ship shows busy while a ship starts",
       "guards": [
         {
-          "guard": "Ship draws its spinner until the Ship session has started",
-          "ok": true,
           "evidence": {
-            "ship": {
-              "livePr": false,
-              "ready": true,
-              "blocked": null,
-              "shipping": true
-            },
             "buttons": [
               "validation-report",
               "lifecycle-ship"
-            ]
-          }
+            ],
+            "ship": {
+              "blocked": null,
+              "livePr": false,
+              "ready": true,
+              "shipping": true
+            }
+          },
+          "guard": "Ship draws its spinner until the Ship session has started",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an approved review moves the plan to Ship, whose Ship shows busy while a ship starts"
     },
     {
-      "step": "an open PR moves the plan to Ship, and a merged one to Shipped",
       "guards": [
         {
-          "guard": "Ship: PR #7 open, with Open PR",
-          "ok": true,
           "evidence": {
             "badge": {
-              "label": "Ship",
-              "detail": "PR #7 open"
+              "detail": "PR #7 open",
+              "label": "Ship"
             },
-            "rows": [
-              {
-                "label": "Review approved",
-                "done": true
-              },
-              {
-                "label": "PR #7 open",
-                "done": false
-              }
-            ],
             "buttons": [
               "validation-report",
               "lifecycle-open-pr"
+            ],
+            "rows": [
+              {
+                "done": true,
+                "label": "Review approved"
+              },
+              {
+                "done": false,
+                "label": "PR #7 open"
+              }
             ]
-          }
+          },
+          "guard": "Ship: PR #7 open, with Open PR",
+          "ok": true
         },
         {
-          "guard": "Shipped: PR #7 merged, checked",
-          "ok": true,
           "evidence": {
             "badge": {
-              "label": "Shipped",
-              "detail": "PR #7 merged"
+              "detail": "PR #7 merged",
+              "label": "Shipped"
             },
             "rows": [
               {
-                "label": "Review approved",
-                "done": true
+                "done": true,
+                "label": "Review approved"
               },
               {
-                "label": "PR #7 merged",
-                "done": true
+                "done": true,
+                "label": "PR #7 merged"
               }
             ]
-          }
+          },
+          "guard": "Shipped: PR #7 merged, checked",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an open PR moves the plan to Ship, and a merged one to Shipped"
     },
     {
-      "step": "the sessions end",
       "guards": [
         {
-          "guard": "every session ended",
-          "ok": true,
           "evidence": {
             "failures": []
-          }
+          },
+          "guard": "every session ended",
+          "ok": true
         },
         {
-          "guard": "the server shuts down cleanly",
-          "ok": true,
           "evidence": {
             "exit": 0
-          }
+          },
+          "guard": "the server shuts down cleanly",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the sessions end"
     }
   ]
 }

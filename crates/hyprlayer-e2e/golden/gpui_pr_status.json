@@ -2,178 +2,178 @@
   "scenario": "gpui_pr_status",
   "steps": [
     {
-      "step": "with no PR, the panel's Attach an existing PR… opens the attach dialog",
       "guards": [
         {
-          "guard": "the link opens the dialog, and Escape closes it",
-          "ok": true,
           "evidence": {
-            "linked": true,
-            "dialog": true
-          }
+            "dialog": true,
+            "linked": true
+          },
+          "guard": "the link opens the dialog, and Escape closes it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with no PR, the panel's Attach an existing PR… opens the attach dialog"
     },
     {
-      "step": "a PR with failing checks offers Fix CI, and Merge stays disabled with its reason under it",
       "guards": [
         {
-          "guard": "Fix CI shows, Address comments does not, and the reason sits under the disabled Merge",
-          "ok": true,
           "evidence": {
             "bar": {
-              "number": 7,
-              "state": "open",
+              "error": null,
               "merge": {
                 "can": false,
-                "queues": false,
                 "label": "Merge",
+                "queues": false,
                 "reason": "Fix the failing checks before merging"
               },
               "merging": false,
-              "error": null
+              "number": 7,
+              "state": "open"
             }
-          }
+          },
+          "guard": "Fix CI shows, Address comments does not, and the reason sits under the disabled Merge",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a PR with failing checks offers Fix CI, and Merge stays disabled with its reason under it"
     },
     {
-      "step": "Fix CI with no live Ship session starts a Revise session with the instruction",
       "guards": [
         {
-          "guard": "one Revise session, fed the failing checks",
-          "ok": true,
           "evidence": {
             "revise": 1
-          }
+          },
+          "guard": "one Revise session, fed the failing checks",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Fix CI with no live Ship session starts a Revise session with the instruction"
     },
     {
-      "step": "a second Fix CI goes to the live Revise session, as Tauri's Ship tab holds it",
       "guards": [
         {
-          "guard": "one Revise session still, fed twice, and its tab is shown",
-          "ok": true,
           "evidence": {
-            "revise": 1,
             "fedTwice": true,
+            "revise": 1,
             "shown": true
-          }
+          },
+          "guard": "one Revise session still, fed twice, and its tab is shown",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a second Fix CI goes to the live Revise session, as Tauri's Ship tab holds it"
     },
     {
-      "step": "Address comments hands the review feedback to the live Ship session",
       "guards": [
         {
-          "guard": "Address comments shows instead of Fix CI, and the Ship session takes the feedback, starting nothing",
-          "ok": true,
           "evidence": {
             "bar": {
-              "number": 7,
-              "state": "open",
+              "error": null,
               "merge": {
                 "can": false,
-                "queues": false,
                 "label": "Merge",
+                "queues": false,
                 "reason": "A reviewer requested changes. Address them before merging"
               },
               "merging": false,
-              "error": null
+              "number": 7,
+              "state": "open"
             },
             "sent": true
-          }
+          },
+          "guard": "Address comments shows instead of Fix CI, and the Ship session takes the feedback, starting nothing",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Address comments hands the review feedback to the live Ship session"
     },
     {
-      "step": "with automerge on, running checks queue an Auto-merge",
       "guards": [
         {
-          "guard": "the button reads Auto-merge and is enabled, with no reason line",
-          "ok": true,
           "evidence": {
             "bar": {
-              "number": 7,
-              "state": "open",
+              "error": null,
               "merge": {
                 "can": true,
-                "queues": true,
                 "label": "Auto-merge",
+                "queues": true,
                 "reason": "Queue auto-merge. GitHub merges once requirements are met"
               },
               "merging": false,
-              "error": null
+              "number": 7,
+              "state": "open"
             }
-          }
+          },
+          "guard": "the button reads Auto-merge and is enabled, with no reason line",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with automerge on, running checks queue an Auto-merge"
     },
     {
-      "step": "a merge gh refuses shows its error until dismissed",
       "guards": [
         {
-          "guard": "the error note shows under the bar and its dismiss clears it",
-          "ok": true,
           "evidence": {
             "error": null
-          }
+          },
+          "guard": "the error note shows under the bar and its dismiss clears it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a merge gh refuses shows its error until dismissed"
     },
     {
-      "step": "Merge offers the three methods, and Squash merges the PR",
       "guards": [
         {
-          "guard": "squash, merge and rebase are offered; gh merges with --squash; Archive replaces Merge",
-          "ok": true,
           "evidence": {
+            "merged": true,
             "methods": [
               "squash",
               "merge",
               "rebase"
             ],
-            "merged": true,
             "state": "merged"
-          }
+          },
+          "guard": "squash, merge and rebase are offered; gh merges with --squash; Archive replaces Merge",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Merge offers the three methods, and Squash merges the PR"
     },
     {
-      "step": "Archive on a merged PR opens the archive confirm",
       "guards": [
         {
+          "evidence": {},
           "guard": "the confirm opens",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "Archive on a merged PR opens the archive confirm"
     },
     {
-      "step": "the sessions end",
       "guards": [
         {
-          "guard": "every session ends",
-          "ok": true,
           "evidence": {
             "failures": []
-          }
+          },
+          "guard": "every session ends",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the sessions end"
     },
     {
-      "step": "with the CLI default, Fix CI opens a claude-code tab typing the instruction",
       "guards": [
         {
-          "guard": "Fix CI opens a claude-code agent tab titled Fix CI, which receives the instruction, and starts no Revise session",
-          "ok": true,
           "evidence": {
-            "typed": true,
-            "reviseSessions": 0
-          }
+            "reviseSessions": 0,
+            "typed": true
+          },
+          "guard": "Fix CI opens a claude-code agent tab titled Fix CI, which receives the instruction, and starts no Revise session",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with the CLI default, Fix CI opens a claude-code tab typing the instruction"
     }
   ]
 }

@@ -2,300 +2,300 @@
   "scenario": "gpui_worktree",
   "steps": [
     {
-      "step": "the sidebar lists an outside edit as the server sees it",
       "guards": [
         {
-          "guard": "the workstream opens with its sidebar and nothing changed",
-          "ok": true,
           "evidence": {
             "pane": "changes"
-          }
+          },
+          "guard": "the workstream opens with its sidebar and nothing changed",
+          "ok": true
         },
         {
-          "guard": "the watcher's change re-reads the status, and the rows match the server's",
-          "ok": true,
           "evidence": {
+            "staged": [],
             "unstaged": [
               "modified:src/edit.rs"
-            ],
-            "staged": []
-          }
+            ]
+          },
+          "guard": "the watcher's change re-reads the status, and the rows match the server's",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the sidebar lists an outside edit as the server sees it"
     },
     {
-      "step": "stage, then unstage, by clicking a row's button",
       "guards": [
         {
-          "guard": "the stage button moves it to Staged, on the server too, and opens no diff",
-          "ok": true,
           "evidence": {
             "staged": [
               "modified:src/edit.rs"
             ],
             "tab": "session"
-          }
+          },
+          "guard": "the stage button moves it to Staged, on the server too, and opens no diff",
+          "ok": true
         },
         {
-          "guard": "the unstage button moves it back",
-          "ok": true,
           "evidence": {
             "unstaged": [
               "modified:src/edit.rs"
             ]
-          }
+          },
+          "guard": "the unstage button moves it back",
+          "ok": true
         }
-      ]
+      ],
+      "step": "stage, then unstage, by clicking a row's button"
     },
     {
-      "step": "discard asks first: Cancel keeps the edit, Discard restores the file",
       "guards": [
         {
-          "guard": "the row's menu offers Discard, which opens the confirm, and Cancel leaves the file",
-          "ok": true,
           "evidence": {
-            "menu": true,
-            "confirm": true
-          }
+            "confirm": true,
+            "menu": true
+          },
+          "guard": "the row's menu offers Discard, which opens the confirm, and Cancel leaves the file",
+          "ok": true
         },
         {
-          "guard": "Discard restores the committed content on disk and empties the list",
-          "ok": true,
           "evidence": {
             "restored": true,
             "unstaged": []
-          }
+          },
+          "guard": "Discard restores the committed content on disk and empties the list",
+          "ok": true
         }
-      ]
+      ],
+      "step": "discard asks first: Cancel keeps the edit, Discard restores the file"
     },
     {
-      "step": "a row opens its diff tab, which paints the server's sides in both modes",
       "guards": [
         {
-          "guard": "the tab is titled by the file, badged working, and paints every row a fresh diff gives",
-          "ok": true,
           "evidence": {
-            "title": "edit.rs",
+            "painted": 4,
             "rows": 4,
-            "painted": 4
-          }
+            "title": "edit.rs"
+          },
+          "guard": "the tab is titled by the file, badged working, and paints every row a fresh diff gives",
+          "ok": true
         },
         {
-          "guard": "Side by side paints the paired rows",
-          "ok": true,
           "evidence": {
             "rows": 3
-          }
+          },
+          "guard": "Side by side paints the paired rows",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a row opens its diff tab, which paints the server's sides in both modes"
     },
     {
-      "step": "a side past 2 MiB or with a NUL opens a diff tab that says so and builds no diff",
       "guards": [
         {
-          "guard": "\"File too large to diff\" past 2 MiB and \"Binary file\" for a NUL in the first 8000 bytes, with no diff view",
-          "ok": true,
           "evidence": {
-            "large": true,
-            "binary": true
-          }
+            "binary": true,
+            "large": true
+          },
+          "guard": "\"File too large to diff\" past 2 MiB and \"Binary file\" for a NUL in the first 8000 bytes, with no diff view",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a side past 2 MiB or with a NUL opens a diff tab that says so and builds no diff"
     },
     {
-      "step": "a file tab saves with the chord, and an outside write meets a conflict",
       "guards": [
         {
-          "guard": "the Files tree opens the file in a tab titled by its name",
-          "ok": true,
           "evidence": {
             "title": "keep.rs"
-          }
+          },
+          "guard": "the Files tree opens the file in a tab titled by its name",
+          "ok": true
         },
         {
-          "guard": "the chord writes the buffer to disk",
-          "ok": true,
           "evidence": {
             "saved": true
-          }
+          },
+          "guard": "the chord writes the buffer to disk",
+          "ok": true
         },
         {
-          "guard": "the save meets file_conflict, keeps the buffer, and offers Reload",
-          "ok": true,
           "evidence": {
             "error": "file_conflict"
-          }
+          },
+          "guard": "the save meets file_conflict, keeps the buffer, and offers Reload",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "Reload takes the disk's text",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "a file tab saves with the chord, and an outside write meets a conflict"
     },
     {
-      "step": "a commit expands to its files, and one opens its diff at that commit",
       "guards": [
         {
-          "guard": "the new commit tops the list",
-          "ok": true,
           "evidence": {
             "subject": "Keep it"
-          }
+          },
+          "guard": "the new commit tops the list",
+          "ok": true
         },
         {
-          "guard": "expanding it lists the files it changed",
-          "ok": true,
           "evidence": {
             "files": [
               "modified:src/edit.rs",
               "modified:src/keep.rs"
             ]
-          }
+          },
+          "guard": "expanding it lists the files it changed",
+          "ok": true
         },
         {
-          "guard": "the commit's diff opens side by side, as last chosen, against its parent",
-          "ok": true,
           "evidence": {
-            "title": "keep.rs @ $SHORT_SHA",
             "badge": "$SHORT_SHA",
-            "rows": 2
-          }
+            "rows": 2,
+            "title": "keep.rs @ $SHORT_SHA"
+          },
+          "guard": "the commit's diff opens side by side, as last chosen, against its parent",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a commit expands to its files, and one opens its diff at that commit"
     },
     {
-      "step": "view.toggleChangesSidebar hides and shows the sidebar",
       "guards": [
         {
+          "evidence": {},
           "guard": "the chord hides the sidebar, then brings it back",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "view.toggleChangesSidebar hides and shows the sidebar"
     },
     {
-      "step": "ws.ship opens the Ship check over the review's readiness, and Cancel closes it",
       "guards": [
         {
-          "guard": "with work and no PR, the chord opens the check, and Cancel ships nothing",
-          "ok": true,
           "evidence": {
             "ship": {
+              "blocked": null,
               "livePr": false,
               "ready": true,
-              "blocked": null,
               "shipping": false
             }
-          }
+          },
+          "guard": "with work and no PR, the chord opens the check, and Cancel ships nothing",
+          "ok": true
         }
-      ]
+      ],
+      "step": "ws.ship opens the Ship check over the review's readiness, and Cancel closes it"
     },
     {
-      "step": "Ship from the check starts one Ship session; Ship again reaches that session, not another",
       "guards": [
         {
-          "guard": "each Ship opens the Ship tab, and one Ship session stays live",
-          "ok": true,
           "evidence": {
             "live_ship_sessions": 1
-          }
+          },
+          "guard": "each Ship opens the Ship tab, and one Ship session stays live",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Ship from the check starts one Ship session; Ship again reaches that session, not another"
     },
     {
-      "step": "ws.commit while the link is down says so, and the client keeps running",
       "guards": [
         {
+          "evidence": {},
           "guard": "the press shows the not-connected toast, and the client reconnects after",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "ws.commit while the link is down says so, and the client keeps running"
     },
     {
-      "step": "ws.commit starts one commit-stage session, through a press during the start and a sidebar rebuilt for another workstream",
       "guards": [
         {
-          "guard": "the chord opens a Commit tab on a commit-stage session the server started",
-          "ok": true,
           "evidence": {
             "commit_sessions": 1
-          }
+          },
+          "guard": "the chord opens a Commit tab on a commit-stage session the server started",
+          "ok": true
         },
         {
-          "guard": "the guard holds at a second press during the start and across the rebuilt sidebar, and the server made one commit-stage session",
-          "ok": true,
           "evidence": {
             "at_press": "starting",
-            "rebuilt": "starting",
-            "commit_sessions": 1
-          }
+            "commit_sessions": 1,
+            "rebuilt": "starting"
+          },
+          "guard": "the guard holds at a second press during the start and across the rebuilt sidebar, and the server made one commit-stage session",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "with a stub agent (unix), its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "ws.commit starts one commit-stage session, through a press during the start and a sidebar rebuilt for another workstream"
     },
     {
-      "step": "with the CLI default, Commit and Ship open a claude-code tab typing the stage's prompt, and a busy Commit is focused, not doubled",
       "guards": [
         {
-          "guard": "Commit opens one claude-code agent tab titled Commit, which receives the commit prompt",
-          "ok": true,
           "evidence": {
             "tabs": 1,
             "typed": true
-          }
+          },
+          "guard": "Commit opens one claude-code agent tab titled Commit, which receives the commit prompt",
+          "ok": true
         },
         {
-          "guard": "within the launch window, a Commit whose turn ran and failed is done, so Commit opens a new tab",
-          "ok": true,
           "evidence": {
-            "ran": true,
             "failed": true,
+            "ran": true,
             "tabs": 2
-          }
+          },
+          "guard": "within the launch window, a Commit whose turn ran and failed is done, so Commit opens a new tab",
+          "ok": true
         },
         {
-          "guard": "a second Commit while the first is busy focuses its tab and opens no other",
-          "ok": true,
           "evidence": {
             "tabs": 1
-          }
+          },
+          "guard": "a second Commit while the first is busy focuses its tab and opens no other",
+          "ok": true
         },
         {
-          "guard": "Ship opens a claude-code agent tab titled Ship with the ship prompt, and neither action started a chat session",
-          "ok": true,
           "evidence": {
+            "nativeSessions": 0,
             "tabs": 1,
-            "typed": true,
-            "nativeSessions": 0
-          }
+            "typed": true
+          },
+          "guard": "Ship opens a claude-code agent tab titled Ship with the ship prompt, and neither action started a chat session",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with the CLI default, Commit and Ship open a claude-code tab typing the stage's prompt, and a busy Commit is focused, not doubled"
     },
     {
-      "step": "a folder workstream's sidebar shows only Files, and ws.commit does nothing",
       "guards": [
         {
-          "guard": "the sidebar opens on Files, with no git header, Changes, Commits or Commit",
-          "ok": true,
           "evidence": {
             "folder": true,
             "pane": "files"
-          }
+          },
+          "guard": "the sidebar opens on Files, with no git header, Changes, Commits or Commit",
+          "ok": true
         },
         {
-          "guard": "ws.commit opens no Commit tab",
-          "ok": true,
           "evidence": {
             "tab": "session"
-          }
+          },
+          "guard": "ws.commit opens no Commit tab",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a folder workstream's sidebar shows only Files, and ws.commit does nothing"
     }
   ]
 }

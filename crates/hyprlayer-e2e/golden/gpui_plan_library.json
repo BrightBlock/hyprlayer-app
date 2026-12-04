@@ -2,27 +2,24 @@
   "scenario": "gpui_plan_library",
   "steps": [
     {
-      "step": "a plan chip opens the Library at its doc, with the project to go back to",
       "guards": [
         {
-          "guard": "the chip opens the Library unscoped with the plan selected and loaded",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "library"
             },
-            "selected": "$PLAN_ID",
-            "scope": null
-          }
+            "scope": null,
+            "selected": "$PLAN_ID"
+          },
+          "guard": "the chip opens the Library unscoped with the plan selected and loaded",
+          "ok": true
         },
         {
-          "guard": "the crumb goes back to the project and names the plan",
-          "ok": true,
           "evidence": {
             "breadcrumb": {
               "back": {
-                "path": "$SANDBOX/home/code/demo",
-                "label": "demo"
+                "label": "demo",
+                "path": "$SANDBOX/home/code/demo"
               },
               "segments": [
                 "Library",
@@ -30,58 +27,61 @@
                 "Counter plan"
               ]
             }
-          }
+          },
+          "guard": "the crumb goes back to the project and names the plan",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a plan chip opens the Library at its doc, with the project to go back to"
     },
     {
-      "step": "the aside's Plan panel offers Open in Library",
       "guards": [
         {
-          "guard": "the indexed plan's header carries the Open in Library action",
-          "ok": true,
           "evidence": {
-            "indexed": true,
-            "action": true
-          }
+            "action": true,
+            "indexed": true
+          },
+          "guard": "the indexed plan's header carries the Open in Library action",
+          "ok": true
         },
         {
-          "guard": "it lands on the same doc",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "library"
             },
             "selected": "$PLAN_ID"
-          }
+          },
+          "guard": "it lands on the same doc",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the aside's Plan panel offers Open in Library"
     },
     {
-      "step": "a plan outside thoughts opens as a doc tab",
       "guards": [
         {
-          "guard": "its header says Open file, since the doc is not indexed",
-          "ok": true,
           "evidence": {
             "indexed": false
-          }
+          },
+          "guard": "its header says Open file, since the doc is not indexed",
+          "ok": true
         },
         {
-          "guard": "Open file opens the doc tab on that path and stays on the workstream",
-          "ok": true,
           "evidence": {
-            "page": "workstream",
             "kinds": [
               "session",
               "session",
               "session",
               "session",
               "doc"
-            ]
-          }
+            ],
+            "page": "workstream"
+          },
+          "guard": "Open file opens the doc tab on that path and stays on the workstream",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a plan outside thoughts opens as a doc tab"
     }
   ]
 }

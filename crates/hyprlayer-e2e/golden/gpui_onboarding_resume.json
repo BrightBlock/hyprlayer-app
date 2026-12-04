@@ -2,77 +2,77 @@
   "scenario": "gpui_onboarding_resume",
   "steps": [
     {
-      "step": "Exit setup leaves the shell, with a way back",
       "guards": [
         {
+          "evidence": {},
           "guard": "from the CLI step, Exit setup shows the shell",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "the empty sidebar says setup is required, and no tour launches without a config",
-          "ok": true,
           "evidence": {
             "decided": false
-          }
+          },
+          "guard": "the empty sidebar says setup is required, and no tour launches without a config",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Exit setup leaves the shell, with a way back"
     },
     {
-      "step": "Setup required. reopens the wizard at its first step",
       "guards": [
         {
-          "guard": "the wizard is back, at the name",
-          "ok": true,
           "evidence": {
             "step": 1
-          }
+          },
+          "guard": "the wizard is back, at the name",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Setup required. reopens the wizard at its first step"
     },
     {
-      "step": "a relaunch on a config still missing opens setup again",
       "guards": [
         {
-          "guard": "the wizard opens on its own at launch",
-          "ok": true,
           "evidence": {
-            "step": 1,
-            "config": "missing"
-          }
+            "config": "missing",
+            "step": 1
+          },
+          "guard": "the wizard opens on its own at launch",
+          "ok": true
         },
         {
-          "guard": "the tour store from the first launch counts as stored",
-          "ok": true,
           "evidence": {
             "storedAtLaunch": true
-          }
+          },
+          "guard": "the tour store from the first launch counts as stored",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a relaunch on a config still missing opens setup again"
     },
     {
-      "step": "finishing setup on the relaunch opens the release notes card, not first run",
       "guards": [
         {
+          "evidence": {},
           "guard": "setup runs through to Set up",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "the card opens with this version's notes, since a stored profile is an upgrade",
-          "ok": true,
           "evidence": {
             "open": true
-          }
+          },
+          "guard": "the card opens with this version's notes, since a stored profile is an upgrade",
+          "ok": true
         },
         {
-          "guard": "and first run waits for Help",
-          "ok": true,
           "evidence": {
             "firstRun": "new"
-          }
+          },
+          "guard": "and first run waits for Help",
+          "ok": true
         }
-      ]
+      ],
+      "step": "finishing setup on the relaunch opens the release notes card, not first run"
     }
   ]
 }

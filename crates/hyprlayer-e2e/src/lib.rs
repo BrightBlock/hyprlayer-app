@@ -20,6 +20,8 @@ mod sandbox;
 mod server;
 mod terminal;
 
+use std::collections::BTreeSet;
+
 pub use hyprlayer_core::RuntimeEvent;
 pub use hyprlayer_server::rpc::Request;
 pub use journey::Journey;
@@ -79,4 +81,18 @@ pub fn text(value: &Value, pointer: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// Sorted object keys of `value`, independent of `serde_json`'s `preserve_order`.
+pub fn sorted_keys(value: &Value) -> Vec<String> {
+    value
+        .as_object()
+        .map(|o| {
+            o.keys()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        })
+        .unwrap_or_default()
 }

@@ -2,25 +2,22 @@
   "scenario": "gpui_session_followups",
   "steps": [
     {
-      "step": "two prompts go out from the composer; the second turn tracks tasks",
       "guards": [
         {
-          "guard": "both turns end",
-          "ok": true,
           "evidence": {
             "first": true,
             "second": true,
             "users": 2
-          }
+          },
+          "guard": "both turns end",
+          "ok": true
         }
-      ]
+      ],
+      "step": "two prompts go out from the composer; the second turn tracks tasks"
     },
     {
-      "step": "alt+up recalls the prompts newest first over a stashed draft, alt+down walks back to it",
       "guards": [
         {
-          "guard": "E2E_TWO, then E2E_ONE and no further, then back to E2E_TWO and the draft",
-          "ok": true,
           "evidence": {
             "walk": [
               [
@@ -44,31 +41,32 @@
                 null
               ]
             ]
-          }
+          },
+          "guard": "E2E_TWO, then E2E_ONE and no further, then back to E2E_TWO and the draft",
+          "ok": true
         }
-      ]
+      ],
+      "step": "alt+up recalls the prompts newest first over a stashed draft, alt+down walks back to it"
     },
     {
-      "step": "typing after a recall keeps the text at the caret's end and ends the walk",
       "guards": [
         {
-          "guard": "the typed text follows the recalled prompt, and alt+down then leaves it",
-          "ok": true,
           "evidence": {
-            "typed": "E2E_TWO more",
+            "active": null,
             "after": "E2E_TWO more",
-            "active": null
-          }
+            "typed": "E2E_TWO more"
+          },
+          "guard": "the typed text follows the recalled prompt, and alt+down then leaves it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "typing after a recall keeps the text at the caret's end and ends the walk"
     },
     {
-      "step": "the history stack: a bar per prompt, a 288px preview on hover, a click recalls",
       "guards": [
         {
-          "guard": "two 20x2 bars 13px apart, the preview is 288 wide, the click shows E2E_ONE and the walk returns to the typed text",
-          "ok": true,
           "evidence": {
+            "back": "E2E_TWO more",
             "bars": [
               [
                 20.0,
@@ -81,73 +79,77 @@
             ],
             "gap": 13.0,
             "preview": 288.0,
-            "recalled": "E2E_ONE",
-            "back": "E2E_TWO more"
-          }
+            "recalled": "E2E_ONE"
+          },
+          "guard": "two 20x2 bars 13px apart, the preview is 288 wide, the click shows E2E_ONE and the walk returns to the typed text",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the history stack: a bar per prompt, a 288px preview on hover, a click recalls"
     },
     {
-      "step": "a send queued behind a held turn, and a draft typed just before quitting, survive a relaunch",
       "guards": [
         {
-          "guard": "the tasks panel spins and pulses while the held turn works, and twenty frames ask for no view redraw",
-          "ok": true,
           "evidence": {
+            "redraws": 0,
             "rows": 4,
             "spinner": true,
-            "streaming": true,
-            "redraws": 0
-          }
+            "streaming": true
+          },
+          "guard": "the tasks panel spins and pulses while the held turn works, and twenty frames ask for no view redraw",
+          "ok": true
         },
         {
-          "guard": "the relaunched tab shows the queued send and the unsaved draft, and the held turn has not taken it",
-          "ok": true,
           "evidence": {
-            "holding": true,
-            "reset": true,
-            "waiting": true,
-            "restored": true,
-            "queued": [
-              "E2E_QUEUED"
-            ],
             "composer": "E2E_UNSAVED",
+            "holding": true,
             "lines": [
               "E2E_ONE",
               "E2E_TWO",
               "E2E_TWO more"
-            ]
-          }
+            ],
+            "queued": [
+              "E2E_QUEUED"
+            ],
+            "reset": true,
+            "restored": true,
+            "waiting": true
+          },
+          "guard": "the relaunched tab shows the queued send and the unsaved draft, and the held turn has not taken it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a send queued behind a held turn, and a draft typed just before quitting, survive a relaunch"
     },
     {
-      "step": "the held turn ends and the restored send goes out once; its stored copy is gone",
       "guards": [
         {
-          "guard": "the stub reads E2E_QUEUED once, after the held turn, and the store no longer holds the session",
-          "ok": true,
           "evidence": {
+            "cleared": true,
             "flushed": true,
-            "users": 4,
             "lines": [
               "E2E_ONE",
               "E2E_TWO",
               "E2E_TWO more",
               "E2E_QUEUED"
             ],
-            "cleared": true
-          }
+            "users": 4
+          },
+          "guard": "the stub reads E2E_QUEUED once, after the held turn, and the store no longer holds the session",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the held turn ends and the restored send goes out once; its stored copy is gone"
     },
     {
-      "step": "the tasks panel shows the tracked tasks, and session.togglePlan folds and unfolds it",
       "guards": [
         {
-          "guard": "four tasks in order, 2/4 done, a 36px header and a row each",
-          "ok": true,
           "evidence": {
+            "count": "2/4",
+            "header": [
+              419.0,
+              36.0
+            ],
             "tasks": [
               [
                 "Map the flow",
@@ -165,236 +167,234 @@
                 "Tag the release",
                 "pending"
               ]
-            ],
-            "count": "2/4",
-            "header": [
-              419.0,
-              36.0
             ]
-          }
+          },
+          "guard": "four tasks in order, 2/4 done, a 36px header and a row each",
+          "ok": true
         },
         {
-          "guard": "with a task in progress and no turn running, twenty frames ask for no view redraw",
-          "ok": true,
           "evidence": {
             "redraws": 0
-          }
+          },
+          "guard": "with a task in progress and no turn running, twenty frames ask for no view redraw",
+          "ok": true
         },
         {
-          "guard": "the chord folds the panel to its header, saves the flag, and opens it again",
-          "ok": true,
           "evidence": {
-            "toggled": true,
-            "folded": true,
             "collapsed": true,
+            "folded": true,
             "saved": true,
+            "toggled": true,
             "unfolded": true
-          }
+          },
+          "guard": "the chord folds the panel to its header, saves the flag, and opens it again",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the tasks panel shows the tracked tasks, and session.togglePlan folds and unfolds it"
     },
     {
-      "step": "alt+down walks back to the draft with focus outside the session tab",
       "guards": [
         {
-          "guard": "the chord is handled and the composer shows the draft, no longer walking; without a walk it is not",
-          "ok": true,
           "evidence": {
-            "walking": true,
-            "handled": true,
-            "composer": "E2E_AWAY",
             "active": null,
-            "unwalked": false
-          }
+            "composer": "E2E_AWAY",
+            "handled": true,
+            "unwalked": false,
+            "walking": true
+          },
+          "guard": "the chord is handled and the composer shows the draft, no longer walking; without a walk it is not",
+          "ok": true
         }
-      ]
+      ],
+      "step": "alt+down walks back to the draft with focus outside the session tab"
     },
     {
-      "step": "Enter in an Other… answer submits it",
       "guards": [
         {
-          "guard": "the typed answer reaches the provider and the turn ends",
-          "ok": true,
           "evidence": {
+            "answered": true,
             "asked": true,
             "opened": true,
-            "answered": true,
             "reached": true
-          }
+          },
+          "guard": "the typed answer reaches the provider and the turn ends",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Enter in an Other… answer submits it"
     },
     {
-      "step": "past 60% of its context the composer offers a handoff, and Create handoff sends /create_handoff",
       "guards": [
         {
-          "guard": "the banner says 65%, and its button sends /create_handoff as the session's next message",
-          "ok": true,
           "evidence": {
+            "created": true,
             "handoff": {
               "mode": "suggest",
               "percent": 65,
               "requested": false
             },
-            "created": true,
-            "written": true,
-            "sent": "/create_handoff"
-          }
+            "sent": "/create_handoff",
+            "written": true
+          },
+          "guard": "the banner says 65%, and its button sends /create_handoff as the session's next message",
+          "ok": true
         }
-      ]
+      ],
+      "step": "past 60% of its context the composer offers a handoff, and Create handoff sends /create_handoff"
     },
     {
-      "step": "the written handoff turns the banner to ready, and session.clear's confirm names it",
       "guards": [
         {
-          "guard": "ready mode, and the confirm's handoff message, which Escape cancels",
-          "ok": true,
           "evidence": {
-            "ready": true,
             "asked": true,
+            "kept": true,
             "named": true,
-            "kept": true
-          }
+            "ready": true
+          },
+          "guard": "ready mode, and the confirm's handoff message, which Escape cancels",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the written handoff turns the banner to ready, and session.clear's confirm names it"
     },
     {
-      "step": "Clear & resume clears without a confirm and drafts /resume_handoff beside the handoff's chip",
       "guards": [
         {
-          "guard": "the tab is unstarted with no dialog, its draft /resume_handoff and its chip the handoff",
-          "ok": true,
           "evidence": {
             "cleared": true,
             "confirmed": false,
-            "text": "/resume_handoff",
             "docs": [
               {
-                "path": "$SANDBOX/home/hyprlayer/worktrees/demo/follow-ups-$SUFFIX/thoughts/shared/handoffs/x.md",
                 "label": "x",
+                "path": "$SANDBOX/home/hyprlayer/worktrees/demo/follow-ups-$SUFFIX/thoughts/shared/handoffs/x.md",
                 "role": "handoff",
                 "suggested": false
               }
-            ]
-          }
+            ],
+            "text": "/resume_handoff"
+          },
+          "guard": "the tab is unstarted with no dialog, its draft /resume_handoff and its chip the handoff",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Clear & resume clears without a confirm and drafts /resume_handoff beside the handoff's chip"
     },
     {
-      "step": "Enter starts the next session with the handoff attached, which the tab then lets go",
       "guards": [
         {
-          "guard": "the first message is /resume_handoff with the handoff's path among its docs",
-          "ok": true,
           "evidence": {
-            "started": true,
-            "attached": true
-          }
+            "attached": true,
+            "started": true
+          },
+          "guard": "the first message is /resume_handoff with the handoff's path among its docs",
+          "ok": true
         },
         {
-          "guard": "with no handoff on the tab, the full context offers a new one",
-          "ok": true,
           "evidence": {
             "handoff": {
               "mode": "suggest",
               "percent": 65,
               "requested": false
             }
-          }
+          },
+          "guard": "with no handoff on the tab, the full context offers a new one",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Enter starts the next session with the handoff attached, which the tab then lets go"
     },
     {
-      "step": "dismissing the suggestion keeps it away for the session, and the tab saves that",
       "guards": [
         {
-          "guard": "the banner goes, the flag is saved, and the next full turn doesn't bring it back",
-          "ok": true,
           "evidence": {
-            "gone": true,
-            "saved": true,
             "again": true,
-            "banner": false
-          }
+            "banner": false,
+            "gone": true,
+            "saved": true
+          },
+          "guard": "the banner goes, the flag is saved, and the next full turn doesn't bring it back",
+          "ok": true
         }
-      ]
+      ],
+      "step": "dismissing the suggestion keeps it away for the session, and the tab saves that"
     },
     {
-      "step": "a handoff written by a Bash heredoc attaches at the index's path and turns the banner ready",
       "guards": [
         {
-          "guard": "the banner is ready on the shared thoughts path the relative heredoc target names",
-          "ok": true,
           "evidence": {
-            "wrote": true,
             "handoff": {
               "mode": "ready",
               "path": "$SHARED/handoffs/2026-12-01-bash-handoff.md"
-            }
-          }
+            },
+            "wrote": true
+          },
+          "guard": "the banner is ready on the shared thoughts path the relative heredoc target names",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a handoff written by a Bash heredoc attaches at the index's path and turns the banner ready"
     },
     {
-      "step": "a plan written mid-turn opens the aside while the person is idle on Changes",
       "guards": [
         {
-          "guard": "the aside takes the plan it just wrote, and reads the file",
-          "ok": true,
           "evidence": {
-            "view": "plan",
-            "file": "later.md"
-          }
+            "file": "later.md",
+            "view": "plan"
+          },
+          "guard": "the aside takes the plan it just wrote, and reads the file",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a plan written mid-turn opens the aside while the person is idle on Changes"
     },
     {
-      "step": "once the person picks Changes, a later plan leaves the aside alone",
       "guards": [
         {
-          "guard": "the segment is offered for the new plan, and the aside stays on the Changes it was left on",
-          "ok": true,
           "evidence": {
             "segments": [
               "plan",
               "changes"
             ],
             "view": "changes"
-          }
+          },
+          "guard": "the segment is offered for the new plan, and the aside stays on the Changes it was left on",
+          "ok": true
         }
-      ]
+      ],
+      "step": "once the person picks Changes, a later plan leaves the aside alone"
     },
     {
-      "step": "a plan the first turn presents opens a hidden aside on it",
       "guards": [
         {
-          "guard": "the aside comes back on the plan the session's first turn presented",
-          "ok": true,
           "evidence": {
-            "offered": true,
-            "view": "plan",
             "hidden": false,
+            "offered": true,
             "segments": [
               "plan",
               "changes"
-            ]
-          }
+            ],
+            "view": "plan"
+          },
+          "guard": "the aside comes back on the plan the session's first turn presented",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a plan the first turn presents opens a hidden aside on it"
     },
     {
-      "step": "a send refused as not found goes out again once the watch sees the session, not after its backoff",
       "guards": [
         {
-          "guard": "the refused message reaches the harness once, within 5 s of the refusal",
-          "ok": true,
           "evidence": {
-            "polled": true,
             "landed": 1,
+            "polled": true,
             "queued": []
-          }
+          },
+          "guard": "the refused message reaches the harness once, within 5 s of the refusal",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a send refused as not found goes out again once the watch sees the session, not after its backoff"
     }
   ]
 }

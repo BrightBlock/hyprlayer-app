@@ -2,11 +2,8 @@
   "scenario": "gpui_archive",
   "steps": [
     {
-      "step": "archive two workstreams from the shell",
       "guards": [
         {
-          "guard": "they leave the workstream list",
-          "ok": true,
           "evidence": {
             "workstreams": [
               {
@@ -18,161 +15,164 @@
                 "label": "Slow"
               }
             ]
-          }
+          },
+          "guard": "they leave the workstream list",
+          "ok": true
         }
-      ]
+      ],
+      "step": "archive two workstreams from the shell"
     },
     {
-      "step": "the board's header has no Archived button, as Tauri's; quick settings lists them",
       "guards": [
         {
-          "guard": "with two archived, the header still carries no Archived button",
-          "ok": true,
           "evidence": {
             "archived": false
-          }
+          },
+          "guard": "with two archived, the header still carries no Archived button",
+          "ok": true
         },
         {
-          "guard": "the branch line counts the two left, pluralized",
-          "ok": true,
           "evidence": {
             "branches": "2 branches active"
-          }
+          },
+          "guard": "the branch line counts the two left, pluralized",
+          "ok": true
         },
         {
-          "guard": "the panel shows both archives",
-          "ok": true,
           "evidence": {
+            "metaCounted": true,
             "rows": [
               "$WS",
               "$WS"
-            ],
-            "metaCounted": true
-          }
+            ]
+          },
+          "guard": "the panel shows both archives",
+          "ok": true
         },
         {
-          "guard": "Merged narrows the list to merged archives, none here",
-          "ok": true,
           "evidence": {
             "rows": []
-          }
+          },
+          "guard": "Merged narrows the list to merged archives, none here",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the board's header has no Archived button, as Tauri's; quick settings lists them"
     },
     {
-      "step": "Restore brings one back and opens it",
       "guards": [
         {
-          "guard": "it opens on its workstream page and is listed again",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "workstream",
               "project": "$SANDBOX/home/code/demo",
               "workstream": "$WS"
             }
-          }
+          },
+          "guard": "it opens on its workstream page and is listed again",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "it is no longer archived",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "Restore brings one back and opens it"
     },
     {
-      "step": "Delete asks first, then removes the archive",
       "guards": [
         {
+          "evidence": {},
           "guard": "an in-app confirm asks before deleting",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "the archive is gone from the list",
-          "ok": true,
           "evidence": {
-            "rows": [],
-            "metaHidden": true
-          }
+            "metaHidden": true,
+            "rows": []
+          },
+          "guard": "the archive is gone from the list",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Delete asks first, then removes the archive"
     },
     {
-      "step": "a taken path asks where to restore",
       "guards": [
         {
-          "guard": "restore_target_occupied opens the restore-to dialog",
-          "ok": true,
           "evidence": {
             "archived": true,
             "toast": {
-              "message": "Archived",
-              "bad": false
+              "bad": false,
+              "message": "Archived"
             }
-          }
+          },
+          "guard": "restore_target_occupied opens the restore-to dialog",
+          "ok": true
         },
         {
-          "guard": "it restores to the prefilled -restored path",
-          "ok": true,
           "evidence": {
+            "moved": true,
             "route": {
               "page": "workstream",
               "project": "$SANDBOX/home/code/demo",
               "workstream": "$WS"
-            },
-            "moved": true
-          }
+            }
+          },
+          "guard": "it restores to the prefilled -restored path",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a taken path asks where to restore"
     },
     {
-      "step": "another client's archive holds in its script, then fails",
       "guards": [
         {
-          "guard": "its row reads archiving, with a spinner, while still listed",
-          "ok": true,
           "evidence": {
             "archiving": [
               "$WS"
             ],
             "listed": true
-          }
+          },
+          "guard": "its row reads archiving, with a spinner, while still listed",
+          "ok": true
         },
         {
-          "guard": "the failure clears it and the row stays",
-          "ok": true,
           "evidence": {
-            "failed": true,
-            "archiving": []
-          }
+            "archiving": [],
+            "failed": true
+          },
+          "guard": "the failure clears it and the row stays",
+          "ok": true
         }
-      ]
+      ],
+      "step": "another client's archive holds in its script, then fails"
     },
     {
-      "step": "archived again, the row leaves and nothing reads archiving",
       "guards": [
         {
-          "guard": "it reads archiving, then leaves the list",
-          "ok": true,
           "evidence": {
             "archived": true,
             "archiving": []
-          }
+          },
+          "guard": "it reads archiving, then leaves the list",
+          "ok": true
         }
-      ]
+      ],
+      "step": "archived again, the row leaves and nothing reads archiving"
     },
     {
-      "step": "one branch left reads singular",
       "guards": [
         {
-          "guard": "the branch line reads 1 branch active",
-          "ok": true,
           "evidence": {
             "branches": "1 branch active"
-          }
+          },
+          "guard": "the branch line reads 1 branch active",
+          "ok": true
         }
-      ]
+      ],
+      "step": "one branch left reads singular"
     }
   ]
 }

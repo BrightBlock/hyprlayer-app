@@ -2,11 +2,8 @@
   "scenario": "gpui_workstream_dialogs",
   "steps": [
     {
-      "step": "the create dialog opens on a new branch whose type and base follow the title",
       "guards": [
         {
-          "guard": "ws.new opens the dialog with every part of a new branch painted",
-          "ok": true,
           "evidence": {
             "painted": [
               "create-base",
@@ -27,109 +24,109 @@
               "create-title",
               "create-workstream"
             ]
-          }
+          },
+          "guard": "ws.new opens the dialog with every part of a new branch painted",
+          "ok": true
         },
         {
-          "guard": "the list has the local branches, then the remote-only one, each with Tauri's detail",
-          "ok": true,
           "evidence": {
             "rows": [
               {
-                "name": "develop",
-                "detail": null
+                "detail": null,
+                "name": "develop"
               },
               {
-                "name": "doomed",
-                "detail": null
+                "detail": null,
+                "name": "doomed"
               },
               {
-                "name": "$TIDY_BRANCH",
-                "detail": "workstream"
+                "detail": "workstream",
+                "name": "$TIDY_BRANCH"
               },
               {
-                "name": "main",
-                "detail": "active"
+                "detail": "active",
+                "name": "main"
               },
               {
-                "name": "topic",
-                "detail": null
+                "detail": null,
+                "name": "topic"
               },
               {
-                "name": "origin/shared-work",
-                "detail": "remote"
+                "detail": "remote",
+                "name": "origin/shared-work"
               }
             ]
-          }
+          },
+          "guard": "the list has the local branches, then the remote-only one, each with Tauri's detail",
+          "ok": true
         },
         {
-          "guard": "the base starts on the detected default, the type on General, and Create waits for a title",
-          "ok": true,
           "evidence": {
             "base": "origin/main",
+            "hint": "Creates a new branch named from your title, in a dedicated worktree.",
             "prefix": null,
             "preview": "hyprlayer/work-item-xxxx",
-            "hint": "Creates a new branch named from your title, in a dedicated worktree.",
             "primary": {
+              "enabled": false,
               "id": "create-submit",
-              "label": "Create",
-              "enabled": false
+              "label": "Create"
             }
-          }
+          },
+          "guard": "the base starts on the detected default, the type on General, and Create waits for a title",
+          "ok": true
         },
         {
-          "guard": "the title takes focus on open, and its words suggest the Bug fix type",
-          "ok": true,
           "evidence": {
-            "title": "Fix the login crash",
             "prefix": "fix/",
-            "preview": "fix/fix-the-login-crash-xxxx"
-          }
+            "preview": "fix/fix-the-login-crash-xxxx",
+            "title": "Fix the login crash"
+          },
+          "guard": "the title takes focus on open, and its words suggest the Bug fix type",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the create dialog opens on a new branch whose type and base follow the title"
     },
     {
-      "step": "a chosen type and base make the branch",
       "guards": [
         {
+          "evidence": {},
           "guard": "Type of work lists General and the built-in types",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "Escape closes the open Branched from list and keeps the dialog and its title",
-          "ok": true,
           "evidence": {
             "title": "Fix the login crash"
-          }
+          },
+          "guard": "Escape closes the open Branched from list and keeps the dialog and its title",
+          "ok": true
         },
         {
-          "guard": "the picks replace the suggestion and the default",
-          "ok": true,
           "evidence": {
-            "prefix": "feat/",
-            "preview": "feat/fix-the-login-crash-xxxx",
-            "base": "develop",
-            "mode": "isolated"
-          }
-        },
-        {
-          "guard": "Create opens the workstream on feat/<slug> cut from develop",
-          "ok": true,
-          "evidence": {
-            "branch": "$LOGIN_BRANCH",
             "base": "develop",
             "mode": "isolated",
-            "atDevelop": true
-          }
+            "prefix": "feat/",
+            "preview": "feat/fix-the-login-crash-xxxx"
+          },
+          "guard": "the picks replace the suggestion and the default",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "atDevelop": true,
+            "base": "develop",
+            "branch": "$LOGIN_BRANCH",
+            "mode": "isolated"
+          },
+          "guard": "Create opens the workstream on feat/<slug> cut from develop",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a chosen type and base make the branch"
     },
     {
-      "step": "searching ranks prefix matches first, and says when nothing matches",
       "guards": [
         {
-          "guard": "o: origin/shared-work starts with it, then the names containing it in list order",
-          "ok": true,
           "evidence": {
             "rows": [
               "origin/shared-work",
@@ -139,329 +136,332 @@
               "$TIDY_BRANCH",
               "topic"
             ]
-          }
+          },
+          "guard": "o: origin/shared-work starts with it, then the names containing it in list order",
+          "ok": true
         },
         {
-          "guard": "no match leaves New branch and Tauri's empty line",
-          "ok": true,
           "evidence": {
-            "rows": [],
-            "empty": "No branches match “zzz”."
-          }
+            "empty": "No branches match “zzz”.",
+            "rows": []
+          },
+          "guard": "no match leaves New branch and Tauri's empty line",
+          "ok": true
         }
-      ]
+      ],
+      "step": "searching ranks prefix matches first, and says when nothing matches"
     },
     {
-      "step": "picking an existing branch puts the workstream on it instead of a slug",
       "guards": [
         {
-          "guard": "an existing branch drops the type and base for Where, in a new worktree",
-          "ok": true,
           "evidence": {
-            "pick": "topic",
-            "place": "worktree",
+            "hint": "Checks topic out into a dedicated worktree.",
             "mode": "existing",
-            "hint": "Checks topic out into a dedicated worktree."
-          }
+            "pick": "topic",
+            "place": "worktree"
+          },
+          "guard": "an existing branch drops the type and base for Where, in a new worktree",
+          "ok": true
         },
         {
-          "guard": "the workstream runs on topic itself, checked out in its own worktree",
-          "ok": true,
           "evidence": {
             "branch": "topic",
             "mode": "existing"
-          }
+          },
+          "guard": "the workstream runs on topic itself, checked out in its own worktree",
+          "ok": true
         }
-      ]
+      ],
+      "step": "picking an existing branch puts the workstream on it instead of a slug"
     },
     {
-      "step": "a branch that already has a workstream offers it, and nothing is created",
       "guards": [
         {
-          "guard": "the owner card and Go to workstream replace Create",
-          "ok": true,
           "evidence": {
-            "owner": "$TOPIC",
             "card": {
-              "title": "Already a workstream here",
-              "detail": "Topic work"
+              "detail": "Topic work",
+              "title": "Already a workstream here"
             },
             "hint": "This branch already has a workstream. Nothing new is created.",
+            "owner": "$TOPIC",
             "primary": {
+              "enabled": true,
               "id": "create-go",
-              "label": "Go to workstream",
-              "enabled": true
+              "label": "Go to workstream"
             }
-          }
+          },
+          "guard": "the owner card and Go to workstream replace Create",
+          "ok": true
         },
         {
-          "guard": "Go to workstream opens the owner and creates nothing",
-          "ok": true,
           "evidence": {
+            "count": 3,
             "route": {
               "page": "workstream",
               "project": "$DEMO",
               "workstream": "$TOPIC"
-            },
-            "count": 3
-          }
+            }
+          },
+          "guard": "Go to workstream opens the owner and creates nothing",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a branch that already has a workstream offers it, and nothing is created"
     },
     {
-      "step": "a branch deleted after the list loaded is refused, and the dialog stays open",
       "guards": [
         {
-          "guard": "the server's message shows in an ErrorNote under the form, and nothing is created",
-          "ok": true,
           "evidence": {
             "error": {
               "code": "invalid_branch",
               "message": "`doomed` is not a local or remote branch."
             },
             "pending": false
-          }
+          },
+          "guard": "the server's message shows in an ErrorNote under the form, and nothing is created",
+          "ok": true
         },
         {
-          "guard": "Cancel closes the open dialog",
-          "ok": true,
           "evidence": {
-            "open": true,
-            "closed": true
-          }
+            "closed": true,
+            "open": true
+          },
+          "guard": "Cancel closes the open dialog",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a branch deleted after the list loaded is refused, and the dialog stays open"
     },
     {
-      "step": "a repository the server cannot read shows why",
       "guards": [
         {
-          "guard": "the branch read fails into an ErrorNote, and New branch still offers itself",
-          "ok": true,
           "evidence": {
             "bases": "failed",
             "error": "failed to parse output of `git2 open`: $DEMO: could not find repository at '$DEMO'"
-          }
+          },
+          "guard": "the branch read fails into an ErrorNote, and New branch still offers itself",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a repository the server cannot read shows why"
     },
     {
-      "step": "a dirty checkout stops a switch; Discard clears it and creates",
       "guards": [
         {
-          "guard": "My checkout switches in place",
-          "ok": true,
           "evidence": {
-            "place": "here",
+            "hint": "Switches your checkout to develop. No worktree is created.",
             "mode": "inplace",
-            "hint": "Switches your checkout to develop. No worktree is created."
-          }
+            "place": "here"
+          },
+          "guard": "My checkout switches in place",
+          "ok": true
         },
         {
-          "guard": "the uncommitted-work notice replaces the error, with Discard 1 change",
-          "ok": true,
           "evidence": {
             "dirty": 1,
             "discard": "Discard 1 change"
-          }
+          },
+          "guard": "the uncommitted-work notice replaces the error, with Discard 1 change",
+          "ok": true
         },
         {
-          "guard": "the change is discarded and the workstream runs in the checkout on develop",
-          "ok": true,
           "evidence": {
             "branch": "develop",
-            "mode": "inplace",
-            "readme": "# demo\n",
+            "closed": true,
             "head": "develop",
-            "closed": true
-          }
+            "mode": "inplace",
+            "readme": "# demo\n"
+          },
+          "guard": "the change is discarded and the workstream runs in the checkout on develop",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a dirty checkout stops a switch; Discard clears it and creates"
     },
     {
-      "step": "at 1180x620 with a long branch, Branched from's list scrolls to its last row, shows a thumb and stays inside the window",
       "guards": [
         {
-          "guard": "scrolled to the end, the last row sits Tauri's 4px padding above the list's bottom",
-          "ok": true,
           "evidence": {
             "atEnd": true,
             "gap": 4.0
-          }
+          },
+          "guard": "scrolled to the end, the last row sits Tauri's 4px padding above the list's bottom",
+          "ok": true
         },
         {
-          "guard": "the tall list paints its scrollbar thumb, and the long branch pulls it back 8px from the window's right edge",
-          "ok": true,
           "evidence": {
-            "thumb": true,
-            "inside": true
-          }
+            "inside": true,
+            "thumb": true
+          },
+          "guard": "the tall list paints its scrollbar thumb, and the long branch pulls it back 8px from the window's right edge",
+          "ok": true
         }
-      ]
+      ],
+      "step": "at 1180x620 with a long branch, Branched from's list scrolls to its last row, shows a thumb and stays inside the window"
     },
     {
-      "step": "a folder project shows no branch pickers and creates in the folder",
       "guards": [
         {
-          "guard": "only the title, Tauri's folder hint and the buttons",
-          "ok": true,
           "evidence": {
             "hint": "Runs in the project folder. No branch, no worktree. Add as many as you like."
-          }
+          },
+          "guard": "only the title, Tauri's folder hint and the buttons",
+          "ok": true
         },
         {
-          "guard": "it runs in the folder itself, on no branch",
-          "ok": true,
           "evidence": {
             "mode": "folder",
             "path": "$NOTES"
-          }
+          },
+          "guard": "it runs in the folder itself, on no branch",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a folder project shows no branch pickers and creates in the folder"
     },
     {
-      "step": "rename offers the branch only when the title moves it",
       "guards": [
         {
-          "guard": "the menu's Rename opens the dialog on the title, with no branch row yet",
-          "ok": true,
           "evidence": {
             "rename": {
-              "id": "$LOGIN",
-              "title": "Fix the login crash",
               "checked": null,
+              "error": null,
+              "id": "$LOGIN",
               "offered": null,
               "on": true,
               "pending": false,
-              "error": null
+              "title": "Fix the login crash"
             }
-          }
+          },
+          "guard": "the menu's Rename opens the dialog on the title, with no branch row yet",
+          "ok": true
         },
         {
-          "guard": "a new slug offers the renamed branch, switched on",
-          "ok": true,
           "evidence": {
             "offered": {
-              "branch": "$LOGOUT_BRANCH",
-              "blocked": null
+              "blocked": null,
+              "branch": "$LOGOUT_BRANCH"
             },
             "on": true
-          }
+          },
+          "guard": "a new slug offers the renamed branch, switched on",
+          "ok": true
         },
         {
-          "guard": "with the toggle on, the branch and the title both move",
-          "ok": true,
           "evidence": {
-            "title": "Fix the logout crash",
             "branch": "$LOGOUT_BRANCH",
-            "oldGone": true
-          }
+            "oldGone": true,
+            "title": "Fix the logout crash"
+          },
+          "guard": "with the toggle on, the branch and the title both move",
+          "ok": true
         }
-      ]
+      ],
+      "step": "rename offers the branch only when the title moves it"
     },
     {
-      "step": "a title with the same slug offers nothing; with the toggle off only the title moves",
       "guards": [
         {
-          "guard": "the server finds nothing to rename, so no branch row shows",
-          "ok": true,
           "evidence": {
             "offered": null
-          }
+          },
+          "guard": "the server finds nothing to rename, so no branch row shows",
+          "ok": true
         },
         {
-          "guard": "a click switches the branch rename off",
-          "ok": true,
           "evidence": {
             "on": false
-          }
+          },
+          "guard": "a click switches the branch rename off",
+          "ok": true
         },
         {
-          "guard": "the title changes and the branch stays",
-          "ok": true,
           "evidence": {
-            "title": "Tidy the docs",
-            "branch": "$TIDY_BRANCH"
-          }
+            "branch": "$TIDY_BRANCH",
+            "title": "Tidy the docs"
+          },
+          "guard": "the title changes and the branch stays",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a title with the same slug offers nothing; with the toggle off only the title moves"
     },
     {
-      "step": "a pushed branch's toggle is off and cannot be switched on",
       "guards": [
         {
-          "guard": "blocked as pushed: off, disabled, and a click changes nothing",
-          "ok": true,
           "evidence": {
             "offered": {
-              "branch": "$AGAIN_BRANCH",
-              "blocked": "pushed"
+              "blocked": "pushed",
+              "branch": "$AGAIN_BRANCH"
             },
             "on": false
-          }
+          },
+          "guard": "blocked as pushed: off, disabled, and a click changes nothing",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a pushed branch's toggle is off and cannot be switched on"
     },
     {
-      "step": "Repair thoughts links shows only for broken links, repairs them, and says so",
       "guards": [
         {
+          "evidence": {
+            "thoughts": "ok"
+          },
           "guard": "the new worktree's links are fine",
-          "ok": true,
-          "evidence": {
-            "thoughts": "ok"
-          }
+          "ok": true
         },
         {
+          "evidence": {
+            "hidden": true
+          },
           "guard": "the menu hides Repair while the links are fine",
-          "ok": true,
-          "evidence": {
-            "hidden": true
-          }
+          "ok": true
         },
         {
+          "evidence": {
+            "hint": true,
+            "thoughts": "broken"
+          },
           "guard": "with a link gone the menu offers Repair, with Tauri's hint",
-          "ok": true,
-          "evidence": {
-            "thoughts": "broken",
-            "hint": true
-          }
+          "ok": true
         },
         {
-          "guard": "the link is back, the toast says so, and the server reads the links as fine",
-          "ok": true,
           "evidence": {
+            "thoughts": "ok",
             "toast": {
-              "message": "Thoughts links repaired",
               "bad": false,
-              "body": "Fix the logout crash"
-            },
-            "thoughts": "ok"
-          }
+              "body": "Fix the logout crash",
+              "message": "Thoughts links repaired"
+            }
+          },
+          "guard": "the link is back, the toast says so, and the server reads the links as fine",
+          "ok": true
         },
         {
-          "guard": "the menu hides Repair again",
-          "ok": true,
           "evidence": {
             "hidden": true
-          }
+          },
+          "guard": "the menu hides Repair again",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Repair thoughts links shows only for broken links, repairs them, and says so"
     },
     {
-      "step": "a repair the server cannot make says it couldn't",
       "guards": [
         {
-          "guard": "a file in the links' place fails the repair, and the toast is bad",
-          "ok": true,
           "evidence": {
             "toast": {
-              "message": "Couldn't repair thoughts links",
-              "bad": true
+              "bad": true,
+              "message": "Couldn't repair thoughts links"
             }
-          }
+          },
+          "guard": "a file in the links' place fails the repair, and the toast is bad",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a repair the server cannot make says it couldn't"
     }
   ]
 }

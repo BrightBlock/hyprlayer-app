@@ -2,296 +2,296 @@
   "scenario": "gpui_open_in",
   "steps": [
     {
-      "step": "with no project shown there is no trigger",
       "guards": [
         {
-          "guard": "Home shows the gear but no Open trigger",
-          "ok": true,
           "evidence": {
-            "page": "home",
-            "trigger": false,
             "openIn": {
-              "shown": false,
-              "dir": null,
-              "title": null,
               "default": "cursor",
-              "face": "image"
-            }
-          }
+              "dir": null,
+              "face": "image",
+              "shown": false,
+              "title": null
+            },
+            "page": "home",
+            "trigger": false
+          },
+          "guard": "Home shows the gear but no Open trigger",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with no project shown there is no trigger"
     },
     {
-      "step": "the board's trigger shows the default app and the project path",
       "guards": [
         {
-          "guard": "the first editor is the default, drawn from its icon, and the menu would open the project",
-          "ok": true,
           "evidence": {
-            "shown": true,
-            "dir": "$SANDBOX/home/code/demo",
-            "title": "Open demo in…",
             "default": "cursor",
-            "face": "image"
-          }
+            "dir": "$SANDBOX/home/code/demo",
+            "face": "image",
+            "shown": true,
+            "title": "Open demo in…"
+          },
+          "guard": "the first editor is the default, drawn from its icon, and the menu would open the project",
+          "ok": true
         },
         {
-          "guard": "it sits just before the gear, 26 tall",
-          "ok": true,
           "evidence": {
-            "height": 26.0,
-            "gap": 8.0
-          }
+            "gap": 8.0,
+            "height": 26.0
+          },
+          "guard": "it sits just before the gear, 26 tall",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the board's trigger shows the default app and the project path"
     },
     {
-      "step": "opening lists the default, the rest in order, then Copy path, numbered",
       "guards": [
         {
-          "guard": "five rows under the header, each with its icon and number",
-          "ok": true,
           "evidence": {
+            "header": true,
             "items": [
               {
+                "icon": "image",
                 "key": "cursor",
                 "label": "Cursor",
-                "number": 1,
-                "icon": "image"
+                "number": 1
               },
               {
+                "icon": "folder",
                 "key": "files",
                 "label": "Finder",
-                "number": 2,
-                "icon": "folder"
+                "number": 2
               },
               {
+                "icon": "terminal",
                 "key": "terminal",
                 "label": "Terminal",
-                "number": 3,
-                "icon": "terminal"
+                "number": 3
               },
               {
+                "icon": "code",
                 "key": "zed",
                 "label": "Zed",
-                "number": 4,
-                "icon": "code"
+                "number": 4
               },
               {
+                "icon": "copy",
                 "key": "copy-path",
                 "label": "Copy path",
-                "number": 5,
-                "icon": "copy"
+                "number": 5
               }
-            ],
-            "header": true
-          }
+            ]
+          },
+          "guard": "five rows under the header, each with its icon and number",
+          "ok": true
         },
         {
-          "guard": "the menu hangs end-aligned 4 under the trigger, 240 to 320 wide",
-          "ok": true,
           "evidence": {
             "placed": {
-              "right": 0.0,
               "below": 4.0,
+              "right": 0.0,
               "widthInRange": true
             }
-          }
+          },
+          "guard": "the menu hangs end-aligned 4 under the trigger, 240 to 320 wide",
+          "ok": true
         }
-      ]
+      ],
+      "step": "opening lists the default, the rest in order, then Copy path, numbered"
     },
     {
-      "step": "a click runs its app and closes the menu",
       "guards": [
         {
+          "evidence": {
+            "effect": {
+              "app": "Cursor",
+              "op": "openPath",
+              "path": "$SANDBOX/home/code/demo"
+            }
+          },
           "guard": "Cursor records an open of the project with its app",
-          "ok": true,
-          "evidence": {
-            "effect": {
-              "op": "openPath",
-              "path": "$SANDBOX/home/code/demo",
-              "app": "Cursor"
-            }
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "a click runs its app and closes the menu"
     },
     {
-      "step": "a number key runs its row while the menu is open",
       "guards": [
         {
+          "evidence": {
+            "effect": {
+              "app": null,
+              "op": "openPath",
+              "path": "$SANDBOX/home/code/demo"
+            },
+            "handled": true
+          },
           "guard": "2 runs Finder, the system's own open, and closes the menu",
-          "ok": true,
-          "evidence": {
-            "handled": true,
-            "effect": {
-              "op": "openPath",
-              "path": "$SANDBOX/home/code/demo",
-              "app": null
-            }
-          }
+          "ok": true
         },
         {
+          "evidence": {
+            "effects": 2,
+            "open": false
+          },
           "guard": "closed, a number key does nothing",
-          "ok": true,
-          "evidence": {
-            "open": false,
-            "effects": 2
-          }
+          "ok": true
         },
         {
-          "guard": "open, a number past the last row does nothing and leaves it open",
-          "ok": true,
           "evidence": {
-            "open": true,
-            "effects": 2
-          }
+            "effects": 2,
+            "open": true
+          },
+          "guard": "open, a number past the last row does nothing and leaves it open",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a number key runs its row while the menu is open"
     },
     {
-      "step": "Copy path records the path and leaves the clipboard alone",
       "guards": [
         {
-          "guard": "the recorder holds a copy of the project path and the clipboard is unchanged",
-          "ok": true,
           "evidence": {
+            "clipboard": "before",
             "effect": {
               "op": "copy",
               "text": "$SANDBOX/home/code/demo"
-            },
-            "clipboard": "before"
-          }
+            }
+          },
+          "guard": "the recorder holds a copy of the project path and the clipboard is unchanged",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Copy path records the path and leaves the clipboard alone"
     },
     {
-      "step": "Escape, the trigger and a press outside each close it",
       "guards": [
         {
-          "guard": "each closes it without running anything",
-          "ok": true,
           "evidence": {
+            "effects": 3,
             "escape": true,
-            "trigger": true,
             "outside": true,
-            "effects": 3
-          }
+            "trigger": true
+          },
+          "guard": "each closes it without running anything",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Escape, the trigger and a press outside each close it"
     },
     {
-      "step": "app chords run while the menu holds focus, and its digits keep to bare keys",
       "guards": [
         {
-          "guard": "the sidebar and Dashboard chords each run with the menu open, and run no row",
-          "ok": true,
           "evidence": {
-            "sidebar": true,
             "dashboard": true,
-            "ranNothing": true
-          }
+            "ranNothing": true,
+            "sidebar": true
+          },
+          "guard": "the sidebar and Dashboard chords each run with the menu open, and run no row",
+          "ok": true
         }
-      ]
+      ],
+      "step": "app chords run while the menu holds focus, and its digits keep to bare keys"
     },
     {
-      "step": "a workstream's page opens its worktree",
       "guards": [
         {
-          "guard": "the trigger names the worktree",
-          "ok": true,
           "evidence": {
-            "shown": true,
-            "dir": "$SANDBOX/home/hyprlayer/worktrees/demo/open-me-$SUFFIX",
-            "title": "Open open-me-$SUFFIX in…",
             "default": "cursor",
-            "face": "image"
-          }
+            "dir": "$SANDBOX/home/hyprlayer/worktrees/demo/open-me-$SUFFIX",
+            "face": "image",
+            "shown": true,
+            "title": "Open open-me-$SUFFIX in…"
+          },
+          "guard": "the trigger names the worktree",
+          "ok": true
         },
         {
-          "guard": "1 opens the worktree in Cursor",
-          "ok": true,
           "evidence": {
             "effect": {
+              "app": "Cursor",
               "op": "openPath",
-              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/open-me-$SUFFIX",
-              "app": "Cursor"
+              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/open-me-$SUFFIX"
             }
-          }
+          },
+          "guard": "1 opens the worktree in Cursor",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a workstream's page opens its worktree"
     },
     {
-      "step": "a failed open still closes the menu",
       "guards": [
         {
-          "guard": "the open is attempted, the menu closes and the failure is logged",
-          "ok": true,
           "evidence": {
             "effect": {
+              "app": "Zed",
               "op": "openPath",
-              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/open-me-$SUFFIX",
-              "app": "Zed"
+              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/open-me-$SUFFIX"
             },
             "failed": "opening in Zed failed: the recorder failed this open"
-          }
+          },
+          "guard": "the open is attempted, the menu closes and the failure is logged",
+          "ok": true
         },
         {
-          "guard": "the menu opens and closes again afterwards",
-          "ok": true,
           "evidence": {
-            "opened": true,
-            "closed": true
-          }
+            "closed": true,
+            "opened": true
+          },
+          "guard": "the menu opens and closes again afterwards",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a failed open still closes the menu"
     },
     {
-      "step": "number keys run rows whatever has focus, as on a fresh workstream's first visit",
       "guards": [
         {
-          "guard": "1 opens the worktree in Cursor and types nothing into the composer",
-          "ok": true,
           "evidence": {
-            "focused": true,
-            "effect": {
-              "op": "openPath",
-              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/fresh-$SUFFIX",
-              "app": "Cursor"
-            },
             "composers": [
               ""
-            ]
-          }
+            ],
+            "effect": {
+              "app": "Cursor",
+              "op": "openPath",
+              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/fresh-$SUFFIX"
+            },
+            "focused": true
+          },
+          "guard": "1 opens the worktree in Cursor and types nothing into the composer",
+          "ok": true
         }
-      ]
+      ],
+      "step": "number keys run rows whatever has focus, as on a fresh workstream's first visit"
     },
     {
-      "step": "after a chord lands on a page whose tab takes focus, Escape still closes the menu",
       "guards": [
         {
-          "guard": "Back runs with the menu open, the menu stays, and Escape closes it",
-          "ok": true,
           "evidence": {
             "back": true,
-            "held": true,
-            "closed": true
-          }
+            "closed": true,
+            "held": true
+          },
+          "guard": "Back runs with the menu open, the menu stays, and Escape closes it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "after a chord lands on a page whose tab takes focus, Escape still closes the menu"
     },
     {
-      "step": "on a local server the apps come from detection",
       "guards": [
         {
-          "guard": "the list holds the file manager and ends in Copy path",
-          "ok": true,
           "evidence": {
-            "files": true,
-            "copyPathLast": true
-          }
+            "copyPathLast": true,
+            "files": true
+          },
+          "guard": "the list holds the file manager and ends in Copy path",
+          "ok": true
         }
-      ]
+      ],
+      "step": "on a local server the apps come from detection"
     }
   ]
 }

@@ -2,42 +2,39 @@
   "scenario": "gpui_system_agents",
   "steps": [
     {
-      "step": "a managed agent opens read-only: no Save or More, and typing changes nothing",
       "guards": [
         {
-          "guard": "the server lists a managed agent, and its row opens the editor",
-          "ok": true,
           "evidence": {
             "managed": true
-          }
+          },
+          "guard": "the server lists a managed agent, and its row opens the editor",
+          "ok": true
         },
         {
-          "guard": "the editor is read-only, with no Save, More actions or Cancel",
-          "ok": true,
           "evidence": {
-            "readOnly": true,
-            "system": true,
-            "save": false,
+            "cancel": false,
             "more": false,
-            "cancel": false
-          }
+            "readOnly": true,
+            "save": false,
+            "system": true
+          },
+          "guard": "the editor is read-only, with no Save, More actions or Cancel",
+          "ok": true
         },
         {
-          "guard": "typing into the name and flipping a tool leave the draft clean and the file's bytes alone",
-          "ok": true,
           "evidence": {
             "dirty": false,
             "sameName": true
-          }
+          },
+          "guard": "typing into the name and flipping a tool leave the draft clean and the file's bytes alone",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a managed agent opens read-only: no Save or More, and typing changes nothing"
     },
     {
-      "step": "its menu has no Move or Delete, and Duplicate makes an editable copy of your own",
       "guards": [
         {
-          "guard": "the menu offers Open, Duplicate, Set as default and Export only",
-          "ok": true,
           "evidence": {
             "items": [
               "open",
@@ -45,30 +42,33 @@
               "default",
               "export"
             ]
-          }
+          },
+          "guard": "the menu offers Open, Duplicate, Set as default and Export only",
+          "ok": true
         },
         {
-          "guard": "Escape closes the menu, and a right click opens it again",
-          "ok": true,
           "evidence": {
             "closed": true,
             "reopened": true
-          }
+          },
+          "guard": "Escape closes the menu, and a right click opens it again",
+          "ok": true
         },
         {
-          "guard": "the copy is a plain file in ~/.claude/agents that lists as yours, and the original is untouched",
-          "ok": true,
           "evidence": {
-            "toast": "Duplicated 1 agent",
             "copy": {
-              "path": "$COPY",
               "managed": false,
+              "path": "$COPY",
               "source": "user"
             },
-            "plainFile": true
-          }
+            "plainFile": true,
+            "toast": "Duplicated 1 agent"
+          },
+          "guard": "the copy is a plain file in ~/.claude/agents that lists as yours, and the original is untouched",
+          "ok": true
         }
-      ]
+      ],
+      "step": "its menu has no Move or Delete, and Duplicate makes an editable copy of your own"
     }
   ]
 }

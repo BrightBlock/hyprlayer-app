@@ -2,281 +2,281 @@
   "scenario": "gpui_whats_new",
   "steps": [
     {
-      "step": "a fresh install with projects settles this version without a card",
       "guards": [
         {
-          "guard": "nothing opens on its own, and this version is recorded as seen",
-          "ok": true,
           "evidence": {
-            "seenVersion": "1.4.0-rc.1",
-            "onDisk": "1.4.0-rc.1"
-          }
+            "onDisk": "1.4.0-rc.1",
+            "seenVersion": "1.4.0-rc.1"
+          },
+          "guard": "nothing opens on its own, and this version is recorded as seen",
+          "ok": true
         },
         {
-          "guard": "first run does not start for a profile that has projects",
-          "ok": true,
           "evidence": {
             "firstRun": "new"
-          }
+          },
+          "guard": "first run does not start for a profile that has projects",
+          "ok": true
         },
         {
-          "guard": "the tour store was written at launch, so a relaunch counts as stored",
-          "ok": true,
           "evidence": {
             "storedAtLaunch": false
-          }
+          },
+          "guard": "the tour store was written at launch, so a relaunch counts as stored",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a fresh install with projects settles this version without a card"
     },
     {
-      "step": "the first launch of an update shows its notes once",
       "guards": [
         {
-          "guard": "the card shows this version's summary and at most three of its notes",
-          "ok": true,
           "evidence": {
             "opened": true
-          }
+          },
+          "guard": "the card shows this version's summary and at most three of its notes",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "See all changes shows only when there are more notes than that",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "the tour's own card stays closed",
-          "ok": true,
           "evidence": {
             "cardOpen": false
-          }
+          },
+          "guard": "the tour's own card stays closed",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the first launch of an update shows its notes once"
     },
     {
-      "step": "its ✕ settles this version, and a relaunch shows no card",
       "guards": [
         {
-          "guard": "the card closes and records this version, in memory and on disk",
-          "ok": true,
           "evidence": {
             "onDisk": "1.4.0-rc.1"
-          }
+          },
+          "guard": "the card closes and records this version, in memory and on disk",
+          "ok": true
         },
         {
-          "guard": "the relaunch keeps it closed",
-          "ok": true,
           "evidence": {
             "open": null
-          }
+          },
+          "guard": "the relaunch keeps it closed",
+          "ok": true
         }
-      ]
+      ],
+      "step": "its ✕ settles this version, and a relaunch shows no card"
     },
     {
-      "step": "this version's notes are all under Settings › General until a visit there sees them",
       "guards": [
         {
-          "guard": "an older seen version lists every note in General, and they stay up once the visit counts as seen",
-          "ok": true,
           "evidence": {
             "section": "general",
             "seenVersion": "1.4.0-rc.1"
-          }
+          },
+          "guard": "an older seen version lists every note in General, and they stay up once the visit counts as seen",
+          "ok": true
         },
         {
-          "guard": "the next visit leaves them out",
-          "ok": true,
           "evidence": {
             "releaseNotes": null
-          }
+          },
+          "guard": "the next visit leaves them out",
+          "ok": true
         }
-      ]
+      ],
+      "step": "this version's notes are all under Settings › General until a visit there sees them"
     },
     {
-      "step": "See all changes lists the seen notes in General once more",
       "guards": [
         {
-          "guard": "the card closes, and with more notes than it shows, General lists them all",
-          "ok": true,
           "evidence": {
             "seenVersion": "1.4.0-rc.1"
-          }
+          },
+          "guard": "the card closes, and with more notes than it shows, General lists them all",
+          "ok": true
         }
-      ]
+      ],
+      "step": "See all changes lists the seen notes in General once more"
     },
     {
-      "step": "Help › What's new opens the tour's card with what shipped since the tour",
       "guards": [
         {
-          "guard": "it lists Tauri's three steps, with the walkthrough on top",
-          "ok": true,
           "evidence": {
             "card": {
-              "since": "0.8.24",
-              "replay": false,
+              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite.",
               "label": "NEW SINCE 0.8.24",
-              "title": "Meet the Lead Engineer",
+              "replay": false,
               "rows": [
                 {
+                  "icon": "LeadRemote",
                   "id": "wn.remote",
-                  "title": "Remote Control",
                   "line": "Reach the Lead from the Claude app on your phone.",
-                  "icon": "LeadRemote"
+                  "title": "Remote Control"
                 },
                 {
+                  "icon": "History",
                   "id": "wn.resume",
-                  "title": "Agents resume after a restart",
                   "line": "In their own tabs, mid-conversation.",
-                  "icon": "History"
+                  "title": "Agents resume after a restart"
                 },
                 {
+                  "icon": "Server",
                   "id": "wn.server",
-                  "title": "Server stats in the status bar",
                   "line": "CPU, memory and agents for the server you’re on.",
-                  "icon": "Server"
+                  "title": "Server stats in the status bar"
                 }
               ],
-              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite."
+              "since": "0.8.24",
+              "title": "Meet the Lead Engineer"
             }
-          }
+          },
+          "guard": "it lists Tauri's three steps, with the walkthrough on top",
+          "ok": true
         },
         {
-          "guard": "each row takes `WhatsNewCard`'s icon, a phone for Remote Control",
-          "ok": true,
           "evidence": {
             "icons": [
               "LeadRemote",
               "History",
               "Server"
             ]
-          }
+          },
+          "guard": "each row takes `WhatsNewCard`'s icon, a phone for Remote Control",
+          "ok": true
         },
         {
-          "guard": "Later closes it and records this version as seen, in memory and on disk",
-          "ok": true,
           "evidence": {
             "lastSeenVersion": "1.4.0-rc.1",
             "onDisk": "1.4.0-rc.1"
-          }
+          },
+          "guard": "Later closes it and records this version as seen, in memory and on disk",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Help › What's new opens the tour's card with what shipped since the tour"
     },
     {
-      "step": "Help › What's new replays the newest version once nothing is new",
       "guards": [
         {
-          "guard": "the card shows the newest version's steps as a replay",
-          "ok": true,
           "evidence": {
             "card": {
-              "since": "0.8.25",
-              "replay": true,
+              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite.",
               "label": "WHAT’S NEW IN 0.8.25",
-              "title": "Meet the Lead Engineer",
+              "replay": true,
               "rows": [
                 {
+                  "icon": "LeadRemote",
                   "id": "wn.remote",
-                  "title": "Remote Control",
                   "line": "Reach the Lead from the Claude app on your phone.",
-                  "icon": "LeadRemote"
+                  "title": "Remote Control"
                 },
                 {
+                  "icon": "History",
                   "id": "wn.resume",
-                  "title": "Agents resume after a restart",
                   "line": "In their own tabs, mid-conversation.",
-                  "icon": "History"
+                  "title": "Agents resume after a restart"
                 },
                 {
+                  "icon": "Server",
                   "id": "wn.server",
-                  "title": "Server stats in the status bar",
                   "line": "CPU, memory and agents for the server you’re on.",
-                  "icon": "Server"
+                  "title": "Server stats in the status bar"
                 }
               ],
-              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite."
+              "since": "0.8.25",
+              "title": "Meet the Lead Engineer"
             }
-          }
+          },
+          "guard": "the card shows the newest version's steps as a replay",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Help › What's new replays the newest version once nothing is new"
     },
     {
-      "step": "Show me starts what's new at that step, pointing at its control",
       "guards": [
         {
-          "guard": "the step is the server button's, anchored at the status bar's Server",
-          "ok": true,
           "evidence": {
             "active": {
-              "step": "wn.server",
               "index": 2,
-              "total": 3,
-              "target": "status"
+              "step": "wn.server",
+              "target": "status",
+              "total": 3
             }
-          }
+          },
+          "guard": "the step is the server button's, anchored at the status bar's Server",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "the highlight outlines the button 2px out, and the card has closed",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "the coach mark sits above it",
-          "ok": true,
           "evidence": {
             "side": "top"
-          }
+          },
+          "guard": "the coach mark sits above it",
+          "ok": true
         },
         {
-          "guard": "Done on the last step finishes what's new and marks its features seen",
-          "ok": true,
           "evidence": {
-            "whatsNew": "done",
             "seen": [
               "server.button",
               "lead.remoteControl",
               "agents.resume"
-            ]
-          }
+            ],
+            "whatsNew": "done"
+          },
+          "guard": "Done on the last step finishes what's new and marks its features seen",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Show me starts what's new at that step, pointing at its control"
     },
     {
-      "step": "each release candidate shows its own notes, then the release shows its",
       "guards": [
         {
-          "guard": "1.4.0-rc.2 opens the card with its own summary and notes",
-          "ok": true,
           "evidence": {
             "label": "WHAT’S NEW IN V1.4.0-RC.2",
             "notes": [
               "Fixed what the first candidate broke."
             ]
-          }
+          },
+          "guard": "1.4.0-rc.2 opens the card with its own summary and notes",
+          "ok": true
         },
         {
-          "guard": "its ✕ records 1.4.0-rc.2 as seen",
-          "ok": true,
           "evidence": {
             "onDisk": "1.4.0-rc.2"
-          }
+          },
+          "guard": "its ✕ records 1.4.0-rc.2 as seen",
+          "ok": true
         },
         {
-          "guard": "1.4.0 opens the card with its own summary and notes",
-          "ok": true,
           "evidence": {
             "label": "WHAT’S NEW IN V1.4.0",
             "notes": [
               "Everything from both candidates."
             ]
-          }
+          },
+          "guard": "1.4.0 opens the card with its own summary and notes",
+          "ok": true
         },
         {
-          "guard": "its ✕ records 1.4.0 as seen",
-          "ok": true,
           "evidence": {
             "onDisk": "1.4.0"
-          }
+          },
+          "guard": "its ✕ records 1.4.0 as seen",
+          "ok": true
         }
-      ]
+      ],
+      "step": "each release candidate shows its own notes, then the release shows its"
     }
   ]
 }
