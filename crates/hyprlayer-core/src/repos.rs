@@ -12,10 +12,10 @@ pub fn expand_user_path(raw: &str, home: Option<&Path>) -> PathBuf {
 }
 
 pub fn repo_name_from_url(source: &str) -> Option<String> {
-    let trimmed = source.trim().trim_end_matches('/');
-    let last = trimmed.rsplit(['/', ':']).next().unwrap_or(trimmed);
+    let trimmed = source.trim().trim_end_matches(['/', '\\']);
+    let last = trimmed.rsplit(['/', '\\', ':']).next().unwrap_or(trimmed);
     let name = last.strip_suffix(".git").unwrap_or(last).trim();
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+    if name.is_empty() || name == "." || name == ".." {
         return None;
     }
     Some(name.to_string())
@@ -678,6 +678,8 @@ mod tests {
             Some("repo")
         );
         assert_eq!(name("/Users/dev/code/myrepo/").as_deref(), Some("myrepo"));
+        assert_eq!(name(r"C:\code\myrepo.git").as_deref(), Some("myrepo"));
+        assert_eq!(name(r"\\host\share\myrepo\").as_deref(), Some("myrepo"));
         assert_eq!(name(""), None);
         assert_eq!(name("/"), None);
         assert_eq!(name("   "), None);
