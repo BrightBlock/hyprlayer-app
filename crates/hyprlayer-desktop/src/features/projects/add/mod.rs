@@ -592,14 +592,16 @@ impl Reads {
     }
 
     fn new(connection: &Entity<Connection>, io: &Io, cx: &mut App) -> Self {
+        let owners = query(
+            connection,
+            io,
+            &[],
+            fetch(|c: Arc<RpcClient>, ()| async move { c.list_github_owners().await }),
+            cx,
+        );
+        owners.update(cx, |q, cx| q.reread_on_focus(owners_stale, cx));
         Self {
-            owners: query(
-                connection,
-                io,
-                &[],
-                fetch(|c: Arc<RpcClient>, ()| async move { c.list_github_owners().await }),
-                cx,
-            ),
+            owners,
             username: query(
                 connection,
                 io,
@@ -618,21 +620,25 @@ impl Reads {
         }
     }
 
-    /// The hooks' `staleTime`s: owners 10 min, username never, profiles 30 s.
+    /// The hooks' `staleTime`s: owners 10 min once listed, username never, profiles 30 s.
     fn refresh(&self, cx: &mut App) {
         self.owners.update(cx, |q, cx| {
-            // `useGithubOwners` throws on Unavailable, so the next open reads again.
-            let unreachable = matches!(q.last(), Some(GithubOwnersOutcome::Unavailable { .. }));
-            if unreachable && q.settled() {
-                q.invalidate(cx);
-            } else {
-                q.refresh(Duration::from_secs(600), cx);
-            }
+            let good_for = q.last().map_or(Duration::ZERO, owners_stale);
+            q.refresh(good_for, cx);
         });
         self.username
             .update(cx, |q, cx| q.refresh(Duration::MAX, cx));
         self.profiles
             .update(cx, |q, cx| q.refresh(Duration::from_secs(30), cx));
+    }
+}
+
+/// `useGithubOwners`' `staleTime`: only a listing is kept, as signed out and unreachable can
+/// end at any time.
+fn owners_stale(owners: &GithubOwnersOutcome) -> Duration {
+    match owners {
+        GithubOwnersOutcome::Ready { .. } => Duration::from_secs(600),
+        GithubOwnersOutcome::SignedOut | GithubOwnersOutcome::Unavailable { .. } => Duration::ZERO,
     }
 }
 
@@ -1458,7 +1464,11 @@ impl Navigation {
         let (connection, io) = (self.connection.clone(), self.io.clone());
         let recents = self.add_reads(cx).recents.get_or_insert_with(|| {
             let f = fetch(|c: Arc<RpcClient>, ()| async move { c.list_recent_repos().await });
-            query(&connection, &io, &[], f, cx)
+            let recents = query(&connection, &io, &[], f, cx);
+            recents.update(cx, |q, cx| {
+                q.reread_on_focus(|repos| recents_stale(Some(repos)), cx)
+            });
+            recents
         });
         let recents = recents.clone();
         refresh_recents(&recents, cx);

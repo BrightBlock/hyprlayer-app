@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use crate::appearance::{self, Look};
 use crate::config::Config;
-use crate::connection::{Connection, Status};
+use crate::connection::{Connection, Focused, Status};
 use crate::events::Topic;
 use crate::features::hosts::{Hosts, HostsLayer};
 use crate::features::onboarding::{self, Onboarding};
@@ -251,6 +251,7 @@ impl Desktop {
                     c.set_foreground(active);
                     if active {
                         c.connect(cx);
+                        cx.emit(Focused);
                     }
                 });
             }),

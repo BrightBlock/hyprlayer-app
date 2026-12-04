@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity};
 use hyprlayer_client::client::RpcClient;
@@ -13,7 +14,7 @@ use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use crate::connection::Connection;
 use crate::events::Topic;
 use crate::io::Io;
-use crate::query::{fetch, Fetch, Query};
+use crate::query::{fetch, sign_in_stale, Fetch, Query};
 
 fn observed<T: 'static, V: Send + 'static>(
     topics: &'static [Topic],
@@ -35,7 +36,11 @@ pub fn claude_probe<T: 'static>(
     cx: &mut Context<T>,
 ) -> Entity<Query<(), ClaudeProbe>> {
     let read = fetch(|c: Arc<RpcClient>, ()| async move { c.claude_probe().await });
-    observed(&[Topic::Binaries], read, connection, io, cx)
+    let probe = observed(&[Topic::Binaries], read, connection, io, cx);
+    probe.update(cx, |q, cx| {
+        q.reread_on_focus(|p: &ClaudeProbe| sign_in_stale(!p.models.is_empty()), cx)
+    });
+    probe
 }
 
 pub fn codex_probe<T: 'static>(
@@ -44,7 +49,13 @@ pub fn codex_probe<T: 'static>(
     cx: &mut Context<T>,
 ) -> Entity<Query<(), CodexProbe>> {
     let read = fetch(|c: Arc<RpcClient>, ()| async move { c.codex_probe().await });
-    observed(&[], read, connection, io, cx)
+    let probe = observed(&[], read, connection, io, cx);
+    probe.update(cx, |q, cx| q.reread_on_focus(codex_stale, cx));
+    probe
+}
+
+pub fn codex_stale(probe: &CodexProbe) -> Duration {
+    sign_in_stale(probe.auth.method.is_some())
 }
 
 /// `opencode_catalog(false)`: the cached catalog, never a forced refetch.

@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use super::branch_types::{BranchTypes, Commit, Look, Scope};
 use super::ui::{self, click, Committed, Field};
 use super::{Ctx, Tab};
-use crate::query::{fetch, Query};
+use crate::query::{fetch, sign_in_stale, Query};
 
 const SAMPLE_SLUG: &str = "add-login";
 const CUSTOM_SEED: &str = "feature/";
@@ -72,6 +72,9 @@ impl Git {
                 ctx.io.clone(),
                 cx,
             )
+        });
+        username.update(cx, |q, cx| {
+            q.reread_on_focus(|login| sign_in_stale(login.is_some()), cx)
         });
         let custom = cx.new(|cx| Field::new(CUSTOM_SEED, CUSTOM_SEED, false, window, cx));
         let input = custom.read(cx).input.clone();

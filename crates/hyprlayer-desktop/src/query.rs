@@ -10,7 +10,7 @@ use gpui::{App, Context, Entity, Subscription};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_proto::WireError;
 
-use crate::connection::{Connection, Notice};
+use crate::connection::{Connection, Focused, Notice};
 use crate::error::UiError;
 use crate::events::{topics_for, Topic};
 use crate::io::Io;
@@ -28,6 +28,13 @@ where
         let read = call(client, key);
         Box::pin(async move { read.await.map_err(UiError::from) })
     })
+}
+
+/// How long an answer a sign-in outside the app can change stays good: a signed-in one for 5
+/// minutes, as the account may switch, and a signed-out one only long enough not to spawn the
+/// CLI on every focus.
+pub fn sign_in_stale(signed_in: bool) -> Duration {
+    Duration::from_secs(if signed_in { 300 } else { 10 })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +63,7 @@ pub struct Query<K, T> {
     read: Read,
     fetches: u64,
     _notices: Subscription,
+    _focus: Option<Subscription>,
 }
 
 impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
@@ -90,6 +98,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             read: Read::Stale,
             fetches: 0,
             _notices: notices,
+            _focus: None,
         };
         this.start(cx);
         this
@@ -146,6 +155,17 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         self.start(cx);
     }
 
+    /// react-query's refetch on window focus: once the window is back, a value older than
+    /// `stale` says it stays good is read again.
+    pub fn reread_on_focus(&mut self, stale: fn(&T) -> Duration, cx: &mut Context<Self>) {
+        self._focus = Some(
+            cx.subscribe(&self.connection, move |this, _, _: &Focused, cx| {
+                let good_for = this.last().map_or(Duration::ZERO, stale);
+                this.refresh(good_for, cx);
+            }),
+        );
+    }
+
     /// react-query's refetch on mount: a settled read older than `stale`, or one that failed.
     pub fn refresh(&mut self, stale: Duration, cx: &mut Context<Self>) {
         let old = self.read_at.is_none_or(|at| at.elapsed() > stale);
@@ -187,5 +207,16 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_out_answer_goes_stale_in_seconds_and_a_signed_in_one_in_minutes() {
+        assert_eq!(sign_in_stale(false), Duration::from_secs(10));
+        assert_eq!(sign_in_stale(true), Duration::from_secs(300));
     }
 }
