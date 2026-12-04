@@ -2,103 +2,103 @@
   "scenario": "gpui_agent_tab",
   "steps": [
     {
-      "step": "a fresh workstream's Agent tab takes typing and Enter with no click, and starts a chat",
       "guards": [
         {
-          "guard": "the tab's composer shows, takes the typed text, and Enter starts a session it then holds",
-          "ok": true,
           "evidence": {
             "composer": true,
-            "typed": true,
-            "tabs": 1
-          }
+            "tabs": 1,
+            "typed": true
+          },
+          "guard": "the tab's composer shows, takes the typed text, and Enter starts a session it then holds",
+          "ok": true
         },
         {
-          "guard": "the harness reads the first message once",
-          "ok": true,
           "evidence": {
             "lines": [
               "E2E_FIRST hello"
             ]
-          }
+          },
+          "guard": "the harness reads the first message once",
+          "ok": true
         },
         {
-          "guard": "the started session's composer then takes typing, still with no click",
-          "ok": true,
           "evidence": {
             "attached": true,
             "refocused": true
-          }
+          },
+          "guard": "the started session's composer then takes typing, still with no click",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a fresh workstream's Agent tab takes typing and Enter with no click, and starts a chat"
     },
     {
-      "step": "Escape closes an open drawer while the composer holds focus, as `useEscape` does",
       "guards": [
         {
-          "guard": "the drawer closes though the focused composer takes Escape for its own turn",
-          "ok": true,
           "evidence": {
-            "drawer": null,
-            "composer": "E2E_SECOND"
-          }
+            "composer": "E2E_SECOND",
+            "drawer": null
+          },
+          "guard": "the drawer closes though the focused composer takes Escape for its own turn",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Escape closes an open drawer while the composer holds focus, as `useEscape` does"
     },
     {
-      "step": "a workstream with an agent-spawned session adopts it as its tab, not the user's own session or a fresh composer",
       "guards": [
         {
-          "guard": "its one tab is the spawned session's",
-          "ok": true,
           "evidence": {
             "tabs": 1
-          }
+          },
+          "guard": "its one tab is the spawned session's",
+          "ok": true
         },
         {
-          "guard": "the adopted tab's pill carries its session's state dot",
-          "ok": true,
           "evidence": {
             "tone": "ok"
-          }
+          },
+          "guard": "the adopted tab's pill carries its session's state dot",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a workstream with an agent-spawned session adopts it as its tab, not the user's own session or a fresh composer"
     },
     {
-      "step": "closing the adopted tab only detaches: the spawned session keeps running on the server",
       "guards": [
         {
-          "guard": "tab.close removes the tab, and the server still runs the session",
-          "ok": true,
           "evidence": {
-            "handled": true,
             "closed": true,
+            "handled": true,
             "running": true
-          }
+          },
+          "guard": "tab.close removes the tab, and the server still runs the session",
+          "ok": true
         }
-      ]
+      ],
+      "step": "closing the adopted tab only detaches: the spawned session keeps running on the server"
     },
     {
-      "step": "an unstarted tab's mode tile picks the stage its first send starts in, and its goal button opens the goal sheet with the draft",
       "guards": [
         {
+          "evidence": {
+            "badge": "research"
+          },
           "guard": "its pill's mode badge follows the composer",
-          "ok": true,
-          "evidence": {
-            "badge": "research"
-          }
+          "ok": true
         },
         {
+          "evidence": {
+            "badge": "research"
+          },
           "guard": "a relaunch reopens the unstarted tab in the mode it picked",
-          "ok": true,
-          "evidence": {
-            "badge": "research"
-          }
+          "ok": true
         },
         {
-          "guard": "the mode menu's keys start on the checked mode, Enter picks, and Escape leaves typing in the composer",
-          "ok": true,
           "evidence": {
+            "planned": true,
+            "restored": true,
+            "typed": "E2E_KEYS",
             "walk": [
               "composer:mode:research",
               "composer:mode:plan",
@@ -108,144 +108,141 @@
               "composer:mode:validate",
               "composer:mode:general",
               "composer:mode:general"
-            ],
-            "typed": "E2E_KEYS",
-            "planned": true,
-            "restored": true
-          }
+            ]
+          },
+          "guard": "the mode menu's keys start on the checked mode, Enter picks, and Escape leaves typing in the composer",
+          "ok": true
         },
         {
-          "guard": "the goal tab carries the draft and a new research session as its target",
-          "ok": true,
           "evidence": {
             "source": "composer",
-            "text": "Map the auth flow",
             "target": {
+              "attached": [],
               "kind": "new_session",
-              "stage": "research",
-              "attached": []
-            }
-          }
+              "stage": "research"
+            },
+            "text": "Map the auth flow"
+          },
+          "guard": "the goal tab carries the draft and a new research session as its target",
+          "ok": true
         },
         {
-          "guard": "Enter starts the session in the picked stage",
-          "ok": true,
           "evidence": {
             "picked": true,
             "stage": "research"
-          }
+          },
+          "guard": "Enter starts the session in the picked stage",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an unstarted tab's mode tile picks the stage its first send starts in, and its goal button opens the goal sheet with the draft"
     },
     {
-      "step": "clear context asks, ends the session, and leaves the tab unstarted with its composer focused",
       "guards": [
         {
-          "guard": "the confirm ends the session, the tab holds none, and its composer takes typing",
-          "ok": true,
           "evidence": {
             "asked": true,
-            "unbound": true,
             "ended": true,
-            "typed": true
-          }
+            "typed": true,
+            "unbound": true
+          },
+          "guard": "the confirm ends the session, the tab holds none, and its composer takes typing",
+          "ok": true
         }
-      ]
+      ],
+      "step": "clear context asks, ends the session, and leaves the tab unstarted with its composer focused"
     },
     {
-      "step": "a second Enter while the first starts adds nothing, and a harness that dies at once still binds the tab",
       "guards": [
         {
-          "guard": "one session, the tab holds it, and its transcript shows the sent message",
-          "ok": true,
           "evidence": {
             "bound": true,
             "sessions": 1
-          }
+          },
+          "guard": "one session, the tab holds it, and its transcript shows the sent message",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a second Enter while the first starts adds nothing, and a harness that dies at once still binds the tab"
     },
     {
-      "step": "with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent",
       "guards": [
         {
-          "guard": "both tabs are claude-code terminal agents",
-          "ok": true,
           "evidence": {
             "tabs": [
               "terminal",
               "terminal"
             ]
-          }
+          },
+          "guard": "both tabs are claude-code terminal agents",
+          "ok": true
         },
         {
-          "guard": "a PTY agent tab draws its engine's glyph and a state dot",
-          "ok": true,
           "evidence": {
             "engine": "claude-code",
             "tone": "idle"
-          }
+          },
+          "guard": "a PTY agent tab draws its engine's glyph and a state dot",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent"
     },
     {
-      "step": "the status bar's permission pill relaunches the focused terminal agent in bypass",
       "guards": [
         {
-          "guard": "Bypass closes the agent's PTY and launches claude again with the bypass flag",
-          "ok": true,
           "evidence": {
-            "relaunched": true,
-            "permission": "bypassPermissions",
             "choices": [
               "default",
               "bypassPermissions"
-            ]
-          }
+            ],
+            "permission": "bypassPermissions",
+            "relaunched": true
+          },
+          "guard": "Bypass closes the agent's PTY and launches claude again with the bypass flag",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the status bar's permission pill relaunches the focused terminal agent in bypass"
     },
     {
-      "step": "an unhooked agent's dot reads its output: a prompt blocks it, output works it, quiet after work is done",
       "guards": [
         {
-          "guard": "quiet after its launch's output reads done",
-          "ok": true,
           "evidence": {
             "tone": "ok"
-          }
+          },
+          "guard": "quiet after its launch's output reads done",
+          "ok": true
         },
         {
-          "guard": "a permission prompt reads blocked",
-          "ok": true,
           "evidence": {
             "tone": "warn"
-          }
+          },
+          "guard": "a permission prompt reads blocked",
+          "ok": true
         },
         {
-          "guard": "streaming output reads working, pulsing",
-          "ok": true,
           "evidence": {
             "closed": true,
-            "tone": "working",
-            "pulse": true
-          }
+            "pulse": true,
+            "tone": "working"
+          },
+          "guard": "streaming output reads working, pulsing",
+          "ok": true
         },
         {
-          "guard": "quiet after the work reads done",
-          "ok": true,
           "evidence": {
             "tone": "ok"
-          }
+          },
+          "guard": "quiet after the work reads done",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an unhooked agent's dot reads its output: a prompt blocks it, output works it, quiet after work is done"
     },
     {
-      "step": "an agent tab going blocked notifies only while the window is inactive",
       "guards": [
         {
-          "guard": "blocked with the window active posts nothing; inactive it posts the workstream's needs-you once",
-          "ok": true,
           "evidence": {
             "active": [],
             "inactive": [
@@ -254,11 +251,11 @@
                 "Agent paused in Claude Code . Waiting for your input."
               ]
             ]
-          }
+          },
+          "guard": "blocked with the window active posts nothing; inactive it posts the workstream's needs-you once",
+          "ok": true
         },
         {
-          "guard": "a hooked agent's report of a block posts its workstream's needs-you once",
-          "ok": true,
           "evidence": {
             "posted": [
               [
@@ -266,56 +263,59 @@
                 "Agent paused in Claude Code . Waiting for your input."
               ]
             ]
-          }
+          },
+          "guard": "a hooked agent's report of a block posts its workstream's needs-you once",
+          "ok": true
         },
         {
-          "guard": "a hooked agent that blocks while the link is down posts its needs-you once it reconnects",
-          "ok": true,
           "evidence": {
-            "prior": "Idle",
             "lost": true,
-            "reported": true,
             "posted": [
               [
                 "Hooked CLI needs you",
                 "Agent paused in Claude Code . Waiting for your input."
               ]
             ],
+            "prior": "Idle",
+            "reported": true,
             "state": "connected"
-          }
+          },
+          "guard": "a hooked agent that blocks while the link is down posts its needs-you once it reconnects",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an agent tab going blocked notifies only while the window is inactive"
     },
     {
-      "step": "a workstream with a running PTY agent attaches it, and does not launch another",
       "guards": [
         {
-          "guard": "its one tab attaches the running PTY, which stays the workstream's only one",
-          "ok": true,
           "evidence": {
-            "tabs": 1,
-            "listed": 1,
             "after": 1,
-            "engine": "claude-code"
-          }
+            "engine": "claude-code",
+            "listed": 1,
+            "tabs": 1
+          },
+          "guard": "its one tab attaches the running PTY, which stays the workstream's only one",
+          "ok": true
         },
         {
-          "guard": "a shell tab whose key names that PTY draws no engine glyph and takes no dot",
-          "ok": true,
           "evidence": {
-            "glyphs": [],
-            "dots": []
-          }
+            "dots": [],
+            "glyphs": []
+          },
+          "guard": "a shell tab whose key names that PTY draws no engine glyph and takes no dot",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a workstream with a running PTY agent attaches it, and does not launch another"
     },
     {
-      "step": "under the multiplexer, + offers the enabled engines in settings' order with the default marked, then Native chat and Configure engines…",
       "guards": [
         {
-          "guard": "the menu lists Claude Code, Codex and Antigravity but not the disabled Gemini, marks Codex, and Codex opens a codex agent tab",
-          "ok": true,
           "evidence": {
+            "marked": [
+              "menu:new-agent:codex:default"
+            ],
             "order": [
               "title",
               "claude-code",
@@ -324,131 +324,128 @@
               "chat",
               "configure"
             ],
-            "marked": [
-              "menu:new-agent:codex:default"
-            ],
             "tabs": [
               "terminal:agent:claude-code",
               "terminal:agent:codex"
             ]
-          }
+          },
+          "guard": "the menu lists Claude Code, Codex and Antigravity but not the disabled Gemini, marks Codex, and Codex opens a codex agent tab",
+          "ok": true
         },
         {
-          "guard": "Native chat opens a session tab",
-          "ok": true,
           "evidence": {
             "kinds": [
               "terminal",
               "terminal",
               "session"
             ]
-          }
+          },
+          "guard": "Native chat opens a session tab",
+          "ok": true
         }
-      ]
+      ],
+      "step": "under the multiplexer, + offers the enabled engines in settings' order with the default marked, then Native chat and Configure engines…"
     },
     {
-      "step": "a tab's mode suggests the newest doc of the kind the workstream's sessions wrote",
       "guards": [
         {
-          "guard": "a general tab suggests nothing, whatever the workstream wrote",
-          "ok": true,
           "evidence": {
-            "wrote": true,
             "chip": false,
-            "docs": []
-          }
+            "docs": [],
+            "wrote": true
+          },
+          "guard": "a general tab suggests nothing, whatever the workstream wrote",
+          "ok": true
         },
         {
-          "guard": "plan mode suggests the research doc, marked Suggested",
-          "ok": true,
           "evidence": {
-            "tag": true,
             "docs": [
               "research?"
-            ]
-          }
+            ],
+            "tag": true
+          },
+          "guard": "plan mode suggests the research doc, marked Suggested",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a tab's mode suggests the newest doc of the kind the workstream's sessions wrote"
     },
     {
-      "step": "a dismissed suggestion stays dismissed on that tab alone, across a relaunch",
       "guards": [
         {
-          "guard": "the tab that dismissed it never shows it again, while a new plan tab is offered it",
-          "ok": true,
           "evidence": {
             "dismissed": false,
-            "offered": true,
             "docs": [
               "research?"
-            ]
-          }
+            ],
+            "offered": true
+          },
+          "guard": "the tab that dismissed it never shows it again, while a new plan tab is offered it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a dismissed suggestion stays dismissed on that tab alone, across a relaunch"
     },
     {
-      "step": "the tab's docs go out ahead of the user's own attachments, and its chips then stop",
       "guards": [
         {
-          "guard": "the chips and the attachment cards share one wrapper, 6 apart",
-          "ok": true,
           "evidence": {
             "gap": 6.0,
             "indent": 0.0
-          }
+          },
+          "guard": "the chips and the attachment cards share one wrapper, 6 apart",
+          "ok": true
         },
         {
-          "guard": "the suggested doc goes first, the picked file after it, and the chips leave the composer",
-          "ok": true,
           "evidence": {
-            "sent": 2,
+            "chip": false,
             "docsBeforeStart": [
               "research?"
             ],
-            "chip": false
-          }
+            "sent": 2
+          },
+          "guard": "the suggested doc goes first, the picked file after it, and the chips leave the composer",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the tab's docs go out ahead of the user's own attachments, and its chips then stop"
     },
     {
-      "step": "a plan session follows the plan it writes, not the one it was handed",
       "guards": [
         {
-          "guard": "its aside holds the plan it wrote, not the plan its prompt handed it",
-          "ok": true,
           "evidence": {
+            "approve": true,
             "plan": "written.md",
-            "view": "plan",
-            "approve": true
-          }
+            "view": "plan"
+          },
+          "guard": "its aside holds the plan it wrote, not the plan its prompt handed it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a plan session follows the plan it writes, not the one it was handed"
     },
     {
-      "step": "a closed adopted tab stays closed after a relaunch",
       "guards": [
         {
-          "guard": "the workstream opens without the session its closed tab held, which still runs",
-          "ok": true,
           "evidence": {
-            "seeded": true,
             "readopted": false,
-            "running": true
-          }
+            "running": true,
+            "seeded": true
+          },
+          "guard": "the workstream opens without the session its closed tab held, which still runs",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a closed adopted tab stays closed after a relaunch"
     },
     {
-      "step": "a terminal agent's model and effort go through the status bar's shared cluster, on its model's tiers",
       "guards": [
         {
-          "guard": "the bar draws the agent's controls with the chat cluster's ids, and its effort menu lists Haiku's three tiers",
-          "ok": true,
           "evidence": {
+            "own": false,
             "pty": {
-              "engine": "claude-code",
-              "terminal": "$TIERS_TERMINAL",
-              "permission": "default",
+              "adopted": false,
+              "bypass": false,
               "choices": [
                 "default",
                 "acceptEdits",
@@ -457,52 +454,55 @@
                 "dontAsk",
                 "bypassPermissions"
               ],
-              "bypass": false,
-              "model": "claude-haiku-5-5",
               "effort": "low",
               "efforts": [
                 "low",
                 "medium",
                 "high"
               ],
-              "adopted": false
+              "engine": "claude-code",
+              "model": "claude-haiku-5-5",
+              "permission": "default",
+              "terminal": "$TIERS_TERMINAL"
             },
-            "shared": true,
-            "own": false,
             "rows": [
               "low",
               "medium",
               "high"
-            ]
-          }
+            ],
+            "shared": true
+          },
+          "guard": "the bar draws the agent's controls with the chat cluster's ids, and its effort menu lists Haiku's three tiers",
+          "ok": true
         },
         {
-          "guard": "model, effort, restart and the scripts button sit side by side",
-          "ok": true,
           "evidence": {
             "ordered": [
               true,
               true,
               true
             ]
-          }
+          },
+          "guard": "model, effort, restart and the scripts button sit side by side",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a terminal agent's model and effort go through the status bar's shared cluster, on its model's tiers"
     },
     {
-      "step": "a model pick claude can't confirm relaunches on it, dropping an effort the model doesn't offer",
       "guards": [
         {
-          "guard": "the relaunch runs Opus with no --effort, since Opus offers no low",
-          "ok": true,
           "evidence": {
-            "picked": true,
-            "relaunched": true,
+            "effort": false,
             "model": true,
-            "effort": false
-          }
+            "picked": true,
+            "relaunched": true
+          },
+          "guard": "the relaunch runs Opus with no --effort, since Opus offers no low",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a model pick claude can't confirm relaunches on it, dropping an effort the model doesn't offer"
     }
   ]
 }

@@ -2,153 +2,153 @@
   "scenario": "gpui_docs",
   "steps": [
     {
-      "step": "a plan attached to the workstream opens in a doc tab from the changes sidebar",
       "guards": [
         {
+          "evidence": {},
           "guard": "the sidebar's Documents card lists the attached plan",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {
+            "status": null,
+            "title": "gpui editor plan"
+          },
           "guard": "the tab shows the body alone, titled as its card was, clean",
-          "ok": true,
-          "evidence": {
-            "title": "gpui editor plan",
-            "status": null
-          }
+          "ok": true
         },
         {
-          "guard": "it opens in the preview, and Edit puts the same body in the editor, clean",
-          "ok": true,
           "evidence": {
             "status": null
-          }
+          },
+          "guard": "it opens in the preview, and Edit puts the same body in the editor, clean",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a plan attached to the workstream opens in a doc tab from the changes sidebar"
     },
     {
-      "step": "typing and the save chord write the body, leaving the frontmatter's bytes alone",
       "guards": [
         {
-          "guard": "the typed text lands at the end and the buffer reads unsaved",
-          "ok": true,
           "evidence": {
             "status": "Unsaved"
-          }
+          },
+          "guard": "the typed text lands at the end and the buffer reads unsaved",
+          "ok": true
         },
         {
-          "guard": "the chord saves, and the status flashes Saved",
-          "ok": true,
           "evidence": {
             "handled": true,
             "status": "Saved"
-          }
+          },
+          "guard": "the chord saves, and the status flashes Saved",
+          "ok": true
         },
         {
-          "guard": "the file and get_doc carry the new body under the same frontmatter bytes",
-          "ok": true,
           "evidence": {
             "body": true,
             "frontmatter": true,
             "get_doc": true
-          }
+          },
+          "guard": "the file and get_doc carry the new body under the same frontmatter bytes",
+          "ok": true
         }
-      ]
+      ],
+      "step": "typing and the save chord write the body, leaving the frontmatter's bytes alone"
     },
     {
-      "step": "an outside write to a dirty buffer refuses the save and keeps the buffer",
       "guards": [
         {
-          "guard": "the save meets doc_conflict with its remedy and a Reload button",
-          "ok": true,
           "evidence": {
             "error": "doc_conflict"
-          }
+          },
+          "guard": "the save meets doc_conflict with its remedy and a Reload button",
+          "ok": true
         },
         {
-          "guard": "the buffer keeps its edit and the outside write survives",
-          "ok": true,
           "evidence": {
             "dirty": true,
             "kept": true
-          }
+          },
+          "guard": "the buffer keeps its edit and the outside write survives",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an outside write to a dirty buffer refuses the save and keeps the buffer"
     },
     {
-      "step": "Reload from disk replaces the buffer with the file",
       "guards": [
         {
-          "guard": "the buffer reads the file's body, clean, and the error clears",
-          "ok": true,
           "evidence": {
             "error": null
-          }
+          },
+          "guard": "the buffer reads the file's body, clean, and the error clears",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Reload from disk replaces the buffer with the file"
     },
     {
-      "step": "an outside edit to a clean buffer is adopted",
       "guards": [
         {
+          "evidence": {
+            "dirty": false
+          },
           "guard": "the index update brings the new body in, still clean",
-          "ok": true,
-          "evidence": {
-            "dirty": false
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "an outside edit to a clean buffer is adopted"
     },
     {
-      "step": "a dirty buffer outlives its tab",
       "guards": [
         {
+          "evidence": {
+            "status": "Unsaved"
+          },
           "guard": "reopening the doc goes straight to the editor, restoring the unsaved edit over the same base",
-          "ok": true,
-          "evidence": {
-            "status": "Unsaved"
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "a dirty buffer outlives its tab"
     },
     {
-      "step": "Done returns to the rendered preview, and the next Edit brings the unsaved edit back",
       "guards": [
         {
+          "evidence": {
+            "dirty": false
+          },
           "guard": "the preview shows the file, not the unsaved buffer",
-          "ok": true,
-          "evidence": {
-            "dirty": false
-          }
+          "ok": true
         },
         {
-          "guard": "Edit restores the buffer, still unsaved",
-          "ok": true,
           "evidence": {
             "status": "Unsaved"
-          }
+          },
+          "guard": "Edit restores the buffer, still unsaved",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Done returns to the rendered preview, and the next Edit brings the unsaved edit back"
     },
     {
-      "step": "the Library opens the doc from disk and leaves the closed tab's buffer to the tab",
       "guards": [
         {
-          "guard": "the Library's detail shows the file, clean",
-          "ok": true,
           "evidence": {
             "dirty": false
-          }
+          },
+          "guard": "the Library's detail shows the file, clean",
+          "ok": true
         },
         {
-          "guard": "reopening the tab still restores the unsaved edit",
-          "ok": true,
           "evidence": {
-            "mode": "edit",
-            "dirty": true
-          }
+            "dirty": true,
+            "mode": "edit"
+          },
+          "guard": "reopening the tab still restores the unsaved edit",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the Library opens the doc from disk and leaves the closed tab's buffer to the tab"
     }
   ]
 }

@@ -2,169 +2,169 @@
   "scenario": "gpui_thoughts_sync",
   "steps": [
     {
-      "step": "arriving on the Library syncs the thoughts repo",
       "guards": [
         {
-          "guard": "the arrival's sync commits the new note and pushes it to the remote",
-          "ok": true,
           "evidence": {
+            "pushed": true,
             "sync": {
               "hidden": false,
-              "syncing": false,
               "label": "thoughts synced",
+              "noRemote": false,
               "pending": false,
-              "noRemote": false
-            },
-            "pushed": true
-          }
+              "syncing": false
+            }
+          },
+          "guard": "the arrival's sync commits the new note and pushes it to the remote",
+          "ok": true
         },
         {
-          "guard": "the button then reads synced, with nothing pending",
-          "ok": true,
           "evidence": {
             "sync": {
               "hidden": false,
-              "syncing": false,
               "label": "thoughts synced",
+              "noRemote": false,
               "pending": false,
-              "noRemote": false
+              "syncing": false
             }
-          }
+          },
+          "guard": "the button then reads synced, with nothing pending",
+          "ok": true
         }
-      ]
+      ],
+      "step": "arriving on the Library syncs the thoughts repo"
     },
     {
-      "step": "within the cooldown a return visit leaves new work pending",
       "guards": [
         {
-          "guard": "the new note shows as one unsynced change, and no second sync ran",
-          "ok": true,
           "evidence": {
             "sync": {
               "hidden": false,
-              "syncing": false,
               "label": "1 unsynced",
+              "noRemote": false,
               "pending": true,
-              "noRemote": false
+              "syncing": false
             },
             "title": "1 local change to push. Click to sync"
-          }
+          },
+          "guard": "the new note shows as one unsynced change, and no second sync ran",
+          "ok": true
         }
-      ]
+      ],
+      "step": "within the cooldown a return visit leaves new work pending"
     },
     {
-      "step": "a sync held at the remote shows as syncing, then lands",
       "guards": [
         {
-          "guard": "while the push is held the button spins and says so",
-          "ok": true,
           "evidence": {
             "sync": {
               "hidden": false,
-              "syncing": true,
               "label": "syncing thoughts",
+              "noRemote": false,
               "pending": false,
-              "noRemote": false
+              "syncing": true
             }
-          }
+          },
+          "guard": "while the push is held the button spins and says so",
+          "ok": true
         },
         {
-          "guard": "the released push lands: the flash says synced in the ok tone",
-          "ok": true,
           "evidence": {
+            "pushed": true,
             "sync": {
               "hidden": false,
-              "syncing": false,
               "label": "thoughts synced",
+              "noRemote": false,
               "pending": false,
-              "noRemote": false
+              "syncing": false
             },
-            "tone": "ok",
-            "pushed": true
-          }
+            "tone": "ok"
+          },
+          "guard": "the released push lands: the flash says synced in the ok tone",
+          "ok": true
         },
         {
-          "guard": "the flash fades back to the dim tone",
-          "ok": true,
           "evidence": {
             "sync": {
               "hidden": false,
-              "syncing": false,
               "label": "thoughts synced",
+              "noRemote": false,
               "pending": false,
-              "noRemote": false
+              "syncing": false
             },
             "tone": "dim"
-          }
+          },
+          "guard": "the flash fades back to the dim tone",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a sync held at the remote shows as syncing, then lands"
     },
     {
-      "step": "a locked index shows the failure",
       "guards": [
         {
-          "guard": "the button turns red, says sync failed, and keeps the CLI's reason",
-          "ok": true,
           "evidence": {
+            "reason": true,
             "sync": {
               "hidden": false,
-              "syncing": false,
               "label": "sync failed",
+              "noRemote": false,
               "pending": false,
-              "noRemote": false
+              "syncing": false
             },
-            "tone": "bad",
-            "reason": true
-          }
+            "tone": "bad"
+          },
+          "guard": "the button turns red, says sync failed, and keeps the CLI's reason",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a locked index shows the failure"
     },
     {
-      "step": "leaving the Library stops its own sync",
       "guards": [
         {
-          "guard": "off the page its form follows nothing, so no recovered read can auto-sync it",
-          "ok": true,
           "evidence": {
+            "following": false,
             "sync": {
               "hidden": true,
-              "syncing": false,
               "label": "thoughts",
+              "noRemote": false,
               "pending": false,
-              "noRemote": false
-            },
-            "following": false
-          }
+              "syncing": false
+            }
+          },
+          "guard": "off the page its form follows nothing, so no recovered read can auto-sync it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "leaving the Library stops its own sync"
     },
     {
-      "step": "the status bar's form follows the shown project",
       "guards": [
         {
-          "guard": "on a git project the bar mounts the form itself, labelled, with the repo's status",
-          "ok": true,
           "evidence": {
-            "painted": true,
+            "hasRemote": true,
             "hidden": false,
-            "hasRemote": true
-          }
+            "painted": true
+          },
+          "guard": "on a git project the bar mounts the form itself, labelled, with the repo's status",
+          "ok": true
         },
         {
-          "guard": "on a folder project it hides, so the bar gets no thoughts item",
-          "ok": true,
           "evidence": {
+            "page": "board",
             "status": {
               "hidden": true,
-              "syncing": false,
               "label": "thoughts",
+              "noRemote": false,
               "pending": false,
-              "noRemote": false
-            },
-            "page": "board"
-          }
+              "syncing": false
+            }
+          },
+          "guard": "on a folder project it hides, so the bar gets no thoughts item",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the status bar's form follows the shown project"
     }
   ]
 }

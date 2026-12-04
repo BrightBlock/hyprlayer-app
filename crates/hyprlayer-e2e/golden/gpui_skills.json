@@ -2,71 +2,140 @@
   "scenario": "gpui_skills",
   "steps": [
     {
-      "step": "Skills lists the server's skills, and the bundle footer shows its status",
       "guards": [
         {
-          "guard": "the section opens on All with nothing selected, and the footer is agent_bundle_status's chip",
-          "ok": true,
           "evidence": {
-            "filter": "all",
             "chipMatches": true,
             "control": true,
+            "filter": "all",
             "updating": false
-          }
+          },
+          "guard": "the section opens on All with nothing selected, and the footer is agent_bundle_status's chip",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Skills lists the server's skills, and the bundle footer shows its status"
     },
     {
-      "step": "Add skill installs a link into Global: preview, review, install, then its row",
       "guards": [
         {
-          "guard": "the preview offers Global only, for both targets, and lists its files",
-          "ok": true,
           "evidence": {
-            "name": "demo",
+            "files": 2,
             "mode": "add",
+            "name": "demo",
             "scope": "global",
             "targets": [
               "claude",
               "agents"
-            ],
-            "files": 2
-          }
+            ]
+          },
+          "guard": "the preview offers Global only, for both targets, and lists its files",
+          "ok": true
         },
         {
-          "guard": "the install reports each step, writes the lock and links both targets to the store",
-          "ok": true,
           "evidence": {
-            "steps": [
-              {
-                "kind": "verify",
-                "target": null,
-                "status": "done"
-              },
-              {
-                "kind": "store",
-                "target": null,
-                "status": "done"
-              },
-              {
-                "kind": "link",
-                "target": "claude",
-                "status": "done"
-              },
-              {
-                "kind": "link",
-                "target": "agents",
-                "status": "done"
-              },
-              {
-                "kind": "lock",
-                "target": null,
-                "status": "done"
-              }
-            ],
+            "linked": true,
+            "lock": {
+              "commit": "$HEAD",
+              "ref": "main",
+              "repo": "code/skill-src",
+              "source": "github",
+              "targets": [
+                "agents",
+                "claude"
+              ]
+            },
             "locks": [
               "global:demo"
             ],
+            "steps": [
+              {
+                "kind": "verify",
+                "status": "done",
+                "target": null
+              },
+              {
+                "kind": "store",
+                "status": "done",
+                "target": null
+              },
+              {
+                "kind": "link",
+                "status": "done",
+                "target": "claude"
+              },
+              {
+                "kind": "link",
+                "status": "done",
+                "target": "agents"
+              },
+              {
+                "kind": "lock",
+                "status": "done",
+                "target": null
+              }
+            ],
+            "toast": {
+              "bad": false,
+              "message": "demo",
+              "shown": 1,
+              "title": "Skill added"
+            }
+          },
+          "guard": "the install reports each step, writes the lock and links both targets to the store",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": {
+              "instructions": "Demo body.",
+              "name": "demo",
+              "scope": "global"
+            }
+          },
+          "guard": "Done closes the dialog and selects the new row",
+          "ok": true
+        }
+      ],
+      "step": "Add skill installs a link into Global: preview, review, install, then its row"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "SKILL.md": {
+              "height": 120.0,
+              "rows": 8.0,
+              "text": "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n"
+            },
+            "fits": true,
+            "picked": "notes\n",
+            "typed": "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n"
+          },
+          "guard": "SKILL.md shows first, every row in a box its height, typing changes nothing, and a picked file replaces it",
+          "ok": true
+        }
+      ],
+      "step": "Files shows each file in the read-only code view, as tall as its text"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "conflicts": [
+              "global"
+            ],
+            "scope": "project"
+          },
+          "guard": "Global is taken by the installed copy, so the flow picks This project",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "links": {
+              ".agents/skills/demo": "../hyprlayer/skills/demo",
+              ".claude/skills/demo": "../../.agents/hyprlayer/skills/demo"
+            },
             "lock": {
               "commit": "$HEAD",
               "ref": "main",
@@ -77,101 +146,30 @@
                 "claude"
               ]
             },
-            "linked": true,
-            "toast": {
-              "title": "Skill added",
-              "message": "demo",
-              "bad": false,
-              "shown": 1
-            }
-          }
-        },
-        {
-          "guard": "Done closes the dialog and selects the new row",
-          "ok": true,
-          "evidence": {
-            "detail": {
-              "name": "demo",
-              "scope": "global",
-              "instructions": "Demo body."
-            }
-          }
-        }
-      ]
-    },
-    {
-      "step": "Files shows each file in the read-only code view, as tall as its text",
-      "guards": [
-        {
-          "guard": "SKILL.md shows first, every row in a box its height, typing changes nothing, and a picked file replaces it",
-          "ok": true,
-          "evidence": {
-            "SKILL.md": {
-              "text": "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n",
-              "rows": 8.0,
-              "height": 120.0
-            },
-            "fits": true,
-            "typed": "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n",
-            "picked": "notes\n"
-          }
-        }
-      ]
-    },
-    {
-      "step": "in the project's scope the same skill installs into the project, as a distinct row",
-      "guards": [
-        {
-          "guard": "Global is taken by the installed copy, so the flow picks This project",
-          "ok": true,
-          "evidence": {
-            "scope": "project",
-            "conflicts": [
-              "global"
-            ]
-          }
-        },
-        {
-          "guard": "the project lock and its relative links land in the checkout",
-          "ok": true,
-          "evidence": {
             "locks": [
               "global:demo",
               "project:demo"
-            ],
-            "lock": {
-              "commit": "$HEAD",
-              "ref": "main",
-              "repo": "code/skill-src",
-              "source": "github",
-              "targets": [
-                "agents",
-                "claude"
-              ]
-            },
-            "links": {
-              ".claude/skills/demo": "../../.agents/hyprlayer/skills/demo",
-              ".agents/skills/demo": "../hyprlayer/skills/demo"
-            }
-          }
+            ]
+          },
+          "guard": "the project lock and its relative links land in the checkout",
+          "ok": true
         },
         {
-          "guard": "Installed shows two demo rows, one per scope, each tracked by its own path",
-          "ok": true,
           "evidence": {
-            "rows": 2,
-            "painted": true
-          }
+            "painted": true,
+            "rows": 2
+          },
+          "guard": "Installed shows two demo rows, one per scope, each tracked by its own path",
+          "ok": true
         }
-      ]
+      ],
+      "step": "in the project's scope the same skill installs into the project, as a distinct row"
     },
     {
-      "step": "when the branch tip moves, Check for updates finds both and Update all applies them",
       "guards": [
         {
-          "guard": "each changed update stops for approval, then both locks and stores move to the tip",
-          "ok": true,
           "evidence": {
+            "moved": true,
             "outdated": [
               "project:demo",
               "global:demo"
@@ -179,130 +177,128 @@
             "reviews": [
               {
                 "asked": true,
-                "mode": "update",
-                "scope": "project",
                 "changes": {
                   "added": [],
-                  "removed": [],
                   "changed": [
                     "SKILL.md"
-                  ]
+                  ],
+                  "removed": []
                 },
-                "done": true
+                "done": true,
+                "mode": "update",
+                "scope": "project"
               },
               {
                 "asked": true,
-                "mode": "update",
-                "scope": "global",
                 "changes": {
                   "added": [],
-                  "removed": [],
                   "changed": [
                     "SKILL.md"
-                  ]
+                  ],
+                  "removed": []
                 },
-                "done": true
+                "done": true,
+                "mode": "update",
+                "scope": "global"
               }
             ],
-            "moved": true,
             "rewritten": true,
             "updatesAfter": null
-          }
+          },
+          "guard": "each changed update stops for approval, then both locks and stores move to the tip",
+          "ok": true
         }
-      ]
+      ],
+      "step": "when the branch tip moves, Check for updates finds both and Update all applies them"
     },
     {
-      "step": "Remove deletes the project copy, its links and its lock entry, and nothing global",
       "guards": [
         {
-          "guard": "the project entry, store and links are gone; the global install stays",
-          "ok": true,
           "evidence": {
-            "locks": [
-              "global:demo"
-            ],
             "cleared": true,
-            "toast": {
-              "title": "Skill removed",
-              "message": "demo",
-              "bad": false,
-              "shown": 5
-            },
             "flow": [
               true,
               true,
               true,
               true
-            ]
-          }
+            ],
+            "locks": [
+              "global:demo"
+            ],
+            "toast": {
+              "bad": false,
+              "message": "demo",
+              "shown": 5,
+              "title": "Skill removed"
+            }
+          },
+          "guard": "the project entry, store and links are gone; the global install stays",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Remove deletes the project copy, its links and its lock entry, and nothing global"
     },
     {
-      "step": "a missing link offers Restore, which relinks it from the lock",
       "guards": [
         {
-          "guard": "Restore runs for the broken scope, reports the relink, and the button goes once the lock is whole",
-          "ok": true,
           "evidence": {
+            "locks": [
+              "demo:Ok"
+            ],
+            "relinked": true,
             "reports": [
               {
-                "scope": "global",
                 "entries": [
                   {
                     "name": "demo",
                     "outcome": "relinked"
                   }
-                ]
+                ],
+                "scope": "global"
               }
-            ],
-            "relinked": true,
-            "locks": [
-              "demo:Ok"
             ]
-          }
+          },
+          "guard": "Restore runs for the broken scope, reports the relink, and the button goes once the lock is whole",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a missing link offers Restore, which relinks it from the lock"
     },
     {
-      "step": "skills.sh lists its leaderboard, searches, and a pick installs through the same flow",
       "guards": [
         {
-          "guard": "the stub's rows show, the pick previews and installs into the project, and shows Installed",
-          "ok": true,
           "evidence": {
             "leaderboard": [
               "code/skill-src/demo",
               "code/skill-src/other"
             ],
-            "search": [
-              "code/skill-src/other"
-            ],
-            "scope": "project",
             "locks": [
               "global:demo",
               "project:other"
             ],
             "pick": {
-              "id": "code/skill-src/other",
-              "preview": "ready",
-              "name": "other",
               "files": 1,
+              "id": "code/skill-src/other",
               "installed": true,
+              "name": "other",
+              "preview": "ready",
               "tab": "instructions"
-            }
-          }
+            },
+            "scope": "project",
+            "search": [
+              "code/skill-src/other"
+            ]
+          },
+          "guard": "the stub's rows show, the pick previews and installs into the project, and shows Installed",
+          "ok": true
         }
-      ]
+      ],
+      "step": "skills.sh lists its leaderboard, searches, and a pick installs through the same flow"
     },
     {
-      "step": "with the server gone, an install and a bundle update fail, say why, and write nothing",
       "guards": [
         {
-          "guard": "the install says why and offers a new preview; the update failure says why and leads to Settings; no lock entry appears",
-          "ok": true,
           "evidence": {
-            "installError": "Not connected to the Hyprlayer server.",
             "bundle": {
               "kind": "failure",
               "message": "Not connected to the Hyprlayer server."
@@ -310,14 +306,18 @@
             "global": [
               "global:demo"
             ],
+            "installError": "Not connected to the Hyprlayer server.",
             "project": [
               "global:demo",
               "project:other"
             ],
             "untouched": true
-          }
+          },
+          "guard": "the install says why and offers a new preview; the update failure says why and leads to Settings; no lock entry appears",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with the server gone, an install and a bundle update fail, say why, and write nothing"
     }
   ]
 }

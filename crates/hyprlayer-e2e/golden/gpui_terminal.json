@@ -2,648 +2,648 @@
   "scenario": "gpui_terminal",
   "steps": [
     {
-      "step": "the desktop connects to the sandbox's server",
       "guards": [
         {
+          "evidence": {},
           "guard": "the desktop attaches",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "the desktop connects to the sandbox's server"
     },
     {
-      "step": "a tab attaches to the PTY running claude's /effort capture",
       "guards": [
         {
-          "guard": "the painted grid's text is FrameScreen's, picker included",
-          "ok": true,
           "evidence": {
             "match": {
               "agrees": true,
               "first_difference": null
             },
             "picker": true
-          }
+          },
+          "guard": "the painted grid's text is FrameScreen's, picker included",
+          "ok": true
         },
         {
-          "guard": "the PTY takes the pane's fit, and this desktop owns the size",
-          "ok": true,
           "evidence": {
             "follows_fit": true,
             "owner": true
-          }
+          },
+          "guard": "the PTY takes the pane's fit, and this desktop owns the size",
+          "ok": true
         },
         {
-          "guard": "the grid fits inside Tauri's 8px inset, centred: left gap equals right, top equals bottom",
-          "ok": true,
           "evidence": {
-            "fit": true,
             "even": true,
+            "fit": true,
             "uneven": true,
             "uneven_rows": false
-          }
+          },
+          "guard": "the grid fits inside Tauri's 8px inset, centred: left gap equals right, top equals bottom",
+          "ok": true
         },
         {
-          "guard": "frames are acked once written into the FrameScreen",
-          "ok": true,
           "evidence": {
             "acked": true
-          }
+          },
+          "guard": "frames are acked once written into the FrameScreen",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a tab attaches to the PTY running claude's /effort capture"
     },
     {
-      "step": "a program's copy with no press in its tab stays off the clipboard",
       "guards": [
         {
+          "evidence": {
+            "copies": [],
+            "sent": true
+          },
           "guard": "the copy is dropped",
-          "ok": true,
-          "evidence": {
-            "sent": true,
-            "copies": []
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "a program's copy with no press in its tab stays off the clipboard"
     },
     {
-      "step": "typing: j through text input, Enter through ghostty's key encoder",
       "guards": [
         {
-          "guard": "the program read both keys, and the grid shows its answer",
-          "ok": true,
           "evidence": {
-            "moved": {
-              "agrees": true,
-              "first_difference": null
-            },
             "chose": {
               "agrees": true,
               "first_difference": null
+            },
+            "moved": {
+              "agrees": true,
+              "first_difference": null
             }
-          }
+          },
+          "guard": "the program read both keys, and the grid shows its answer",
+          "ok": true
         }
-      ]
+      ],
+      "step": "typing: j through text input, Enter through ghostty's key encoder"
     },
     {
-      "step": "wide cells and an emoji row paint at their columns",
       "guards": [
         {
+          "evidence": {
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            }
+          },
           "guard": "the emoji row matches",
-          "ok": true,
-          "evidence": {
-            "match": {
-              "agrees": true,
-              "first_difference": null
-            }
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "wide cells and an emoji row paint at their columns"
     },
     {
-      "step": "a click opens a URL that wraps across rows",
       "guards": [
         {
-          "guard": "the whole URL opens, both rows of it",
-          "ok": true,
           "evidence": {
+            "opened_whole_url": true,
             "printed": true,
-            "wrapped": true,
-            "opened_whole_url": true
-          }
+            "wrapped": true
+          },
+          "guard": "the whole URL opens, both rows of it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a click opens a URL that wraps across rows"
     },
     {
-      "step": "the window narrows, and the PTY follows the new fit",
       "guards": [
         {
-          "guard": "the program repainted at the new size, and the grid shows it",
-          "ok": true,
           "evidence": {
             "match": {
               "agrees": true,
               "first_difference": null
             }
-          }
+          },
+          "guard": "the program repainted at the new size, and the grid shows it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the window narrows, and the PTY follows the new fit"
     },
     {
-      "step": "another desktop takes the size, and this one paints at it and offers to take it back",
       "guards": [
         {
-          "guard": "it paints the other desktop's 90x30 and shows Use this window's size",
-          "ok": true,
           "evidence": {
             "match": {
               "agrees": true,
               "first_difference": null
             },
             "offered": true
-          }
+          },
+          "guard": "it paints the other desktop's 90x30 and shows Use this window's size",
+          "ok": true
         },
         {
-          "guard": "the click takes the size back at this pane's fit",
-          "ok": true,
           "evidence": {
             "match": {
               "agrees": true,
               "first_difference": null
             },
             "owner": true
-          }
+          },
+          "guard": "the click takes the size back at this pane's fit",
+          "ok": true
         }
-      ]
+      ],
+      "step": "another desktop takes the size, and this one paints at it and offers to take it back"
     },
     {
-      "step": "300 lines go into history; the wheel and Shift+PageUp scroll back through it",
       "guards": [
         {
-          "guard": "scrolled back, the grid paints the history rows the model holds there",
-          "ok": true,
           "evidence": {
             "history": true,
-            "wheel": true,
-            "page": true,
-            "match": {
-              "agrees": true,
-              "first_difference": null
-            }
-          }
-        }
-      ]
-    },
-    {
-      "step": "a Shift-drag selects history text past the program's mouse mode, and the copy key copies it",
-      "guards": [
-        {
-          "guard": "the selection is one history row's start, and it is what was copied",
-          "ok": true,
-          "evidence": {
-            "program_tracks_mouse": true,
-            "selected_history": true,
-            "copied": true
-          }
-        }
-      ]
-    },
-    {
-      "step": "the program copies with OSC 52 right after a key press",
-      "guards": [
-        {
-          "guard": "the size owner's copy lands on the clipboard",
-          "ok": true,
-          "evidence": {
-            "copied": true,
-            "clipboard": "copied by the program"
-          }
-        }
-      ]
-    },
-    {
-      "step": "a shell tab on the workstream runs pasted text",
-      "guards": [
-        {
-          "guard": "the shell ran the paste, and its grid matches",
-          "ok": true,
-          "evidence": {
             "match": {
               "agrees": true,
               "first_difference": null
             },
-            "kind": "shell"
-          }
+            "page": true,
+            "wheel": true
+          },
+          "guard": "scrolled back, the grid paints the history rows the model holds there",
+          "ok": true
         }
-      ]
+      ],
+      "step": "300 lines go into history; the wheel and Shift+PageUp scroll back through it"
     },
     {
-      "step": "IME: a composition paints as preedit, and its commit reaches the shell",
       "guards": [
         {
-          "guard": "the preedit shows while composing, and the shell echoes the committed text",
-          "ok": true,
           "evidence": {
-            "composing": true,
-            "committed": true,
+            "copied": true,
+            "program_tracks_mouse": true,
+            "selected_history": true
+          },
+          "guard": "the selection is one history row's start, and it is what was copied",
+          "ok": true
+        }
+      ],
+      "step": "a Shift-drag selects history text past the program's mouse mode, and the copy key copies it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "clipboard": "copied by the program",
+            "copied": true
+          },
+          "guard": "the size owner's copy lands on the clipboard",
+          "ok": true
+        }
+      ],
+      "step": "the program copies with OSC 52 right after a key press"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kind": "shell",
             "match": {
               "agrees": true,
               "first_difference": null
             }
-          }
+          },
+          "guard": "the shell ran the paste, and its grid matches",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a shell tab on the workstream runs pasted text"
     },
     {
-      "step": "keys follow the program's kitty flags and modifyOtherKeys, which frames carry",
       "guards": [
         {
-          "guard": "Esc and Ctrl+Shift+X go out as CSI u under kitty; Ctrl+; and Ctrl+Shift+X as CSI 27 under modifyOtherKeys 2",
-          "ok": true,
           "evidence": {
+            "committed": true,
+            "composing": true,
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            }
+          },
+          "guard": "the preedit shows while composing, and the shell echoes the committed text",
+          "ok": true
+        }
+      ],
+      "step": "IME: a composition paints as preedit, and its commit reaches the shell"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kitty": "1b5b3237751b5b3132303b3675",
+            "legacy": "1b5b3132303b3675",
+            "other": "1b5b32373b353b35397e1b5b32373b363b38387e",
             "ready": [
               true,
               true,
               true
-            ],
-            "kitty": "1b5b3237751b5b3132303b3675",
-            "other": "1b5b32373b353b35397e1b5b32373b363b38387e",
-            "legacy": "1b5b3132303b3675"
-          }
+            ]
+          },
+          "guard": "Esc and Ctrl+Shift+X go out as CSI u under kitty; Ctrl+; and Ctrl+Shift+X as CSI 27 under modifyOtherKeys 2",
+          "ok": true
         }
-      ]
+      ],
+      "step": "keys follow the program's kitty flags and modifyOtherKeys, which frames carry"
     },
     {
-      "step": "a paste that rebuilds the end marker once one is stripped stays inside the bracket",
       "guards": [
         {
-          "guard": "the PTY reads one CSI 200~, the text with its ESCs dropped, then the only CSI 201~",
-          "ok": true,
           "evidence": {
-            "ready": true,
-            "pasted": "1b5b3230307e5b32305b3230317e317e1b5b3230317e"
-          }
+            "pasted": "1b5b3230307e5b32305b3230317e317e1b5b3230317e",
+            "ready": true
+          },
+          "guard": "the PTY reads one CSI 200~, the text with its ESCs dropped, then the only CSI 201~",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a paste that rebuilds the end marker once one is stripped stays inside the bracket"
     },
     {
-      "step": "files dropped from Finder paste their escaped paths, uploaded first for a remote server",
       "guards": [
         {
-          "guard": "a local drop is one bracketed paste of both paths, backslash-escaped and space-separated",
-          "ok": true,
           "evidence": {
             "bracketed": true
-          }
+          },
+          "guard": "a local drop is one bracketed paste of both paths, backslash-escaped and space-separated",
+          "ok": true
         },
         {
+          "evidence": {
+            "landed": true,
+            "pasted": true
+          },
           "guard": "a remote drop uploads the file and pastes the stored attachment's path",
-          "ok": true,
-          "evidence": {
-            "pasted": true,
-            "landed": true
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "files dropped from Finder paste their escaped paths, uploaded first for a remote server"
     },
     {
-      "step": "the link drops; on reconnect both tabs reattach from their history counts",
       "guards": [
         {
-          "guard": "both tabs resume without a reset, and the shell takes input on the new connection",
-          "ok": true,
           "evidence": {
-            "lost": true,
             "back": true,
-            "resumed": true,
-            "typed": true,
-            "match": {
-              "agrees": true,
-              "first_difference": null
-            }
-          }
-        }
-      ]
-    },
-    {
-      "step": "an agent tab launches the engine's CLI in a PTY",
-      "guards": [
-        {
-          "guard": "the engine's CLI paints in the tab at the pane's fit",
-          "ok": true,
-          "evidence": {
+            "lost": true,
             "match": {
               "agrees": true,
               "first_difference": null
             },
-            "kind": "agent"
-          }
+            "resumed": true,
+            "typed": true
+          },
+          "guard": "both tabs resume without a reset, and the shell takes input on the new connection",
+          "ok": true
+        }
+      ],
+      "step": "the link drops; on reconnect both tabs reattach from their history counts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kind": "agent",
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            }
+          },
+          "guard": "the engine's CLI paints in the tab at the pane's fit",
+          "ok": true
         },
         {
-          "guard": "the agent's full-width ruler sits centred inside the 8px inset at each size",
-          "ok": true,
           "evidence": {
-            "1400x900": {
-              "fit": true,
+            "1180x620": {
               "even": true,
+              "fit": true,
+              "ruler": true,
               "uneven": true,
-              "uneven_rows": false,
-              "ruler": true
+              "uneven_rows": false
             },
             "1400x860": {
-              "fit": true,
               "even": true,
+              "fit": true,
+              "ruler": true,
               "uneven": true,
-              "uneven_rows": true,
-              "ruler": true
+              "uneven_rows": true
             },
-            "1180x620": {
-              "fit": true,
+            "1400x900": {
               "even": true,
+              "fit": true,
+              "ruler": true,
               "uneven": true,
-              "uneven_rows": false,
-              "ruler": true
+              "uneven_rows": false
             }
-          }
+          },
+          "guard": "the agent's full-width ruler sits centred inside the 8px inset at each size",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an agent tab launches the engine's CLI in a PTY"
     },
     {
-      "step": "a script tab runs the project's Run script, and an attach tab shows the same run",
       "guards": [
         {
-          "guard": "the script's output paints, and the attach tab shows the same run",
-          "ok": true,
           "evidence": {
-            "ran": true,
             "again": true,
+            "ran": true,
             "same_terminal": true
-          }
+          },
+          "guard": "the script's output paints, and the attach tab shows the same run",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a script tab runs the project's Run script, and an attach tab shows the same run"
     },
     {
-      "step": "terminal chords go through the shell's keymap, from inside a terminal tab",
       "guards": [
         {
-          "guard": "zoom steps every terminal's font and refits it; a new shell tab takes focus",
-          "ok": true,
           "evidence": {
-            "zoomed": true,
-            "reset": true,
+            "focused": true,
             "opened": true,
-            "focused": true
-          }
+            "reset": true,
+            "zoomed": true
+          },
+          "guard": "zoom steps every terminal's font and refits it; a new shell tab takes focus",
+          "ok": true
         }
-      ]
+      ],
+      "step": "terminal chords go through the shell's keymap, from inside a terminal tab"
     },
     {
-      "step": "Escape in a focused terminal reaches the program and leaves an open drawer alone",
       "guards": [
         {
-          "guard": "the program takes the escape and the drawer stays; off the terminal it closes the drawer, and an overlay's Escape reaches no program",
-          "ok": true,
           "evidence": {
             "drawerAfterEscape": "diff",
-            "escaped": true,
             "drawerOffTerminal": null,
+            "escaped": true,
             "leakedAfterOverlay": 0,
             "refit": [
               148,
               55
             ]
-          }
+          },
+          "guard": "the program takes the escape and the drawer stays; off the terminal it closes the drawer, and an overlay's Escape reaches no program",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Escape in a focused terminal reaches the program and leaves an open drawer alone"
     },
     {
-      "step": "Escape closes the layer opened last, whether that is the drawer or an overlay",
       "guards": [
         {
-          "guard": "an overlay raised over the drawer takes Escape and the drawer stays; a drawer raised over the overlay takes the next one, and the overlay goes with the one after",
-          "ok": true,
           "evidence": {
             "drawerUnderTheOverlay": "diff",
             "overlayUnderTheDrawer": "search"
-          }
+          },
+          "guard": "an overlay raised over the drawer takes Escape and the drawer stays; a drawer raised over the overlay takes the next one, and the overlay goes with the one after",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Escape closes the layer opened last, whether that is the drawer or an overlay"
     },
     {
-      "step": "Appearance's terminal font size refits every terminal's text",
       "guards": [
         {
-          "guard": "a larger size grows the tab's cells and refits it; the default restores its size",
-          "ok": true,
           "evidence": {
             "grown": true,
             "restored": true
-          }
+          },
+          "guard": "a larger size grows the tab's cells and refits it; the default restores its size",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Appearance's terminal font size refits every terminal's text"
     },
     {
-      "step": "scripts.run stops the running Run script, from the shell's own focus",
       "guards": [
         {
-          "guard": "the Run tab's script exits",
-          "ok": true,
           "evidence": {
             "stopped": true
-          }
+          },
+          "guard": "the Run tab's script exits",
+          "ok": true
         }
-      ]
+      ],
+      "step": "scripts.run stops the running Run script, from the shell's own focus"
     },
     {
-      "step": "switching tabs moves focus: the shown terminal types, a hidden one takes no chord",
       "guards": [
         {
-          "guard": "the reselected shell takes typing; sidebar chords work from the agent tab, and tab chords after a close",
-          "ok": true,
           "evidence": {
-            "typed": true,
+            "closed": true,
             "collapsed": true,
-            "closed": true,
-            "restored": true
-          }
+            "restored": true,
+            "typed": true
+          },
+          "guard": "the reselected shell takes typing; sidebar chords work from the agent tab, and tab chords after a close",
+          "ok": true
         }
-      ]
+      ],
+      "step": "switching tabs moves focus: the shown terminal types, a hidden one takes no chord"
     },
     {
-      "step": "closing an agent tab ends its PTY on the server",
       "guards": [
         {
+          "evidence": {
+            "attachable": false,
+            "closed": true
+          },
           "guard": "the agent's process exits, and the server has no terminal to attach",
-          "ok": true,
-          "evidence": {
-            "closed": true,
-            "attachable": false
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "closing an agent tab ends its PTY on the server"
     },
     {
-      "step": "closing an agent tab while its PTY opens ends that PTY too",
       "guards": [
         {
-          "guard": "the PTY runs and the tab closes before its open replies; once it does, the PTY exits",
-          "ok": true,
           "evidence": {
-            "running": true,
+            "closed": true,
+            "gone": true,
             "in_flight": true,
-            "closed": true,
-            "gone": true
-          }
+            "running": true
+          },
+          "guard": "the PTY runs and the tab closes before its open replies; once it does, the PTY exits",
+          "ok": true
         }
-      ]
+      ],
+      "step": "closing an agent tab while its PTY opens ends that PTY too"
     },
     {
-      "step": "a restored shell whose PTY ended opens a fresh one",
       "guards": [
         {
-          "guard": "the tab runs a new shell, not a notice that the old one ended",
-          "ok": true,
           "evidence": {
-            "fresh": true,
-            "error": null
-          }
+            "error": null,
+            "fresh": true
+          },
+          "guard": "the tab runs a new shell, not a notice that the old one ended",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a restored shell whose PTY ended opens a fresh one"
     },
     {
-      "step": "terminal.open shows the dock on its first shell, which takes typing",
       "guards": [
         {
-          "guard": "the dock opens on terminal 1, and its shell takes the keys",
-          "ok": true,
           "evidence": {
             "hidden_before": true,
             "shown": true,
             "typed": true
-          }
+          },
+          "guard": "the dock opens on terminal 1, and its shell takes the keys",
+          "ok": true
         },
         {
-          "guard": "the dock's shell sits centred inside the same 8px inset",
-          "ok": true,
           "evidence": {
-            "fit": true,
             "even": true,
+            "fit": true,
             "uneven": true,
             "uneven_rows": true
-          }
+          },
+          "guard": "the dock's shell sits centred inside the same 8px inset",
+          "ok": true
         }
-      ]
+      ],
+      "step": "terminal.open shows the dock on its first shell, which takes typing"
     },
     {
-      "step": "terminal.open hides it from inside its shell; chords still land; it reopens on that shell",
       "guards": [
         {
-          "guard": "the chord and the status bar button toggle it, and a hidden shell keeps no focus",
-          "ok": true,
           "evidence": {
-            "hidden": true,
+            "button": true,
             "chord_landed": true,
-            "same_shell": true,
-            "button": true
-          }
+            "hidden": true,
+            "same_shell": true
+          },
+          "guard": "the chord and the status bar button toggle it, and a hidden shell keeps no focus",
+          "ok": true
         }
-      ]
+      ],
+      "step": "terminal.open hides it from inside its shell; chords still land; it reopens on that shell"
     },
     {
-      "step": "scripts.run opens the dock on Run and starts it; the bar, the tab and the port show it",
       "guards": [
         {
-          "guard": "the Run script paints in the dock, marked running in the bar and on its tab",
-          "ok": true,
           "evidence": {
             "started": true
-          }
+          },
+          "guard": "the Run script paints in the dock, marked running in the bar and on its tab",
+          "ok": true
         },
         {
-          "guard": "Open :port opens the port the script printed",
-          "ok": true,
           "evidence": {
             "url": "http://localhost:43210"
-          }
+          },
+          "guard": "Open :port opens the port the script printed",
+          "ok": true
         }
-      ]
+      ],
+      "step": "scripts.run opens the dock on Run and starts it; the bar, the tab and the port show it"
     },
     {
-      "step": "scripts.run again stops it, and the dots go",
       "guards": [
         {
-          "guard": "the Run exits in place and nothing reads as running",
-          "ok": true,
           "evidence": {
             "stopped": true
-          }
+          },
+          "guard": "the Run exits in place and nothing reads as running",
+          "ok": true
         }
-      ]
+      ],
+      "step": "scripts.run again stops it, and the dots go"
     },
     {
-      "step": "Run's Configure opens the project's settings dialog; Escape closes it",
       "guards": [
         {
-          "guard": "Configure closes the menu and opens this project's settings, Scripts shown",
-          "ok": true,
           "evidence": {
-            "menu": true,
+            "closed": true,
             "dialog": true,
-            "closed": true
-          }
+            "menu": true
+          },
+          "guard": "Configure closes the menu and opens this project's settings, Scripts shown",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Run's Configure opens the project's settings dialog; Escape closes it"
     },
     {
-      "step": "Setup runs from its tab, then shows its status and output, which Clear empties",
       "guards": [
         {
-          "guard": "Run setup runs it live, then the tab shows it passed with its output; Clear empties it",
-          "ok": true,
           "evidence": {
-            "setup_tab": true,
+            "cleared": true,
             "passed": true,
-            "cleared": true
-          }
+            "setup_tab": true
+          },
+          "guard": "Run setup runs it live, then the tab shows it passed with its output; Clear empties it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Setup runs from its tab, then shows its status and output, which Clear empties"
     },
     {
-      "step": "a new shell opens selected; closing it selects Run, which shows the stopped run's output",
       "guards": [
         {
-          "guard": "the closed shell's PTY ends, and Run shows the output the stopped run left",
-          "ok": true,
           "evidence": {
+            "attachable": false,
             "opened": true,
-            "selected_run": true,
-            "attachable": false
-          }
+            "selected_run": true
+          },
+          "guard": "the closed shell's PTY ends, and Run shows the output the stopped run left",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a new shell opens selected; closing it selects Run, which shows the stopped run's output"
     },
     {
-      "step": "on the right it is a 420 wide column; it folds to its header and maximizes to 760",
       "guards": [
         {
-          "guard": "the column is 420 wide with a 36 tall header; folded it is the header; maximized 760",
-          "ok": true,
           "evidence": {
-            "width": 420.0,
-            "header": 36.0,
             "folded": 37.0,
-            "maximized": 760.0
-          }
+            "header": 36.0,
+            "maximized": 760.0,
+            "width": 420.0
+          },
+          "guard": "the column is 420 wide with a 36 tall header; folded it is the header; maximized 760",
+          "ok": true
         }
-      ]
+      ],
+      "step": "on the right it is a 420 wide column; it folds to its header and maximizes to 760"
     },
     {
-      "step": "at the bottom its edge resizes it between 140 and 760, and the size persists",
       "guards": [
         {
-          "guard": "320 tall with a 42 tall header by default; the edge takes it to 380 and floors it at 140, saved",
-          "ok": true,
           "evidence": {
             "default": 320.0,
-            "header": 42.0,
             "dragged_up": 380.0,
             "floor": 140.0,
+            "header": 42.0,
             "saved": true
-          }
+          },
+          "guard": "320 tall with a 42 tall header by default; the edge takes it to 380 and floors it at 140, saved",
+          "ok": true
         }
-      ]
+      ],
+      "step": "at the bottom its edge resizes it between 140 and 760, and the size persists"
     },
     {
-      "step": "full height on a dock that already shows leaves focus where it was",
       "guards": [
         {
-          "guard": "the chord neither moves focus into the dock's shell nor types into it",
-          "ok": true,
           "evidence": {
-            "shell_shown": true,
-            "focus_stayed": true
-          }
+            "focus_stayed": true,
+            "shell_shown": true
+          },
+          "guard": "the chord neither moves focus into the dock's shell nor types into it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "full height on a dock that already shows leaves focus where it was"
     }
   ]
 }

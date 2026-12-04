@@ -2,105 +2,102 @@
   "scenario": "gpui_project_surfaces",
   "steps": [
     {
-      "step": "a launch that never connects blocks behind the server dialog until the server is up",
       "guards": [
         {
-          "guard": "the dialog names the problem and offers Relaunch, with no way to dismiss it",
-          "ok": true,
           "evidence": {
             "state": "blocked",
             "title": "Hyprlayer cannot start"
-          }
+          },
+          "guard": "the dialog names the problem and offers Relaunch, with no way to dismiss it",
+          "ok": true
         },
         {
-          "guard": "the paced retry connects and the dialog clears",
-          "ok": true,
           "evidence": {
             "state": "connected"
-          }
+          },
+          "guard": "the paced retry connects and the dialog clears",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a launch that never connects blocks behind the server dialog until the server is up"
     },
     {
-      "step": "the board's triage and table views list the project's workstreams",
       "guards": [
         {
+          "evidence": {},
           "guard": "the board view lists both cards",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "the triage view is selected and lists both",
-          "ok": true,
           "evidence": {
             "view": "triage"
-          }
+          },
+          "guard": "the triage view is selected and lists both",
+          "ok": true
         },
         {
-          "guard": "the table view is selected and lists both",
-          "ok": true,
           "evidence": {
             "view": "table"
-          }
+          },
+          "guard": "the table view is selected and lists both",
+          "ok": true
         },
         {
-          "guard": "the board view is selected and lists both",
-          "ok": true,
           "evidence": {
             "view": "board"
-          }
+          },
+          "guard": "the board view is selected and lists both",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the board's triage and table views list the project's workstreams"
     },
     {
-      "step": "the Lead's queue follows the server, reorders, and its panel toggles",
       "guards": [
         {
-          "guard": "both queued items show, in order",
-          "ok": true,
           "evidence": {
             "queue": [
               "$ITEM_A",
               "$ITEM_B"
             ]
-          }
+          },
+          "guard": "both queued items show, in order",
+          "ok": true
         },
         {
-          "guard": "a reorder lands on the server and comes back",
-          "ok": true,
           "evidence": {
             "queue": [
               "$ITEM_B",
               "$ITEM_A"
             ]
-          }
+          },
+          "guard": "a reorder lands on the server and comes back",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "view.toggleLeadPanel hides and shows the panel",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "the Lead's queue follows the server, reorders, and its panel toggles"
     },
     {
-      "step": "a failed ask keeps its text",
       "guards": [
         {
-          "guard": "with the Lead off, the send fails and the draft stays",
-          "ok": true,
           "evidence": {
             "ask": "E2E_KEEP",
             "toast": "The Lead Engineer is off."
-          }
+          },
+          "guard": "with the Lead off, the send fails and the draft stays",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a failed ask keeps its text"
     },
     {
-      "step": "project.open on a plain folder imports it without git, and create works in place",
       "guards": [
         {
-          "guard": "it opens as a folder project, with no repository made",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "board",
@@ -108,50 +105,53 @@
               "workstream": null
             },
             "source": "folder"
-          }
+          },
+          "guard": "it opens as a folder project, with no repository made",
+          "ok": true
         },
         {
-          "guard": "the new workstream runs in the folder itself, still with no repository",
-          "ok": true,
           "evidence": {
             "dialog": true,
+            "mode": "folder",
             "route": {
               "page": "workstream",
               "project": "$FOLDER",
               "workstream": "$NOTES_WS"
-            },
-            "mode": "folder"
-          }
+            }
+          },
+          "guard": "the new workstream runs in the folder itself, still with no repository",
+          "ok": true
         }
-      ]
+      ],
+      "step": "project.open on a plain folder imports it without git, and create works in place"
     },
     {
-      "step": "the sidebar draws the owner's avatar, and a letter tile with no origin",
       "guards": [
         {
-          "guard": "the GitHub project shows its picture, the folder project its letter, on one fetch",
-          "ok": true,
           "evidence": {
-            "fetched": 1,
             "avatars": [
               "project-avatar-letter:$FOLDER",
               "project-avatar:$SANDBOX/home/code/demo"
-            ]
-          }
+            ],
+            "fetched": 1
+          },
+          "guard": "the GitHub project shows its picture, the folder project its letter, on one fetch",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the sidebar draws the owner's avatar, and a letter tile with no origin"
     },
     {
-      "step": "the kept draft, sent with the server gone, stays",
       "guards": [
         {
-          "guard": "the send fails at once and the draft stays",
-          "ok": true,
           "evidence": {
             "ask": "E2E_KEEP"
-          }
+          },
+          "guard": "the send fails at once and the draft stays",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the kept draft, sent with the server gone, stays"
     }
   ]
 }

@@ -2,104 +2,101 @@
   "scenario": "gpui_workstreams",
   "steps": [
     {
-      "step": "the sidebar lists the project and opens its board",
       "guards": [
         {
-          "guard": "its row is painted in the sidebar",
-          "ok": true,
           "evidence": {
             "row": "projects:$SANDBOX/home/code/demo"
-          }
+          },
+          "guard": "its row is painted in the sidebar",
+          "ok": true
         },
         {
-          "guard": "a click opens the project's board",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "board",
               "project": "$SANDBOX/home/code/demo",
               "workstream": null
             }
-          }
+          },
+          "guard": "a click opens the project's board",
+          "ok": true
         },
         {
-          "guard": "the board has no workstreams yet",
-          "ok": true,
           "evidence": {
             "columns": {
-              "planning": [],
               "implementing": [],
-              "waiting": [],
+              "merged": [],
+              "planning": [],
               "review": [],
-              "merged": []
+              "waiting": []
             }
-          }
+          },
+          "guard": "the board has no workstreams yet",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the sidebar lists the project and opens its board"
     },
     {
-      "step": "ws.new opens the create dialog, and Create opens the new workstream",
       "guards": [
         {
-          "guard": "the chord opens the dialog centered and Enter leaves it open",
-          "ok": true,
           "evidence": {
             "centered": true,
             "stayedOpen": true
-          }
+          },
+          "guard": "the chord opens the dialog centered and Enter leaves it open",
+          "ok": true
         },
         {
-          "guard": "the workstream opens with one Agent tab",
-          "ok": true,
           "evidence": {
             "panes": [
               {
-                "id": 1,
                 "active": 1,
+                "id": 1,
                 "tabs": [
                   {
-                    "id": 1,
-                    "title": "Agent",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
                     "dot": null,
+                    "id": 1,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent",
                     "view": null
                   }
                 ]
               }
             ]
-          }
+          },
+          "guard": "the workstream opens with one Agent tab",
+          "ok": true
         },
         {
-          "guard": "its sidebar row is painted",
-          "ok": true,
           "evidence": {
             "row": "workstreams:$WS"
-          }
+          },
+          "guard": "its sidebar row is painted",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "the breadcrumb names it",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "ws.new opens the create dialog, and Create opens the new workstream"
     },
     {
-      "step": "the title bar hides and shows the aside, and its edge resizes it within 380 to 700",
       "guards": [
         {
-          "guard": "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380; a grab 3px off the edge still moves it exactly 100",
-          "ok": true,
           "evidence": {
-            "wider": 520.0,
             "floor": 380.0,
-            "offGrab": 480.0
-          }
+            "offGrab": 480.0,
+            "wider": 520.0
+          },
+          "guard": "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380; a grab 3px off the edge still moves it exactly 100",
+          "ok": true
         },
         {
-          "guard": "the dragged width is written once the drag lets go",
-          "ok": true,
           "evidence": {
             "savedKeys": [
               "aside_view",
@@ -122,366 +119,366 @@
               "tabs",
               "tasks_collapsed"
             ]
-          }
+          },
+          "guard": "the dragged width is written once the drag lets go",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the title bar hides and shows the aside, and its edge resizes it within 380 to 700"
     },
     {
-      "step": "the projects sidebar's edge drags it within 180 to 360, and the width is saved",
       "guards": [
         {
-          "guard": "dragging 60 right widens 268 to 328, it stops at 360 and 180, and the file keeps the last",
-          "ok": true,
           "evidence": {
-            "wider": 328.0,
             "ceiling": 360.0,
             "floor": 180.0,
-            "restored": 268.0
-          }
+            "restored": 268.0,
+            "wider": 328.0
+          },
+          "guard": "dragging 60 right widens 268 to 328, it stops at 360 and 180, and the file keeps the last",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the projects sidebar's edge drags it within 180 to 360, and the width is saved"
     },
     {
-      "step": "zoomed below 900px the aside is a drawer over the page, and below 640 so is the sidebar",
       "guards": [
         {
-          "guard": "the aside toggle opens a drawer and the scrim closes it; compact, the sidebar toggle opens the projects drawer; zoom 1 docks both again",
-          "ok": true,
           "evidence": {
-            "narrow": true,
+            "compact": true,
             "diff": true,
             "dismissed": true,
-            "compact": true,
-            "project": true,
-            "docked": true
-          }
+            "docked": true,
+            "narrow": true,
+            "project": true
+          },
+          "guard": "the aside toggle opens a drawer and the scrim closes it; compact, the sidebar toggle opens the projects drawer; zoom 1 docks both again",
+          "ok": true
         }
-      ]
+      ],
+      "step": "zoomed below 900px the aside is a drawer over the page, and below 640 so is the sidebar"
     },
     {
-      "step": "the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page",
       "guards": [
         {
-          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library swaps it for its own, the rail opens it, and going back drops it",
-          "ok": true,
           "evidence": {
-            "occluded": true,
-            "held": "Agent 2",
             "escaped": true,
+            "fromRail": true,
+            "held": "Agent 2",
+            "libraryDrawerNotProjects": true,
+            "occluded": true,
             "onHome": true,
             "onLibrary": true,
-            "libraryDrawerNotProjects": true,
-            "fromRail": true,
             "wentBack": true
-          }
+          },
+          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library swaps it for its own, the rail opens it, and going back drops it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page"
     },
     {
-      "step": "every tab chord acts on the focused pane",
       "guards": [
         {
-          "guard": "tab.new adds Agent 2 and Agent 3, focused",
-          "ok": true,
           "evidence": {
             "panes": [
               {
-                "id": 1,
                 "active": 3,
+                "id": 1,
                 "tabs": [
                   {
+                    "dot": null,
                     "id": 1,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 2,
-                    "title": "Agent 2",
-                    "kind": "session",
                     "key": null,
+                    "kind": "session",
                     "origin": null,
-                    "dot": null,
+                    "title": "Agent 2",
                     "view": null
                   },
                   {
-                    "id": 3,
-                    "title": "Agent 3",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
                     "dot": null,
+                    "id": 3,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 3",
                     "view": null
                   }
                 ]
               }
             ]
-          }
+          },
+          "guard": "tab.new adds Agent 2 and Agent 3, focused",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "tab.select1 picks the first",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "tab.selectLast picks the last",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "tab.next wraps to the first",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "tab.prev wraps back to the last",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "tab.prev's alternate chord works too",
-          "ok": true,
           "evidence": {
             "chord": "mod+shift+bracketleft"
-          }
+          },
+          "guard": "tab.prev's alternate chord works too",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "tab.select2 picks Agent 2",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "tab.select3 picks Agent 3",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "tab.archive keeps the agent tab to reopen",
-          "ok": true,
           "evidence": {
             "archived": [
               3
             ]
-          }
+          },
+          "guard": "tab.archive keeps the agent tab to reopen",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "tab.reopen brings it back",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {
+            "panes": [
+              {
+                "active": 3,
+                "id": 1,
+                "tabs": [
+                  {
+                    "dot": null,
+                    "id": 1,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent",
+                    "view": null
+                  },
+                  {
+                    "dot": null,
+                    "id": 2,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 2",
+                    "view": null
+                  },
+                  {
+                    "dot": null,
+                    "id": 3,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 3",
+                    "view": null
+                  }
+                ]
+              },
+              {
+                "active": 4,
+                "id": 2,
+                "tabs": [
+                  {
+                    "dot": null,
+                    "id": 4,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 4",
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          },
           "guard": "tab.toggleSplit splits right with a new tab",
-          "ok": true,
-          "evidence": {
-            "panes": [
-              {
-                "id": 1,
-                "active": 3,
-                "tabs": [
-                  {
-                    "id": 1,
-                    "title": "Agent",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
-                    "view": null
-                  },
-                  {
-                    "id": 2,
-                    "title": "Agent 2",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
-                    "view": null
-                  },
-                  {
-                    "id": 3,
-                    "title": "Agent 3",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
-                    "view": null
-                  }
-                ]
-              },
-              {
-                "id": 2,
-                "active": 4,
-                "tabs": [
-                  {
-                    "id": 4,
-                    "title": "Agent 4",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
-                    "view": null
-                  }
-                ]
-              }
-            ]
-          }
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "pane.splitDown splits the focused pane down",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "pane.focusUp moves to the pane above",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "pane.focusLeft moves to the first pane",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "pane.focusRight moves back right",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "pane.focusDown moves to the pane below",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "tab.close drops the pane's only tab and its pane",
-          "ok": true,
           "evidence": {
             "panes": [
               {
-                "id": 1,
                 "active": 3,
+                "id": 1,
                 "tabs": [
                   {
+                    "dot": null,
                     "id": 1,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 2,
-                    "title": "Agent 2",
-                    "kind": "session",
                     "key": null,
+                    "kind": "session",
                     "origin": null,
-                    "dot": null,
+                    "title": "Agent 2",
                     "view": null
                   },
                   {
-                    "id": 3,
-                    "title": "Agent 3",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
                     "dot": null,
+                    "id": 3,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 3",
                     "view": null
                   }
                 ]
               },
               {
-                "id": 2,
                 "active": 4,
+                "id": 2,
                 "tabs": [
                   {
-                    "id": 4,
-                    "title": "Agent 4",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
                     "dot": null,
+                    "id": 4,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 4",
                     "view": null
                   }
                 ]
               }
             ]
-          }
+          },
+          "guard": "tab.close drops the pane's only tab and its pane",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "the split menu expands a pane over its siblings and restores them",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "directional focus is off while a pane is expanded",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "the split menu splits a pane that has room",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "pane.close (no default chord) merges the pane's tabs into its sibling",
-          "ok": true,
           "evidence": {
             "panes": [
               {
-                "id": 1,
                 "active": 3,
+                "id": 1,
                 "tabs": [
                   {
+                    "dot": null,
                     "id": 1,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 2,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent 2",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 3,
-                    "title": "Agent 3",
-                    "kind": "session",
                     "key": null,
+                    "kind": "session",
                     "origin": null,
-                    "dot": null,
+                    "title": "Agent 3",
                     "view": null
                   },
                   {
-                    "id": 4,
-                    "title": "Agent 4",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
                     "dot": null,
+                    "id": 4,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 4",
                     "view": null
                   }
                 ]
               }
             ]
-          }
+          },
+          "guard": "pane.close (no default chord) merges the pane's tabs into its sibling",
+          "ok": true
         }
-      ]
+      ],
+      "step": "every tab chord acts on the focused pane"
     },
     {
-      "step": "the strip's close-pane button drops a split pane, ending the agents of tabs it never showed",
       "guards": [
         {
-          "guard": "both tabs end, the one that never rendered included, and the pane goes",
-          "ok": true,
           "evidence": {
             "ended": [
               [
@@ -495,237 +492,237 @@
             ],
             "panes": [
               {
-                "id": 1,
                 "active": 3,
+                "id": 1,
                 "tabs": [
                   {
+                    "dot": null,
                     "id": 1,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 2,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent 2",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 3,
-                    "title": "Agent 3",
-                    "kind": "session",
                     "key": null,
+                    "kind": "session",
                     "origin": null,
-                    "dot": null,
+                    "title": "Agent 3",
                     "view": null
                   },
                   {
-                    "id": 4,
-                    "title": "Agent 4",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
                     "dot": null,
+                    "id": 4,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 4",
                     "view": null
                   }
                 ]
               }
             ]
-          }
+          },
+          "guard": "both tabs end, the one that never rendered included, and the pane goes",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the strip's close-pane button drops a split pane, ending the agents of tabs it never showed"
     },
     {
-      "step": "an overflowing tab strip scrolls by its chevrons",
       "guards": [
         {
-          "guard": "the left chevron appears, scrolls back, and does not select the tab under it",
-          "ok": true,
           "evidence": {
             "active": 12,
             "chevrons": [
               true,
               true
             ]
-          }
+          },
+          "guard": "the left chevron appears, scrolls back, and does not select the tab under it",
+          "ok": true
         },
         {
-          "guard": "the right chevron glides the strip over several frames, ends 70% of its width on, then asks no frames",
-          "ok": true,
           "evidence": {
             "glided": true,
             "landed": true,
             "redraws": 0
-          }
+          },
+          "guard": "the right chevron glides the strip over several frames, ends 70% of its width on, then asks no frames",
+          "ok": true
         },
         {
-          "guard": "a right click while the left glide runs lands one step back from that glide's target",
-          "ok": true,
           "evidence": {
-            "midGlide": true,
             "landedOnTarget": true,
+            "midGlide": true,
             "stoppedAtLeftTarget": false
-          }
+          },
+          "guard": "a right click while the left glide runs lands one step back from that glide's target",
+          "ok": true
         },
         {
-          "guard": "the active tab, in view at 1400, is in view again at 1180",
-          "ok": true,
           "evidence": {
-            "wide": true,
-            "narrow": true
-          }
+            "narrow": true,
+            "wide": true
+          },
+          "guard": "the active tab, in view at 1400, is in view again at 1180",
+          "ok": true
         },
         {
-          "guard": "closing them leaves the four tabs the strip started with",
-          "ok": true,
           "evidence": {
             "panes": [
               {
-                "id": 1,
                 "active": 4,
+                "id": 1,
                 "tabs": [
                   {
+                    "dot": null,
                     "id": 1,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 2,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent 2",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 3,
-                    "title": "Agent 3",
-                    "kind": "session",
                     "key": null,
+                    "kind": "session",
                     "origin": null,
-                    "dot": null,
+                    "title": "Agent 3",
                     "view": null
                   },
                   {
-                    "id": 4,
-                    "title": "Agent 4",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
                     "dot": null,
+                    "id": 4,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 4",
                     "view": null
                   }
                 ]
               }
             ]
-          }
+          },
+          "guard": "closing them leaves the four tabs the strip started with",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "view.toggleProjectSidebar hides and shows the project panel",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "search.open opens the palette and Escape closes it",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "nav.dashboard goes home and nav.back returns to the workstream",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "workstream",
               "project": "$SANDBOX/home/code/demo",
               "workstream": "$WS"
             }
-          }
+          },
+          "guard": "nav.dashboard goes home and nav.back returns to the workstream",
+          "ok": true
         },
         {
-          "guard": "the tab tree survived the round trip",
-          "ok": true,
           "evidence": {
             "panes": [
               {
-                "id": 1,
                 "active": 4,
+                "id": 1,
                 "tabs": [
                   {
+                    "dot": null,
                     "id": 1,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 2,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
                     "title": "Agent 2",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
-                    "dot": null,
                     "view": null
                   },
                   {
+                    "dot": null,
                     "id": 3,
-                    "title": "Agent 3",
-                    "kind": "session",
                     "key": null,
+                    "kind": "session",
                     "origin": null,
-                    "dot": null,
+                    "title": "Agent 3",
                     "view": null
                   },
                   {
-                    "id": 4,
-                    "title": "Agent 4",
-                    "kind": "session",
-                    "key": null,
-                    "origin": null,
                     "dot": null,
+                    "id": 4,
+                    "key": null,
+                    "kind": "session",
+                    "origin": null,
+                    "title": "Agent 4",
                     "view": null
                   }
                 ]
               }
             ]
-          }
+          },
+          "guard": "the tab tree survived the round trip",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an overflowing tab strip scrolls by its chevrons"
     },
     {
-      "step": "a registered tab kind builds, updates and closes its tabs",
       "guards": [
         {
-          "guard": "the kind built the tabs it was shown, and its write-back renames the tab",
-          "ok": true,
           "evidence": {
             "active": "Planning"
-          }
+          },
+          "guard": "the kind built the tabs it was shown, and its write-back renames the tab",
+          "ok": true
         },
         {
-          "guard": "selecting that session focuses the same tab, not a second one",
-          "ok": true,
           "evidence": {
             "panes": [
               4
             ]
-          }
+          },
+          "guard": "selecting that session focuses the same tab, not a second one",
+          "ok": true
         },
         {
-          "guard": "tab.archive closes it as archived, tab.close as ended",
-          "ok": true,
           "evidence": {
             "closed": [
               [
@@ -737,203 +734,206 @@
                 false
               ]
             ]
-          }
+          },
+          "guard": "tab.archive closes it as archived, tab.close as ended",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a registered tab kind builds, updates and closes its tabs"
     },
     {
-      "step": "the globe opens a web tab, and Enter opens the normalized URL in the browser",
       "guards": [
         {
-          "guard": "the globe adds a focused web tab titled Web preview, with no URL and its empty state",
-          "ok": true,
           "evidence": {
             "tab": {
-              "id": 5,
-              "title": "Web preview",
-              "kind": "web",
-              "key": null,
-              "origin": null,
               "dot": null,
+              "id": 5,
+              "key": null,
+              "kind": "web",
+              "origin": null,
+              "title": "Web preview",
               "view": {
-                "url": null,
-                "opened": []
+                "opened": [],
+                "url": null
               }
             }
-          }
+          },
+          "guard": "the globe adds a focused web tab titled Web preview, with no URL and its empty state",
+          "ok": true
         },
         {
-          "guard": "Reload and Open in browser do nothing without a URL",
-          "ok": true,
           "evidence": {
             "view": {
-              "url": null,
-              "opened": []
+              "opened": [],
+              "url": null
             }
-          }
+          },
+          "guard": "Reload and Open in browser do nothing without a URL",
+          "ok": true
         },
         {
-          "guard": "Enter stores http://localhost:3000/, titles the tab by its host and opens it in the browser",
-          "ok": true,
           "evidence": {
+            "browser": "http://localhost:3000/",
             "tab": {
-              "id": 5,
-              "title": "localhost:3000",
-              "kind": "web",
-              "key": "http://localhost:3000/",
-              "origin": null,
               "dot": null,
+              "id": 5,
+              "key": "http://localhost:3000/",
+              "kind": "web",
+              "origin": null,
+              "title": "localhost:3000",
               "view": {
-                "url": "http://localhost:3000/",
                 "opened": [
                   "http://localhost:3000/"
-                ]
+                ],
+                "url": "http://localhost:3000/"
               }
-            },
-            "browser": "http://localhost:3000/"
-          }
+            }
+          },
+          "guard": "Enter stores http://localhost:3000/, titles the tab by its host and opens it in the browser",
+          "ok": true
         },
         {
-          "guard": "Reload and Open in browser open the stored URL again",
-          "ok": true,
           "evidence": {
             "view": {
-              "url": "http://localhost:3000/",
               "opened": [
                 "http://localhost:3000/",
                 "http://localhost:3000/",
                 "http://localhost:3000/"
-              ]
+              ],
+              "url": "http://localhost:3000/"
             }
-          }
+          },
+          "guard": "Reload and Open in browser open the stored URL again",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the globe opens a web tab, and Enter opens the normalized URL in the browser"
     },
     {
-      "step": "the web tab survives a relaunch without opening the browser again",
       "guards": [
         {
-          "guard": "the workstream reopens on the web tab with its URL and title, and nothing opened",
-          "ok": true,
           "evidence": {
             "tab": {
-              "id": 5,
-              "title": "localhost:3000",
-              "kind": "web",
-              "key": "http://localhost:3000/",
-              "origin": null,
               "dot": null,
+              "id": 5,
+              "key": "http://localhost:3000/",
+              "kind": "web",
+              "origin": null,
+              "title": "localhost:3000",
               "view": {
-                "url": "http://localhost:3000/",
-                "opened": []
+                "opened": [],
+                "url": "http://localhost:3000/"
               }
             }
-          }
+          },
+          "guard": "the workstream reopens on the web tab with its URL and title, and nothing opened",
+          "ok": true
         },
         {
-          "guard": "tab.close drops the web tab",
-          "ok": true,
           "evidence": {
             "panes": [
               2
             ]
-          }
+          },
+          "guard": "tab.close drops the web tab",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the web tab survives a relaunch without opening the browser again"
     },
     {
-      "step": "search finds the workstream and Enter opens it",
       "guards": [
         {
-          "guard": "a notification click opens its workstream",
-          "ok": true,
           "evidence": {
             "opened": true
-          }
+          },
+          "guard": "a notification click opens its workstream",
+          "ok": true
         },
         {
-          "guard": "the workstream ranks first, and Enter opens it and closes the palette",
-          "ok": true,
           "evidence": {
             "first": "search:workstream:$WS"
-          }
+          },
+          "guard": "the workstream ranks first, and Enter opens it and closes the palette",
+          "ok": true
         }
-      ]
+      ],
+      "step": "search finds the workstream and Enter opens it"
     },
     {
-      "step": "the server popover lists the servers and closes on Escape",
       "guards": [
         {
-          "guard": "the bar names the server it is connected to, and Escape closes its popover",
-          "ok": true,
           "evidence": {
             "status": {
               "label": "connected · $LOCAL_SERVER",
-              "tone": "ok",
-              "popover": false
+              "popover": false,
+              "tone": "ok"
             }
-          }
+          },
+          "guard": "the bar names the server it is connected to, and Escape closes its popover",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the server popover lists the servers and closes on Escape"
     },
     {
-      "step": "shift-tab cycles a fresh agent tab's stage",
       "guards": [
         {
-          "guard": "general steps through research and plan to implement on the server",
-          "ok": true,
           "evidence": {
             "stage": "implement"
-          }
+          },
+          "guard": "general steps through research and plan to implement on the server",
+          "ok": true
         }
-      ]
+      ],
+      "step": "shift-tab cycles a fresh agent tab's stage"
     },
     {
-      "step": "rename it",
       "guards": [
         {
-          "guard": "the sidebar shows the new title",
-          "ok": true,
           "evidence": {
             "label": "GPUI renamed"
-          }
+          },
+          "guard": "the sidebar shows the new title",
+          "ok": true
         }
-      ]
+      ],
+      "step": "rename it"
     },
     {
-      "step": "archive it from the sidebar's menu",
       "guards": [
         {
-          "guard": "the confirm archives it, back to the board, and it leaves the sidebar",
-          "ok": true,
           "evidence": {
+            "archived": [
+              "$WS"
+            ],
             "route": {
               "page": "board",
               "project": "$SANDBOX/home/code/demo",
               "workstream": null
-            },
-            "archived": [
-              "$WS"
-            ]
-          }
+            }
+          },
+          "guard": "the confirm archives it, back to the board, and it leaves the sidebar",
+          "ok": true
         }
-      ]
+      ],
+      "step": "archive it from the sidebar's menu"
     },
     {
-      "step": "a list read from before a create keeps the new workstream open",
       "guards": [
         {
-          "guard": "the route stays on it until a later read lists it",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "workstream",
               "project": "$SANDBOX/home/code/demo",
               "workstream": "$WS"
             }
-          }
+          },
+          "guard": "the route stays on it until a later read lists it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a list read from before a create keeps the new workstream open"
     }
   ]
 }

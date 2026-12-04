@@ -2,64 +2,64 @@
   "scenario": "gpui_pty_close",
   "steps": [
     {
-      "step": "the workstream attaches both running PTY agents",
       "guards": [
         {
-          "guard": "both agents have attached tabs",
-          "ok": true,
           "evidence": {
             "tabs": 2
-          }
+          },
+          "guard": "both agents have attached tabs",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the workstream attaches both running PTY agents"
     },
     {
-      "step": "closing a running agent's attached tab only detaches",
       "guards": [
         {
-          "guard": "the tab goes and the agent still runs",
-          "ok": true,
           "evidence": {
             "closed": true,
             "running": true
-          }
+          },
+          "guard": "the tab goes and the agent still runs",
+          "ok": true
         }
-      ]
+      ],
+      "step": "closing a running agent's attached tab only detaches"
     },
     {
-      "step": "after a server restart, the other agent's restored tab shows it stopped",
       "guards": [
         {
-          "guard": "it is listed as stopped, and its tab is back",
-          "ok": true,
           "evidence": {
             "stopped": true,
             "tabs": [
               "attach@$STOPPED"
             ]
-          }
+          },
+          "guard": "it is listed as stopped, and its tab is back",
+          "ok": true
         }
-      ]
+      ],
+      "step": "after a server restart, the other agent's restored tab shows it stopped"
     },
     {
-      "step": "closing the stopped agent's tab drops it, so nothing resumes it",
       "guards": [
         {
-          "guard": "the tab goes and the agent is no longer listed as stopped",
-          "ok": true,
           "evidence": {
             "closed": true,
             "dropped": true
-          }
+          },
+          "guard": "the tab goes and the agent is no longer listed as stopped",
+          "ok": true
         },
         {
-          "guard": "the server stops cleanly",
-          "ok": true,
           "evidence": {
             "exit": 0
-          }
+          },
+          "guard": "the server stops cleanly",
+          "ok": true
         }
-      ]
+      ],
+      "step": "closing the stopped agent's tab drops it, so nothing resumes it"
     }
   ]
 }

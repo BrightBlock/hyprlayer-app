@@ -2,38 +2,35 @@
   "scenario": "gpui_library",
   "steps": [
     {
-      "step": "an empty library shows the empty shelf",
       "guards": [
         {
-          "guard": "with no docs the page is the blank state, its New thought action shown",
-          "ok": true,
           "evidence": {
+            "blank": true,
             "route": {
               "page": "library"
-            },
-            "blank": true
-          }
+            }
+          },
+          "guard": "with no docs the page is the blank state, its New thought action shown",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an empty library shows the empty shelf"
     },
     {
-      "step": "seeded docs replace the blank state with the boxes",
       "guards": [
         {
-          "guard": "All thoughts lists all eight, and each box counts the list it opens",
-          "ok": true,
           "evidence": {
             "counts": {
               "all": 8,
-              "new": 7,
+              "archived": 1,
               "drafts": 2,
-              "plan": 2,
-              "research": 1,
               "handoff": 1,
-              "note": 3,
-              "pr": 1,
               "implemented": 2,
-              "archived": 1
+              "new": 7,
+              "note": 3,
+              "plan": 2,
+              "pr": 1,
+              "research": 1
             },
             "rows": [
               "Alpha plan",
@@ -45,19 +42,19 @@
               "Paused",
               "Shipped plan"
             ]
-          }
+          },
+          "guard": "All thoughts lists all eight, and each box counts the list it opens",
+          "ok": true
         },
         {
-          "guard": "the header reads All thoughts with the spread and the new count, and nothing is selected",
-          "ok": true,
           "evidence": {
-            "title": "All thoughts",
-            "subtitle": "8 across 2 projects · 7 new"
-          }
+            "subtitle": "8 across 2 projects · 7 new",
+            "title": "All thoughts"
+          },
+          "guard": "the header reads All thoughts with the spread and the new count, and nothing is selected",
+          "ok": true
         },
         {
-          "guard": "the breadcrumb is Library › All thoughts",
-          "ok": true,
           "evidence": {
             "breadcrumb": {
               "back": null,
@@ -66,272 +63,275 @@
                 "All thoughts"
               ]
             }
-          }
+          },
+          "guard": "the breadcrumb is Library › All thoughts",
+          "ok": true
         }
-      ]
+      ],
+      "step": "seeded docs replace the blank state with the boxes"
     },
     {
-      "step": "a type box lists only its type",
       "guards": [
         {
-          "guard": "Plans lists the two plans under its own title",
-          "ok": true,
           "evidence": {
+            "box": "plan",
             "rows": [
               "Alpha plan",
               "Shipped plan"
-            ],
-            "box": "plan"
-          }
+            ]
+          },
+          "guard": "Plans lists the two plans under its own title",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a type box lists only its type"
     },
     {
-      "step": "a status box lists only its status",
       "guards": [
         {
-          "guard": "Implemented lists the implemented plan and PR",
-          "ok": true,
           "evidence": {
             "rows": [
               "PR one",
               "Shipped plan"
             ]
-          }
+          },
+          "guard": "Implemented lists the implemented plan and PR",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a status box lists only its status"
     },
     {
-      "step": "the filter popover narrows the list and the counts",
       "guards": [
         {
+          "evidence": {},
           "guard": "Filter opens the popover with type, status, scope, author and tag",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "author sam keeps sam's two docs, and the nav's counts follow the filter",
-          "ok": true,
           "evidence": {
+            "counts": {
+              "all": 2,
+              "archived": 0,
+              "drafts": 0,
+              "handoff": 0,
+              "implemented": 1,
+              "new": 2,
+              "note": 1,
+              "plan": 0,
+              "pr": 1,
+              "research": 0
+            },
+            "filters": {
+              "author": "sam",
+              "scope": null,
+              "status": null,
+              "tag": null,
+              "type": null
+            },
             "rows": [
               "Other seed",
               "PR one"
-            ],
-            "counts": {
-              "all": 2,
-              "new": 2,
-              "drafts": 0,
-              "plan": 0,
-              "research": 0,
-              "handoff": 0,
-              "note": 1,
-              "pr": 1,
-              "implemented": 1,
-              "archived": 0
-            },
-            "filters": {
-              "type": null,
-              "status": null,
-              "scope": null,
-              "author": "sam",
-              "tag": null
-            }
-          }
+            ]
+          },
+          "guard": "author sam keeps sam's two docs, and the nav's counts follow the filter",
+          "ok": true
         },
         {
-          "guard": "Clear filters brings every doc back",
-          "ok": true,
           "evidence": {
             "filters": {
-              "type": null,
-              "status": null,
-              "scope": null,
               "author": null,
-              "tag": null
+              "scope": null,
+              "status": null,
+              "tag": null,
+              "type": null
             }
-          }
+          },
+          "guard": "Clear filters brings every doc back",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the filter popover narrows the list and the counts"
     },
     {
-      "step": "search narrows by text",
       "guards": [
         {
-          "guard": "typing audit lists the audit alone",
-          "ok": true,
           "evidence": {
+            "q": "audit",
             "rows": [
               "Audit"
-            ],
-            "q": "audit"
-          }
+            ]
+          },
+          "guard": "typing audit lists the audit alone",
+          "ok": true
         }
-      ]
+      ],
+      "step": "search narrows by text"
     },
     {
-      "step": "the row menu marks a doc read, then unread",
       "guards": [
         {
-          "guard": "right-clicking an unread row offers Mark as read",
-          "ok": true,
           "evidence": {
             "menu": {
               "id": "$ALPHA_PLAN",
               "unread": true
             }
-          }
+          },
+          "guard": "right-clicking an unread row offers Mark as read",
+          "ok": true
         },
         {
+          "evidence": {
+            "new": 6,
+            "unread": false
+          },
           "guard": "the row reads as read, New drops to 6, and the server agrees",
-          "ok": true,
-          "evidence": {
-            "unread": false,
-            "new": 6
-          }
+          "ok": true
         },
         {
-          "guard": "a read row offers Mark as unread, which brings New back to 7",
-          "ok": true,
           "evidence": {
-            "unread": true,
-            "new": 7
-          }
+            "new": 7,
+            "unread": true
+          },
+          "guard": "a read row offers Mark as unread, which brings New back to 7",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the row menu marks a doc read, then unread"
     },
     {
-      "step": "the project scope narrows the list and the counts",
       "guards": [
         {
-          "guard": "the scope button opens the picker with All projects and both projects",
-          "ok": true,
           "evidence": {
             "picker": {
-              "query": "",
               "active": 0,
               "matches": 2,
-              "total": 2,
               "options": [
                 null,
                 "demo",
                 "other"
-              ]
+              ],
+              "query": "",
+              "total": 2
             }
-          }
+          },
+          "guard": "the scope button opens the picker with All projects and both projects",
+          "ok": true
         },
         {
-          "guard": "scoping to demo lists its six docs and counts only them",
-          "ok": true,
           "evidence": {
-            "scope": "demo",
             "counts": {
               "all": 6,
-              "new": 5,
+              "archived": 1,
               "drafts": 2,
-              "plan": 2,
-              "research": 1,
               "handoff": 1,
-              "note": 2,
-              "pr": 0,
               "implemented": 1,
-              "archived": 1
-            }
-          }
+              "new": 5,
+              "note": 2,
+              "plan": 2,
+              "pr": 0,
+              "research": 1
+            },
+            "scope": "demo"
+          },
+          "guard": "scoping to demo lists its six docs and counts only them",
+          "ok": true
         },
         {
-          "guard": "the nav's project row scopes to the other project",
-          "ok": true,
           "evidence": {
             "scope": "other"
-          }
+          },
+          "guard": "the nav's project row scopes to the other project",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the project scope narrows the list and the counts"
     },
     {
-      "step": "nav.projectDocs opens the shown project's docs",
       "guards": [
         {
-          "guard": "the chord opens the Library scoped to demo, with a crumb back to it",
-          "ok": true,
           "evidence": {
             "breadcrumb": {
               "back": {
-                "path": "$SANDBOX/home/code/demo",
-                "label": "demo"
+                "label": "demo",
+                "path": "$SANDBOX/home/code/demo"
               },
               "segments": [
                 "Library",
                 "All thoughts"
               ]
             }
-          }
+          },
+          "guard": "the chord opens the Library scoped to demo, with a crumb back to it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "nav.projectDocs opens the shown project's docs"
     },
     {
-      "step": "the title bar carries the Library's crumb, with the open doc at its end",
       "guards": [
         {
-          "guard": "it paints the project, Library, the box and the doc, as `Root.tsx` lays them out",
-          "ok": true,
           "evidence": {
             "bar": {
               "back": true,
-              "library": true,
               "box": true,
-              "doc": true
+              "doc": true,
+              "library": true
             },
             "segments": [
               "Library",
               "All thoughts",
               "Alpha plan"
             ]
-          }
+          },
+          "guard": "it paints the project, Library, the box and the doc, as `Root.tsx` lays them out",
+          "ok": true
         },
         {
-          "guard": "the box crumb drops the open doc",
-          "ok": true,
           "evidence": {
-            "selected": null,
             "bar": {
               "back": true,
-              "library": true,
               "box": true,
-              "doc": false
-            }
-          }
+              "doc": false,
+              "library": true
+            },
+            "selected": null
+          },
+          "guard": "the box crumb drops the open doc",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the title bar carries the Library's crumb, with the open doc at its end"
     },
     {
-      "step": "a narrow window gives the Library's nav a drawer",
       "guards": [
         {
-          "guard": "narrow, the list sits at SIDE_PANEL_MIN with no separator to drag",
-          "ok": true,
           "evidence": {
             "listWidth": 220.0,
             "separator": false
-          }
+          },
+          "guard": "narrow, the list sits at SIDE_PANEL_MIN with no separator to drag",
+          "ok": true
         },
         {
-          "guard": "narrow, the page drops its nav column and the sidebar toggle opens it over the page",
-          "ok": true,
           "evidence": {
             "dockedWhenNarrow": false,
             "drawer": "library",
             "nav": true
-          }
+          },
+          "guard": "narrow, the page drops its nav column and the sidebar toggle opens it over the page",
+          "ok": true
         },
         {
-          "guard": "picking a box from the drawer closes it, as `LibraryView`'s effect does",
-          "ok": true,
           "evidence": {
             "box": "plan",
             "drawer": null
-          }
+          },
+          "guard": "picking a box from the drawer closes it, as `LibraryView`'s effect does",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a narrow window gives the Library's nav a drawer"
     }
   ]
 }

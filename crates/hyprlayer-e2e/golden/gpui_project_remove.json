@@ -2,11 +2,8 @@
   "scenario": "gpui_project_remove",
   "steps": [
     {
-      "step": "a project's context menu offers Open, New workstream…, Project settings… and Remove project…, in order",
       "guards": [
         {
-          "guard": "right-clicking a repository's row paints the menu's items top to bottom",
-          "ok": true,
           "evidence": {
             "items": [
               "menu:open",
@@ -14,18 +11,18 @@
               "menu:project-settings",
               "menu:remove-project"
             ]
-          }
+          },
+          "guard": "right-clicking a repository's row paints the menu's items top to bottom",
+          "ok": true
         },
         {
-          "guard": "Escape closes the menu",
-          "ok": true,
           "evidence": {
             "closed": true
-          }
+          },
+          "guard": "Escape closes the menu",
+          "ok": true
         },
         {
-          "guard": "a folder project's menu is the same menu: Tauri hides nothing for folders",
-          "ok": true,
           "evidence": {
             "items": [
               "menu:open",
@@ -33,287 +30,287 @@
               "menu:project-settings",
               "menu:remove-project"
             ]
-          }
+          },
+          "guard": "a folder project's menu is the same menu: Tauri hides nothing for folders",
+          "ok": true
         },
         {
-          "guard": "Open shows that project's board",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "board",
               "project": "$NOTES",
               "workstream": null
             }
-          }
+          },
+          "guard": "Open shows that project's board",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a project's context menu offers Open, New workstream…, Project settings… and Remove project…, in order"
     },
     {
-      "step": "Project settings… opens that project's settings",
       "guards": [
         {
-          "guard": "the menu item opens the Project settings dialog on the project right-clicked",
-          "ok": true,
           "evidence": {
             "settings": "$ALPHA",
             "title": "Project settings: alpha"
-          }
+          },
+          "guard": "the menu item opens the Project settings dialog on the project right-clicked",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Project settings… opens that project's settings"
     },
     {
-      "step": "an empty repository's board is the blank state, with its restore offer",
       "guards": [
         {
-          "guard": "no active workstream: the blank state replaces the board, header and all",
-          "ok": true,
           "evidence": {
             "blank": {
-              "title": "Start the first branch.",
               "action": "New worktree",
-              "archived": "1 archived worktree can be restored"
+              "archived": "1 archived worktree can be restored",
+              "title": "Start the first branch."
             },
             "header": false
-          }
+          },
+          "guard": "no active workstream: the blank state replaces the board, header and all",
+          "ok": true
         },
         {
-          "guard": "one archived worktree: Restore an archived one, and the hint counts it",
-          "ok": true,
           "evidence": {
-            "restore": true,
-            "archived": "1 archived worktree can be restored"
-          }
+            "archived": "1 archived worktree can be restored",
+            "restore": true
+          },
+          "guard": "one archived worktree: Restore an archived one, and the hint counts it",
+          "ok": true
         },
         {
-          "guard": "the session art fills the blank's width at its 1440:940 ratio, sitting on its bottom",
-          "ok": true,
           "evidence": {
             "art": {
+              "bottom": true,
               "fullWidth": true,
-              "ratio": true,
-              "bottom": true
+              "ratio": true
             }
-          }
+          },
+          "guard": "the session art fills the blank's width at its 1440:940 ratio, sitting on its bottom",
+          "ok": true
         },
         {
-          "guard": "Restore an archived one opens the archived worktrees",
-          "ok": true,
           "evidence": {
             "overlay": "archive"
-          }
+          },
+          "guard": "Restore an archived one opens the archived worktrees",
+          "ok": true
         },
         {
-          "guard": "New worktree opens the create dialog",
-          "ok": true,
           "evidence": {
             "dialog": true
-          }
+          },
+          "guard": "New worktree opens the create dialog",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an empty repository's board is the blank state, with its restore offer"
     },
     {
-      "step": "an empty folder project's blank state starts a session",
       "guards": [
         {
-          "guard": "the folder copy and New session; nothing archived, so no restore offer",
-          "ok": true,
           "evidence": {
             "blank": {
-              "title": "Start the first session.",
               "action": "New session",
-              "archived": null
+              "archived": null,
+              "title": "Start the first session."
             }
-          }
+          },
+          "guard": "the folder copy and New session; nothing archived, so no restore offer",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an empty folder project's blank state starts a session"
     },
     {
-      "step": "the board title's picker switches projects",
       "guards": [
         {
-          "guard": "it lists every project and checks the current one",
-          "ok": true,
           "evidence": {
             "picker": {
-              "open": true,
-              "checked": "$ALPHA"
+              "checked": "$ALPHA",
+              "open": true
             }
-          }
+          },
+          "guard": "it lists every project and checks the current one",
+          "ok": true
         },
         {
-          "guard": "Escape closes it, and picking another project opens that project's board",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "board",
               "project": "$BETA",
               "workstream": null
             }
-          }
+          },
+          "guard": "Escape closes it, and picking another project opens that project's board",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the board title's picker switches projects"
     },
     {
-      "step": "a long project name stops at 40 characters, and its picker stays inside the window",
       "guards": [
         {
-          "guard": "the title is 40ch wide, Tauri's `max-w-[40ch]`",
-          "ok": true,
           "evidence": {
             "capped": true
-          }
+          },
+          "guard": "the title is 40ch wide, Tauri's `max-w-[40ch]`",
+          "ok": true
         },
         {
-          "guard": "at 1180 wide the menu keeps 8px from both window edges",
-          "ok": true,
           "evidence": {
             "inside": true
-          }
+          },
+          "guard": "at 1180 wide the menu keeps 8px from both window edges",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a long project name stops at 40 characters, and its picker stays inside the window"
     },
     {
-      "step": "Cancel leaves the project",
       "guards": [
         {
-          "guard": "the dialog names the project, offers to delete its directory, unchecked, and confirms with Remove",
-          "ok": true,
           "evidence": {
             "dialog": {
-              "path": "$BETA",
-              "name": "beta",
               "canDeleteFiles": true,
-              "deleteFiles": false,
               "confirm": "Remove",
-              "warning": "Your own directory. Can't be undone.",
-              "pending": false,
+              "deleteFiles": false,
               "error": null,
-              "remedy": null
+              "name": "beta",
+              "path": "$BETA",
+              "pending": false,
+              "remedy": null,
+              "warning": "Your own directory. Can't be undone."
             }
-          }
+          },
+          "guard": "the dialog names the project, offers to delete its directory, unchecked, and confirms with Remove",
+          "ok": true
         },
         {
-          "guard": "Cancel closes it and the project stays listed",
-          "ok": true,
           "evidence": {
             "listed": true
-          }
+          },
+          "guard": "Cancel closes it and the project stays listed",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Cancel leaves the project"
     },
     {
-      "step": "Tab walks the box, Cancel and Remove, and Space presses whichever has focus, as Tauri's native controls do",
       "guards": [
         {
-          "guard": "the box holds focus first; Tab, Space presses Cancel; Tab wraps and Shift-Tab steps back; Space on Remove confirms without ticking the box",
-          "ok": true,
           "evidence": {
             "boxFirst": true,
+            "boxKept": true,
             "cancelPressed": true,
-            "wrapped": true,
             "confirmPressed": true,
-            "boxKept": true
-          }
+            "wrapped": true
+          },
+          "guard": "the box holds focus first; Tab, Space presses Cancel; Tab wraps and Shift-Tab steps back; Space on Remove confirms without ticking the box",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Tab walks the box, Cancel and Remove, and Space presses whichever has focus, as Tauri's native controls do"
     },
     {
-      "step": "removing a project with an active workstream fails in place",
       "guards": [
         {
-          "guard": "the server refuses: the dialog stays open on its error and the project stays",
-          "ok": true,
           "evidence": {
             "error": "This project still has 1 active workstream.",
-            "remedy": "Archive its workstreams first, then remove the project.",
-            "listed": true
-          }
+            "listed": true,
+            "remedy": "Archive its workstreams first, then remove the project."
+          },
+          "guard": "the server refuses: the dialog stays open on its error and the project stays",
+          "ok": true
         },
         {
-          "guard": "the error dismisses, then Cancel closes the dialog",
-          "ok": true,
           "evidence": {
-            "dismissed": true,
-            "closed": true
-          }
+            "closed": true,
+            "dismissed": true
+          },
+          "guard": "the error dismisses, then Cancel closes the dialog",
+          "ok": true
         }
-      ]
+      ],
+      "step": "removing a project with an active workstream fails in place"
     },
     {
-      "step": "Remove keeps the files and leaves the removed project's page",
       "guards": [
         {
-          "guard": "beta leaves the sidebar, the page goes home, and its directory stays",
-          "ok": true,
           "evidence": {
+            "files_kept": true,
             "route": {
               "page": "home"
-            },
-            "files_kept": true
-          }
+            }
+          },
+          "guard": "beta leaves the sidebar, the page goes home, and its directory stays",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Remove keeps the files and leaves the removed project's page"
     },
     {
-      "step": "Back to the removed project shows project_not_found, not a board",
       "guards": [
         {
-          "guard": "the route returns to beta, the not-found note paints, and New session does not",
-          "ok": true,
           "evidence": {
-            "page": "board",
-            "error": true
-          }
+            "error": true,
+            "page": "board"
+          },
+          "guard": "the route returns to beta, the not-found note paints, and New session does not",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Back to the removed project shows project_not_found, not a board"
     },
     {
-      "step": "Remove & delete takes the directory too, and another project's page stays",
       "guards": [
         {
-          "guard": "checking the box makes the confirm Remove & delete",
-          "ok": true,
           "evidence": {
             "confirm": "Remove & delete"
-          }
+          },
+          "guard": "checking the box makes the confirm Remove & delete",
+          "ok": true
         },
         {
-          "guard": "the folder project and its directory are gone; alpha's board is still shown",
-          "ok": true,
           "evidence": {
+            "files_gone": true,
             "route": {
               "page": "board",
               "project": "$ALPHA",
               "workstream": null
-            },
-            "files_gone": true
-          }
+            }
+          },
+          "guard": "the folder project and its directory are gone; alpha's board is still shown",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Remove & delete takes the directory too, and another project's page stays"
     },
     {
-      "step": "a project gone from disk only has its entry to remove",
       "guards": [
         {
-          "guard": "no delete option, the gone-from-disk note instead, and Remove",
-          "ok": true,
           "evidence": {
             "dialog": {
-              "path": "$GAMMA",
-              "name": "gamma",
               "canDeleteFiles": false,
-              "deleteFiles": false,
               "confirm": "Remove",
-              "warning": null,
-              "pending": false,
+              "deleteFiles": false,
               "error": null,
-              "remedy": null
+              "name": "gamma",
+              "path": "$GAMMA",
+              "pending": false,
+              "remedy": null,
+              "warning": null
             }
-          }
+          },
+          "guard": "no delete option, the gone-from-disk note instead, and Remove",
+          "ok": true
         },
         {
-          "guard": "the entry goes",
-          "ok": true,
           "evidence": {
             "projects": [
               {
@@ -325,9 +322,12 @@
                 "label": "a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-a-project-whose-name-runs-on-"
               }
             ]
-          }
+          },
+          "guard": "the entry goes",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a project gone from disk only has its entry to remove"
     }
   ]
 }
