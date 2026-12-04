@@ -108,8 +108,7 @@ fn parse_locale(tag: &str) -> Option<Locale> {
     let mut parts = base.split(['-', '_']);
     let language = parts.next()?;
     let region = parts
-        .filter(|part| part.len() == 2)
-        .last()
+        .rfind(|part| part.len() == 2)
         .map_or_else(|| language.to_ascii_uppercase(), str::to_ascii_uppercase);
     Locale::try_from(format!("{language}_{region}").as_str()).ok()
 }
