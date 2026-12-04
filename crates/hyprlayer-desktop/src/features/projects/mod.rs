@@ -105,6 +105,7 @@ fn rail_tile(id: &'static str, key: Key) -> Stateful<Div> {
 fn rail_button(
     id: &'static str,
     key: Key,
+    title: &'static str,
     active: bool,
     t: Tokens,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
@@ -112,6 +113,7 @@ fn rail_button(
     tracked(
         id,
         rail_tile(id, key)
+            .tooltip(tip(title))
             .text_color(if active { t.ink } else { t.ink_dim })
             .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
             .when(active, |el| {
@@ -261,6 +263,15 @@ impl Navigation {
             ),
             false => (Key::Home, "Home"),
         };
+        let panel_shown = match self.compact() {
+            true => self.drawer == Some(Drawer::Project),
+            false => !self.state.sidebar_collapsed,
+        };
+        let projects_title = match (on_project, panel_shown) {
+            (false, _) => "Projects",
+            (true, true) => "Hide projects panel",
+            (true, false) => "Show projects panel",
+        };
         let rail = div()
             .w(zpx(RAIL_W))
             .flex_none()
@@ -287,6 +298,7 @@ impl Navigation {
             .child(rail_button(
                 "rail-projects",
                 Key::Projects,
+                projects_title,
                 on_project,
                 t,
                 {
@@ -312,19 +324,26 @@ impl Navigation {
                     }
                 },
             ))
-            .child(rail_button("rail-library", Key::Library, library, t, {
-                let nav = nav.clone();
-                move |_, cx| {
-                    nav.update(cx, |n, cx| {
-                        let to = if n.route == Route::Library {
-                            Route::Home
-                        } else {
-                            Route::Library
-                        };
-                        n.go(to, cx)
-                    })
-                }
-            }));
+            .child(rail_button(
+                "rail-library",
+                Key::Library,
+                "Library",
+                library,
+                t,
+                {
+                    let nav = nav.clone();
+                    move |_, cx| {
+                        nav.update(cx, |n, cx| {
+                            let to = if n.route == Route::Library {
+                                Route::Home
+                            } else {
+                                Route::Library
+                            };
+                            n.go(to, cx)
+                        })
+                    }
+                },
+            ));
         let panel = self.sidebar_width().map(|w| {
             let handle = (!self.narrow()).then(|| self.sidebar_handle(w, cx));
             div()
