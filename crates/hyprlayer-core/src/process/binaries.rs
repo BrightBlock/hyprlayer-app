@@ -214,8 +214,11 @@ impl BinaryResolver {
     }
 
     pub async fn status(&self, kind: BinaryKind) -> BinaryStatus {
-        if let Some(cached) = self.cache.read().await.get(&kind) {
-            return cached.clone();
+        // A missing optional tool is looked for again, since the rescan loop covers only
+        // required ones. Finding nothing runs no process.
+        let cached = self.cache.read().await.get(&kind).cloned();
+        if let Some(found) = cached.filter(|s| !(s.optional && s.state == BinaryState::Missing)) {
+            return found;
         }
         let generation = self.generation.load(Ordering::SeqCst);
         let status = self.probe(kind).await;

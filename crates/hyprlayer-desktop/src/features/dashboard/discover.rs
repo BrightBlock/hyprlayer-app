@@ -215,6 +215,11 @@ pub fn listing(i: &Inputs) -> Listing {
     }
 }
 
+/// Signed out and a failed `gh` call both read as an empty list, so an empty one is never fresh.
+fn fresh(repos: Option<&[GithubRepo]>, synced: Option<f64>, now: f64) -> bool {
+    repos.is_some_and(|r| !r.is_empty()) && synced.is_some_and(|at| now - at < STALE_MS)
+}
+
 /// `useRecentRepos`' cache: kept across opens, read again once older than its `staleTime`.
 pub struct Recents {
     connection: Entity<Connection>,
@@ -252,8 +257,7 @@ impl Recents {
 
     /// Reads unless one is in flight or, short of `force` (Refresh), the last read is fresh.
     pub fn want(&mut self, force: bool, cx: &mut Context<Self>) {
-        let fresh = self.synced.is_some_and(|at| now_ms() - at < STALE_MS);
-        if self.fetching || (fresh && !force) {
+        if self.fetching || (!force && fresh(self.repos.as_deref(), self.synced, now_ms())) {
             return;
         }
         let Some(client) = self.connection.read(cx).client() else {
@@ -859,4 +863,24 @@ fn signed_out(t: Tokens) -> AnyElement {
         .text_center()
         .child(StyledText::new(text).with_runs(runs))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_recent_list_with_repositories_is_served_without_a_read() {
+        let listed = [GithubRepo {
+            name_with_owner: "e2e/aurora".into(),
+            description: None,
+            url: "https://github.com/e2e/aurora".into(),
+            pushed_at: None,
+            private: false,
+        }];
+        assert!(fresh(Some(&listed), Some(0.0), STALE_MS - 1.0));
+        assert!(!fresh(Some(&listed), Some(0.0), STALE_MS));
+        assert!(!fresh(Some(&[]), Some(0.0), 1.0));
+        assert!(!fresh(None, None, 1.0));
+    }
 }

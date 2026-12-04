@@ -1,0 +1,64 @@
+{
+  "scenario": "discover_gh_sign_in",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "repos": []
+          },
+          "guard": "no gh, no repositories",
+          "ok": true
+        }
+      ],
+      "step": "Discover is empty while gh is not installed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "repos": []
+          },
+          "guard": "signed out, no repositories",
+          "ok": true
+        }
+      ],
+      "step": "gh is installed while the server runs, not yet signed in"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "repos": [
+              "e2e/aurora"
+            ]
+          },
+          "guard": "the repositories are listed",
+          "ok": true
+        }
+      ],
+      "step": "the user signs in and Discover reads again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "repos": []
+          },
+          "guard": "signed out again",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "repos": [
+              "e2e/aurora"
+            ]
+          },
+          "guard": "listed again",
+          "ok": true
+        }
+      ],
+      "step": "signing out and back in is seen both ways"
+    }
+  ]
+}

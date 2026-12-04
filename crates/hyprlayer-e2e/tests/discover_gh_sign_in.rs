@@ -32,7 +32,13 @@ async fn discover_gh_sign_in() {
     j.step("the user signs in and Discover reads again");
     let signed_in = gh.with_file_name("gh.signed-in");
     std::fs::write(&signed_in, "").expect("sign in");
-    expect_repos(&mut j, &client, "the repositories are listed", &["e2e/aurora"]).await;
+    expect_repos(
+        &mut j,
+        &client,
+        "the repositories are listed",
+        &["e2e/aurora"],
+    )
+    .await;
 
     j.step("signing out and back in is seen both ways");
     std::fs::remove_file(&signed_in).expect("sign out");
