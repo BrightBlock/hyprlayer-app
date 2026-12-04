@@ -1,6 +1,7 @@
 //! The transcript: the newest window of rows (`rows::TAIL_ITEMS`, as the web's tail) mounted in
 //! one scrolled container, so a selection spans every mounted row (`markdown/tests.rs`). It follows
-//! the tail while the user hasn't scrolled up, and "Show earlier" grows the window by a page.
+//! the tail while the user hasn't scrolled up, keeps their row (`place`) through a reflow when they
+//! have, and "Show earlier" grows the window by a page.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -12,7 +13,8 @@ use gpui::{
     canvas, div, img, relative, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
     Context, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, ScrollEvent, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, WeakEntity,
+    Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::hover_card::HoverCard;
@@ -35,6 +37,7 @@ use serde_json::{json, Value};
 use hyprlayer_core::models::session::ExitOutcome;
 
 use super::model::SessionModel;
+use super::place::Place;
 use super::ready::{self, Card, Ready};
 use super::rows::{
     self, Ask, Body, Built, Incoming, IncomingKind, IncomingLink, Permission, Plan, Row, Status,
@@ -114,6 +117,8 @@ pub struct Transcript {
     /// The column child to bring to the top on the next prepaint: `scroll_to_top_of_item` only
     /// sees the scroller's own children, and the rows sit in a column inside it.
     anchor_at: Rc<Cell<Option<usize>>>,
+    /// Where a scrolled-up reader is, as last painted, for the next reflow.
+    place: Rc<RefCell<Option<Place>>>,
     /// The row whose bottom keeps its place when a page drops rows above it, and its column child.
     anchor_end: Option<String>,
     anchor_end_at: Rc<Cell<Option<usize>>>,
@@ -185,6 +190,7 @@ impl Transcript {
             cwd,
             store: markdown::Store::default(),
             scroll: ScrollHandle::new(),
+            place: Rc::default(),
             anchor_at: Rc::default(),
             built: Built::default(),
             until: None,
@@ -2936,6 +2942,9 @@ impl Render for Transcript {
         let mut jump_at = None;
         let mut divider_child = None;
         let rows = std::mem::take(&mut self.built.rows);
+        let reading = !self.stuck;
+        // Each row's column child, for the reader's place.
+        let mut row_children: Vec<(usize, String)> = Vec::new();
         let mut children: Vec<AnyElement> = Vec::with_capacity(rows.len() + 4);
         let mut anchored: Option<usize> = None;
         if older {
@@ -3012,6 +3021,9 @@ impl Render for Transcript {
             if self.anchor_end.as_deref() == Some(row.id.as_str()) {
                 self.anchor_end_at.set(Some(children.len()));
             }
+            if reading {
+                row_children.push((children.len(), row.id.clone()));
+            }
             let element = tracked(
                 tracker,
                 div()
@@ -3078,8 +3090,13 @@ impl Render for Transcript {
         let pad = zpx(20.).to_pixels(window.rem_size());
         let (seen, model) = (self.divider_seen.clone(), self.model.clone());
         let this = cx.entity().downgrade();
+        if !reading {
+            self.place.take();
+        }
+        let place = self.place.clone();
         // Only on the frames that need it: the listener makes gpui measure every child.
-        let measure = anchor_at.get().is_some()
+        let measure = reading
+            || anchor_at.get().is_some()
             || anchor_end_at.get().is_some()
             || jump_at.is_some()
             || divider_child.is_some();
@@ -3089,17 +3106,22 @@ impl Render for Transcript {
             .children(children)
             .when(measure, |el| {
                 el.on_children_prepainted(move |bounds, _, cx| {
+                    // An anchor or a jump moves the reader itself.
+                    let moving = anchor_at.get().is_some()
+                        || anchor_end_at.get().is_some()
+                        || jump_at.is_some();
+                    if moving {
+                        place.take();
+                    } else if reading && hold_place(&place, &scroll, &bounds, &row_children) {
+                        redraw(&this, cx);
+                    }
                     if let Some(child) = anchor_at.take().and_then(|at| bounds.get(at).copied()) {
                         let offset = scroll.offset();
                         scroll.set_offset(gpui::point(
                             offset.x,
                             offset.y + scroll.bounds().top() - child.top(),
                         ));
-                        // The offset lands on the next frame, and `refresh` is a no-op mid-draw.
-                        let this = this.clone();
-                        cx.defer(move |cx| {
-                            let _ = this.update(cx, |_, cx| cx.notify());
-                        });
+                        redraw(&this, cx);
                     }
                     if let Some(child) = anchor_end_at.take().and_then(|at| bounds.get(at).copied())
                     {
@@ -3107,17 +3129,11 @@ impl Render for Transcript {
                         let bottom = scroll.bounds().bottom() - pad;
                         scroll
                             .set_offset(gpui::point(offset.x, offset.y + bottom - child.bottom()));
-                        let this = this.clone();
-                        cx.defer(move |cx| {
-                            let _ = this.update(cx, |_, cx| cx.notify());
-                        });
+                        redraw(&this, cx);
                     }
                     if let Some(at) = jump_at {
                         center(&scroll, bounds.get(at));
-                        let this = this.clone();
-                        cx.defer(move |cx| {
-                            let _ = this.update(cx, |_, cx| cx.notify());
-                        });
+                        redraw(&this, cx);
                     }
                     let divider = divider_child.and_then(|at| bounds.get(at));
                     if read_past(divider, scroll.bounds(), &seen) {
@@ -3208,6 +3224,44 @@ fn read_past(divider: Option<&Bounds<Pixels>>, view: Bounds<Pixels>, seen: &Cell
         seen.set(false);
     }
     passed
+}
+
+/// The offset lands on the next frame, and `refresh` is a no-op mid-draw.
+fn redraw(transcript: &WeakEntity<Transcript>, cx: &mut App) {
+    let transcript = transcript.clone();
+    cx.defer(move |cx| {
+        let _ = transcript.update(cx, |_, cx| cx.notify());
+    });
+}
+
+/// After a new width has reflowed the column, puts the reader's row back; otherwise reads their
+/// place. `rows` names the column children that are rows. True if the offset moved.
+fn hold_place(
+    place: &RefCell<Option<Place>>,
+    scroll: &ScrollHandle,
+    bounds: &[Bounds<Pixels>],
+    rows: &[(usize, String)],
+) -> bool {
+    let view = scroll.bounds();
+    let rows = || {
+        rows.iter()
+            .filter_map(|(at, id)| bounds.get(*at).map(|b| (id.as_str(), *b)))
+    };
+    let Some(width) = bounds.first().map(|b| b.size.width) else {
+        return false;
+    };
+    let mut place = place.borrow_mut();
+    match place.as_mut().and_then(|p| p.reflow(width, view, rows())) {
+        Some(by) => {
+            let offset = scroll.offset();
+            scroll.set_offset(gpui::point(offset.x, offset.y + by));
+            by != gpui::px(0.)
+        }
+        None => {
+            *place = Place::read(width, view, rows());
+            false
+        }
+    }
 }
 
 /// `scrollIntoView({ block: "center" })`, or the top when the row is taller than the pane.
