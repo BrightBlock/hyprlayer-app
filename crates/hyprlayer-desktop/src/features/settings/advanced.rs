@@ -379,8 +379,7 @@ impl Render for Advanced {
                     .rounded(zpx(8.0))
                     .bg(t.accent.opacity(0.15))
                     .text_color(t.accent)
-                    // Lucide's layout-grid isn't embedded.
-                    .child(icon(Key::Home, IconSize::Md)),
+                    .child(icon(Key::Multiplexer, IconSize::Md)),
             )
             .child(
                 div()
