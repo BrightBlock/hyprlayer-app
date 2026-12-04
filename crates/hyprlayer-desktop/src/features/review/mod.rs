@@ -51,6 +51,7 @@ use serde_json::{json, Value};
 use crate::connection::Notice;
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::open_in::OpenIn;
 use crate::features::plan::doc::{self as plan_doc, PlanDoc};
 use crate::features::plan::tracker;
 use crate::features::session::model::SessionModel;
@@ -175,7 +176,8 @@ pub fn workspace(
         .is_none_or(|r| r.read(cx).ws != workstream)
     {
         let (services, ws) = (cx.global::<Services>().clone(), workstream.to_string());
-        nav.review = Some(cx.new(|cx| ReviewTab::new(ws, services, window, cx)));
+        let open_in = nav.open_in.clone();
+        nav.review = Some(cx.new(|cx| ReviewTab::new(ws, services, open_in, window, cx)));
     }
     nav.review.clone().map(Into::into)
 }
@@ -263,6 +265,8 @@ type DocQuery = Query<String, Document>;
 pub struct ReviewTab {
     ws: String,
     services: Services,
+    /// Detects the apps a file's Open button uses.
+    open_in: Entity<OpenIn>,
     review: Entity<Query<String, ReviewView>>,
     sessions: Entity<Query<String, Vec<Session>>>,
     pr: Entity<Query<String, PrLookup>>,
@@ -339,7 +343,13 @@ struct Memo {
 type AttributionStamp = (Option<PlanStamp>, LogStamp, String);
 
 impl ReviewTab {
-    fn new(ws: String, services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        ws: String,
+        services: Services,
+        open_in: Entity<OpenIn>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
         // Created on this explicit open: the first read makes the review row and its git exclude.
         let review = cx.new(|cx| {
@@ -387,6 +397,7 @@ impl ReviewTab {
             cx.observe(&review, |this, _, cx| this.follow(cx)),
             cx.observe(&sessions, |this, _, cx| this.follow_plan(cx)),
             cx.observe(&pr, |_, _, cx| cx.notify()),
+            cx.observe(&open_in, |_, _, cx| cx.notify()),
             deliver::observe_settled(Self::reread, cx),
             cx.observe_global::<Gotos>(|this, cx| {
                 this.goto = this.take_goto(cx).or(this.goto.take());
@@ -411,6 +422,7 @@ impl ReviewTab {
         Self {
             ws,
             services,
+            open_in,
             review,
             sessions,
             pr,

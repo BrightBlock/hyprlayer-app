@@ -38,13 +38,14 @@ hyprlayer-proto.workspace = true
 hyprlayer-server.workspace = true
 hyprlayer-ui.workspace = true
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 dirs.workspace = true
 ghostty-vt.workspace = true
 # `RenderImage` frames for the knowledge graph's backdrop and grain; gpui-pre already builds it.
 image = { version = "0.25", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+sys-locale = "0.3"
 tokio.workspace = true
 log = "0.4"
 raw-window-handle = "0.6"
