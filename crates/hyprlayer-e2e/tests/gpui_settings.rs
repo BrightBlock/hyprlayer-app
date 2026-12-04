@@ -11,6 +11,7 @@ use gpui::Entity;
 use hyprlayer_core::omarchy;
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_core::Harness;
 use hyprlayer_desktop::features::settings::store::{self, Settings};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Navigation;
@@ -839,6 +840,51 @@ fn server_settings_through_the_ui(
         "Goals budget: the arrows step by a cent and stop at one",
         ok,
         json!({ "stored": seen }),
+    );
+
+    j.step("Agent control: Lead engine picker defaults to Claude and saves Codex");
+    let shown = open(
+        shell,
+        "agentControl",
+        "settings:agent-control:lead:harness:claude",
+    );
+    let d_before = shell.dump();
+    let default_claude = settings_page(&d_before)["lead"]["harness"] == json!("claude")
+        && painted(&d_before, "settings:agent-control:lead:harness:codex");
+    let start = writes(&d_before);
+    shell.click("settings:agent-control:lead:harness:codex");
+    let (to_codex, d_codex) = shell.wait(SETTLE, |d| {
+        idle(d) && writes(d) == start + 1 && settings_page(d)["lead"]["harness"] == json!("codex")
+    });
+    let server_codex = io
+        .handle()
+        .block_on(server_settings(j, client))
+        .agent_control
+        .lead()
+        .harness;
+    shell.click("settings:agent-control:lead:harness:claude");
+    let (back_claude, d_claude) = shell.wait(SETTLE, |d| {
+        idle(d) && writes(d) == start + 2 && settings_page(d)["lead"]["harness"] == json!("claude")
+    });
+    let server_claude = io
+        .handle()
+        .block_on(server_settings(j, client))
+        .agent_control
+        .lead()
+        .harness;
+    j.guard(
+        "Lead engine defaults to claude and persists switches through set_app_settings",
+        shown
+            && default_claude
+            && to_codex
+            && server_codex == Some(Harness::Codex)
+            && back_claude
+            && server_claude == Some(Harness::Claude),
+        json!({
+            "default": settings_page(&d_before)["lead"]["harness"],
+            "codex": settings_page(&d_codex)["lead"]["harness"],
+            "back": settings_page(&d_claude)["lead"]["harness"],
+        }),
     );
 
     j.step("Agent control, Notifications and Advanced");

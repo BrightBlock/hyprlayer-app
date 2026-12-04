@@ -607,6 +607,20 @@
       ]
     },
     {
+      "step": "Agent control: Lead engine picker defaults to Claude and saves Codex",
+      "guards": [
+        {
+          "guard": "Lead engine defaults to claude and persists switches through set_app_settings",
+          "ok": true,
+          "evidence": {
+            "default": "claude",
+            "codex": "codex",
+            "back": "claude"
+          }
+        }
+      ]
+    },
+    {
       "step": "Agent control, Notifications and Advanced",
       "guards": [
         {

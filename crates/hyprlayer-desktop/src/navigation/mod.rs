@@ -818,6 +818,24 @@ impl Navigation {
             .and_then(|l| l.iter().find(|l| l.project_path == project).cloned())
     }
 
+    pub fn lead_for_session(&self, session_id: &str, cx: &App) -> Option<LeadView> {
+        let enabled = self
+            .settings
+            .read(cx)
+            .last()
+            .and_then(|s| s.agent_control.lead.as_ref())
+            .is_some_and(|l| l.enabled);
+        enabled
+            .then(|| {
+                self.leads.read(cx).last().and_then(|l| {
+                    l.iter()
+                        .find(|l| l.session_id.as_deref() == Some(session_id))
+                        .cloned()
+                })
+            })
+            .flatten()
+    }
+
     // Routing
 
     /// Every route write, so each one sets `refocus`.

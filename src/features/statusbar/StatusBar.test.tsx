@@ -24,12 +24,14 @@ const b = vi.hoisted(() => ({
   useHostStats: vi.fn(),
   useActiveSessions: vi.fn(),
   useAllWorkstreams: vi.fn(),
+  useSetLeadHarness: vi.fn(),
 }));
 vi.mock("@/lib/queries", () => ({
   useConnectionStatus: b.useConnectionStatus,
   useHostStats: b.useHostStats,
   useActiveSessions: b.useActiveSessions,
   useAllWorkstreams: b.useAllWorkstreams,
+  useSetLeadHarness: b.useSetLeadHarness,
 }));
 vi.mock("@/lib/bindings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/bindings")>();
@@ -189,6 +191,7 @@ function mockStats(stats: HostStats | undefined, agents = 4, workstreams = 9) {
 beforeEach(() => {
   mockStatus(CONNECTED);
   mockStats(STATS);
+  b.useSetLeadHarness.mockReturnValue({ mutate: vi.fn(), isPending: false });
   useServerStatsShown.setState({ enabled: false });
   useHostsUiStore.setState({ open: false, menu: false, update: false });
   useReconnectStore.setState({ lostAt: null, attempting: false, halted: null });
@@ -543,6 +546,45 @@ describe("StatusBar session controls", () => {
     expect((blocked as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(blocked);
     expect(actions.pickEffort).not.toHaveBeenCalled();
+  });
+
+  it("shows the project-scoped Lead engine switch beside mode and model for a Lead session", () => {
+    const mutate = vi.fn();
+    b.useSetLeadHarness.mockReturnValue({ mutate, isPending: false });
+    publish(controls({ lead: { projectPath: "/repo-lead", harness: "claude" } }));
+    renderBar();
+
+    const trigger = screen.getByRole("button", { name: "Lead engine: Claude" });
+    expect(trigger.textContent).toContain("Claude");
+    fireEvent.click(trigger);
+
+    const menu = screen.getByRole("menu", { name: "Lead engine" });
+    expect(menu.textContent).toContain("Starts a fresh Lead with context carried over on the next message.");
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Codex" }));
+    expect(mutate).toHaveBeenCalledWith(
+      { projectPath: "/repo-lead", harness: "codex" },
+      expect.objectContaining({ onError: expect.any(Function), onSuccess: expect.any(Function) }),
+    );
+  });
+
+  it("shows an inline error with remedy inside the status bar Lead engine menu when switching fails", () => {
+    const mutate = vi.fn((_args, opts?: { onError?: (e: unknown) => void }) => {
+      opts?.onError?.({
+        code: "server_unavailable",
+        message: "This Hyprlayer server can't change the Lead's engine.",
+        remedy: "Update it from the Hyprlayer server panel.",
+      });
+    });
+    b.useSetLeadHarness.mockReturnValue({ mutate, isPending: false });
+    publish(controls({ lead: { projectPath: "/repo-lead", harness: "claude" } }));
+    renderBar();
+
+    fireEvent.click(screen.getByRole("button", { name: "Lead engine: Claude" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Codex" }));
+
+    const menu = screen.getByRole("menu", { name: "Lead engine" });
+    expect(within(menu).getByText("This Hyprlayer server can't change the Lead's engine.")).toBeTruthy();
+    expect(within(menu).getByText("Update it from the Hyprlayer server panel.")).toBeTruthy();
   });
 });
 
