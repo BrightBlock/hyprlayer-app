@@ -278,8 +278,13 @@ impl AgentControlService<'_> {
                 blocking(move || db.set_session_archived(&failed, true)).await?;
                 self.take_back_lead(project_path, handoff).await?;
             }
-            (Ok(()), Some(handoff)) if sessions.is_live(&handoff.from).await => {
-                sessions.kill(&handoff.from).await?;
+            (Ok(()), Some(handoff)) => {
+                if sessions.is_live(&handoff.from).await {
+                    if let Err(error) = sessions.kill(&handoff.from).await {
+                        tracing::warn!(session = %handoff.from, %error, "failed to stop previous Lead after handoff");
+                    }
+                }
+                self.cleanup_lead_dirs(&handoff.from).await;
             }
             _ => {}
         }
@@ -346,6 +351,24 @@ impl AgentControlService<'_> {
         let _ = self.runtime.events.send(RuntimeEvent::WorkstreamsChanged {
             project_path: project.to_string(),
         });
+    }
+
+    async fn cleanup_lead_dirs(&self, session_id: &str) {
+        let root = self.runtime.paths.app_data_dir.clone();
+        let id = session_id.to_string();
+        let result = blocking(move || {
+            for parent in ["lead-scratch", "codex-lead"] {
+                let path = root.join(parent).join(&id);
+                if path.exists() {
+                    std::fs::remove_dir_all(path)?;
+                }
+            }
+            Ok::<_, CoreError>(())
+        })
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(session = %session_id, %error, "failed to clean up Lead directories");
+        }
     }
 
     async fn main_workstream(&self, project_path: &str) -> Result<Workstream> {

@@ -1264,11 +1264,17 @@ impl SessionService<'_> {
             .join("codex-lead")
             .join(&session.id);
         let auth = self.runtime.paths.codex_home.join("auth.json");
+        let user_config = self.runtime.paths.codex_home.join("config.toml");
         let home = blocking(move || {
             link_codex_auth(&auth, &home)?;
+            copy_codex_safe_config(&user_config, &home.join("config.toml"))?;
             Ok(home)
         })
         .await?;
+        let credential_store = match home.join("auth.json").is_file() {
+            true => "file",
+            false => "keyring",
+        };
         let text = |path: &Path| path.to_string_lossy().into_owned();
         Ok(CodexLead {
             env: vec![
@@ -1281,7 +1287,7 @@ impl SessionService<'_> {
                     "projects.{}.trust_level='untrusted'",
                     toml::Value::String(project_path.to_string())
                 ),
-                "cli_auth_credentials_store='file'".to_string(),
+                format!("cli_auth_credentials_store='{credential_store}'"),
             ]
             .into_iter()
             .flat_map(|pair| ["-c".to_string(), pair])
@@ -2513,6 +2519,30 @@ fn link_codex_auth(auth: &Path, home: &Path) -> std::io::Result<()> {
     return std::os::unix::fs::symlink(auth, link);
     #[cfg(windows)]
     return std::os::windows::fs::symlink_file(auth, link);
+}
+
+fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let Ok(text) = std::fs::read_to_string(source) else {
+        return Ok(());
+    };
+    let table = text.parse::<toml::Table>().map_err(std::io::Error::other)?;
+    let allowed = [
+        "model",
+        "model_provider",
+        "model_reasoning_effort",
+        "model_reasoning_summary",
+    ];
+    let filtered = table
+        .into_iter()
+        .filter(|(key, _)| allowed.contains(&key.as_str()))
+        .collect::<toml::Table>();
+    if filtered.is_empty() {
+        return Ok(());
+    }
+    std::fs::write(
+        destination,
+        toml::to_string(&filtered).map_err(std::io::Error::other)?,
+    )
 }
 
 fn spawn_relay(
