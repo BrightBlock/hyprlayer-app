@@ -181,11 +181,11 @@ fn gpui_docs() {
         .and_then(|t| t.iter().find(|t| t["kind"] == json!("doc")))
         .map(|t| t["title"].clone());
     j.guard(
-        "the tab shows the body alone, titled by its frontmatter, clean",
+        "the tab shows the body alone, titled as its card was, clean",
         opened
             && shown_text(&d) == body(&on_disk)
             && doc_view(&d)["dirty"] == json!(false)
-            && title == Some(json!("GPUI editor plan")),
+            && title == Some(json!("gpui editor plan")),
         json!({ "title": title, "status": doc_view(&d)["status"] }),
     );
     shell.click("doc-tab-edit");

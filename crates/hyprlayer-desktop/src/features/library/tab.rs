@@ -36,7 +36,7 @@ use crate::features::files::editor::{self, save_status, Edited, TextEditor};
 use crate::features::files::{rpc, Save};
 use crate::navigation::Services;
 use crate::query::{fetch, Query};
-use crate::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
+use crate::tabs::kinds::{TabKind, TabPlace};
 
 const CONFLICT: &str = "doc_conflict";
 
@@ -103,7 +103,7 @@ pub struct DocPreviewTab {
     mode: Mode,
     preview: Entity<TextViewState>,
     shown: String,
-    /// The first read has retitled the tab and decided whether a stashed buffer reopens in edit.
+    /// The first read has decided whether a stashed buffer reopens in edit.
     settled: bool,
     scroll: ScrollHandle,
     gutter: bool,
@@ -182,8 +182,8 @@ impl DocPreviewTab {
         self.doc.read(cx).last().cloned()
     }
 
-    /// The preview follows each read; the first settled read names a doc's tab, and a buffer
-    /// stashed when its tab closed reopens in the editor.
+    /// The preview follows each read, and on the first settled one a buffer stashed when its tab
+    /// closed reopens in the editor. The tab keeps the title its opener gave it.
     fn landed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.read(cx) else {
             return cx.notify();
@@ -194,14 +194,6 @@ impl DocPreviewTab {
         }
         if let Some(Source::Doc) = self.source(cx).filter(|_| !self.settled) {
             self.settled = true;
-            kinds::update(
-                &self.place,
-                TabUpdate {
-                    title: Some(doc_title(&doc.meta)),
-                    ..Default::default()
-                },
-                cx,
-            );
             if matches!(self.mode, Mode::Preview) && editor::stashed(&doc.meta.id, cx) {
                 self.edit(window, cx);
             }
