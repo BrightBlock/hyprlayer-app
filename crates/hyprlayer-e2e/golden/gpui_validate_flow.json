@@ -94,7 +94,8 @@
               "kind": "session",
               "id": "$IMPLEMENT"
             },
-            "runIn": "this"
+            "runIn": "this",
+            "reusedPane": true
           }
         }
       ]
