@@ -551,6 +551,7 @@
               "driving": [
                 "$WS"
               ],
+              "harness": "claude",
               "liveChildren": 5,
               "projectPath": "$SANDBOX/home/code/demo",
               "projectRules": null,

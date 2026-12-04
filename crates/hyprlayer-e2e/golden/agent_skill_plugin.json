@@ -68,10 +68,11 @@
         {
           "evidence": {
             "auto": true,
+            "fileTools": true,
             "guardHook": true,
-            "noFileTools": true
+            "guardsEdits": true
           },
-          "guard": "the Lead launches in auto mode, without file tools, behind the checkout guard",
+          "guard": "the Lead launches in auto mode, with its file tools behind the lead guard",
           "ok": true
         },
         {

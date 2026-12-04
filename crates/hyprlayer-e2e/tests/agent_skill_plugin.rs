@@ -148,13 +148,15 @@ async fn agent_skill_plugin() {
         }),
     );
     j.guard(
-        "the Lead launches in auto mode, without file tools, behind the checkout guard",
+        "the Lead launches in auto mode, with its file tools behind the lead guard",
         first.contains("--permission-mode auto")
-            && first.contains(r#""disallowedTools":["Edit","Write","NotebookEdit"]"#)
+            && !first.contains(r#""disallowedTools":["Edit""#)
+            && first.contains("Bash|Edit|Write|NotebookEdit")
             && first.contains(" lead-guard "),
         json!({
             "auto": first.contains("--permission-mode auto"),
-            "noFileTools": first.contains(r#""disallowedTools":["Edit","Write","NotebookEdit"]"#),
+            "fileTools": !first.contains(r#""disallowedTools":["Edit""#),
+            "guardsEdits": first.contains("Bash|Edit|Write|NotebookEdit"),
             "guardHook": first.contains(" lead-guard "),
         }),
     );
