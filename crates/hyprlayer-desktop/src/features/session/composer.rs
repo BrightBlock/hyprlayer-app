@@ -2161,11 +2161,11 @@ impl Render for Composer {
                 .children(files)
         });
         let paste = cx.weak_entity();
-        // Its own text size is 14px; Tauri's composer is the body scale with a 20px line.
+        // Tauri's composer: `text-body leading-5`, a 20px line whatever the text size.
         let input = Textarea::new(&self.input)
             .appearance(false)
             .bordered(false)
-            .text_size(zpx(13.))
+            .typed(Type::Body)
             .line_height(zpx(20.))
             .disabled(asking)
             .on_paste(move |item, _, cx| {
