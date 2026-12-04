@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -18,6 +17,7 @@ use hyprlayer_ui::button::{button, with_icon, Variant};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -505,28 +505,11 @@ impl Navigation {
             .map(|p| p.mapped_name)
             .unwrap_or_default();
         let view = self.state.board_view;
-        let segment =
+        let option =
             |id: &'static str, label: &'static str, this: BoardView, cx: &mut Context<Self>| {
-                let on = view == this;
                 tracked(
                     id,
-                    div()
-                        .id(id)
-                        .relative()
-                        .h(zpx(24.0))
-                        .px(zpx(8.0))
-                        .flex()
-                        .items_center()
-                        .rounded(zpx(3.0))
-                        .cursor_pointer()
-                        .typed(Type::Ui)
-                        .font_weight(if on {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if on { t.ink } else { t.ink_dim })
-                        .when(on, |el| el.bg(t.panel_2))
+                    segment(id, view == this, cx)
                         .on_click(cx.listener(move |nav, _, _, cx| {
                             nav.state.board_view = this;
                             nav.save();
@@ -550,37 +533,38 @@ impl Navigation {
             ),
         };
         let header = div()
-            .h(zpx(48.0))
-            .px(zpx(16.0))
+            .px(zpx(24.0))
+            .pt(zpx(18.0))
+            .pb(zpx(8.0))
             .flex()
+            .flex_wrap()
             .flex_none()
             .items_center()
-            .gap(zpx(10.0))
-            .border_b_1()
-            .border_color(t.edge)
-            .child(self.render_project_picker(project, name, window, cx))
-            .children(self.render_lead_chip(project, cx))
-            .child(div().flex_1())
+            .gap_x(zpx(14.0))
+            .gap_y(zpx(8.0))
             .child(
                 div()
                     .flex()
-                    .gap(zpx(2.0))
-                    .p(zpx(2.0))
-                    .rounded(zpx(5.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .child(segment(
-                        "board-view-triage",
-                        "Triage",
-                        BoardView::Triage,
-                        cx,
-                    ))
-                    .child(segment("board-view-board", "Board", BoardView::Board, cx))
-                    .child(segment("board-view-table", "Table", BoardView::Table, cx)),
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(zpx(10.0))
+                    .child(self.render_project_picker(project, name, window, cx))
+                    .children(self.render_lead_chip(project, cx)),
+            )
+            .child(
+                bordered(cx)
+                    .child(option("board-view-triage", "Triage", BoardView::Triage, cx))
+                    .child(option("board-view-board", "Board", BoardView::Board, cx))
+                    .child(option("board-view-table", "Table", BoardView::Table, cx)),
             )
             .child(tracked(
                 "board-new",
                 new_label
+                    .h(zpx(32.0))
+                    // `px-3` plus the accent border Tauri's primary button draws.
+                    .px(zpx(13.0))
+                    .gap(zpx(8.0))
                     .typed(Type::Body)
                     .font_weight(FontWeight::MEDIUM)
                     .on_click(cx.listener(|this, _, window, cx| this.new_workstream(window, cx))),

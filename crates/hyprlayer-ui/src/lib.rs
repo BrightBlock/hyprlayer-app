@@ -19,6 +19,7 @@ pub mod note;
 pub mod popover;
 pub mod rows;
 pub mod scale;
+pub mod segmented;
 pub mod terminal;
 pub mod theme;
 pub mod track;
