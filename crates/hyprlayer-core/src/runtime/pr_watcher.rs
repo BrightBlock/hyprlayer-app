@@ -494,14 +494,8 @@ async fn tick(ctx: &PrWatcherContext, st: &mut WatchState) -> Duration {
                     tracing::warn!("pr watch: gh is not signed in; run `gh auth login`");
                 }
                 let is_active = active.contains(&id);
-                let wait = if moved {
-                    MEDIUM
-                } else {
-                    st.tracked
-                        .get(&id)
-                        .map_or(SLOW, |t| cadence(&t.status, is_active))
-                        .max(MEDIUM)
-                };
+                let usual = st.tracked.get(&id).map(|t| cadence(&t.status, is_active));
+                let wait = retry_wait(&cause, moved, usual);
                 let t = st.tracked.entry(id.clone()).or_insert(Tracked {
                     status: None,
                     due: polled_at,
@@ -748,6 +742,19 @@ async fn poll_all(
     results
 }
 
+/// A sign-in happens outside the app, so a signed-out answer is retried soon even in the
+/// background.
+fn retry_wait(cause: &PrLookupFailure, moved: bool, usual: Option<Duration>) -> Duration {
+    let wait = usual.filter(|_| !moved).map_or_else(
+        || if moved { MEDIUM } else { SLOW },
+        |usual| usual.max(MEDIUM),
+    );
+    match cause {
+        PrLookupFailure::SignedOut => wait.min(SLOW),
+        _ => wait,
+    }
+}
+
 fn cadence(status: &Option<PrStatus>, active: bool) -> Duration {
     match (active, status) {
         (false, Some(s)) if s.state == PrState::Open => BG_OPEN,
@@ -861,6 +868,17 @@ mod tests {
             BG_OPEN
         );
         assert_eq!(cadence(&None, false), BG_IDLE);
+    }
+
+    #[test]
+    fn a_signed_out_lookup_is_retried_within_a_minute_even_in_the_background() {
+        let signed_out = PrLookupFailure::SignedOut;
+        assert_eq!(retry_wait(&signed_out, false, Some(BG_IDLE)), SLOW);
+        assert_eq!(retry_wait(&signed_out, false, Some(FAST)), MEDIUM);
+        assert_eq!(retry_wait(&signed_out, true, Some(BG_IDLE)), MEDIUM);
+        let rate = PrLookupFailure::RateLimited { resumes_at: None };
+        assert_eq!(retry_wait(&rate, false, Some(BG_IDLE)), BG_IDLE);
+        assert_eq!(retry_wait(&rate, false, None), SLOW);
     }
 
     #[test]
