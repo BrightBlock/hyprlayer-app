@@ -50,6 +50,9 @@ pub const RELEASE_NOTES: &str = "release_notes";
 /// A hello feature: the server takes `restart_pty_agent`, a PTY agent's Restart in place.
 pub const PTY_RESTART: &str = "pty_restart";
 
+/// A hello feature: the server takes `set_lead_harness`, the Lead's engine for one project.
+pub const LEAD_HARNESS: &str = "lead_harness";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -64,6 +67,7 @@ pub struct Features {
     pub force_stop: bool,
     pub release_notes: bool,
     pub pty_restart: bool,
+    pub lead_harness: bool,
 }
 
 impl Features {
@@ -79,6 +83,7 @@ impl Features {
         force_stop: true,
         release_notes: true,
         pty_restart: true,
+        lead_harness: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -96,6 +101,7 @@ impl Features {
             force_stop: has(FORCE_STOP),
             release_notes: has(RELEASE_NOTES),
             pty_restart: has(PTY_RESTART),
+            lead_harness: has(LEAD_HARNESS),
         }
     }
 
@@ -112,6 +118,7 @@ impl Features {
             (self.force_stop, FORCE_STOP),
             (self.release_notes, RELEASE_NOTES),
             (self.pty_restart, PTY_RESTART),
+            (self.lead_harness, LEAD_HARNESS),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

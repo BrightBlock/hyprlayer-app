@@ -292,6 +292,7 @@ hyprlayer_proto::commands! {
     LaunchAndConverse: launch_and_converse(session_id: String) -> ();
     ListLeads: list_leads() -> Vec<LeadView>;
     MessageLead: message_lead(project_path: String, text: String) -> String;
+    SetLeadHarness: set_lead_harness(project_path: String, harness: Harness) -> LeadView;
     SetLeadRemoteControl: set_lead_remote_control(project_path: String, enabled: bool) -> LeadView;
     ListLeadQueue: list_lead_queue(project_path: String) -> Vec<LeadQueueItem>;
     AddLeadQueueItem: add_lead_queue_item(project_path: String, title: String, summary: String) -> LeadQueueItem;

@@ -65,6 +65,8 @@ export function leadSettings(s: AppSettings): Lead | null {
   if (!l) return null;
   return {
     enabled: l.enabled ?? true,
+    harness: l.harness ?? null,
+    projectHarnesses: l.projectHarnesses ?? {},
     model: l.model ?? null,
     effort: l.effort ?? null,
     maxLiveChildren: l.maxLiveChildren ?? 6,
