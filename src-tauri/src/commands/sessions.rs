@@ -392,10 +392,10 @@ pub async fn send_user_message(
     prompt_name: Option<String>,
     client_message_id: Option<String>,
     base_rev: Option<f64>,
-) -> CmdResult<()> {
+) -> CmdResult<Option<String>> {
     state
         .client()?
-        .send_user_message(
+        .send_desktop_message(
             session_id,
             text,
             attached_docs,

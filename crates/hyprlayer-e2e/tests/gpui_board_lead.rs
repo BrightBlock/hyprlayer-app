@@ -204,6 +204,10 @@ fn gpui_board_lead() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    hyprlayer_e2e::codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    let codex_home = sandbox.home.join(".codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::write(codex_home.join("auth.json"), "{}").unwrap();
     let mut j = Journey::new("gpui_board_lead", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -518,6 +522,53 @@ fn gpui_board_lead() {
         clicked && seeded && tab_set(&d) == [agent_tab()],
         json!({ "tabs": tab_set(&d) }),
     );
+
+    j.step("sending in the Lead's workstream tab follows the new engine");
+    io.handle()
+        .block_on(client.set_lead_harness(project.clone(), Harness::Codex))
+        .unwrap();
+    shell.nav(|nav, _, cx| {
+        nav.go(
+            hyprlayer_desktop::navigation::Route::workstream(&project, &own),
+            cx,
+        );
+        nav.select_agent_tab(&own, &lead_session, "Lead Engineer", cx);
+    });
+    let (input, _) = shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    shell.click("composer:input");
+    shell.type_text("E2E_CHAT_HANDOFF");
+    shell.key("enter");
+    let (followed, _) = shell.wait(LEAD_START, |d| {
+        d["shell"]["route"]["workstream"] == json!(own)
+            && d["shell"]["controls"]["harness"] == json!("codex")
+    });
+    let successor = io
+        .handle()
+        .block_on(client.list_leads())
+        .unwrap()
+        .into_iter()
+        .find(|lead| lead.project_path == project)
+        .unwrap()
+        .session_id
+        .unwrap();
+    assert_ne!(lead_session, successor);
+    let delivered = io.handle().block_on(client.get_session_log(successor.clone())).unwrap()
+        .iter().filter(|entry| matches!(&entry.event, hyprlayer_core::models::SessionEvent::UserMessage { text, .. } if text.contains("E2E_CHAT_HANDOFF"))).count();
+    j.guard(
+        "the successor opens in the same workstream and gets one message",
+        input && followed && delivered == 1,
+        json!({"followed": followed, "turns": delivered}),
+    );
+    let lead_session = io.handle().block_on(async {
+        client
+            .set_lead_harness(project.clone(), Harness::Claude)
+            .await
+            .unwrap();
+        client
+            .message_lead(project.clone(), "E2E_BACK_TO_CLAUDE".into())
+            .await
+            .unwrap()
+    });
 
     j.step("the Lead waiting on a question about nothing on the board shows as its own card in Waiting");
     goal_stub::control(&sandbox, "ask-question", "");

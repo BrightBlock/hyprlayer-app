@@ -1,6 +1,12 @@
 import { useState } from "react";
 
-import type { AgentControlSettings as Limits, AppSettings, Harness, LeadRuleScope } from "@/lib/bindings";
+import type {
+  AgentControlSettings as Limits,
+  AppSettings,
+  Harness,
+  LeadModelSettings,
+  LeadRuleScope,
+} from "@/lib/bindings";
 import type { AgentControlLevel } from "@/lib/domain/agentControl";
 import { effectiveLeadHarness, LEAD_HARNESSES, LEAD_HARNESS_SWITCH_NOTE } from "@/lib/domain/leadHarness";
 import { claudeModels, codexEfforts, effortsForModel, modelOptions, resolveCodexModelIds } from "@/lib/domain/models";
@@ -24,7 +30,15 @@ import {
 } from "@/components/ui";
 
 import { NumberField } from "./NumberField";
-import { agentControlSettings, leadSettings, withAgentControl, withLead, type Lead } from "./settingsPatches";
+import {
+  agentControlSettings,
+  leadModel,
+  leadModelPatch,
+  leadSettings,
+  withAgentControl,
+  withLead,
+  type Lead,
+} from "./settingsPatches";
 
 const LEAD_MODES = PERMISSION_MODES.map((p) => ({ value: p.key, label: p.label }));
 
@@ -239,9 +253,9 @@ function LeadModelPicker({
   const isCodex = harness === "codex";
   const catalog = claudeModels(useClaudeProbe(!isCodex).data?.models);
   const codexCatalog = useCodexProbe(isCodex).data?.models ?? [];
-  const configured = lead.engineModels[harness] ?? (isCodex ? {} : { model: lead.model, effort: lead.effort });
+  const configured = leadModel(lead, harness);
   const ids = resolveCodexModelIds(codex?.selectedModels, codexCatalog);
-  const defaultId = codex?.defaultModel ?? codex?.selectedModels?.[0];
+  const defaultId = codex?.defaultModel || codex?.selectedModels?.[0];
   const models = isCodex
     ? [
         { value: "", label: defaultId ? `Default (${defaultId})` : "Default" },
@@ -254,8 +268,7 @@ function LeadModelPicker({
   const efforts = isCodex
     ? codexEfforts(codexCatalog.find((m) => m.id === (value || defaultId))?.supportedEfforts)
     : selected ? effortsForModel(selected) : [];
-  const save = (next: typeof configured) =>
-    onPatch({ engineModels: { ...lead.engineModels, [harness]: { ...configured, ...next } } });
+  const save = (next: LeadModelSettings) => onPatch(leadModelPatch(lead, harness, { ...configured, ...next }));
   return (
     <div className="flex items-center gap-2">
       <DropdownSelect

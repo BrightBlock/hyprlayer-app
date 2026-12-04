@@ -42,6 +42,7 @@ import {
   useActiveSessions,
   useWorkstreamDocList,
   workstreamSessionsQuery,
+  isSittingLead,
 } from "@/lib/queries";
 import { findWorkstreamForNotify, notifyNeedsAttention } from "@/lib/notifications";
 import { useToast } from "@/lib/toast";
@@ -76,6 +77,7 @@ import {
 } from "@/lib/domain/harnessing";
 import { claudeModels, type ModelOption } from "@/lib/domain/models";
 import {
+  activeShellIn,
   bindSessionToShell,
   focusedPaneId,
   isAgentTab,
@@ -492,7 +494,7 @@ function applyEvent(sessionId: string, event: SessionEvent, synced: Routed | nul
     channels.delete(sessionId);
     const cleared = cancelPendingPrompts(current);
     setEntry(sessionId, {
-      ...returnUnechoed(undeliver(current, () => true), () => true),
+      ...returnUnechoed(undeliver(current, (m) => !deferHandBack(m)), (m) => !deferHandBack(m)),
       ...cleared,
       items: closeOpenAssistant(cleared.items),
       streaming: false,
@@ -578,14 +580,28 @@ function handedBackBy(event: SessionEvent): ((m: QueuedMessage) => boolean) | nu
 // Set by Stop until the user sends again: what comes back meanwhile is theirs to edit, not to resend.
 const stopped = new Map<string, (messages: QueuedMessage[]) => void>();
 
+// A Lead handoff can end the old process before the send's reply names its successor, so what
+// that send holds waits for the reply.
+const pendingSendReceipts = new Map<string, boolean>();
+function awaitReceipt(sessionId: string, clientMessageId: string): void {
+  if (isSittingLead(sessionId)) pendingSendReceipts.set(clientMessageId, false);
+}
+function deferHandBack(message: QueuedMessage): boolean {
+  const id = message.clientMessageId;
+  if (!id || !pendingSendReceipts.has(id)) return false;
+  pendingSendReceipts.set(id, true);
+  return true;
+}
+
 function handBack(
   sessionId: string,
   entry: SessionEntry,
   which: (m: QueuedMessage) => boolean,
   unechoed: boolean,
 ): { entry: SessionEntry; returned: QueuedMessage[] } {
-  const chips = undeliver(entry, which);
-  const back = unechoed ? returnUnechoed(chips, which) : chips;
+  const released = (m: QueuedMessage) => which(m) && !deferHandBack(m);
+  const chips = undeliver(entry, released);
+  const back = unechoed ? returnUnechoed(chips, released) : chips;
   if (back === entry || !stopped.has(sessionId)) return { entry: back, returned: [] };
   // Both put what they hand back in the queue as new objects.
   const returned = back.queued.filter((m) => !entry.queued.includes(m));
@@ -1627,6 +1643,35 @@ async function withdrawQueued(sessionId: string): Promise<QueuedMessage[]> {
   return taken;
 }
 
+async function settleSendReceipt(sessionId: string, nonce: string, successor: string | null): Promise<void> {
+  const handedBack = pendingSendReceipts.get(nonce);
+  pendingSendReceipts.delete(nonce);
+  const entry = entryOf(sessionId);
+  if (!entry) return;
+  if (!successor) {
+    if (handedBack) {
+      const back = handBack(sessionId, entry, (m) => m.clientMessageId === nonce, true);
+      setEntry(sessionId, back.entry);
+      if (back.returned.length) stopped.get(sessionId)?.(back.returned);
+    }
+    return;
+  }
+  const workstreamId = entry.workstreamId;
+  const mine = (m: QueuedMessage) => m.clientMessageId === nonce;
+  const cleaned = returnUnechoed(entry, mine);
+  setEntry(sessionId, { ...cleaned, queued: entry.queued.filter((m) => !mine(m)) });
+  try {
+    const session = (await unwrap(commands.listSessions(workstreamId))).find((row) => row.id === successor);
+    const tabs = useWorkstreamTabsStore.getState().byWs[workstreamId];
+    if (session && currentAppLocation()?.search.item === workstreamId &&
+        tabs && activeShellIn(tabs, focusedPaneId(tabs))?.sessionId === sessionId) {
+      openSessionTab(workstreamId, session);
+    }
+  } catch (error) {
+    log.warn("session", "could not open the successor Lead tab", error);
+  }
+}
+
 async function deliverMessage(
   sessionId: string,
   text: string,
@@ -1665,8 +1710,9 @@ async function deliverMessage(
   setEntry(sessionId, { ...current, ...withUser, unechoed, turnAuthor: "self" });
   // Busy from here on, so this turn's end may flush the next queued message.
   flushing.delete(sessionId);
+  awaitReceipt(sessionId, clientMessageId);
   try {
-    await unwrap(
+    const successor = await unwrap(
       commands.sendUserMessage(
         sessionId,
         text,
@@ -1676,7 +1722,10 @@ async function deliverMessage(
         baseRev,
       ),
     );
+    await settleSendReceipt(sessionId, clientMessageId, successor);
+    if (successor) return "sent";
   } catch (e) {
+    pendingSendReceipts.delete(clientMessageId);
     const latest = entryOf(sessionId);
     const mine = (m: QueuedMessage) => m.clientMessageId === clientMessageId;
     if (isAppError(e) && e.code === "session_not_found") {
@@ -1722,8 +1771,9 @@ async function steerMessage(
   const chip: QueuedMessage = { ...message, clientMessageId, heldAfterSeq: current.appliedSeq ?? -1 };
   const queued = at === "front" ? [chip, ...current.queued] : [...current.queued, chip];
   setEntry(sessionId, { ...current, queued });
+  awaitReceipt(sessionId, clientMessageId);
   try {
-    await unwrap(
+    const successor = await unwrap(
       commands.sendUserMessage(
         sessionId,
         message.text,
@@ -1733,7 +1783,13 @@ async function steerMessage(
         syncOf(sessionId)?.localRev ?? null,
       ),
     );
+    await settleSendReceipt(sessionId, clientMessageId, successor);
+    if (successor) {
+      message.onSent?.();
+      return "sent";
+    }
   } catch (e) {
+    pendingSendReceipts.delete(clientMessageId);
     const latest = entryOf(sessionId);
     // Kept for the turn's end: its flush pulls first, and resumes a harness not yet live.
     const keep = isStaleTranscript(e) || (isAppError(e) && e.code === "session_not_found");

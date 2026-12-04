@@ -82,6 +82,19 @@ describe("AgentControlSettings Lead engine picker", () => {
     expect(screen.queryByRole("option", { name: /sonnet/i })).toBeNull();
   });
 
+  it("saves a Codex pick under codex and leaves Claude's model alone", async () => {
+    ipc.listLeads.mockReturnValue(ok([{ projectPath: "/repo-override", harness: "codex" }]));
+    mount(makeSettings("claude"), "/repo-override");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Lead model" }));
+    fireEvent.click(await screen.findByRole("option", { name: "gpt-6.2-sol" }));
+
+    await waitFor(() => expect(ipc.setAppSettings).toHaveBeenCalledTimes(1));
+    const lead = (ipc.setAppSettings.mock.calls[0][0] as AppSettings).agentControl?.lead;
+    expect(lead?.engineModels).toEqual({ codex: { model: "gpt-6.2-sol", effort: null } });
+    expect(lead?.model).toBe("sonnet");
+  });
+
   it("saves the engine for the current project through its own RPC", async () => {
     ipc.setLeadHarness.mockReturnValue(ok({ projectPath: "/repo-override", harness: "claude" }));
     mount(makeSettings("claude"), "/repo-override");

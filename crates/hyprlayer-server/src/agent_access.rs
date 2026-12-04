@@ -63,6 +63,7 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::RemoveProject { .. } => Access::Excluded("it removes a project"),
         Request::ListLeads { .. }
         | Request::MessageLead { .. }
+        | Request::SendChatMessage { .. }
         | Request::SetLeadHarness { .. }
         | Request::SetLeadRemoteControl { .. } => Access::Excluded("the Lead is the user's own"),
         Request::ListLeadQueue { project_path }

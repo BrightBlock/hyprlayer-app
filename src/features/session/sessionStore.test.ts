@@ -3,6 +3,7 @@ import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GoalBrief, LogCursorDto, SessionEvent } from "@/lib/bindings";
+import { queryClient } from "@/lib/queryClient";
 
 const h = vi.hoisted(() => {
   class FakeChannel {
@@ -184,6 +185,8 @@ function item(event: SessionEvent) {
 function emit(event: SessionEvent): void {
   h.state.lastChannel?.onmessage?.(item(event));
 }
+
+const asLead = (sessionId: string) => queryClient.setQueryData(["leads"], [{ sessionId }]);
 
 async function startBusySession(): Promise<string> {
   const session = await startSession({
@@ -569,6 +572,24 @@ describe("parked-turn recovery (permission mode change / stop)", () => {
     const on = (id: string, harness: "codex" | "opencode") =>
       useSessionStore.setState((s) => ({ sessions: { ...s.sessions, [id]: { ...s.sessions[id], harness } } }));
 
+    it("returns a Lead's cancelled steer once its receipt names no successor", async () => {
+      const id = await startBusySession();
+      asLead(id);
+      on(id, "codex");
+      emit(INIT);
+      let acknowledge!: (reply: { status: string; data: null }) => void;
+      h.sendUserMessage.mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve; }));
+      const send = sendMessage(id, "a cancelled steer", [], null, undefined, true);
+      await vi.waitFor(() => expect(h.sendUserMessage).toHaveBeenCalledTimes(1));
+      emit(dropped(lastSendId()));
+      expect(entryOf(id).queued[0].clientMessageId).toBe(lastSendId());
+
+      acknowledge({ status: "ok", data: null });
+      await send;
+      expect(queued(id)).toEqual(["a cancelled steer"]);
+      expect(entryOf(id).queued[0].clientMessageId).toBeUndefined();
+    });
+
     it("goes back to the composer on Stop when codex could not withdraw the steer", async () => {
       const id = await startBusySession();
       on(id, "codex");
@@ -703,6 +724,26 @@ describe("parked-turn recovery (permission mode change / stop)", () => {
 
 
 const EXITED: SessionEvent = { kind: "exited", outcome: "crashed", code: 1, stderrTail: "" };
+
+it("does not return a Lead message when the former process exits before the handoff receipt", async () => {
+  const id = await startBusySession();
+  asLead(id);
+  emit(INIT);
+  emit(TURN_DONE);
+  let acknowledge!: (reply: { status: string; data: string }) => void;
+  const receipt = new Promise<{ status: string; data: string }>((resolve) => { acknowledge = resolve; });
+  h.sendUserMessage.mockImplementationOnce(() => receipt as never);
+  const send = sendMessage(id, "switch Lead engines");
+  await vi.waitFor(() => expect(h.sendUserMessage).toHaveBeenCalledTimes(1));
+  emit(EXITED);
+  expect(queued(id)).toEqual([]);
+
+  acknowledge({ status: "ok", data: "successor" });
+  await send;
+  expect(queued(id)).toEqual([]);
+  expect(entryOf(id).unechoed).toEqual([]);
+  expect(entryOf(id).items.some((item) => item.kind === "user" && item.text === "switch Lead engines")).toBe(false);
+});
 
 describe("resuming a silent process settles out of `starting`", () => {
   it("a silent resume settles to a resting state instead of pulsing 'Connecting'", async () => {

@@ -11,9 +11,10 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::claude::ClaudeProbe;
-use hyprlayer_core::codex::CodexProbe;
+use hyprlayer_core::codex::{CodexModel, CodexProbe};
 use hyprlayer_core::settings::{
-    AppSettings, GuardrailRule, LeadPermissionMode, LeadRuleScope, LeadSettings,
+    AppSettings, CodexSettings, GuardrailRule, LeadModelSettings, LeadPermissionMode,
+    LeadRuleScope, LeadSettings,
 };
 use hyprlayer_models::{AgentControlLevel, Harness, LeadView, PermissionMode};
 use hyprlayer_ui::button::{button, Variant};
@@ -156,6 +157,21 @@ fn basename(path: &str) -> String {
     let path = slashes(path);
     let path = path.trim_end_matches('/');
     path.rsplit('/').next().unwrap_or(path).to_string()
+}
+
+/// The codex Lead's models as `(value, label)`: its default first, then the user's selected
+/// models, else the whole catalog.
+fn codex_choices(codex: &CodexSettings, models: &[CodexModel]) -> Vec<(String, String)> {
+    let default = codex
+        .preferred_model()
+        .map_or_else(|| "Default".to_string(), |id| format!("Default ({id})"));
+    let ids: Vec<&String> = match codex.selected_models.is_empty() {
+        true => models.iter().map(|m| &m.id).collect(),
+        false => codex.selected_models.iter().collect(),
+    };
+    std::iter::once((String::new(), default))
+        .chain(ids.into_iter().map(|id| (id.clone(), id.clone())))
+        .collect()
 }
 
 fn scope_id(scope: LeadRuleScope) -> &'static str {
@@ -393,7 +409,7 @@ impl AgentControl {
         every_agent: u32,
         lead_error: Option<&UiError>,
         project: Option<&str>,
-        codex: &hyprlayer_core::settings::CodexSettings,
+        codex: &CodexSettings,
         cx: &App,
     ) -> gpui::Div {
         let harness = project.map_or_else(
@@ -482,31 +498,16 @@ impl AgentControl {
                 .as_ref()
                 .and_then(|q| q.read(cx).last())
                 .map_or(&[][..], |p| p.models.as_slice());
-            let ids: Vec<_> = if codex.selected_models.is_empty() {
-                models.iter().map(|m| &m.id).collect()
-            } else {
-                codex.selected_models.iter().collect()
-            };
-            let default = codex
-                .default_model
-                .as_ref()
-                .or_else(|| ids.first().copied());
-            let label =
-                default.map_or_else(|| "Default".to_string(), |id| format!("Default ({id})"));
-            let selected = configured.model.as_ref().or(default);
+            let selected = configured.model.clone().or_else(|| codex.preferred_model());
             let supported = models
                 .iter()
-                .find(|m| Some(&m.id) == selected)
+                .find(|m| Some(&m.id) == selected.as_ref())
                 .map_or(&[][..], |m| m.supported_efforts.as_slice());
-            (
-                std::iter::once(Choice::new("", label))
-                    .chain(
-                        ids.into_iter()
-                            .map(|id| Choice::new(id.clone(), id.clone())),
-                    )
-                    .collect::<Vec<_>>(),
-                catalog::codex_efforts(supported),
-            )
+            let choices = codex_choices(codex, models)
+                .into_iter()
+                .map(|(value, label)| Choice::new(value, label))
+                .collect::<Vec<_>>();
+            (choices, catalog::codex_efforts(supported))
         } else {
             let probe = self.probe.read(cx).last();
             let catalog = catalog::claude_models(probe.map(|p| p.models.as_slice()));
@@ -541,10 +542,11 @@ impl AgentControl {
                 let _ = this.update(cx, |this, cx| {
                     this.lead(
                         move |l| {
-                            let mut configured = l.model_settings(harness);
-                            configured.model = model.clone();
-                            configured.effort = None;
-                            l.engine_models.insert(harness.as_str().into(), configured);
+                            let chosen = LeadModelSettings {
+                                model: model.clone(),
+                                effort: None,
+                            };
+                            l.set_model_settings(harness, chosen)
                         },
                         cx,
                     )
@@ -576,9 +578,11 @@ impl AgentControl {
                     let _ = this.update(cx, |this, cx| {
                         this.lead(
                             move |l| {
-                                let mut configured = l.model_settings(harness);
-                                configured.effort = effort.clone();
-                                l.engine_models.insert(harness.as_str().into(), configured);
+                                let chosen = LeadModelSettings {
+                                    effort: effort.clone(),
+                                    ..l.model_settings(harness)
+                                };
+                                l.set_model_settings(harness, chosen)
                             },
                             cx,
                         )
@@ -1005,5 +1009,45 @@ impl Tab for AgentControl {
             "saving": store.pending() > 0,
             "error": store.error.as_ref().map(|e| &e.message),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_codex_lead_lists_codex_models_and_defaults_to_one() {
+        let catalog = ["gpt-6.1", "gpt-6.2-sol"].map(|id| CodexModel {
+            id: id.into(),
+            display_name: id.into(),
+            supported_efforts: Vec::new(),
+        });
+        let choices = |codex: &CodexSettings| codex_choices(codex, &catalog);
+        let of = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(v, l)| (v.to_string(), l.to_string()))
+                .collect()
+        };
+
+        assert_eq!(
+            choices(&CodexSettings {
+                selected_models: vec!["gpt-6.2-sol".into()],
+                ..CodexSettings::default()
+            }),
+            of(&[
+                ("", "Default (gpt-6.2-sol)"),
+                ("gpt-6.2-sol", "gpt-6.2-sol")
+            ])
+        );
+        assert_eq!(
+            choices(&CodexSettings::default()),
+            of(&[
+                ("", "Default"),
+                ("gpt-6.1", "gpt-6.1"),
+                ("gpt-6.2-sol", "gpt-6.2-sol")
+            ])
+        );
     }
 }

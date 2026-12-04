@@ -202,6 +202,7 @@ pub struct SessionEntry {
     pub planning: bool,
     pub queued: Vec<QueuedMessage>,
     pub unechoed: Vec<QueuedMessage>,
+    pub send_receipts: HashMap<String, bool>,
     pub working_since: Option<f64>,
     pub awaiting_since: Option<f64>,
     /// Highest log seq in the view; a rewind's reload lowers it, since the rewind reuses seqs.
@@ -650,6 +651,7 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         planning: false,
         queued: meta.unsent.queued,
         unechoed: meta.unsent.unechoed,
+        send_receipts: HashMap::new(),
         working_since: None,
         awaiting_since: None,
         applied_seq: folded.applied_seq,
@@ -1112,10 +1114,11 @@ pub fn hand_back(
     which: &HandBack,
     unechoed: bool,
 ) -> (bool, Vec<Effect>) {
+    let receipts = &mut entry.send_receipts;
     let mut back: Vec<bool> = entry
         .queued
         .iter()
-        .map(|m| m.delivered() && which.takes(m))
+        .map(|m| m.delivered() && which.takes(m) && !defer_hand_back(receipts, m))
         .collect();
     for (m, _) in entry.queued.iter_mut().zip(&back).filter(|(_, b)| **b) {
         m.client_message_id = None;
@@ -1139,11 +1142,26 @@ pub fn hand_back(
     (true, vec![Effect::Returned(returned)])
 }
 
+/// A Lead handoff can end the old process before the send's reply names its successor, so what
+/// that send holds waits for the reply.
+fn defer_hand_back(receipts: &mut HashMap<String, bool>, message: &QueuedMessage) -> bool {
+    let Some(deferred) = message
+        .client_message_id
+        .as_ref()
+        .and_then(|id| receipts.get_mut(id))
+    else {
+        return false;
+    };
+    *deferred = true;
+    true
+}
+
 /// `returnUnechoed`: direct sends no echo will settle, their optimistic rows removed.
 fn take_unechoed(entry: &mut SessionEntry, which: &HandBack) -> Vec<QueuedMessage> {
+    let receipts = &mut entry.send_receipts;
     let (back, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.unechoed)
         .into_iter()
-        .partition(|m| which.takes(m));
+        .partition(|m| which.takes(m) && !defer_hand_back(receipts, m));
     entry.unechoed = kept;
     if back.is_empty() {
         return back;
@@ -1165,6 +1183,12 @@ fn take_unechoed(entry: &mut SessionEntry, which: &HandBack) -> Vec<QueuedMessag
             ..m.unsent()
         })
         .collect()
+}
+
+/// A successor Lead took the message: this session never will.
+pub fn forwarded(entry: &mut SessionEntry, id: &str) {
+    entry.queued.retain(|m| !m.is(id));
+    take_unechoed(entry, &HandBack::Declined(id.to_string()));
 }
 
 /// The log stores no attachments, and a live echo has no createdAt: the chip supplies both.

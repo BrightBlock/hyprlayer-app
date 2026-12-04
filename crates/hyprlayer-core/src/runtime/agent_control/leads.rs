@@ -223,7 +223,7 @@ impl AgentControlService<'_> {
         prompt: Option<&str>,
         nonce: Option<&str>,
         context: SendContext,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let sessions = self.runtime.sessions();
         if let Some(row) = sessions.get(session_id).await?.filter(|row| row.lead) {
             let main = self.runtime.workstreams().find(&row.workstream_id).await?;
@@ -231,18 +231,10 @@ impl AgentControlService<'_> {
             let settings = self.runtime.settings.get().await.agent_control.lead();
             let rows = sessions.list(&main.id).await?;
             let previous = newest_lead(&rows);
-            let replacement = if previous.is_some_and(|lead| lead.id != session_id) {
-                let db = self.runtime.db.clone();
-                let id = session_id.to_string();
-                blocking(move || db.lead_replacement(&id)).await?
-            } else {
-                None
-            };
             if settings.enabled
                 && main.is_inplace()
                 && previous.is_some_and(|lead| {
-                    (lead.id == session_id && lead.harness != settings.harness(&main.project_path))
-                        || replacement.as_deref() == Some(lead.id.as_str())
+                    lead.id == session_id && lead.harness != settings.harness(&main.project_path)
                 })
             {
                 let reservation =
@@ -278,17 +270,19 @@ impl AgentControlService<'_> {
                     .session_actors
                     .release_user_turn(session_id, reservation)
                     .await;
-                return result.map(|_| ());
+                return result.map(Some);
             }
             self.note_human_turn(session_id);
             return sessions
                 .send(session_id, text, docs, prompt, nonce, context)
-                .await;
+                .await
+                .map(|()| None);
         }
         self.note_human_turn(session_id);
         sessions
             .send(session_id, text, docs, prompt, nonce, context)
             .await
+            .map(|()| None)
     }
 
     async fn deliver_lead(
@@ -342,15 +336,7 @@ impl AgentControlService<'_> {
                 .await?;
             return Ok(id);
         }
-        let mut configured = settings.model_settings(harness);
-        if harness == Harness::Codex {
-            let codex = self.runtime.settings.get().await.providers.codex;
-            configured.model = configured
-                .model
-                .or(codex.default_model)
-                .or_else(|| codex.selected_models.first().cloned());
-            configured.effort = configured.effort.or(codex.default_effort);
-        }
+        let chosen = settings.launch_model(harness, &self.runtime.settings.get().await.providers);
         let mut started = sessions
             .prepare_start_with(
                 StartStageSessionRequest {
@@ -359,8 +345,8 @@ impl AgentControlService<'_> {
                     input: text.to_string(),
                     attached_docs: docs.to_vec(),
                     harness: Some(harness),
-                    model: configured.model,
-                    effort: configured.effort,
+                    model: chosen.model,
+                    effort: chosen.effort,
                     permission_mode: Some(mode),
                     prompt_name: prompt.map(str::to_string),
                     client_message_id: nonce.map(str::to_string),
@@ -590,5 +576,80 @@ mod tests {
         assert_eq!(newest().as_deref(), Some("lead"));
         db.set_session_archived("lead", true).unwrap();
         assert_eq!(newest(), None);
+    }
+
+    /// The fake codex fails at launch, which still shows what the successor was to run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_send_to_the_leads_session_after_a_switch_hands_over_to_the_chosen_codex_model() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let codex = bin.join("codex");
+        std::fs::write(
+            &codex,
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'codex-cli 0.174.0' && exit 0\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let rt = super::super::test_runtime_with_path(root.path(), Some(bin.into())).await;
+        let repo = root.path().join("repo");
+        git2::Repository::init(&repo).unwrap();
+        let project = repo.display().to_string();
+        let main = rt
+            .db
+            .insert_workstream(NewWorkstream {
+                project_path: project.clone(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: project.clone(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Inplace,
+            })
+            .unwrap()
+            .id;
+        rt.db
+            .insert_session(NewSession {
+                id: "lead".into(),
+                workstream_id: main.clone(),
+                stage: Stage::General,
+                harness: Harness::Claude,
+                cwd: project.clone(),
+                first_input: None,
+            })
+            .unwrap();
+        rt.db.mark_session_lead("lead").unwrap();
+        rt.settings
+            .update(|s| {
+                let mut lead = s.agent_control.lead();
+                let chosen = crate::settings::LeadModelSettings {
+                    model: Some("gpt-6.2-sol".into()),
+                    effort: Some("high".into()),
+                };
+                lead.set_model_settings(Harness::Codex, chosen);
+                s.agent_control.lead = Some(lead);
+            })
+            .await
+            .unwrap();
+        let control = rt.agent_control();
+        control
+            .set_lead_harness(&project, Harness::Codex)
+            .await
+            .unwrap();
+
+        let sent = control
+            .send_session_message("lead", "carry on", &[], None, None, SendContext::default())
+            .await;
+
+        assert!(sent.is_err(), "the fake codex cannot converse");
+        let sessions = rt.db.list_sessions(&main).unwrap();
+        let successor = sessions.iter().find(|s| s.id != "lead").unwrap();
+        assert!(successor.lead);
+        assert_eq!(successor.harness, Harness::Codex);
+        assert_eq!(successor.model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(successor.effort.as_deref(), Some("high"));
     }
 }

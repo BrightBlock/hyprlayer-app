@@ -771,6 +771,25 @@ impl SessionTab {
                             nav.update(cx, |n, cx| n.show_toast(toast, cx));
                         }
                     }
+                    SessionNotice::LeadHandoff(successor) => {
+                        if let Some(nav) = this.shared.navigation.upgrade() {
+                            let workstream = &this.place.workstream;
+                            let tab = this.place.tab;
+                            nav.update(cx, |nav, cx| {
+                                let focused = nav.current_tabs().is_some_and(|(id, tabs)| {
+                                    id == workstream && tabs.active.get(&tabs.focused) == Some(&tab)
+                                });
+                                if focused {
+                                    nav.select_agent_tab(
+                                        workstream,
+                                        successor,
+                                        "Lead Engineer",
+                                        cx,
+                                    );
+                                }
+                            });
+                        }
+                    }
                     SessionNotice::Returned => {}
                 },
             ),

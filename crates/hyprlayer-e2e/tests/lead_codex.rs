@@ -78,8 +78,8 @@ async fn lead_codex() {
     set_harness(&mut j, &c, &project, Harness::Codex).await;
     let mut settings = c.get_app_settings().await.expect("settings");
     let mut lead = settings.agent_control.lead();
-    lead.engine_models.insert(
-        "codex".into(),
+    lead.set_model_settings(
+        Harness::Codex,
         hyprlayer_core::settings::LeadModelSettings {
             model: Some("gpt-6.2-sol".into()),
             effort: Some("high".into()),
@@ -89,35 +89,37 @@ async fn lead_codex() {
     c.set_app_settings(settings)
         .await
         .expect("save Codex Lead model");
-    j.call(
-        &c,
-        Request::SendUserMessage {
-            session_id: claude.clone(),
-            text: "E2E_SWITCH".into(),
-            attached_docs: vec![],
-            prompt_name: None,
-            client_message_id: None,
-            base_rev: None,
-        },
-    )
-    .await
-    .expect("send from the Claude Lead chat");
     let codex = c
-        .list_leads()
+        .send_chat_message(
+            claude.clone(),
+            "E2E_SWITCH".into(),
+            vec![],
+            None,
+            Some("lead-chat-handoff".into()),
+            None,
+        )
         .await
-        .expect("leads")
-        .into_iter()
-        .find(|lead| lead.project_path == project)
-        .and_then(|lead| lead.session_id)
-        .expect("a Codex Lead");
+        .expect("send from the Claude Lead chat")
+        .expect("successor receipt");
     assert_ne!(codex, claude);
     j.alias(&codex, "$CODEX_LEAD");
     turns_done(&c, &codex, 1).await;
+    for (id, expected) in [(&claude, 0), (&codex, 1)] {
+        let log = c
+            .get_session_log(id.clone())
+            .await
+            .expect("handoff transcript");
+        assert_eq!(log.iter().filter(|item| matches!(&item.event,
+            SessionEvent::UserMessage { client_message_id: Some(id), .. } if id == "lead-chat-handoff"
+        )).count(), expected);
+    }
     let launch = launches(&sandbox, &codex).pop().unwrap_or_default();
     let argv = strings(&launch["argv"]);
     let has = |part: &str| argv.iter().any(|arg| arg.contains(part));
     let thread = request(&sandbox, &codex, "thread/start");
     assert_eq!(thread["params"]["model"], "gpt-6.2-sol");
+    let first_turn = request(&sandbox, &codex, "turn/start");
+    assert_eq!(first_turn["params"]["effort"], "high");
     let posture = json!({
         "profile": has("default_permissions='hyprlayer-lead'"),
         "rootReadOnly": has("\":root\" = \"read\""),

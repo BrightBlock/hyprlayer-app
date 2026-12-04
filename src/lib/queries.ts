@@ -678,6 +678,10 @@ export function useLeads(enabled = true) {
   });
 }
 
+export function isSittingLead(sessionId: string): boolean {
+  return queryClient.getQueryData<LeadView[]>(["leads"])?.some((l) => l.sessionId === sessionId) ?? false;
+}
+
 export function useMessageLead() {
   return useMutation({
     // The guided tour watches for this key's success.
