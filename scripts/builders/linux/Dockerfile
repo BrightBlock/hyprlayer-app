@@ -4,7 +4,7 @@ ARG RUST_VERSION=1.99.0
 FROM rust:${RUST_VERSION}-slim-bookworm
 
 ARG NODE_VERSION=24.21.0
-ARG PNPM_VERSION=12.8.1
+ARG PNPM_VERSION=12.26.0
 ARG NFPM_VERSION=2.48.0
 
 # On amd64 the native gcc is already x86_64-linux-gnu-gcc. rpm only reads the built rpm back.

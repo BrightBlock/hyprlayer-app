@@ -1,31 +1,18 @@
-//! The OS sandbox a Lead's mediated commit runs in. Hooks and filters take their commands from the
-//! worktree, which the Lead writes, so Git runs under `codex sandbox` against a private copy of the
+//! The sandboxed half of a Lead's mediated commit. Hooks and filters take their commands from the
+//! worktree, which the Lead writes, so Git runs in the Lead sandbox against a private copy of the
 //! repository, with the real `.git` read-only. Afterwards the server itself publishes the new
 //! objects, the Lead's branch and the index.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
-use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+use super::lead_sandbox::{Reach, Sandbox};
 use super::lead_worktrees::config_entries;
 use super::{blocking, denied};
 use crate::error::{CoreError, Result};
 use crate::process::Exec;
-
-const PROFILE: &str = "hyprlayer-commit";
-#[cfg(unix)]
-const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Prints `confined` only when a write outside the profile's roots fails; Git then reports on
-/// stderr whether a local socket is out of reach too. Unix sockets lead to daemons that run
-/// anything for their user (D-Bus, systemd, Docker).
-#[cfg(unix)]
-const PROBE: &str = r#"touch "$1" 2>/dev/null && exit 3
-LC_ALL=C "$2" credential-cache --socket="$3" get </dev/null
-printf confined"#;
 
 /// A Lead's linked worktree, as the server resolved it outside any sandbox.
 #[derive(Clone)]
@@ -91,10 +78,9 @@ impl Drop for IndexLock {
     }
 }
 
-/// The folders of one worktree's sandbox. Only `repo` and `scratch` are writable inside it.
+/// The folders of one worktree's commits. Only `repo` and `scratch` are writable in the sandbox.
 #[derive(Clone)]
 struct Folders {
-    /// codex's home: the profile, and nothing of the user's.
     home: PathBuf,
     /// The private repository Git commits into. Each commit gets a new path, so nothing an
     /// earlier sandbox left running can write it.
@@ -117,22 +103,19 @@ impl Folders {
             }
             std::fs::create_dir_all(&dir).map(|()| dir)
         };
-        let scratch = base.join("scratch");
-        std::fs::create_dir_all(scratch.join("tmp"))?;
-        std::fs::create_dir_all(scratch.join("cache"))?;
         let repo = fresh("repo")?.join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&repo)?;
         Ok(Self {
             home: fresh("home")?,
             repo,
             staging: fresh("staging")?,
-            scratch,
+            scratch: base.join("scratch"),
         })
     }
 }
 
 pub(super) struct CommitSandbox {
-    codex: PathBuf,
+    sandbox: Sandbox,
     worktree: Worktree,
     folders: Folders,
 }
@@ -144,86 +127,33 @@ impl CommitSandbox {
         base: PathBuf,
         worktree: &Worktree,
     ) -> std::result::Result<Self, String> {
-        let codex = codex.ok_or("codex is not installed")?;
         if worktree.common.join("reftable").exists() {
             return Err("it does not support reftable repositories".into());
         }
-        let writable = worktree.root.clone();
-        let folders = blocking(move || {
-            let folders = Folders::create(&base)?;
-            std::fs::write(
-                folders.home.join("config.toml"),
-                profile(&writable, &folders),
-            )?;
-            Ok(folders)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        let sandbox = Self {
+        let folders = blocking(move || Folders::create(&base))
+            .await
+            .map_err(|e| e.to_string())?;
+        let sandbox = Sandbox::open(Reach {
             codex,
+            git: worktree.git.clone(),
+            search: worktree.search.clone(),
+            home: folders.home.clone(),
+            scratch: folders.scratch.clone(),
+            writable: vec![worktree.root.clone(), folders.repo.clone()],
+            read_only: vec![worktree.root.join(".git")],
+        })
+        .await?;
+        Ok(Self {
+            sandbox,
             worktree: worktree.clone(),
             folders,
-        };
-        sandbox.probe().await?;
-        Ok(sandbox)
-    }
-
-    #[cfg(unix)]
-    async fn probe(&self) -> std::result::Result<(), String> {
-        let canary = self.folders.home.join("canary");
-        // Short, as a socket's path must be.
-        let socket = PathBuf::from(format!("/tmp/hl-probe-{}", uuid::Uuid::new_v4().simple()));
-        let listener =
-            std::os::unix::net::UnixListener::bind(&socket).map_err(|e| e.to_string())?;
-        let ran = self
-            .command(Path::new("sh"))
-            .args(["-c", PROBE, "sh"])
-            .arg(&canary)
-            .arg(&self.worktree.git)
-            .arg(&socket)
-            .timeout(PROBE_TIMEOUT)
-            .run_unchecked()
-            .await;
-        drop(listener);
-        let _ = std::fs::remove_file(&socket);
-        let out = ran.map_err(|e| e.to_string())?;
-        let confined = out.exit_code == Some(0)
-            && out.stdout == "confined"
-            && out.stderr.contains("unable to connect to cache daemon")
-            && !canary.exists();
-        match confined {
-            true => Ok(()),
-            false => Err(format!(
-                "`codex sandbox` does not confine here: {}",
-                out.stderr.trim()
-            )),
-        }
-    }
-
-    #[cfg(not(unix))]
-    async fn probe(&self) -> std::result::Result<(), String> {
-        Err("there is none on Windows".into())
-    }
-
-    fn command(&self, program: &Path) -> Exec {
-        let folders = &self.folders;
-        Exec::new(&self.codex)
-            .cwd(&folders.home)
-            .env("PATH", &self.worktree.search)
-            .env("CODEX_HOME", &folders.home)
-            .env("TMPDIR", folders.scratch.join("tmp"))
-            .env("XDG_CACHE_HOME", folders.scratch.join("cache"))
-            // The managed proxy is what keeps local sockets and this machine's ports out of
-            // reach while the network stays up for hook managers' installs.
-            .args(["sandbox", "--enable", "network_proxy", "-C"])
-            .arg(&folders.home)
-            .args(["-P", PROFILE, "--"])
-            .arg(program)
+        })
     }
 
     /// `git` inside the sandbox, committing into the private repository.
     pub fn git(&self) -> Exec {
-        self.command(&self.worktree.git)
+        self.sandbox
+            .command(&self.worktree.git)
             .arg("-C")
             .arg(&self.worktree.root)
             .arg("--git-dir")
@@ -351,34 +281,6 @@ impl CommitSandbox {
             .await?;
         blocking(move || lock.replace_index(&index)).await
     }
-}
-
-fn profile(worktree: &Path, folders: &Folders) -> String {
-    let access = |path: &Path, access: &str| (path.to_string_lossy().into_owned(), access.into());
-    let filesystem: toml::Table = [
-        (":root".to_string(), "read".into()),
-        access(worktree, "write"),
-        access(&worktree.join(".git"), "read"),
-        access(&folders.repo, "write"),
-        access(&folders.scratch, "write"),
-    ]
-    .into_iter()
-    .collect();
-    let domains: toml::Table = [("*".to_string(), "allow".into())].into_iter().collect();
-    let network: toml::Table = [
-        ("enabled".to_string(), true.into()),
-        ("domains".to_string(), domains.into()),
-    ]
-    .into_iter()
-    .collect();
-    let rules: toml::Table = [
-        ("filesystem".to_string(), filesystem.into()),
-        ("network".to_string(), network.into()),
-    ]
-    .into_iter()
-    .collect();
-    let named: toml::Table = [(PROFILE.to_string(), rules.into())].into_iter().collect();
-    toml::Table::from_iter([("permissions".to_string(), named.into())]).to_string()
 }
 
 /// The real worktree's configuration, written out entry by entry: a `includeIf "gitdir:…"`

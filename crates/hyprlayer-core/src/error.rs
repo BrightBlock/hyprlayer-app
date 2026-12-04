@@ -129,6 +129,13 @@ pub enum CoreError {
     #[error("Another git command holds the index lock of {path}, so nothing was committed")]
     LeadCommitBusy { path: String },
 
+    #[error(
+        "The Lead's {} script was refused: it can run files the Lead writes, and no OS sandbox \
+         can confine it here ({why}).",
+        .kind.as_str()
+    )]
+    LeadScriptUnconfined { kind: ScriptKind, why: String },
+
     #[error("{path} is a folder project, so it has no Lead Engineer.")]
     LeadNeedsGit { path: String },
 
@@ -672,6 +679,11 @@ impl CoreError {
             CoreError::LeadCommitBusy { .. } => Some(
                 "Wait for that command to finish, then call commit_workstream again.".into(),
             ),
+            CoreError::LeadScriptUnconfined { .. } => Some(
+                "Install codex on this machine so the script runs in its sandbox, or ask the user \
+                 to run it."
+                    .into(),
+            ),
             CoreError::LeadNeedsGit { .. } => None,
             CoreError::LeadQueueItemGone { .. } => {
                 Some("Read the queue again; never start an item that left it.".into())
@@ -915,6 +927,7 @@ impl CoreError {
             CoreError::LeadDisabled => "lead_disabled",
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
             CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
+            CoreError::LeadScriptUnconfined { .. } => "lead_script_unconfined",
             CoreError::LeadNeedsGit { .. } => "lead_needs_git",
             CoreError::LeadNeedsBranch { .. } => "lead_needs_branch",
             CoreError::LeadQueueItemGone { .. } => "lead_queue_item_gone",

@@ -14,7 +14,7 @@ use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::runtime::builder::RuntimeBuilder;
 use hyprlayer_core::runtime::ports::LifecycleRunner;
 use hyprlayer_core::runtime::script_registry::RunPhase;
-use hyprlayer_core::runtime::scripts::{RunLifecycleRequest, ScriptSettingsRequest};
+use hyprlayer_core::runtime::scripts::{RunLifecycleRequest, ScriptSettingsRequest, StartedBy};
 use hyprlayer_core::runtime::sessions::StartStageSessionRequest;
 use hyprlayer_core::runtime::workstreams::{
     ArchiveWorkstreamRequest, CreateWorkstreamRequest, HeadBranchObservation,
@@ -866,6 +866,7 @@ async fn the_attach_overlay_reaches_a_lifecycle_script() {
         .run_lifecycle(RunLifecycleRequest {
             workstream: created.item,
             kind: ScriptKind::Setup,
+            by: StartedBy::Other,
         })
         .await
         .unwrap();
