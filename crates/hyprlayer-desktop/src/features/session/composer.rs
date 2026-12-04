@@ -1230,15 +1230,20 @@ impl Composer {
 
     /// The paste hook: images and copied files attach; text falls through to the input.
     pub fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
-        let mut images: Vec<Image> = Vec::new();
-        let mut paths: Vec<PathBuf> = Vec::new();
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::Image(image) => images.push(image.clone()),
-                ClipboardEntry::ExternalPaths(p) => paths.extend(p.paths().iter().cloned()),
-                ClipboardEntry::String(_) => {}
-            }
-        }
+        let images: Vec<Image> = (item.entries().iter())
+            .filter_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some(image.clone()),
+                _ => None,
+            })
+            .collect();
+        let paths: Vec<PathBuf> = (item.entries().iter())
+            .filter_map(|entry| match entry {
+                ClipboardEntry::ExternalPaths(p) => Some(p.paths()),
+                _ => None,
+            })
+            .flatten()
+            .cloned()
+            .collect();
         if !images.is_empty() {
             for image in images {
                 self.save_image(image, cx);

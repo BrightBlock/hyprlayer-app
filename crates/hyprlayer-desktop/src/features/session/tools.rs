@@ -374,36 +374,28 @@ pub fn explore_label(kinds: &[Explore], active: bool) -> String {
         }
     }
     let verb = |now: &str, done: &str| if active { now } else { done }.to_string();
-    let mut parts = Vec::new();
-    if read > 0 {
-        parts.push(format!(
-            "{} {}",
-            verb("reading", "read"),
-            count(read, "file", "files")
-        ));
-    }
-    if search > 0 {
-        parts.push(format!(
-            "{} for {}",
-            verb("searching", "searched"),
-            count(search, "pattern", "patterns")
-        ));
-    }
-    if list > 0 {
-        parts.push(format!(
-            "{} {}",
-            verb("listing", "listed"),
-            count(list, "directory", "directories")
-        ));
-    }
-    for (server, n) in servers {
-        let times = if n > 1 {
-            format!(" {n} times")
-        } else {
-            String::new()
+    let counted = [
+        (read > 0).then(|| {
+            let files = count(read, "file", "files");
+            format!("{} {files}", verb("reading", "read"))
+        }),
+        (search > 0).then(|| {
+            let patterns = count(search, "pattern", "patterns");
+            format!("{} for {patterns}", verb("searching", "searched"))
+        }),
+        (list > 0).then(|| {
+            let directories = count(list, "directory", "directories");
+            format!("{} {directories}", verb("listing", "listed"))
+        }),
+    ];
+    let called = servers.into_iter().map(|(server, n)| {
+        let times = match n {
+            0 | 1 => String::new(),
+            _ => format!(" {n} times"),
         };
-        parts.push(format!("{} {server}{times}", verb("calling", "called")));
-    }
+        format!("{} {server}{times}", verb("calling", "called"))
+    });
+    let parts: Vec<String> = counted.into_iter().flatten().chain(called).collect();
     let text = parts.join(", ");
     let mut chars = text.chars();
     let head: String = chars

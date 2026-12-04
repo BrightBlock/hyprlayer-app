@@ -212,22 +212,13 @@ impl Config {
 /// them. A remote target omits the two that name this machine.
 pub fn env_overlay(target: &Target, dark: bool) -> BTreeMap<String, String> {
     let local = !matches!(target, Target::Remote(_));
-    let mut overlay = BTreeMap::new();
-    for key in ["SSH_AUTH_SOCK", "DISPLAY", "TERM", "LANG"] {
-        if !local && matches!(key, "SSH_AUTH_SOCK" | "DISPLAY") {
-            continue;
-        }
-        if let Ok(value) = std::env::var(key) {
-            overlay.insert(key.to_string(), value);
-        }
-    }
-    for (key, value) in std::env::vars() {
-        if key.starts_with("LC_") {
-            overlay.insert(key, value);
-        }
-    }
-    overlay.extend([colorfgbg(dark)]);
-    overlay
+    ["SSH_AUTH_SOCK", "DISPLAY", "TERM", "LANG"]
+        .into_iter()
+        .filter(|key| local || !matches!(*key, "SSH_AUTH_SOCK" | "DISPLAY"))
+        .filter_map(|key| Some((key.to_string(), std::env::var(key).ok()?)))
+        .chain(std::env::vars().filter(|(key, _)| key.starts_with("LC_")))
+        .chain([colorfgbg(dark)])
+        .collect()
 }
 
 /// rxvt's "fg;bg" palette indices, which claude's "auto" theme and vim read before any OSC 11 reply.
