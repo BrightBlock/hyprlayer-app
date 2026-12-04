@@ -171,6 +171,15 @@ fn open(shell: &mut Shell, ws: &str, session: &str, reply: &str) -> (bool, Value
     shell.wait(SETTLE, |d| row_id(d, "assistant", reply).is_some())
 }
 
+/// The first row painted: the one at the top of the transcript's view.
+fn top_row(shell: &mut Shell) -> Option<String> {
+    rows(&shell.dump())
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .find(|id| shell.bounds_of(&format!("row:{id}")).is_some())
+        .map(str::to_string)
+}
+
 #[test]
 fn gpui_transcript() {
     let io = Io::start();
@@ -1232,6 +1241,26 @@ fn gpui_transcript() {
             && d["session"]["following"] == true
             && !painted(&d, "transcript:latest"),
         json!({ "back": back, "retailed": retailed, "newest": newest, "pagedBounded": widest < 240 }),
+    );
+
+    j.step("a narrower window reflows what a reader is on without taking their place, and focusing the composer leaves it");
+    shell.scroll(middle, 40.);
+    let (away, _) = shell.wait(SETTLE, |d| d["session"]["following"] == false);
+    let reading = top_row(&mut shell);
+    shell.resize(640., 860.);
+    shell.next_frames(3);
+    let narrow = top_row(&mut shell);
+    let focused = shell.click("composer:input");
+    shell.next_frames(3);
+    let typing = top_row(&mut shell);
+    shell.resize(1400., 860.);
+    shell.next_frames(3);
+    let wide = top_row(&mut shell);
+    let held = |now: &Option<String>| reading.is_some() && *now == reading;
+    j.guard(
+        "the row at the top of the view stays there through a narrow window, a composer click and back",
+        away && focused && held(&narrow) && held(&typing) && held(&wide),
+        json!({ "away": away, "narrow": held(&narrow), "focused": held(&typing), "wide": held(&wide) }),
     );
 
     shell.quit();

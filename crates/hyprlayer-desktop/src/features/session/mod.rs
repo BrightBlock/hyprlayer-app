@@ -11,6 +11,7 @@ pub mod history;
 pub mod kept;
 pub mod live;
 pub mod model;
+mod place;
 pub mod question;
 pub mod ready;
 pub mod rows;
