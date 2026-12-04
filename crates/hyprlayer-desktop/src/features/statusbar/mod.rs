@@ -465,22 +465,28 @@ impl Navigation {
                                 .text_color(t.ink_dim)
                                 .child(body),
                         ))
-                        .child(tracked(
-                            "recovery-retry",
-                            button(
+                        .child(
+                            div().flex().child(tracked(
                                 "recovery-retry",
-                                if attempting {
-                                    "Reconnecting…"
-                                } else {
-                                    "Retry now"
-                                },
-                                Variant::Subtle,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.connection.update(cx, |c, cx| c.connect(cx))
-                            })),
-                        )),
+                                button(
+                                    "recovery-retry",
+                                    if attempting {
+                                        "Reconnecting…"
+                                    } else {
+                                        "Retry now"
+                                    },
+                                    Variant::Subtle,
+                                    cx,
+                                )
+                                // Unoccluded, a click on Retry also lands on what sits beneath it.
+                                .occlude()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.connection.update(cx, |c, cx| c.connect(cx))
+                                    },
+                                )),
+                            )),
+                        ),
                 )
                 .into_any_element(),
             );
