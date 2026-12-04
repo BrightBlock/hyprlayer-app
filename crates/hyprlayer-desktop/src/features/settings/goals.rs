@@ -63,24 +63,30 @@ impl Limit {
     }
 
     fn spin(self) -> Spin {
-        let (min, max, step) = match self {
-            Self::Iterations => (1.0, 200.0, 1.0),
-            Self::Budget => (0.01, f64::INFINITY, 0.01),
-            Self::Tokens => (1.0, u32::MAX.into(), 1.0),
-            Self::Minutes => (1.0, 2880.0, 1.0),
+        let (min, max, step, whole) = match self {
+            Self::Iterations => (1.0, 200.0, 1.0, true),
+            Self::Budget => (0.01, f64::INFINITY, 0.01, false),
+            Self::Tokens => (1.0, u32::MAX.into(), 1.0, true),
+            Self::Minutes => (1.0, 2880.0, 1.0, false),
         };
-        Spin { min, max, step }
+        Spin {
+            min,
+            max,
+            step,
+            whole,
+        }
     }
 
     /// The stored value `text` asks for, or `None` when it's out of range.
     fn parse(self, text: &str) -> Option<f64> {
         let n = text.trim().parse::<f64>().ok().filter(|n| n.is_finite())?;
-        let whole = n.fract() == 0.0 && self.spin().holds(n);
+        let spin = self.spin();
+        let fits = spin.holds(n) && (!spin.whole || n.fract() == 0.0);
         match self {
-            Self::Iterations | Self::Tokens => whole.then_some(n),
+            Self::Iterations | Self::Tokens => fits.then_some(n),
             // Any positive amount may be typed; only the arrows stop at a cent.
             Self::Budget => (n > 0.0).then_some(n),
-            Self::Minutes => self.spin().holds(n).then(|| (n * 60.0).round()),
+            Self::Minutes => fits.then(|| (n * 60.0).round()),
         }
     }
 

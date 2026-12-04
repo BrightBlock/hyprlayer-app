@@ -175,11 +175,13 @@ async fn server_settings(j: &mut Journey, client: &RpcClient) -> AppSettings {
     serde_json::from_value(raw).expect("decode the settings")
 }
 
-/// How a number field is driven: an arrow click, an Up/Down key, or typing then Enter.
+/// How a number field is driven: an arrow click, an Up/Down key, typing then Enter, or typing a
+/// draft and clicking an arrow over it.
 enum Act {
     Arrow(&'static str),
     Key(&'static str),
     Type(&'static str),
+    Draft(&'static str, &'static str),
 }
 
 impl Act {
@@ -192,14 +194,22 @@ impl Act {
                 focused
             }
             Self::Type(text) => {
-                let focused = shell.click(id);
-                shell.key(select_all());
-                shell.type_text(text);
+                let focused = replace_text(shell, id, text);
                 shell.key("enter");
                 focused
             }
+            Self::Draft(text, way) => {
+                replace_text(shell, id, text) && shell.click(&format!("{id}:{way}"))
+            }
         }
     }
+}
+
+fn replace_text(shell: &mut Shell, id: &str, text: &str) -> bool {
+    let focused = shell.click(id);
+    shell.key(select_all());
+    shell.type_text(text);
+    focused
 }
 
 /// Runs each act until the field and the server both show its value; stops at the first that doesn't.
@@ -779,6 +789,8 @@ fn server_settings_through_the_ui(
             (Act::Key("up"), 3.0),
             (Act::Key("down"), 2.0),
             (Act::Type("999"), 2.0),
+            (Act::Draft("7.5", "up"), 8.0),
+            (Act::Draft("7.5", "down"), 7.0),
         ];
         let id = format!("settings:agent-control:{name}");
         let (ok, seen) = drive_number(io, j, shell, client, (&id, name), stored, &acts);

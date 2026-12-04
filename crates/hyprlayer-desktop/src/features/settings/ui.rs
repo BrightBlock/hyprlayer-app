@@ -1032,6 +1032,8 @@ pub struct Spin {
     pub min: f64,
     pub max: f64,
     pub step: f64,
+    /// Only whole numbers are stored, so a fractional draft steps to its neighbour.
+    pub whole: bool,
 }
 
 impl Spin {
@@ -1042,8 +1044,13 @@ impl Spin {
     /// `from` moved one step `way` (1 or -1) and stopped at the bounds; `None` unless that
     /// moves it that way, as HTML's `stepUp` and `stepDown` do.
     fn stepped(self, from: f64, way: f64) -> Option<f64> {
+        let to = match self.whole && from.fract() != 0.0 {
+            true if way > 0.0 => from.ceil(),
+            true => from.floor(),
+            false => from + way * self.step,
+        };
         // Rounded to millionths so repeated cents don't drift.
-        let next = (((from + way * self.step) * 1e6).round() / 1e6).clamp(self.min, self.max);
+        let next = ((to * 1e6).round() / 1e6).clamp(self.min, self.max);
         ((next - from) * way > 0.0).then_some(next)
     }
 }

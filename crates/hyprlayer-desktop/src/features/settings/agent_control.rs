@@ -57,6 +57,7 @@ const RANGE: Spin = Spin {
     min: 1.0,
     max: 50.0,
     step: 1.0,
+    whole: true,
 };
 
 /// The integer fields.
