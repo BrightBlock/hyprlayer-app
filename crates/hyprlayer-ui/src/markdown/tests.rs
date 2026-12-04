@@ -13,7 +13,7 @@ use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::text::TextViewState;
 use gpui_component::Root;
 
-use super::{view, Store};
+use super::{plain, view, Store};
 use crate::code;
 use crate::theme::{self, Mode, Tokens};
 
@@ -261,4 +261,11 @@ fn mounted_rows_keep_a_row_scrolled_out_of_view(cx: &mut TestAppContext) {
         !text.contains("row43"),
         "the selection ran past its end: {text:?}"
     );
+}
+
+#[test]
+fn plain_text_ending_in_line_breaks_ends_without_a_hard_break() {
+    for text in ["one\ntwo\n", "one\ntwo\r\n", "one\ntwo\n\n\n"] {
+        assert_eq!(plain(text), "one\\\ntwo", "{text:?}");
+    }
 }

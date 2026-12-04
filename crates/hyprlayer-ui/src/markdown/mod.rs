@@ -173,10 +173,15 @@ pub fn dump(cx: &App) -> serde_json::Value {
 }
 
 /// `text` as Markdown that renders as itself, so plain text (a prompt, thinking) joins the same
-/// window selection as the prose around it: punctuation escaped, every line break kept.
+/// window selection as the prose around it: punctuation escaped, line breaks kept except
+/// trailing ones, where a hard break would render as a literal `\`.
 pub fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 8);
-    for (i, paragraph) in text.split("\n\n").enumerate() {
+    for (i, paragraph) in text
+        .trim_end_matches(['\r', '\n'])
+        .split("\n\n")
+        .enumerate()
+    {
         if i > 0 {
             out.push_str("\n\n");
         }
