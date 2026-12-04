@@ -766,6 +766,17 @@ fn server_settings_through_the_ui(
             && read.providers.claude.default_plan_mode != before.providers.claude.default_plan_mode,
         json!({}),
     );
+
+    j.step("Harnesses: Run claude login opens a sign-in terminal, and Escape closes it");
+    shell.click("settings:harness:claude:login");
+    let (open, _) = shell.wait(SETTLE, |d| painted(d, "settings:harness:login:terminal"));
+    shell.key("escape");
+    let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "settings:harness:login:terminal"));
+    j.guard(
+        "the sign-in dialog opens its terminal, then closes",
+        open && closed,
+        json!({ "opened": open, "closed": closed }),
+    );
 }
 
 /// The settings chord opens quick settings, whose All settings link opens the page.

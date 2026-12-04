@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 
 use super::super::ui;
 use super::super::Ctx;
+use super::super::HarnessTab;
 use super::{call_in, error_note, on, primary, Op};
 use crate::error::UiError;
 use crate::query::Query;
@@ -211,6 +212,7 @@ impl SignIn {
                 self.poll = None;
                 self.settles.auth.update(cx, |q, cx| q.invalidate(cx));
                 self.settles.catalog.update(cx, |q, cx| q.invalidate(cx));
+                super::reauth::succeeded(&self.ctx, HarnessTab::Opencode, cx);
                 for _ in 0..self.closes {
                     window.close_dialog(cx);
                 }

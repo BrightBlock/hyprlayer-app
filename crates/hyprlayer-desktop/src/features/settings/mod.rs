@@ -15,6 +15,7 @@ mod harnesses;
 mod keyboard;
 mod models;
 mod notifications;
+pub mod reauth;
 pub mod store;
 pub mod ui;
 pub mod updates;
@@ -196,6 +197,7 @@ pub struct SettingsPage {
     ctx: Ctx,
     pub section: Section,
     pub harness: HarnessTab,
+    pub reauth: Option<reauth::Reauth>,
     pages: HashMap<Section, Page>,
 }
 
@@ -224,6 +226,7 @@ impl SettingsPage {
             },
             section: Section::General,
             harness: HarnessTab::Claude,
+            reauth: None,
             pages: HashMap::new(),
         }
     }

@@ -572,8 +572,8 @@ impl Navigation {
         let tabs = self.tabs(workstream).clone();
         let focused = tabs.focused == pane && tabs.layout.leaves().len() > 1;
         let pane_focused = tabs.focused == pane || tabs.layout.leaves().len() <= 1;
-        let active = tabs.active.get(&pane).copied();
-        let tab = tabs.tabs.iter().find(|tab| Some(tab.id) == active).cloned();
+        let tab = tabs.active_in(pane).cloned();
+        let active = tab.as_ref().map(|tab| tab.id);
         let body = tab
             .as_ref()
             .map(|tab| self.tab_view(workstream, tab, window, cx));
@@ -908,7 +908,18 @@ impl Navigation {
                                 .children(close_pane),
                         ),
                 )
-                .child(div().flex_1().min_h_0().children(body)),
+                .child(div().flex_1().min_h_0().map(|el| {
+                    match body {
+                        Some(body) => el.child(body),
+                        None => el
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .typed(Type::Body)
+                            .text_color(t.ink_dim)
+                            .child("No agent in this pane"),
+                    }
+                })),
         )
         .into_any_element()
     }

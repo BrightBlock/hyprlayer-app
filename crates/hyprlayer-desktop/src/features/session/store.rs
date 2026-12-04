@@ -213,6 +213,8 @@ pub struct SessionEntry {
     pub held: Vec<Arrival>,
     /// Only a sync server keeps one.
     pub sync: Option<SyncState>,
+    /// When the revision this view lacks last moved.
+    pub held_at: Option<f64>,
     pub draft: bool,
     /// Set by Stop until the user sends again: what comes back meanwhile is theirs to edit.
     pub stopped: bool,
@@ -655,6 +657,7 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         turn_author: folded.turn_author,
         held: Vec::new(),
         sync: None,
+        held_at: None,
         draft: false,
         stopped: false,
         pull: Pull::Idle,
@@ -1817,9 +1820,12 @@ pub fn sync_input(entry: &mut SessionEntry, input: SyncInput, ctx: &Ctx) -> Vec<
     let remote = matches!(input, SyncInput::Remote { .. });
     let draft = entry.draft;
     let sync = entry.sync.get_or_insert_with(|| SyncState::fresh(draft));
+    let known = sync.remote_rev;
     let raw = transition(sync, input);
+    let moved = sync.remote_rev > known && sync.remote_rev > sync.local_rev;
     let caught_up = remote && sync.remote_rev <= sync.local_rev;
     let flashed = sync.synced_with.clone();
+    entry.held_at = moved.then_some(ctx.now).or(entry.held_at);
     let mut effects = Vec::new();
     for effect in raw {
         match effect {

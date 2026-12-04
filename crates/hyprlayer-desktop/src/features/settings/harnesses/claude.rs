@@ -19,14 +19,16 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
+use super::super::ui::Click;
 use super::super::ui::{self, Committed, Field, Pick};
 use super::super::Ctx;
+use super::super::HarnessTab;
 use super::models::{detail, effort_choices, model_choices, name};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     attempt, auth_card, binary_card, counted_title, detail_rows, disclosure, docs, error_note,
-    item_row, link, loading, on, on_pick, patch, primary, providers, query, query_dump,
-    run_in_terminal, spinning,
+    item_row, link, loading, login, login_button, on, on_pick, patch, primary, providers, query,
+    query_dump, reauth, spinning,
 };
 use crate::catalog::{
     claude_models, claude_probe, known_model_keys, model_option, normalize_visible_model_keys,
@@ -279,8 +281,29 @@ impl ClaudeTab {
                 ))
             })
             .children(error_note(q.error(), cx))
-            // G5: "Run claude login" opens `claude auth login` in an embedded terminal.
-            .child(run_in_terminal("claude auth login", cx))
+            .child(login_button(
+                "settings:harness:claude:login",
+                "Run claude login",
+                self.run_login(&status),
+                cx,
+            ))
+    }
+
+    fn run_login(&self, status: &Entity<Query<(), ClaudeAuthStatus>>) -> Click {
+        let (ctx, status) = (self.ctx.clone(), status.clone());
+        ui::click(move |window, cx| {
+            let (done, status) = (ctx.clone(), status.clone());
+            let spec = login::Spec {
+                title: "Sign in to Claude Code",
+                command: "claude auth login",
+                tail: "in a terminal.",
+            };
+            let signed_in = move |cx: &mut App| {
+                status.update(cx, |q, cx| q.invalidate(cx));
+                reauth::succeeded(&done, HarnessTab::Claude, cx);
+            };
+            login::open(&ctx, spec, signed_in, window, cx);
+        })
     }
 
     fn api_key_panel(&self, claude: &ClaudeSettings, cx: &mut Context<Self>) -> Div {

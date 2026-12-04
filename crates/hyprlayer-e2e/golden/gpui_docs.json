@@ -10,10 +10,10 @@
           "evidence": {}
         },
         {
-          "guard": "the tab shows the body alone, titled by its frontmatter, clean",
+          "guard": "the tab shows the body alone, titled as its card was, clean",
           "ok": true,
           "evidence": {
-            "title": "GPUI editor plan",
+            "title": "gpui editor plan",
             "status": null
           }
         },

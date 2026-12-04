@@ -585,6 +585,14 @@ impl SessionModel {
         self.check_logins(cx);
     }
 
+    /// `forgetCard`: the turn settled with no sign-in card left.
+    pub fn sign_in_card_closed(&self) -> bool {
+        self.entry
+            .as_ref()
+            .is_some_and(|e| !store::is_working(&e.view))
+            && self.auth_card().is_none()
+    }
+
     fn auth_card(&self) -> Option<Harness> {
         let entry = self.entry.as_ref()?;
         store::open_auth_prompt(&entry.view).and(entry.harness)

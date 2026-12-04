@@ -11,10 +11,10 @@ use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity,
-    EventEmitter, FocusHandle, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task as GpuiTask, WeakEntity,
-    Window,
+    EventEmitter, FocusHandle, Focusable as _, FontWeight, Hsla, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task as GpuiTask, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
@@ -275,6 +275,7 @@ enum Notice {
     Behind {
         count: u64,
         device: String,
+        at: Option<f64>,
     },
     Retry {
         count: u64,
@@ -305,7 +306,12 @@ impl Notice {
     }
 }
 
-fn notice(sync: &SyncState, terminal: bool, dismissed: Option<u64>) -> Option<Notice> {
+fn notice(
+    sync: &SyncState,
+    held_at: Option<f64>,
+    terminal: bool,
+    dismissed: Option<u64>,
+) -> Option<Notice> {
     if sync.gone || terminal {
         return None;
     }
@@ -333,7 +339,11 @@ fn notice(sync: &SyncState, terminal: bool, dismissed: Option<u64>) -> Option<No
                 seconds: retry.delay.as_secs(),
             }),
             None if dismissed.is_some_and(|rev| sync.remote_rev <= rev) => None,
-            None => Some(Notice::Behind { count, device }),
+            None => Some(Notice::Behind {
+                count,
+                device,
+                at: held_at,
+            }),
         },
         SyncPhase::Syncing if count > 0 => Some(Notice::Syncing { count }),
         _ => sync
@@ -343,8 +353,16 @@ fn notice(sync: &SyncState, terminal: bool, dismissed: Option<u64>) -> Option<No
     }
 }
 
+fn noun(n: u64) -> &'static str {
+    if n == 1 {
+        "turn"
+    } else {
+        "turns"
+    }
+}
+
 fn turns(n: u64) -> String {
-    format!("{n} {}", if n == 1 { "turn" } else { "turns" })
+    format!("{n} {}", noun(n))
 }
 
 #[derive(Default)]
@@ -760,6 +778,17 @@ impl Composer {
         activity::status(entry, &self.clock, ctx)
     }
 
+    fn sync_notice(&self, cx: &App) -> Option<Notice> {
+        let entry = self.entry(cx)?;
+        let terminal = is_terminal(entry.view.state);
+        notice(
+            entry.sync.as_ref()?,
+            entry.held_at,
+            terminal,
+            self.dismissed,
+        )
+    }
+
     /// `useSessionBackgroundTasks`: none once the harness is gone.
     fn background(&self, cx: &App) -> &[(Task, f64)] {
         match self
@@ -771,10 +800,14 @@ impl Composer {
         }
     }
 
-    /// The bar's elapsed time and the task list's tick each second, only while one shows.
+    /// The bar's elapsed time, the task list's tick and a held notice's age, only while one shows.
     fn retick(&mut self, cx: &mut Context<Self>) {
         let ticking = self.activity(cx).is_some_and(|a| a.since.is_some())
-            || (self.open == Popup::Background && !self.background(cx).is_empty());
+            || (self.open == Popup::Background && !self.background(cx).is_empty())
+            || matches!(
+                self.sync_notice(cx),
+                Some(Notice::Behind { at: Some(_), .. })
+            );
         match (ticking, self._tick.is_some()) {
             (true, false) => {
                 self._tick = Some(cx.spawn(async move |this, cx| loop {
@@ -1686,13 +1719,7 @@ impl Composer {
 
     pub fn dump(&self, cx: &App) -> Value {
         let menu = self.menu(cx);
-        let entry = self.entry(cx);
-        let notice = entry.and_then(|e| {
-            let terminal = is_terminal(e.view.state);
-            e.sync
-                .as_ref()
-                .and_then(|s| notice(s, terminal, self.dismissed))
-        });
+        let notice = self.sync_notice(cx);
         let mut dump = json!({
             "text": self.text(cx),
             "attachments": self.attachments,
@@ -1738,6 +1765,7 @@ impl Composer {
             let model = model.clone();
             let b = Button::new("composer:pull")
                 .relative()
+                .when(primary, |b| b.icon(icon(Key::ArrowDown, Size::Xs)))
                 .label(label.to_string())
                 .small()
                 .on_click(move |_, _, cx| {
@@ -1764,16 +1792,38 @@ impl Composer {
         };
         let dot = |c| div().size(zpx(6.)).rounded_full().bg(c);
         match notice {
-            Notice::Behind { count, device } => {
-                let lead = if *count > 0 {
-                    format!("{} new from ", turns(*count))
-                } else {
-                    "New from ".into()
-                };
+            Notice::Behind { count, device, at } => {
                 let rev = self
                     .entry(cx)
                     .and_then(|e| e.sync.as_ref())
                     .map(|s| s.remote_rev);
+                let line = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .map(|el| match *count {
+                        0 => el.child("New from\u{a0}"),
+                        n => el
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.ink)
+                                    .child(format!("{n} new {}", noun(n))),
+                            )
+                            .child("\u{a0}from\u{a0}"),
+                    })
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(fonts::MONO)
+                            .text_color(t.ink)
+                            .child(device.clone()),
+                    )
+                    .children(
+                        at.map(|at| div().child(format!("\u{a0}· {}", format::relative_time(at)))),
+                    );
                 div()
                     .flex()
                     .items_center()
@@ -1788,13 +1838,7 @@ impl Composer {
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child(dot(t.info))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("{lead}{device}")),
-                    )
+                    .child(line)
                     .child(pull("Load", true, false, cx))
                     .child(tracked(
                         "composer:dismiss",
@@ -1930,8 +1974,7 @@ impl Render for Composer {
         let entry = self.entry(cx);
         let busy = entry.is_some_and(|e| store::is_busy(&e.view));
         let sync = entry.and_then(|e| e.sync.as_ref());
-        let terminal = entry.is_some_and(|e| is_terminal(e.view.state));
-        let notice = sync.and_then(|s| notice(s, terminal, self.dismissed));
+        let notice = self.sync_notice(cx);
         let guard = sync.is_some_and(|s| s.phase == SyncPhase::Guard);
         let blocked = sync.is_some_and(|s| !s.can_send());
         let text = self.text(cx);

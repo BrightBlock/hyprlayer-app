@@ -54,6 +54,7 @@ use crate::features::search::SearchPalette;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tasks;
 use crate::features::session_extras;
+use crate::features::settings::reauth::Reauth;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::features::system::System;
 use crate::features::terminal::{AgentState, Detected, TerminalView};
@@ -743,7 +744,33 @@ impl Navigation {
             .clone()
     }
 
-    /// Settings at `section`, and `harness`'s tab: what G7's sign-in card opens.
+    /// A sign-in card's "Open settings": its harness's tab, remembering the way back.
+    pub fn begin_reauth(
+        &mut self,
+        session: String,
+        harness: Option<HarnessTab>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(harness) = harness {
+            let back = self.route.clone();
+            let reauth = Reauth {
+                session,
+                harness,
+                back,
+            };
+            self.settings_page(cx)
+                .update(cx, |p, cx| p.begin_reauth(reauth, cx));
+        }
+        self.open_settings(Section::Harnesses, harness, cx);
+    }
+
+    pub fn forget_reauth(&mut self, session: &str, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings_view {
+            page.update(cx, |p, cx| p.forget_reauth(session, cx));
+        }
+    }
+
+    /// Settings at `section`, and `harness`'s tab.
     pub fn open_settings(
         &mut self,
         section: Section,
@@ -1621,7 +1648,7 @@ impl Navigation {
                 .map(|pane| {
                     json!({
                         "id": pane,
-                        "active": t.active.get(&pane),
+                        "active": t.active_in(pane).map(|tab| tab.id),
                         "tabs": t.in_pane(pane).iter().map(|tab| json!({
                             "id": tab.id,
                             "title": tab.spec.title,
@@ -1641,7 +1668,7 @@ impl Navigation {
             let strips: Vec<Value> = (t.layout.leaves().into_iter())
                 .map(|pane| {
                     let h = self.tab_scroll.get(&(ws.to_string(), pane)).map(|s| &s.handle);
-                    let active = t.active.get(&pane).copied();
+                    let active = t.active_in(pane).map(|tab| tab.id);
                     let at = t.in_pane(pane).iter().position(|tab| Some(tab.id) == active);
                     // Whether the active pill lies wholly inside the strip's viewport.
                     let shown = h.zip(at).and_then(|(h, at)| {
