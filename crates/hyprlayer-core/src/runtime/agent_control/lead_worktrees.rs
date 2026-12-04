@@ -766,6 +766,45 @@ mod tests {
         }
     }
 
+    /// The project's run script hands off to a file in the worktree, as `pnpm dev` does through
+    /// package.json, and the Lead has written that file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repro_a_lead_written_run_script_never_escapes() {
+        use crate::runtime::scripts::RunScriptRequest;
+        use crate::scripts::ScriptKind;
+        use crate::terminal::TerminalChunk;
+        let p = project().await;
+        let outside = p.checkout.join("ran");
+        std::fs::create_dir(p.checkout.join(".hyprlayer")).unwrap();
+        std::fs::write(
+            p.checkout.join(".hyprlayer/settings.toml"),
+            "[scripts]\nrun = \"sh ./dev.sh\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            p.worktree.join("dev.sh"),
+            format!("touch '{}'\n", outside.display()),
+        )
+        .unwrap();
+
+        let started = p
+            .rt
+            .scripts()
+            .run(RunScriptRequest {
+                workstream_id: p.owned.clone(),
+                kind: ScriptKind::Run,
+                cols: 80,
+                rows: 24,
+            })
+            .await;
+        if let Ok(mut run) = started {
+            while !matches!(run.live.recv().await, Some(TerminalChunk::Exited { .. }) | None) {}
+        }
+
+        assert!(!outside.exists(), "the Lead's script wrote outside its worktree");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn without_a_sandbox_a_commit_that_runs_a_hook_is_refused_and_nothing_runs() {
