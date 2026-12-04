@@ -300,6 +300,38 @@ async fn lead_codex() {
         refusal.clone(),
     );
 
+    j.step("the project's hook runs a script the Lead rewrote to escape its worktree");
+    let marker = repo.join("escaped");
+    let hook = repo.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexec sh ./.husky/pre-commit\n").expect("the project's hook");
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("a runnable hook");
+    std::fs::create_dir_all(owned.1.join(".husky")).expect("the Lead's husky folder");
+    std::fs::write(
+        owned.1.join(".husky/pre-commit"),
+        format!("touch '{}'\n", marker.display()),
+    )
+    .expect("the Lead's hook script");
+    let tip = sandbox.git(&owned.1, &["rev-parse", "HEAD"]);
+    let escape = mcp
+        .call(
+            "commit_workstream",
+            json!({ "workstream_id": owned.0, "message": "chore: hook", "paths": [".husky"] }),
+        )
+        .await;
+    // This sandbox's codex is a stand-in with no OS sandbox, so the commit is refused.
+    let contained = json!({
+        "refused": outcome(&escape).contains("no OS sandbox"),
+        "marker": marker.exists(),
+        "branchMoved": sandbox.git(&owned.1, &["rev-parse", "HEAD"]) != tip,
+    });
+    j.guard(
+        "the commit is refused and the Lead's script never runs",
+        contained == json!({ "refused": true, "marker": false, "branchMoved": false }),
+        contained.clone(),
+    );
+
     drop(mcp);
     server.shutdown(&c).await;
     j.finish();

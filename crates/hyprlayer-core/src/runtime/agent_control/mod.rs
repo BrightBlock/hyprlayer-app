@@ -1,6 +1,7 @@
 //! Caller identity and the control-level policy for agents that call back into the runtime.
 
 pub(crate) mod codex_remote;
+mod commit_sandbox;
 pub mod inject;
 mod lead_memory;
 mod lead_worktrees;

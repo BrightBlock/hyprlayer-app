@@ -141,6 +141,20 @@
         }
       ],
       "step": "codex will not trust the guard's hook"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "branchMoved": false,
+            "marker": false,
+            "refused": true
+          },
+          "guard": "the commit is refused and the Lead's script never runs",
+          "ok": true
+        }
+      ],
+      "step": "the project's hook runs a script the Lead rewrote to escape its worktree"
     }
   ]
 }

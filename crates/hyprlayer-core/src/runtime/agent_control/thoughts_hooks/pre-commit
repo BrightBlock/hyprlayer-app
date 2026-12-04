@@ -1,0 +1,16 @@
+#!/bin/bash
+# hyprlayer thoughts protection - prevent committing thoughts directory
+# Version: 2
+
+if git diff --cached --name-only | grep -q "^thoughts/"; then
+    echo "Cannot commit thoughts/ to code repository"
+    echo "The thoughts directory should only exist in your separate thoughts repository."
+    git reset HEAD -- thoughts/
+    exit 1
+fi
+
+# Call any existing pre-commit hook
+SCRIPT_PATH="$(realpath "$0")"
+if [ -f "$SCRIPT_PATH.old" ]; then
+    "$SCRIPT_PATH.old" "$@"
+fi

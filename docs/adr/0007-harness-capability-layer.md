@@ -234,6 +234,15 @@ Two related, harness-aware seams sit alongside it:
   children in every stage launch with `policy_for`'s lists in full. The product rule: a Lead is not restricted from spawning an
   agent with the permissions its job needs. The permission-mode ceiling and the agent-control
   level still hold for every caller, the Lead included.
+- *(Amended 2026-12-04 —)* **A Lead's mediated commit never runs hooks unconfined.** Hook
+  managers read their commands from the worktree the Lead writes, so `commit_workstream`
+  runs Git under `codex sandbox`, for a Lead on either harness, writing only that worktree,
+  a private copy of the repository and scratch folders, with codex's managed network proxy, so
+  public hosts answer while local sockets and ports do not. The real `.git` stays read-only
+  there; the server publishes the objects, the index and the branch itself, with hooks off.
+  Where a probe shows no sandbox confines (no codex, Windows), a commit that would run a
+  hook or filter is refused, except stock Git LFS filters and the stock thoughts hooks when
+  they chain to no older hook.
 
 ## Rationale
 
