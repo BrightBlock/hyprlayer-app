@@ -773,6 +773,22 @@ impl TerminalView {
         if (self.exited.is_none() && self.error.is_none()) || *self.closed.borrow() {
             return false;
         }
+        self.attach_relaunched(cx);
+        true
+    }
+
+    pub(crate) fn stream_generation(&self) -> u64 {
+        self.link.generation
+    }
+
+    pub(crate) fn follow_restart(&mut self, previous: u64, cx: &mut Context<Self>) {
+        // The new process can be announced before GPUI handles the old stream's exit.
+        if self.link.generation == previous && !*self.closed.borrow() {
+            self.attach_relaunched(cx);
+        }
+    }
+
+    fn attach_relaunched(&mut self, cx: &mut Context<Self>) {
         self.exited = None;
         self.error = None;
         self.link = Link {
@@ -785,7 +801,6 @@ impl TerminalView {
         self.reported = None;
         self.reattach(cx);
         cx.notify();
-        true
     }
 
     fn reported_state(&mut self, engine: &str, state: PtyAgentState, cx: &mut Context<Self>) {
