@@ -14,6 +14,7 @@ use gpui::{
     Styled as _, Subscription, WeakEntity, Window,
 };
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -187,14 +188,16 @@ impl Navigation {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(zpx(4.0))
-                    .px(zpx(6.0))
-                    .h(zpx(22.0))
+                    .flex_none()
+                    .gap(zpx(6.0))
+                    .px(zpx(8.0))
+                    .h(zpx(24.0))
                     .rounded(zpx(3.0))
                     .border_1()
-                    .border_color(t.edge)
+                    .border_color(t.line_strong)
+                    .font_family(fonts::MONO)
                     .typed(Type::Meta)
-                    .text_color(t.ink_dim)
+                    .text_color(t.ink_2)
                     .child(dock::lead_mark(16.0, t))
                     .child(label),
             )

@@ -2,25 +2,22 @@
 
 use std::collections::BTreeMap;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
-use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_component::menu::PopupMenu;
 use hyprlayer_client::error::AppError;
-use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_core::CoreError;
 use hyprlayer_models::workstream::PrState;
-use hyprlayer_models::{
-    GoalSource, ProjectSource, SessionState, Stage, WorkstreamStatus, WorktreeMode,
-};
+use hyprlayer_models::{GoalSource, SessionState, Stage, WorkstreamStatus, WorktreeMode};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
-use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::button::{button, with_icon, Variant};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -40,7 +37,11 @@ use crate::state::BoardView;
 use crate::tabs::tree::SESSION;
 
 mod blank;
+mod card;
 mod picker;
+
+pub use card::Cards;
+use card::{board_columns, merged_card, waited_chip, Placed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Column {
@@ -119,6 +120,13 @@ impl Column {
     }
 }
 
+/// `PipelineLive`: a card's most urgent agent.
+struct Live {
+    activity: fleet::Activity,
+    session: Option<String>,
+    line: Option<String>,
+}
+
 /// `LeadCard`'s facts.
 struct LeadWait {
     workstream: String,
@@ -163,23 +171,6 @@ pub fn column_of(view: &WorkstreamView, waiting: bool) -> Column {
 
 const MERGED_VISIBLE: usize = 2;
 
-/// Its parent links loop back to it, so no ancestor can host its card.
-fn in_cycle(w: &WorkstreamView, list: &[WorkstreamView]) -> bool {
-    let mut seen = vec![w.item.id.as_str()];
-    let mut next = w.item.parent_workstream_id.as_deref();
-    while let Some(id) = next {
-        if seen.contains(&id) {
-            return true;
-        }
-        seen.push(id);
-        next = list
-            .iter()
-            .find(|o| o.item.id == id)
-            .and_then(|o| o.item.parent_workstream_id.as_deref());
-    }
-    false
-}
-
 /// `triageKeyOf` over the workstream's live sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Triage {
@@ -209,18 +200,16 @@ impl Triage {
         }
     }
 
-    fn of(sessions: &[&ActiveSession]) -> Self {
-        sessions
-            .iter()
-            .map(|a| match a.session.state {
-                SessionState::AwaitingPermission | SessionState::AwaitingQuestion => Self::NeedsYou,
-                SessionState::SpawnFailed | SessionState::Crashed => Self::Failed,
-                _ if a.session.working => Self::Running,
-                SessionState::Running | SessionState::Starting => Self::Finished,
-                _ => Self::Idle,
-            })
-            .min()
-            .unwrap_or(Self::Idle)
+    /// `triageKeyOf`.
+    fn of(activity: Option<fleet::Activity>) -> Self {
+        use fleet::Activity as A;
+        match activity {
+            Some(A::NeedsYou) => Self::NeedsYou,
+            Some(A::Error) => Self::Failed,
+            Some(A::Review) => Self::Finished,
+            Some(A::Working | A::Background) => Self::Running,
+            None => Self::Idle,
+        }
     }
 }
 
@@ -249,9 +238,7 @@ fn merged_today(archived: &[ArchivedWorkstreamView], project: &str) -> Vec<Archi
 impl Navigation {
     /// `ProjectPipeline`'s footer: worktree branches only, and none for a folder project.
     fn branches_line(&self, project: &str, cx: &App) -> Option<String> {
-        let folder = self
-            .project(project, cx)
-            .is_some_and(|p| p.source == ProjectSource::Folder);
+        let folder = self.folder_project(project, cx);
         let branches = self
             .project_workstreams(project, cx)
             .iter()
@@ -309,9 +296,7 @@ impl Navigation {
         let model = live::get(&session, cx);
         let entry = model.as_ref().and_then(|m| m.read(cx).entry());
         let pending = entry.and_then(|e| e.view.pending_question.as_ref());
-        let shown = self.board_workstreams(project, cx);
-        let subject = (pending.and_then(|q| q.subject.as_ref()))
-            .is_some_and(|s| shown.iter().any(|w| w.item.id == s.workstream_id));
+        let subject = self.lead_ask(project, cx).is_some();
         (listed && waiting && !subject).then(|| LeadWait {
             workstream,
             question: pending
@@ -388,64 +373,49 @@ impl Navigation {
                         .min_w_0()
                         .items_center()
                         .gap(zpx(8.0))
-                        .child(
-                            div()
-                                .px(zpx(6.0))
-                                .py(zpx(2.0))
-                                .rounded(zpx(3.0))
-                                .bg(t.warn.opacity(0.18))
-                                .font_family(fonts::MONO)
-                                .typed(Type::Meta)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.tints.q_label)
-                                .child(waited),
-                        )
+                        .child(waited_chip(waited, &t))
                         .child(answer),
                 ),
         )
         .into_any_element()
     }
 
-    /// Cards by column; a child folds under its parent when both sit in one column.
-    fn columns(&self, project: &str, cx: &App) -> BTreeMap<Column, Vec<WorkstreamView>> {
-        let list = self.board_workstreams(project, cx);
-        let col = |w: &WorkstreamView| column_of(w, self.needs_you(w, cx));
-        let mut out: BTreeMap<Column, Vec<WorkstreamView>> =
-            Column::ALL.iter().map(|c| (*c, Vec::new())).collect();
-        for w in &list {
-            let parent = w
-                .item
-                .parent_workstream_id
-                .as_ref()
-                .filter(|p| **p != w.item.id && !in_cycle(w, &list))
-                .and_then(|p| list.iter().find(|o| &o.item.id == p));
-            if parent.is_some_and(|p| col(p) == col(w)) {
-                continue;
-            }
-            out.entry(col(w)).or_default().push(w.clone());
-        }
-        out
+    /// `pipelineColumnOf` for a card, a question the Lead asks about it counting as waiting.
+    fn column(&self, w: &WorkstreamView, cx: &App) -> Column {
+        let asked = self
+            .lead_ask(&w.item.project_path, cx)
+            .is_some_and(|ask| ask.subject == w.item.id);
+        column_of(w, asked || self.needs_you(w, cx))
+    }
+
+    fn columns(&self, project: &str, cx: &App) -> BTreeMap<Column, Vec<Placed>> {
+        let ask = self.lead_ask(project, cx);
+        board_columns(
+            &self.board_workstreams(project, cx),
+            |w| self.column(w, cx),
+            |w| ask.as_ref().is_some_and(|ask| ask.subject == w.item.id),
+        )
     }
 
     /// `ProjectPipeline`'s `live` for one card: its most urgent agent, PTY agents included, and
     /// the session to open, which a PTY's activity leaves unset.
-    fn card_live(
-        &self,
-        view: &WorkstreamView,
-        cx: &App,
-    ) -> Option<(fleet::Activity, Option<String>)> {
+    fn card_live(&self, view: &WorkstreamView, cx: &App) -> Option<Live> {
         let open = crate::features::dashboard::picks(self, cx);
         let ptys = crate::features::dashboard::ptys(self, cx);
         let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
         let fleet = fleet::fold(std::slice::from_ref(view), &open, ptys, registry);
         let item = fleet.live.into_iter().next()?;
-        Some((item.activity, item.session_id))
+        Some(Live {
+            activity: item.activity,
+            session: item.session_id,
+            line: item.line,
+        })
     }
 
     /// `PipelineBoard`'s Waiting: the card's most urgent agent waits on the user.
     fn needs_you(&self, view: &WorkstreamView, cx: &App) -> bool {
         self.card_live(view, cx)
-            .is_some_and(|(activity, _)| activity == fleet::Activity::NeedsYou)
+            .is_some_and(|live| live.activity == fleet::Activity::NeedsYou)
     }
 
     /// `openSession`: a tab only for the fleet's live session, so an idle card opens none.
@@ -453,109 +423,9 @@ impl Navigation {
         self.open_workstream(id, cx);
         let session = (self.workstream(id, cx))
             .and_then(|view| self.card_live(&view, cx))
-            .and_then(|(_, session)| session);
+            .and_then(|live| live.session);
         if let Some(session) = session {
             self.select_session_tab(id, &session, Stage::General, cx);
-        }
-    }
-
-    fn card(
-        &self,
-        w: &WorkstreamView,
-        column: Column,
-        title_weight: FontWeight,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = tokens(cx);
-        let id = w.item.id.clone();
-        let key = format!("card:{id}");
-        let archiving = self.archiving.contains(&id);
-        let children = self
-            .project_workstreams(&w.item.project_path, cx)
-            .into_iter()
-            .filter(|c| c.item.parent_workstream_id.as_deref() == Some(id.as_str()))
-            .count();
-        // `prNumberOf`: a closed PR's number gives way to the attached one.
-        let pr = w
-            .item
-            .observed_pr
-            .filter(|p| p.state != PrState::Closed)
-            .map(|p| p.number)
-            .or(w.item.pr_number);
-        let card = tracked(
-            key.clone(),
-            div()
-                .id(SharedString::from(key))
-                .relative()
-                .p(zpx(10.0))
-                .rounded(zpx(5.0))
-                .border_1()
-                .border_color(t.edge)
-                .bg(t.panel)
-                .flex()
-                .flex_col()
-                .gap(zpx(4.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.panel_2))
-                .when(archiving, |el| el.opacity(0.5))
-                .on_click(cx.listener({
-                    let id = id.clone();
-                    move |this, _, _, cx| this.open_card(&id, cx)
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .child(if archiving {
-                            Navigation::archiving_mark(format!("card-archiving:{id}"), &t)
-                        } else {
-                            div()
-                                .size(zpx(6.0))
-                                .rounded_full()
-                                .bg(column.dot(t))
-                                .into_any_element()
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .typed(Type::Body)
-                                .font_weight(title_weight)
-                                .text_color(t.ink)
-                                .child(w.item.title.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(zpx(6.0))
-                        .typed(Type::Meta)
-                        .text_color(t.ink_dim)
-                        .child(div().min_w_0().truncate().child(w.item.branch.clone()))
-                        .children(git_chip(w))
-                        .children(pr.map(|n| format!("#{n}")))
-                        .when(children > 0, |el| el.child(format!("+{children}"))),
-                ),
-        );
-        // `ProjectPage`'s `onCardContextMenu`: a folder project's cards have no menu.
-        let folder = self
-            .project(&w.item.project_path, cx)
-            .is_some_and(|p| p.source == ProjectSource::Folder);
-        if folder {
-            card.into_any_element()
-        } else {
-            let id = w.item.id.clone();
-            // Read on the click that opens the menu, so painting the board reads no session.
-            let ask = cx.listener(move |this: &mut Self, _, _, cx| {
-                if this.carried_plan(&id).is_some() {
-                    this.want_plan_keys(&id, cx);
-                }
-            });
-            card.on_mouse_down(MouseButton::Right, ask)
-                .context_menu(self.card_menu(w, cx))
-                .into_any_element()
         }
     }
 
@@ -635,28 +505,11 @@ impl Navigation {
             .map(|p| p.mapped_name)
             .unwrap_or_default();
         let view = self.state.board_view;
-        let segment =
+        let option =
             |id: &'static str, label: &'static str, this: BoardView, cx: &mut Context<Self>| {
-                let on = view == this;
                 tracked(
                     id,
-                    div()
-                        .id(id)
-                        .relative()
-                        .h(zpx(24.0))
-                        .px(zpx(8.0))
-                        .flex()
-                        .items_center()
-                        .rounded(zpx(3.0))
-                        .cursor_pointer()
-                        .typed(Type::Ui)
-                        .font_weight(if on {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if on { t.ink } else { t.ink_dim })
-                        .when(on, |el| el.bg(t.panel_2))
+                    segment(id, view == this, cx)
                         .on_click(cx.listener(move |nav, _, _, cx| {
                             nav.state.board_view = this;
                             nav.save();
@@ -668,38 +521,50 @@ impl Navigation {
         if self.project_workstreams(project, cx).is_empty() {
             return self.render_blank(project, window, cx);
         }
+        self.want_card_reads(project, cx);
+        let new_label = match self.folder_project(project, cx) {
+            true => button("board-new", "New session", Variant::Primary, cx),
+            false => with_icon(
+                "board-new",
+                Key::Branch,
+                "New worktree",
+                Variant::Primary,
+                cx,
+            ),
+        };
         let header = div()
-            .h(zpx(48.0))
-            .px(zpx(16.0))
+            .px(zpx(24.0))
+            .pt(zpx(18.0))
+            .pb(zpx(8.0))
             .flex()
+            .flex_wrap()
             .flex_none()
             .items_center()
-            .gap(zpx(10.0))
-            .border_b_1()
-            .border_color(t.edge)
-            .child(self.render_project_picker(project, name, window, cx))
-            .children(self.render_lead_chip(project, cx))
-            .child(div().flex_1())
+            .gap_x(zpx(14.0))
+            .gap_y(zpx(8.0))
             .child(
                 div()
                     .flex()
-                    .gap(zpx(2.0))
-                    .p(zpx(2.0))
-                    .rounded(zpx(5.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .child(segment(
-                        "board-view-triage",
-                        "Triage",
-                        BoardView::Triage,
-                        cx,
-                    ))
-                    .child(segment("board-view-board", "Board", BoardView::Board, cx))
-                    .child(segment("board-view-table", "Table", BoardView::Table, cx)),
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(zpx(10.0))
+                    .child(self.render_project_picker(project, name, window, cx))
+                    .children(self.render_lead_chip(project, cx)),
+            )
+            .child(
+                bordered(cx)
+                    .child(option("board-view-triage", "Triage", BoardView::Triage, cx))
+                    .child(option("board-view-board", "Board", BoardView::Board, cx))
+                    .child(option("board-view-table", "Table", BoardView::Table, cx)),
             )
             .child(tracked(
                 "board-new",
-                button("board-new", "New worktree", Variant::Primary, cx)
+                new_label
+                    .h(zpx(32.0))
+                    // `px-3` plus the accent border Tauri's primary button draws.
+                    .px(zpx(13.0))
+                    .gap(zpx(8.0))
                     .typed(Type::Body)
                     .font_weight(FontWeight::MEDIUM)
                     .on_click(cx.listener(|this, _, window, cx| this.new_workstream(window, cx))),
@@ -758,6 +623,7 @@ impl Navigation {
             .map(|a| merged_today(a, project))
             .unwrap_or_default();
         let lead = self.lead_wait(project, cx);
+        let ask = self.lead_ask(project, cx);
         let mut row = div()
             .id("board")
             .flex_1()
@@ -769,7 +635,7 @@ impl Navigation {
             .pb(zpx(20.0))
             .overflow_x_scroll();
         for column in Column::ALL {
-            let cards = columns.get(&column).cloned().unwrap_or_default();
+            let cards = columns.get(&column).map_or(&[][..], Vec::as_slice);
             let extra = match column {
                 Column::Merged => merged.len(),
                 Column::Waiting => usize::from(lead.is_some()),
@@ -809,29 +675,42 @@ impl Navigation {
             if column == Column::Waiting {
                 list = list.children(lead.as_ref().map(|w| self.render_lead_card(w, cx)));
             }
-            for w in &cards {
-                list = list.child(self.card(w, column, FontWeight::SEMIBOLD, cx));
-            }
+            list = list.children(cards.iter().map(|placed| {
+                let ask = ask.as_ref().filter(|a| a.subject == placed.view.item.id);
+                self.card(placed, column, ask, cx)
+            }));
             if column == Column::Merged {
-                for a in merged.iter().take(MERGED_VISIBLE) {
-                    list = list.child(
-                        div()
-                            .p(zpx(10.0))
-                            .rounded(zpx(5.0))
-                            .border_1()
-                            .border_color(t.edge)
-                            .typed(Type::Body)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.ink_dim)
-                            .child(a.item.title.clone()),
-                    );
-                }
+                list = list.children(merged.iter().take(MERGED_VISIBLE).map(|a| {
+                    let key = format!("merged:{}", a.item.id);
+                    tracked(
+                        key.clone(),
+                        merged_card(&a.item.title, &a.item.branch, cx)
+                            .id(SharedString::from(key))
+                            .relative()
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_archive(window, cx)),
+                            ),
+                    )
+                }));
                 if merged.len() > MERGED_VISIBLE {
+                    let more = format!("+{} more today", merged.len() - MERGED_VISIBLE);
+                    let ink = t.ink;
                     list = list.child(
                         div()
+                            .id("merged-more")
+                            .py(zpx(6.0))
+                            .flex()
+                            .justify_center()
+                            .cursor_pointer()
+                            .font_family(fonts::MONO)
                             .typed(Type::Meta)
                             .text_color(t.ink_4)
-                            .child(format!("+{} more today", merged.len() - MERGED_VISIBLE)),
+                            .hover(move |s| s.text_color(ink))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_archive(window, cx)),
+                            )
+                            .child(more),
                     );
                 }
             }
@@ -851,7 +730,6 @@ impl Navigation {
     fn render_triage(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let list = self.board_workstreams(project, cx);
-        let sessions = self.sessions.read(cx).last().cloned().unwrap_or_default();
         let mut body = div()
             .id("triage")
             .flex_1()
@@ -863,13 +741,7 @@ impl Navigation {
         for group in Triage::ALL {
             let members: Vec<&WorkstreamView> = list
                 .iter()
-                .filter(|w| {
-                    let mine: Vec<&ActiveSession> = sessions
-                        .iter()
-                        .filter(|a| a.workstream.id == w.item.id)
-                        .collect();
-                    Triage::of(&mine) == group
-                })
+                .filter(|w| Triage::of(self.card_live(w, cx).map(|live| live.activity)) == group)
                 .collect();
             if members.is_empty() {
                 continue;
@@ -881,10 +753,14 @@ impl Navigation {
                     .text_color(t.ink_dim)
                     .child(group.label()),
             );
-            for w in members {
-                let column = column_of(w, self.needs_you(w, cx));
-                body = body.child(self.card(w, column, FontWeight::MEDIUM, cx));
-            }
+            body = body.children(members.into_iter().map(|w| {
+                let placed = Placed {
+                    view: w.clone(),
+                    parent_title: None,
+                    children: Vec::new(),
+                };
+                self.card(&placed, self.column(w, cx), None, cx)
+            }));
         }
         body.into_any_element()
     }
@@ -966,7 +842,10 @@ impl Navigation {
             .map(|(c, ws)| {
                 (
                     c.key().to_string(),
-                    json!(ws.iter().map(|w| w.item.id.clone()).collect::<Vec<_>>()),
+                    json!(ws
+                        .iter()
+                        .map(|p| p.view.item.id.clone())
+                        .collect::<Vec<_>>()),
                 )
             })
             .collect();

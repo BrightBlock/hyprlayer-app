@@ -1004,14 +1004,7 @@ impl Navigation {
     /// `ActivityDot idle="dot"`; a running one pulses as `animate-work-pulse` does.
     fn row_dot(&self, workstream: &str, key: String, t: &Tokens, cx: &App) -> AnyElement {
         let activity = self.row_activity(workstream, cx);
-        let fill = match activity {
-            Some(Activity::NeedsYou) => t.warn,
-            Some(Activity::Working) => t.stages.working,
-            Some(Activity::Background) => t.tints.background,
-            Some(Activity::Error) => t.bad,
-            Some(Activity::Review) => t.ok,
-            None => t.ink_dim.opacity(0.4),
-        };
+        let fill = activity_fill(activity, t);
         dashboard::dot(key, 6.0, fill, activity.is_some_and(Activity::running))
     }
 
@@ -1034,6 +1027,18 @@ impl Navigation {
             window,
             cx,
         );
+    }
+}
+
+/// `ActivityDot idle="dot"`'s colour.
+pub fn activity_fill(activity: Option<Activity>, t: &Tokens) -> Hsla {
+    match activity {
+        Some(Activity::NeedsYou) => t.warn,
+        Some(Activity::Working) => t.stages.working,
+        Some(Activity::Background) => t.tints.background,
+        Some(Activity::Error) => t.bad,
+        Some(Activity::Review) => t.ok,
+        None => t.ink_dim.opacity(0.4),
     }
 }
 

@@ -18,6 +18,7 @@ use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::FileChangeKind;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{button, sm, Variant};
+use hyprlayer_ui::checkbox::checkbox;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::Input;
 use hyprlayer_ui::rows::{row, Tier};
@@ -690,7 +691,7 @@ impl ReviewTab {
                     .cursor_pointer()
                     .typed(Type::Ui)
                     .text_color(t.ink_2)
-                    .child(check(is_viewed, &t))
+                    .child(checkbox(is_viewed, 14.0, cx))
                     .child("Viewed")
                     .on_click(act(weak, move |tab, _, cx| {
                         tab.set_viewed(&path, !is_viewed, cx)
@@ -786,20 +787,6 @@ impl ReviewTab {
             .child(footer)
             .into_any_element()
     }
-}
-
-fn check(on: bool, t: &Tokens) -> Div {
-    div()
-        .size(zpx(14.))
-        .rounded(zpx(3.))
-        .border_1()
-        .border_color(if on { t.accent } else { t.ink_4 })
-        .when(on, |d| d.bg(t.accent))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(t.accent_ink)
-        .when(on, |d| d.child(icon(Key::Check, IconSize::Xs)))
 }
 
 struct RowCtx<'a> {

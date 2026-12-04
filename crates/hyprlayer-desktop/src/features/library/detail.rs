@@ -9,9 +9,9 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, point, relative, AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter,
-    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 use gpui_component::input::{Escape as InputEscape, Position};
 use gpui_component::text::TextViewState;
@@ -24,6 +24,7 @@ use hyprlayer_ui::editor::Look;
 use hyprlayer_ui::icon::{icon, spinner, Key, Size};
 use hyprlayer_ui::note::{dismissible, error_note};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -440,32 +441,7 @@ impl DocDetail {
             let id: SharedString = format!("doc-width:{value}").into();
             tracked(
                 id.clone(),
-                div()
-                    .id(id)
-                    .relative()
-                    .h(zpx(20.0))
-                    // `px-2` less the border that stands in for `ring-inset`.
-                    .px(zpx(7.0))
-                    .flex()
-                    .items_center()
-                    .rounded(zpx(2.0))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .typed(Type::Ui)
-                    .cursor_pointer()
-                    .map(|el| {
-                        // `ring-inset`: a border on both, so the pick doesn't widen.
-                        if on {
-                            el.bg(t.accent_soft)
-                                .border_color(t.edge)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.ink)
-                        } else {
-                            el.font_weight(FontWeight::MEDIUM)
-                                .text_color(t.ink_dim)
-                                .hover(move |s| s.text_color(t.ink))
-                        }
-                    })
+                segment(id, on, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.remember(cx, |m| m.doc_narrow = value == "narrow");
                         cx.notify();
@@ -473,15 +449,7 @@ impl DocDetail {
                     .child(label),
             )
         };
-        let widths = div()
-            .flex()
-            .items_center()
-            .gap(zpx(2.0))
-            .p(zpx(2.0))
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel_2)
+        let widths = bordered(cx)
             .child(width("narrow", "Narrow", narrow))
             .child(width("wide", "Wide", !narrow));
         let reveal = tracked(

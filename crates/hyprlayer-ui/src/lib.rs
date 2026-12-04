@@ -3,6 +3,7 @@
 pub mod art;
 pub mod brand;
 pub mod button;
+pub mod checkbox;
 pub mod code;
 pub mod copy;
 pub mod dialog;
@@ -18,6 +19,7 @@ pub mod note;
 pub mod popover;
 pub mod rows;
 pub mod scale;
+pub mod segmented;
 pub mod terminal;
 pub mod theme;
 pub mod track;
