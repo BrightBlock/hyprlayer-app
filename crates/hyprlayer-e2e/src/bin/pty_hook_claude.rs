@@ -1,0 +1,155 @@
+//! A PTY agent for the board and Lead scenarios that runs their injected Claude hooks.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde_json::{json, Value};
+
+/// Put ConPTY's input into raw VT mode so bracketed paste (`\x1b[200~…\x1b[201~`) and `\n` reach stdin verbatim.
+#[cfg(windows)]
+fn enable_vt_input() {
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(nStdHandle: u32) -> *mut core::ffi::c_void;
+        fn SetConsoleMode(hConsoleHandle: *mut core::ffi::c_void, dwMode: u32) -> i32;
+    }
+    // SAFETY: GetStdHandle and SetConsoleMode take OS-owned console handles and plain u32 flags.
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        if !handle.is_null() && handle as isize != -1 {
+            SetConsoleMode(handle, ENABLE_VIRTUAL_TERMINAL_INPUT);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_vt_input() {}
+
+fn read_lines(
+    mut reader: impl Read,
+    mut on_line: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut buf = [0u8; 4096];
+    let mut line = Vec::new();
+    let mut skip_lf = false;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            if !line.is_empty() {
+                on_line(&String::from_utf8_lossy(&line))?;
+            }
+            return Ok(());
+        }
+        for &byte in &buf[..n] {
+            if skip_lf && byte == b'\n' {
+                skip_lf = false;
+                continue;
+            }
+            skip_lf = false;
+            match byte {
+                b'\r' => {
+                    skip_lf = true;
+                    on_line(&String::from_utf8_lossy(&line))?;
+                    line.clear();
+                }
+                b'\n' => {
+                    on_line(&String::from_utf8_lossy(&line))?;
+                    line.clear();
+                }
+                _ => line.push(byte),
+            }
+        }
+    }
+}
+
+fn main() -> io::Result<()> {
+    enable_vt_input();
+    let mut args = std::env::args().skip(1);
+    let mut settings = Value::Null;
+    let mut session = String::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--settings" => {
+                let path = args.next().expect("settings path");
+                settings = serde_json::from_slice(&fs::read(path)?)?;
+            }
+            "--session-id" | "--resume" => session = args.next().expect("session id"),
+            _ => {}
+        }
+    }
+
+    let exe = std::env::current_exe()?;
+    let terminal = std::env::var("HYPRLAYER_TERMINAL_ID").expect("terminal identity");
+    let logs = exe
+        .parent()
+        .and_then(Path::parent)
+        .expect("sandbox root")
+        .join("agent-control")
+        .join(terminal);
+    fs::create_dir_all(&logs)?;
+
+    let hook = |event: &str, mut payload: Value| -> io::Result<()> {
+        let Some(command) = settings["hooks"][event][0]["hooks"][0]["command"].as_str() else {
+            return Ok(());
+        };
+        let program = command
+            .strip_suffix(&format!(" hook claude {event}"))
+            .and_then(|s| s.strip_prefix('\''))
+            .and_then(|s| s.strip_suffix('\''))
+            .expect("quoted hook executable");
+        payload["session_id"] = json!(session);
+        payload["hook_event_name"] = json!(event);
+        let mut child = Command::new(program.replace("'\\''", "'"))
+            .args(["hook", "claude", event])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        serde_json::to_writer(child.stdin.take().expect("hook stdin"), &payload)?;
+        let status = child.wait()?;
+        writeln!(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(logs.join("hooks.log"))?,
+            "{event} exit={}",
+            status.code().unwrap_or(-1)
+        )?;
+        assert!(status.success(), "{event} failed: {status}");
+        Ok(())
+    };
+
+    let paint_ready = || {
+        let rule = "────────────────────────────────────────";
+        print!("\x1b[2J\x1b[H\r\n{rule}\r\n❯\r\n{rule}\r\n");
+        io::stdout().flush()
+    };
+    paint_ready()?;
+    hook("SessionStart", json!({"source": "startup"}))?;
+    let mut input_log = fs::File::create(logs.join("stdin.log"))?;
+    read_lines(io::stdin().lock(), |line| {
+        writeln!(input_log, "{line}")?;
+        match line.trim() {
+            "hold" => hook("UserPromptSubmit", json!({}))?,
+            "fail" => hook(
+                "StopFailure",
+                json!({"error": "authentication_failed", "error_details": "Login expired"}),
+            )?,
+            "ask" => {
+                print!("\x1b[2J\x1b[H Bash command\r\n echo e2e\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n");
+                io::stdout().flush()?;
+                hook(
+                    "PermissionRequest",
+                    json!({"tool_name": "Bash", "tool_input": {"command": "echo e2e"}}),
+                )?;
+            }
+            "end" => hook("SessionEnd", json!({"reason": "other"}))?,
+            _ => paint_ready()?,
+        }
+        Ok(())
+    })?;
+    Ok(())
+}

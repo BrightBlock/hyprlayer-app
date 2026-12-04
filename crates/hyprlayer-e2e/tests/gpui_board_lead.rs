@@ -14,8 +14,8 @@ use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{
-    agent_env, appears, env_var, install, launch_log, launch_pty, set_engine, set_level, tool_text,
-    update_settings, McpDriver, PTY_CLAUDE,
+    agent_env, appears, env_var, launch_log, launch_pty, set_engine, set_level,
+    stage_pty_hook_claude, tool_text, update_settings, McpDriver,
 };
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -518,7 +518,7 @@ fn gpui_board_lead() {
     goal_stub::clear(&sandbox, "ask-question");
 
     j.step("a card whose hooked PTY agent waits on a permission outranks its working session, as `useFleet` folds it");
-    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    let pty_claude = stage_pty_hook_claude(&sandbox, env!("CARGO_BIN_EXE_pty_hook_claude"));
     io.handle()
         .block_on(set_engine(&mut j, &client, "claude-code", &pty_claude, &[]));
     let blocked = workstream(&io, &mut j, &client, &project, "PTY card");
@@ -545,7 +545,7 @@ fn gpui_board_lead() {
         appears(&launch_log(&sandbox, &terminal).join("hooks.log")).await;
         let idle = pty_reads(&client, &terminal, PtyAgentState::Idle).await;
         let wrote = client
-            .terminal_write(terminal.clone(), keystrokes("ask\n"))
+            .terminal_write(terminal.clone(), keystrokes("ask\r"))
             .await
             .is_ok();
         let waits = pty_reads(&client, &terminal, PtyAgentState::AwaitingPermission).await;
