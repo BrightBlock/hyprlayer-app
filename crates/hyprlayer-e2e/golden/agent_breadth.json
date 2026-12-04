@@ -557,6 +557,7 @@
               "projectRules": null,
               "remoteControl": false,
               "remoteControlUrl": null,
+              "sessionHarness": "claude",
               "sessionId": "$PROJECT_LEAD",
               "summary": null,
               "workstreamId": "$MAIN"
