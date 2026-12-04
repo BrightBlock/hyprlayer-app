@@ -4,6 +4,7 @@
 
 mod claude;
 mod codex;
+mod login;
 mod models;
 mod models_dialog;
 mod ollama;
@@ -32,12 +33,14 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::binaries::BinaryCard;
+use super::reauth;
 use super::store::disconnected;
 use super::ui::{self, Click, Pick, Tone};
 use super::{Ctx, HarnessTab, Section, Tab};
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::workshop::chrome::{callout, Tone as CalloutTone};
 use crate::query::{fetch, Query};
 
 const TABS: [(HarnessTab, &str, &str); 4] = [
@@ -74,6 +77,30 @@ impl Harnesses {
             .page
             .upgrade()
             .map_or_else(HarnessTab::default, |p| p.read(cx).harness)
+    }
+
+    /// While a sign-in card sent the reader here.
+    fn reauth_callout(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let page = self.ctx.page.upgrade()?;
+        let harness = page.read(cx).reauth.as_ref()?.harness;
+        let label = TABS.iter().find(|(tab, ..)| *tab == harness)?.2;
+        let back = ui::click(move |_, cx| page.update(cx, |p, cx| p.return_from_reauth(cx)));
+        let body = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(zpx(8.0))
+            .child(format!(
+                "Sign in to {label} and your agent resends its last message."
+            ))
+            .child(ui::small(ui::button(
+                "settings:harness:reauth:back",
+                "Back to agent",
+                false,
+                back,
+                cx,
+            )));
+        Some(callout(CalloutTone::Warn, Key::Warning, body, cx))
     }
 
     fn body(&mut self, tab: HarnessTab, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
@@ -160,11 +187,11 @@ impl Render for Harnesses {
                 )
             }));
         let body = self.body(active, window, cx);
-        // G7: the reauth callout ("Sign in to … and your agent resends", "Back to agent").
         div()
             .flex()
             .flex_col()
             .gap(zpx(16.0))
+            .children(self.reauth_callout(cx))
             .child(strip)
             .child(body)
     }
@@ -212,16 +239,36 @@ impl Op {
 
 /// Writes a `providers` patch unless it changes nothing that is shown, queued writes included.
 fn patch(ctx: &Ctx, cx: &mut App, f: impl Fn(&mut ProviderSettings) + 'static) {
-    let Some(view) = ctx.settings.read(cx).view() else {
-        return;
-    };
-    let mut next = view.providers.clone();
-    f(&mut next);
-    if serde_json::to_value(&next).ok() == serde_json::to_value(&view.providers).ok() {
-        return;
+    if changes(ctx, cx, &f) {
+        ctx.settings
+            .update(cx, |s, cx| s.save(move |a| f(&mut a.providers), cx));
     }
-    ctx.settings
-        .update(cx, |s, cx| s.save(move |a| f(&mut a.providers), cx));
+}
+
+/// A `patch` that signs `harness` in: once stored, the agent that asked retries.
+fn patch_sign_in(
+    ctx: &Ctx,
+    harness: HarnessTab,
+    cx: &mut App,
+    f: impl Fn(&mut ProviderSettings) + 'static,
+) {
+    // Written even when a queued write already shows it, or the agent never hears of it.
+    let signed = ctx.clone();
+    ctx.settings.update(cx, |s, cx| {
+        s.save_then(
+            move |a| f(&mut a.providers),
+            move |cx| reauth::succeeded(&signed, harness, cx),
+            cx,
+        )
+    });
+}
+
+fn changes(ctx: &Ctx, cx: &App, f: &impl Fn(&mut ProviderSettings)) -> bool {
+    ctx.settings.read(cx).view().is_some_and(|view| {
+        let mut next = view.providers.clone();
+        f(&mut next);
+        serde_json::to_value(&next).ok() != serde_json::to_value(&view.providers).ok()
+    })
 }
 
 fn providers(ctx: &Ctx, cx: &App) -> ProviderSettings {
@@ -698,35 +745,21 @@ fn error_note(error: Option<&UiError>, cx: &App) -> Option<Div> {
     error.map(|e| ui::note(e.message.clone(), true, cx))
 }
 
-fn command(text: &'static str, cx: &App) -> Div {
-    let t = tokens(cx);
-    div()
-        .px(zpx(8.0))
-        .py(zpx(4.0))
-        .rounded(zpx(4.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.surface)
-        .typed(Type::Meta)
-        .text_color(t.ink)
-        .child(text)
-}
-
 /// OpenCode's free models need no key (`isFreeOpencodeModel`).
 fn is_free_model(id: &str) -> bool {
     id.to_lowercase().ends_with("-free")
 }
 
-/// Until G5's embedded terminal: the sign-in command to run by hand.
-fn run_in_terminal(cmd: &'static str, cx: &App) -> Div {
-    div()
-        .mt(zpx(12.0))
-        .flex()
-        .items_center()
-        .gap(zpx(6.0))
-        .child(ui::copy("Run", cx))
-        .child(command(cmd, cx))
-        .child(ui::copy("in a terminal, then Refresh.", cx))
+/// `Button`'s "Run claude login", under the sign-in status.
+fn login_button(id: &'static str, label: &'static str, open: Click, cx: &App) -> Div {
+    div().mt(zpx(12.0)).flex().child(ui::icon_label_button(
+        id,
+        Some(Key::Run),
+        label,
+        false,
+        open,
+        cx,
+    ))
 }
 
 /// The binary's override card, or a note when the server reports no such binary.

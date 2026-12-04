@@ -19,6 +19,7 @@ use hyprlayer_ui::button::{web_button_state, Look, Scale};
 use hyprlayer_ui::dialog::{sized, title, Size};
 use hyprlayer_ui::note::error_note;
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -436,6 +437,7 @@ impl LibraryPage {
                 }
             };
             sized(dialog, Size::Md, window)
+                .close_button(false)
                 .on_close(closed)
                 .title(title("Unsaved changes"))
                 .child(tracked(
@@ -908,18 +910,26 @@ impl LibraryPage {
     }
 
     fn separator(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let edge = tokens(cx).edge;
+        let extent = Extent {
+            size: self.list_width(),
+            min: LIST_MIN,
+            max: LIST_MAX,
+            grows: 1.0,
+        };
+        let this = cx.weak_entity();
+        let resize = move |next, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                this.memory.list_width = Some(next);
+                this.persist(cx);
+                cx.notify();
+            });
+        };
         tracked(
             "library-separator",
-            div()
-                .id("library-separator")
+            splitter::keyed("library-separator", Axis::X, extent, resize, cx)
                 .relative()
-                .flex_none()
-                .w(zpx(8.0))
                 .mx(zpx(-4.0))
                 .h_full()
-                .cursor_col_resize()
-                .hover(move |s| s.bg(edge.opacity(0.6)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {

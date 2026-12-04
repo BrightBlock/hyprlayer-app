@@ -28,7 +28,7 @@ use hyprlayer_server::streams::{StreamRequest, StreamStartOpts};
 const SETTLE: Duration = Duration::from_secs(30);
 /// The resume waits for a client's environment.
 const RESUME_WAIT: Duration = Duration::from_secs(60);
-const EXITED: &str = "[process exited]";
+const EXITED: &str = "[agent exited]";
 
 #[test]
 fn gpui_pty_resume() {

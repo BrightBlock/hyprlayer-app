@@ -52,6 +52,27 @@ pub fn running_elapsed(ms: f64) -> String {
     }
 }
 
+/// `formatCompactCount`: floors at every step, so a count never reads larger than it is.
+pub fn compact_count(n: f64) -> String {
+    if !n.is_finite() || n < 0.0 {
+        return "0".into();
+    }
+    let whole = n.floor() as u64;
+    let unit = [(1_000_000u64, "M"), (1_000, "k")]
+        .into_iter()
+        .find(|(size, _)| whole >= *size);
+    let Some((size, suffix)) = unit else {
+        return whole.to_string();
+    };
+    let tenths = whole / (size / 10);
+    let (units, tenth) = (tenths / 10, tenths % 10);
+    if units >= 10 || tenth == 0 {
+        format!("{units}{suffix}")
+    } else {
+        format!("{units}.{tenth}{suffix}")
+    }
+}
+
 /// `toLocaleTimeString`'s `hour` option: `numeric` or `2-digit`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hour {

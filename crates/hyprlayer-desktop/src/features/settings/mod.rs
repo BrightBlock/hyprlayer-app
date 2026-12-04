@@ -15,6 +15,7 @@ mod harnesses;
 mod keyboard;
 mod models;
 mod notifications;
+pub mod reauth;
 pub mod store;
 pub mod ui;
 pub mod updates;
@@ -38,6 +39,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::connection::Connection;
+use crate::features::hosts::domain::server_rows;
+use crate::features::hosts::Hosts;
 use crate::features::hosts::ServersPage;
 use crate::features::workshop::Section as WorkshopSection;
 use crate::io::Io;
@@ -196,6 +199,8 @@ pub struct SettingsPage {
     ctx: Ctx,
     pub section: Section,
     pub harness: HarnessTab,
+    pub reauth: Option<reauth::Reauth>,
+    hosts: Entity<Hosts>,
     pages: HashMap<Section, Page>,
 }
 
@@ -204,8 +209,10 @@ impl SettingsPage {
         nav: WeakEntity<Navigation>,
         settings: Entity<Settings>,
         updates: Entity<crate::update::Updates>,
+        hosts: Entity<Hosts>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&hosts, |_, _, cx| cx.notify()).detach();
         let (connection, io) = {
             let s = settings.read(cx);
             (s.connection.clone(), s.io.clone())
@@ -224,6 +231,8 @@ impl SettingsPage {
             },
             section: Section::General,
             harness: HarnessTab::Claude,
+            reauth: None,
+            hosts,
             pages: HashMap::new(),
         }
     }
@@ -343,12 +352,26 @@ impl SettingsPage {
                         })
                         .child(icon(key, Size::Md))
                         .child(div().flex_1().truncate().child(label))
+                        .when(entry == NavEntry::Section(Section::Servers), |el| {
+                            el.child(
+                                div()
+                                    .typed(Type::Meta)
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .text_color(t.ink_dim)
+                                    .child(self.server_count(cx).to_string()),
+                            )
+                        })
                         .when(entry == NavEntry::Workshop, |el| {
                             el.child(icon(Key::External, Size::Xs).text_color(t.ink_4))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| this.pick(entry, cx))),
                 )
             }))
+    }
+
+    fn server_count(&self, cx: &App) -> usize {
+        let hosts = self.hosts.read(cx);
+        server_rows(&hosts.file, hosts.link(cx).as_ref(), &hosts.checks).len()
     }
 
     fn pick(&mut self, entry: NavEntry, cx: &mut Context<Self>) {

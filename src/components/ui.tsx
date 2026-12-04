@@ -1331,7 +1331,8 @@ export function PaneSeparator({
       aria-valuemin={Math.round(min)}
       aria-valuemax={Math.round(max)}
       className={cx(
-        "relative z-10 shrink-0 bg-transparent hover:bg-edge/60 focus-visible:bg-accent/60 focus-visible:outline-none",
+        // No hover or drag fill: only keyboard focus lights the handle.
+        "relative z-10 shrink-0 bg-transparent focus-visible:bg-accent/60 focus-visible:outline-none",
         vertical ? "-mx-1 w-2 cursor-col-resize" : "-my-1 h-2 cursor-row-resize",
         className,
       )}

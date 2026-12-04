@@ -19,7 +19,7 @@ use hyprlayer_models::review::ReviewCommentState as CommentState;
 use hyprlayer_models::{Session, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{bare, button, sm, with_icon, Variant};
+use hyprlayer_ui::button::{bare, button, faded_primary, sm, with_icon, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
@@ -317,7 +317,10 @@ pub fn ship_button(
                     keymap::shown_chord("ws.ship", cx)
                         .map(|chord| hyprlayer_ui::type_scale::chord_hint(&chord).opacity(0.7)),
                 )
-                .when(off, |b| b.opacity(0.6))
+                .when(off, |b| match variant {
+                    Variant::Primary => faded_primary(b, cx),
+                    _ => b.opacity(0.5),
+                })
                 .when(!off, |b| {
                     b.on_click(move |_, window, cx| {
                         panel.update(cx, |p, cx| p.ship_check(window, cx))

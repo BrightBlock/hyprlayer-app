@@ -11,6 +11,7 @@ use gpui::{Entity, HighlightStyle, StyledText};
 use gpui_component::spinner::Spinner;
 use gpui_component::FocusableExt as _;
 use gpui_component::Sizable as _;
+use hyprlayer_ui::button::faded_primary;
 use hyprlayer_ui::dialog::Size;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
@@ -101,7 +102,7 @@ impl Button {
                     .gap(zpx(8.0))
                     .typed(Type::Body)
             })
-            .when(!live, |el| el.opacity(0.5))
+            .when(!live && variant != Variant::Primary, |el| el.opacity(0.5))
             .when(busy, |el| {
                 el.child(Spinner::new().xsmall().color(t.ink_dim))
             })
@@ -111,7 +112,8 @@ impl Button {
                 .border_color(t.accent)
                 .bg(t.accent)
                 .text_color(t.accent_ink)
-                .when(live, |el| el.hover(move |s| s.bg(t.accent_hover))),
+                .when(live, |el| el.hover(move |s| s.bg(t.accent_hover)))
+                .when(!live, |el| faded_primary(el, cx)),
             Variant::Ghost => base
                 .border_color(t.edge)
                 .bg(t.panel_2)

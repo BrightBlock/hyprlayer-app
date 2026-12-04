@@ -25,10 +25,11 @@ use crate::io::Io;
 use crate::query::{fetch, Query};
 
 type Patch = Rc<dyn Fn(&mut AppSettings)>;
+type Saved = Box<dyn FnOnce(&mut App)>;
 type Job = Box<dyn FnOnce(Arc<RpcClient>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
 enum Op {
-    Patch(Patch),
+    Patch(Patch, Option<Saved>),
     /// Another RPC that changes settings; the store re-reads them after it.
     Rpc(Job),
 }
@@ -109,7 +110,7 @@ impl Settings {
     pub fn view(&self) -> Option<AppSettings> {
         self.confirmed.clone().map(|settings| {
             self.queue.iter().fold(settings, |mut settings, op| {
-                if let Op::Patch(patch) = op {
+                if let Op::Patch(patch, _) = op {
                     patch(&mut settings);
                 }
                 settings
@@ -126,11 +127,24 @@ impl Settings {
     }
 
     pub fn save(&mut self, patch: impl Fn(&mut AppSettings) + 'static, cx: &mut Context<Self>) {
+        self.enqueue(Rc::new(patch), None, cx);
+    }
+
+    pub fn save_then(
+        &mut self,
+        patch: impl Fn(&mut AppSettings) + 'static,
+        saved: impl FnOnce(&mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.enqueue(Rc::new(patch), Some(Box::new(saved)), cx);
+    }
+
+    fn enqueue(&mut self, patch: Patch, saved: Option<Saved>, cx: &mut Context<Self>) {
         if self.confirmed.is_none() {
             return;
         }
         self.error = None;
-        self.queue.push_back(Op::Patch(Rc::new(patch)));
+        self.queue.push_back(Op::Patch(patch, saved));
         self.pump(cx);
         cx.notify();
     }
@@ -154,7 +168,7 @@ impl Settings {
                 }
                 return;
             }
-            (Some(Op::Patch(patch)), Some(base)) => (patch.clone(), base),
+            (Some(Op::Patch(patch, _)), Some(base)) => (patch.clone(), base),
             _ => return,
         };
         let mut next = base.clone();
@@ -181,11 +195,14 @@ impl Settings {
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
                 this.floor = this.bootstrap.read(cx).fetches();
-                this.queue.pop_front();
+                let sent = this.queue.pop_front();
                 match result {
                     Ok(Ok(stored)) => {
                         this.confirmed = Some(stored);
                         this.writes += 1;
+                        if let Some(Op::Patch(_, Some(saved))) = sent {
+                            cx.defer(saved);
+                        }
                     }
                     Ok(Err(error)) => this.error = Some(error.into()),
                     Err(_) => this.error = Some(disconnected()),

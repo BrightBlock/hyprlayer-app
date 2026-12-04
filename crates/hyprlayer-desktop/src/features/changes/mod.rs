@@ -46,7 +46,8 @@ use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::note::{dismissible, error_note};
 use hyprlayer_ui::popover::{popover, trigger};
 use hyprlayer_ui::rows::{row, Tier};
-use hyprlayer_ui::scale::{zpx, BASE_REM};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
@@ -67,6 +68,7 @@ use crate::features::session::{ready, rows};
 use crate::features::settings::store::Settings;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::features::workshop::chrome::menu_item;
+use crate::navigation::drawer::css;
 use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
 use crate::state::{AsideView, AsideWidth};
@@ -303,15 +305,25 @@ pub fn aside(
     let docked = nav.scripts.read(cx).right_dock(workstream);
     let panel = panel(nav, workstream, !docked, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
-    let handle = div()
-        .id("changes-resize")
+    let nav_entity = cx.weak_entity();
+    let extent = Extent {
+        size: width,
+        min: AsideWidth::MIN,
+        max: AsideWidth::MAX,
+        grows: -1.,
+    };
+    let widen = move |next, _: &mut Window, cx: &mut App| {
+        let _ = nav_entity.update(cx, |nav, cx| {
+            nav.state.aside_width = AsideWidth::new(next);
+            nav.save();
+            cx.notify();
+        });
+    };
+    let handle = splitter::keyed("changes-resize", Axis::X, extent, widen, cx)
         .absolute()
         .top_0()
         .bottom_0()
         .left(zpx(-5.))
-        .w(zpx(8.))
-        .cursor_col_resize()
-        .hover(move |s| s.bg(t.edge.opacity(0.6)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |nav, e: &MouseDownEvent, window, _| {
@@ -534,7 +546,7 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
     let view = aside_view(nav, cx);
     json!({
         "hidden": nav.state.changes_hidden,
-        "width": nav.aside_width.get(),
+        "width": nav.state.aside_width.get(),
         "view": view.as_str(),
         "segments": segments(nav, cx).iter().map(|v| v.as_str()).collect::<Vec<_>>(),
         "changesLabel": changes_label(nav, cx),
@@ -677,11 +689,6 @@ pub fn shows(nav: &Navigation) -> bool {
     !nav.state.changes_hidden && !nav.narrow()
 }
 
-/// A window length in CSS px, at the current zoom.
-fn css(window: &Window, length: gpui::Pixels) -> f32 {
-    f32::from(length) / f32::from(window.rem_size()) * BASE_REM
-}
-
 /// `startEdgeDrag`: the delta from where the drag started, since the pointer sits anywhere in the
 /// 8px handle and GPUI starts a drag only once it has moved.
 pub fn resize(
@@ -695,8 +702,8 @@ pub fn resize(
     };
     // The aside's right edge is the window's, so dragging left widens it.
     let next = AsideWidth::new(width + from - css(window, event.event.position.x));
-    if next != nav.aside_width {
-        nav.aside_width = next;
+    if next != nav.state.aside_width {
+        nav.state.aside_width = next;
         cx.notify();
     }
 }
@@ -2941,7 +2948,7 @@ impl ChangesPanel {
                     true => t.warn_ink,
                     false => t.ink,
                 })
-                .tooltip(tip(base_title))
+                .when(!self.base_menu, |b| b.tooltip(tip(base_title)))
                 .when(setting, |b| b.opacity(0.6).child(spinner(IconSize::Xs, &t)))
                 .when(!setting, |b| {
                     b.cursor_pointer().hover(move |s| {

@@ -1,0 +1,787 @@
+//! `PipelineCard`: a workstream on the board, its sub-workstreams folded under it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, relative, AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription,
+};
+use gpui_component::menu::ContextMenuExt as _;
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::pr::{ChecksState, PrState as LookupState, PrStatus, ReviewDecision};
+use hyprlayer_core::runtime::library::Document;
+use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_models::workstream::PrState;
+use hyprlayer_models::{Harness, ProjectSource, SessionState, WorktreeMode};
+use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::elevation;
+use hyprlayer_ui::fonts;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use super::Column;
+use crate::events::Topic;
+use crate::features::agents::model::model_display_name;
+use crate::features::dashboard::{self, fleet, model::compact_age};
+use crate::features::plan::doc as plan_doc;
+use crate::features::projects::activity_fill;
+use crate::features::review::flow::{known_pr, pr_query, PrQuery};
+use crate::features::session::live;
+use crate::features::session_extras::sessions::stage_label;
+use crate::features::settings::ui::{badge, Tone};
+use crate::format::{compact_count, now_ms};
+use crate::navigation::Navigation;
+use crate::query::{fetch, Query};
+
+/// What the cards read beyond the lists the shell holds, and which folds are open.
+#[derive(Default)]
+pub struct Cards {
+    prs: HashMap<String, (PrQuery, Subscription)>,
+    plans: HashMap<String, Entity<Query<String, Document>>>,
+    open_folds: HashSet<String>,
+}
+
+/// A card and the sub-workstreams folded under it.
+pub struct Placed {
+    pub view: WorkstreamView,
+    pub parent_title: Option<String>,
+    pub children: Vec<(WorkstreamView, Column)>,
+}
+
+/// `boardColumns`: a child folds under its nearest ancestor that has a card, and keeps a card of
+/// its own when it sits in another column than its parent or `keep` says so.
+pub fn board_columns(
+    views: &[WorkstreamView],
+    column: impl Fn(&WorkstreamView) -> Column,
+    keep: impl Fn(&WorkstreamView) -> bool,
+) -> BTreeMap<Column, Vec<Placed>> {
+    let parent = |v: &WorkstreamView| {
+        v.item
+            .parent_workstream_id
+            .as_deref()
+            .filter(|p| *p != v.item.id)
+            .and_then(|p| views.iter().find(|o| o.item.id == p))
+    };
+    let alone = |v: &WorkstreamView| keep(v) || parent(v).is_none_or(|p| column(p) != column(v));
+    let host = |v: &WorkstreamView| {
+        let mut seen = HashSet::from([v.item.id.as_str()]);
+        std::iter::successors(parent(v), |p| parent(p))
+            .take_while(|p| seen.insert(p.item.id.as_str()))
+            .find(|p| alone(p))
+            .map(|p| p.item.id.clone())
+    };
+    let hosts: Vec<(&WorkstreamView, Option<String>)> =
+        views.iter().map(|v| (v, host(v))).collect();
+    let children = |id: &str| {
+        hosts
+            .iter()
+            .filter(|(_, h)| h.as_deref() == Some(id))
+            .map(|(v, _)| ((*v).clone(), column(v)))
+            .collect()
+    };
+    let empty = Column::ALL.map(|c| (c, Vec::new())).into_iter().collect();
+    hosts.iter().filter(|(v, h)| h.is_none() || alone(v)).fold(
+        empty,
+        |mut out: BTreeMap<Column, Vec<Placed>>, (v, h)| {
+            out.entry(column(v)).or_default().push(Placed {
+                view: (*v).clone(),
+                parent_title: h
+                    .as_ref()
+                    .and_then(|_| parent(v))
+                    .map(|p| p.item.title.clone()),
+                children: children(&v.item.id),
+            });
+            out
+        },
+    )
+}
+
+/// `workstreamPlace`.
+fn place(view: &WorkstreamView) -> String {
+    match view.item.worktree_mode {
+        WorktreeMode::Folder => "folder".into(),
+        _ if detached(view) => "detached HEAD".into(),
+        _ => short_branch(view.git.branch.as_deref().unwrap_or(&view.item.branch)).into(),
+    }
+}
+
+fn detached(view: &WorkstreamView) -> bool {
+    view.item.worktree_mode != WorktreeMode::Folder && view.git.exists && view.git.branch.is_none()
+}
+
+fn short_branch(name: &str) -> &str {
+    name.strip_prefix("origin/").unwrap_or(name)
+}
+
+fn off_base(view: &WorkstreamView) -> bool {
+    !view.item.branch.is_empty() && view.item.branch != short_branch(&view.item.base_branch)
+}
+
+fn harness_short(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "Claude",
+        Harness::Codex => "Codex",
+        Harness::Opencode => "OpenCode",
+    }
+}
+
+/// `prNumberOf`: a closed PR's number gives way to the attached one.
+pub fn pr_number(view: &WorkstreamView) -> Option<u32> {
+    view.item
+        .observed_pr
+        .filter(|p| p.state != PrState::Closed)
+        .map(|p| p.number)
+        .or(view.item.pr_number)
+}
+
+/// `usePrSummary`.
+fn pr_summary(number: u32, status: Option<&PrStatus>) -> String {
+    let Some(status) = status else {
+        return format!("PR #{number}");
+    };
+    let checks = match status.checks.state {
+        ChecksState::Passing => Some("checks ✓".to_string()),
+        ChecksState::Failing => Some(format!("{} failing", status.checks.failed)),
+        ChecksState::Pending => Some("checks running".to_string()),
+        ChecksState::None => None,
+    };
+    let review = match status.review_decision {
+        Some(ReviewDecision::Approved) => Some("approved"),
+        Some(ReviewDecision::ChangesRequested) => Some("changes requested"),
+        _ => None,
+    };
+    [
+        Some(format!("PR #{}", status.number)),
+        checks,
+        review.map(str::to_string),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+/// `usePlanProgress`: the plan's checked boxes over all of them.
+fn progress(content: &str, path: &str) -> Option<(usize, usize)> {
+    let doc = plan_doc::parse(content, path);
+    let rows = || doc.phases.iter().flat_map(|p| p.rows.iter());
+    let total = rows().count();
+    (total > 0).then(|| (rows().filter(|r| r.checked).count(), total))
+}
+
+/// The newest session the registry lists for the workstream.
+fn newest<'a>(sessions: &'a [ActiveSession], id: &str) -> Option<&'a ActiveSession> {
+    sessions
+        .iter()
+        .filter(|a| a.session.workstream_id == id)
+        .max_by(|a, b| {
+            a.session
+                .started_at
+                .partial_cmp(&b.session.started_at)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
+/// The Lead's open question about a workstream the board shows.
+pub struct Ask {
+    pub subject: String,
+    pub question: Option<String>,
+    pub since: Option<f64>,
+}
+
+impl Navigation {
+    /// `useLeadAsk`.
+    pub(super) fn lead_ask(&self, project: &str, cx: &App) -> Option<Ask> {
+        let lead = self.lead_for(project, cx)?;
+        let model = live::get(&lead.session_id?, cx)?;
+        let entry = model.read(cx).entry()?;
+        let waiting = (self.sessions.read(cx).last()?.iter()).any(|a| {
+            a.session.id == entry.id
+                && matches!(
+                    a.session.state,
+                    SessionState::AwaitingPermission | SessionState::AwaitingQuestion
+                )
+        });
+        let pending = entry.view.pending_question.as_ref()?;
+        let subject = pending.subject.as_ref()?.workstream_id.clone();
+        let shown = self.board_workstreams(project, cx);
+        (waiting && shown.iter().any(|w| w.item.id == subject)).then(|| Ask {
+            subject,
+            question: pending.questions.first().map(|q| q.question.clone()),
+            since: entry.awaiting_since,
+        })
+    }
+
+    /// Reads each Review card's PR and each Implementing card's plan, once per board.
+    pub(super) fn want_card_reads(&mut self, project: &str, cx: &mut Context<Self>) {
+        let wanted: Vec<(String, Column, bool, Option<String>)> = self
+            .board_workstreams(project, cx)
+            .iter()
+            .map(|w| {
+                let column = self.column(w, cx);
+                let id = w.item.id.clone();
+                let plan = self.carried_plan(&id);
+                (id, column, w.item.pr_number.is_some(), plan)
+            })
+            .collect();
+        for (id, column, attached, plan) in wanted {
+            if column == Column::Review && attached && !self.cards.prs.contains_key(&id) {
+                let (query, changed) = pr_query(&self.services, &id, cx);
+                cx.observe(&query, |_, _, cx| cx.notify()).detach();
+                self.cards.prs.insert(id, (query, changed));
+            }
+            let Some(path) = plan.filter(|_| column == Column::Implementing) else {
+                continue;
+            };
+            if !self.cards.plans.contains_key(&path) {
+                let read =
+                    fetch(|c: Arc<RpcClient>, path: String| async move { c.get_doc(path).await });
+                let query = self.services.query(path.clone(), &[Topic::Docs], read, cx);
+                cx.observe(&query, |_, _, cx| cx.notify()).detach();
+                self.cards.plans.insert(path, query);
+            }
+        }
+    }
+
+    fn toggle_fold(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.cards.open_folds.remove(id) {
+            self.cards.open_folds.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn card(
+        &self,
+        placed: &Placed,
+        column: Column,
+        ask: Option<&Ask>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let w = &placed.view;
+        let id = w.item.id.clone();
+        let key = format!("card:{id}");
+        let archiving = self.archiving.contains(&id);
+        let waiting = ask.is_some() || self.needs_you(w, cx);
+        let hover = if waiting {
+            t.warn.opacity(0.7)
+        } else {
+            t.ink_dim.opacity(0.5)
+        };
+        let body = div()
+            .id(SharedString::from(format!("{key}:body")))
+            .px(zpx(12.0))
+            .py(zpx(11.0))
+            .flex()
+            .flex_col()
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(|s| s.bg(t.panel_2))
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| this.open_card(&id, cx)
+            }))
+            .child(self.card_title(w, column, waiting, &t, cx))
+            .child(card_place(placed, self.sessions_of(&id, cx), cx))
+            .children(self.card_line(w, ask, waiting, cx).map(|line| {
+                div()
+                    .mt(zpx(6.0))
+                    .typed(Type::UiSm)
+                    .text_color(t.ink_dim)
+                    .child(line)
+            }))
+            .children(self.card_progress(w, column, cx).map(|(done, total)| {
+                div()
+                    .mt(zpx(10.0))
+                    .h(zpx(4.0))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(t.panel_2)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(done as f32 / total as f32))
+                            .bg(t.accent),
+                    )
+            }))
+            .child(self.card_foot(w, column, ask, waiting, cx));
+        let card = tracked(
+            key.clone(),
+            div()
+                .id(SharedString::from(key))
+                .relative()
+                .rounded(zpx(5.0))
+                .border_1()
+                .border_color(if waiting { t.warn.opacity(0.4) } else { t.edge })
+                .bg(if waiting {
+                    t.warn.opacity(0.07)
+                } else {
+                    t.panel
+                })
+                .shadow(elevation::card(cx))
+                .hover(move |s| s.border_color(hover))
+                .when(archiving, |el| el.opacity(0.5))
+                .child(body)
+                .children(self.fold(placed, cx)),
+        );
+        // `ProjectPage`'s `onCardContextMenu`: a folder project's cards have no menu.
+        if self.folder_project(&w.item.project_path, cx) {
+            card.into_any_element()
+        } else {
+            let id = w.item.id.clone();
+            // Read on the click that opens the menu, so painting the board reads no session.
+            let want = cx.listener(move |this: &mut Self, _, _, cx| {
+                if this.carried_plan(&id).is_some() {
+                    this.want_plan_keys(&id, cx);
+                }
+            });
+            card.on_mouse_down(MouseButton::Right, want)
+                .context_menu(self.card_menu(w, cx))
+                .into_any_element()
+        }
+    }
+
+    pub(super) fn folder_project(&self, path: &str, cx: &App) -> bool {
+        self.project(path, cx)
+            .is_some_and(|p| p.source == ProjectSource::Folder)
+    }
+
+    fn sessions_of(&self, id: &str, cx: &App) -> Option<(Harness, Option<String>)> {
+        let sessions = self.sessions.read(cx).last()?;
+        newest(sessions, id).map(|a| {
+            let model = a.session.model.as_deref();
+            let shown = model_display_name(model).or_else(|| model.map(str::to_string));
+            (a.session.harness, shown)
+        })
+    }
+
+    fn goal_label(&self, id: &str, cx: &App) -> Option<String> {
+        self.sessions
+            .read(cx)
+            .last()?
+            .iter()
+            .filter(|a| a.session.workstream_id == id)
+            .filter_map(|a| a.session.goal.as_ref())
+            .find(|g| g.status.is_live())
+            .map(|g| format!("goal {}/{}", g.iteration, g.max_iterations))
+    }
+
+    fn card_title(
+        &self,
+        w: &WorkstreamView,
+        column: Column,
+        waiting: bool,
+        t: &Tokens,
+        cx: &App,
+    ) -> AnyElement {
+        let id = &w.item.id;
+        let live = self.card_live(w, cx).filter(|_| !waiting);
+        let mark = if self.archiving.contains(id) {
+            Some(Navigation::archiving_mark(
+                format!("card-archiving:{id}"),
+                t,
+            ))
+        } else if let Some(live) = live {
+            Some(dashboard::dot(
+                format!("card-dot:{id}"),
+                6.0,
+                activity_fill(Some(live.activity), t),
+                live.activity.running(),
+            ))
+        } else {
+            (column != Column::Planning).then(|| {
+                div()
+                    .flex_none()
+                    .size(zpx(7.0))
+                    .rounded_full()
+                    .bg(column.dot(*t))
+                    .into_any_element()
+            })
+        };
+        let driven = self
+            .lead_for(&w.item.project_path, cx)
+            .is_some_and(|l| l.driving.contains(id));
+        div()
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .children(mark)
+            .when(driven, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .font_family(fonts::MONO)
+                        .typed(Type::Meta)
+                        .text_color(t.ink_2)
+                        .child("◎"),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(w.item.title.clone()),
+            )
+            .children(
+                self.goal_label(id, cx)
+                    .map(|label| badge(label, Tone::Dim, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The ask's question, else what a waiting card's agent waits on.
+    fn card_line(
+        &self,
+        w: &WorkstreamView,
+        ask: Option<&Ask>,
+        waiting: bool,
+        cx: &App,
+    ) -> Option<String> {
+        match ask {
+            Some(ask) => ask.question.clone(),
+            None => self.card_live(w, cx).filter(|_| waiting)?.line,
+        }
+    }
+
+    fn card_progress(
+        &self,
+        w: &WorkstreamView,
+        column: Column,
+        cx: &App,
+    ) -> Option<(usize, usize)> {
+        let path = self
+            .carried_plan(&w.item.id)
+            .filter(|_| column == Column::Implementing)?;
+        let doc = self.cards.plans.get(&path)?.read(cx).last()?;
+        progress(&doc.content, &path)
+    }
+
+    fn card_foot(
+        &self,
+        w: &WorkstreamView,
+        column: Column,
+        ask: Option<&Ask>,
+        waiting: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let id = &w.item.id;
+        let live = self.card_live(w, cx);
+        let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
+        let left: Vec<AnyElement> = if waiting {
+            let since = match ask {
+                Some(ask) => ask.since,
+                None => live
+                    .as_ref()
+                    .and_then(|l| l.session.as_deref())
+                    .and_then(|s| live::get(s, cx))
+                    .and_then(|m| m.read(cx).entry().and_then(|e| e.awaiting_since)),
+            };
+            let label = since.map_or_else(
+                || "Waiting".to_string(),
+                |since| format!("Waited {}", compact_age(since, now_ms())),
+            );
+            vec![waited_chip(label, &t).into_any_element()]
+        } else {
+            let pr = (column == Column::Review)
+                .then(|| pr_number(w))
+                .flatten()
+                .map(|n| {
+                    let lookup = self.cards.prs.get(id).and_then(|(q, _)| q.read(cx).last());
+                    pr_summary(
+                        n,
+                        known_pr(lookup).filter(|s| s.state != LookupState::Closed),
+                    )
+                });
+            let summary = pr
+                .or_else(|| live.as_ref().and_then(|l| l.line.clone()))
+                .or_else(|| {
+                    (column == Column::Planning).then(|| stage_label(w.item.stage).to_string())
+                });
+            let count = |n: u32, sign: char, color: Hsla| {
+                (n > 0).then(|| {
+                    mono()
+                        .flex_none()
+                        .text_color(color)
+                        .child(format!("{sign}{}", compact_count(n.into())))
+                        .into_any_element()
+                })
+            };
+            [
+                count(w.git.additions, '+', t.diff_add),
+                count(w.git.deletions, '−', t.diff_del),
+                summary.map(|s| {
+                    mono()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.ink_dim)
+                        .child(s)
+                        .into_any_element()
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        };
+        let sans = |text: &'static str, color: Hsla| {
+            div()
+                .typed(Type::Meta)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(text)
+        };
+        let right = match (ask, waiting) {
+            (Some(_), _) => Some(mono().text_color(t.ink_dim).child("answer below ↓")),
+            (None, true) => Some(sans("Answer", t.accent)),
+            (None, false) => self
+                .card_progress(w, column, cx)
+                .map(|(done, total)| format!("{}%", (done * 100 + total / 2) / total))
+                .or_else(|| self.sessions_of(id, cx).and_then(|(_, model)| model))
+                .map(|text| mono().text_color(t.ink_4).child(text)),
+        };
+        div()
+            .mt(zpx(8.0))
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(zpx(8.0))
+            .children(left)
+            .children(right.map(|r| r.ml_auto().flex_none()))
+            .into_any_element()
+    }
+
+    /// `SubWorkstreams`.
+    fn fold(&self, placed: &Placed, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if placed.children.is_empty() {
+            return None;
+        }
+        let t = tokens(cx);
+        let id = placed.view.item.id.clone();
+        let open = self.cards.open_folds.contains(&id);
+        let count = placed.children.len();
+        let label = match count {
+            1 => "1 sub-workstream".to_string(),
+            n => format!("{n} sub-workstreams"),
+        };
+        let toggle_id = format!("card-fold:{id}");
+        let ink = t.ink;
+        let toggle = tracked(
+            toggle_id.clone(),
+            div()
+                .id(SharedString::from(toggle_id))
+                .relative()
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .cursor_pointer()
+                .tab_index(0)
+                .font_family(fonts::MONO)
+                .typed(Type::Meta)
+                .text_color(t.ink_dim)
+                .hover(move |s| s.text_color(ink))
+                .focus_visible(move |s| s.text_color(ink))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(&id, cx)))
+                .child(icon(
+                    if open {
+                        Key::ChevronDown
+                    } else {
+                        Key::ChevronRight
+                    },
+                    Size::Xs,
+                ))
+                .child(label),
+        );
+        let rows = open.then(|| {
+            div()
+                .mt(zpx(4.0))
+                .ml(zpx(4.0))
+                .pl(zpx(6.0))
+                .border_l_1()
+                .border_color(t.edge)
+                .flex()
+                .flex_col()
+                .children(
+                    placed
+                        .children
+                        .iter()
+                        .map(|(child, column)| self.fold_row(child, *column, cx)),
+                )
+        });
+        Some(
+            div()
+                .px(zpx(12.0))
+                .pb(zpx(11.0))
+                .flex()
+                .flex_col()
+                .child(toggle)
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    fn fold_row(
+        &self,
+        view: &WorkstreamView,
+        column: Column,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let id = view.item.id.clone();
+        let key = format!("card-child:{id}");
+        let activity = self.card_live(view, cx).map(|l| l.activity);
+        let mark = if self.archiving.contains(&id) {
+            Navigation::archiving_mark(format!("card-child-archiving:{id}"), &t)
+        } else {
+            dashboard::dot(
+                format!("card-child-dot:{id}"),
+                6.0,
+                activity_fill(activity, &t),
+                activity.is_some_and(fleet::Activity::running),
+            )
+        };
+        tracked(
+            key.clone(),
+            row(SharedString::from(key), Tier::Compact, cx)
+                .gap(zpx(8.0))
+                .px(zpx(6.0))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
+                .child(mark)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .typed(Type::UiSm)
+                        .text_color(t.ink_2)
+                        .child(view.item.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(fonts::MONO)
+                        .typed(Type::Meta)
+                        .text_color(t.ink_4)
+                        .child(column.label()),
+                ),
+        )
+        .into_any_element()
+    }
+}
+
+/// `Merged today`'s archived card: dimmed, its title and branch only.
+pub(super) fn merged_card(title: &str, branch: &str, cx: &App) -> gpui::Div {
+    let t = tokens(cx);
+    div()
+        .px(zpx(12.0))
+        .py(zpx(11.0))
+        .rounded(zpx(5.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+        .shadow(elevation::card(cx))
+        .opacity(0.8)
+        .child(
+            div()
+                .truncate()
+                .typed(Type::Body)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.ink)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .mt(zpx(4.0))
+                .truncate()
+                .font_family(fonts::MONO)
+                .typed(Type::Meta)
+                .text_color(t.ink_4)
+                .child(short_branch(branch).to_string()),
+        )
+}
+
+pub(super) fn waited_chip(label: String, t: &Tokens) -> gpui::Div {
+    div()
+        .flex_none()
+        .px(zpx(6.0))
+        .py(zpx(2.0))
+        .rounded(zpx(3.0))
+        .bg(t.warn.opacity(0.18))
+        .font_family(fonts::MONO)
+        .typed(Type::Meta)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.tints.q_label)
+        .child(label)
+}
+
+/// The mono line under the title: the parent, the place and the harness, then the badges.
+fn card_place(
+    placed: &Placed,
+    session: Option<(Harness, Option<String>)>,
+    cx: &App,
+) -> impl IntoElement {
+    let t = tokens(cx);
+    let w = &placed.view;
+    let line = [
+        placed.parent_title.as_ref().map(|p| format!("↳ {p}")),
+        Some(place(w)),
+        session.map(|(h, _)| harness_short(h).to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let inplace = w.item.worktree_mode == WorktreeMode::Inplace;
+    let chips = [
+        inplace.then_some("no worktree"),
+        (inplace && !detached(w) && off_base(w)).then_some("off base"),
+    ];
+    div()
+        .mt(zpx(4.0))
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(zpx(6.0))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(fonts::MONO)
+                .typed(Type::Meta)
+                .text_color(t.ink_4)
+                .child(line),
+        )
+        .children(
+            chips
+                .into_iter()
+                .flatten()
+                .map(|chip| badge(chip, Tone::Dim, cx)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pr_summary_names_its_checks_and_review() {
+        assert_eq!(pr_summary(7, None), "PR #7");
+    }
+
+    #[test]
+    fn progress_counts_the_plan_boxes() {
+        let plan = "# P\n\n## Phase 1: a\n\n- [x] one\n- [ ] two\n";
+        assert_eq!(progress(plan, "p.md"), Some((1, 2)));
+        assert_eq!(progress("# P\n", "p.md"), None);
+    }
+}

@@ -21,6 +21,7 @@ use hyprlayer_core::models::{RuntimeEvent, UiRequest};
 use hyprlayer_models::{HostStats, LeadView};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{tip, tracked, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -1038,17 +1039,27 @@ impl Navigation {
             self.lead.stop_host();
         }
         let panel = (!self.state.lead_panel_hidden).then(|| {
+            let extent = Extent {
+                size: width,
+                min: WIDTH_MIN,
+                max: max_beside(self.lead.split.get()),
+                grows: -1.0,
+            };
+            let this = cx.weak_entity();
+            let resize = move |next, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    this.state.lead.width = next;
+                    this.save();
+                    cx.notify();
+                });
+            };
             let edge = tracked(
                 "lead-panel-edge",
-                div()
-                    .id("lead-panel-edge")
+                splitter::keyed("lead-panel-edge", Axis::X, extent, resize, cx)
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .left(zpx(-5.0))
-                    .w(zpx(8.0))
-                    .cursor_col_resize()
-                    .hover(move |s| s.bg(t.edge.opacity(0.6)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, _, _| {

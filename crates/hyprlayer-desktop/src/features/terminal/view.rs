@@ -176,6 +176,17 @@ pub struct Detected;
 
 impl gpui::EventEmitter<Detected> for TerminalView {}
 
+/// What each of Tauri's terminals writes when its program ends; a script's also hides the cursor.
+fn exit_notice(kind: &Kind) -> &'static [u8] {
+    match kind {
+        Kind::Agent { .. } | Kind::Attach { .. } => b"\r\n\x1b[2m[agent exited]\x1b[0m\r\n",
+        Kind::Script { .. } => b"\r\n\x1b[2m[process exited]\x1b[0m\r\n\x1b[?25l",
+        Kind::Shell { .. } | Kind::Setup(_) | Kind::Output { .. } => {
+            b"\r\n\x1b[2m[process exited]\x1b[0m\r\n"
+        }
+    }
+}
+
 /// An agent PTY, whose state its output tells while no hooks report it.
 fn watches(kind: &Kind) -> bool {
     matches!(kind, Kind::Agent { .. } | Kind::Attach { .. })
@@ -669,7 +680,7 @@ impl TerminalView {
                         cx.emit(Detected);
                     }
                 }
-                self.screen.write(b"\r\n\x1b[2m[process exited]\x1b[0m\r\n");
+                self.screen.write(exit_notice(&self.kind));
                 cx.emit(Lifecycle::Exited);
             }
         }

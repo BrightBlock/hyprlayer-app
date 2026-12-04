@@ -4,15 +4,18 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    deferred, div, AnyElement, App, AppContext as _, Context, DragMoveEvent,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use hyprlayer_ui::scale::{zpx, BASE_REM};
+use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 
 use super::{Navigation, Route};
+use crate::state::SidebarWidth;
 
 /// `NARROW_WIDTH` and `COMPACT_WIDTH`, in CSS px.
 const NARROW: f32 = 900.;
@@ -20,7 +23,6 @@ const COMPACT: f32 = 640.;
 /// `DRAWER_PEEK`: how much of the page a drawer leaves showing.
 const PEEK: f32 = 72.;
 pub const RAIL: f32 = 48.;
-pub const SIDEBAR: f32 = 268.;
 /// `PROJECT_SIDEBAR_MIN`: the sidebar's width when narrow, and the project drawer's.
 const SIDEBAR_NARROW: f32 = 180.;
 const STATUS_BAR: f32 = 34.;
@@ -44,9 +46,14 @@ impl Drawer {
     }
 }
 
+/// A window length in CSS px, at the current zoom.
+pub fn css(window: &Window, length: Pixels) -> f32 {
+    f32::from(length) / f32::from(window.rem_size()) * BASE_REM
+}
+
 /// `useViewport`'s width: the window's width in CSS px at the current zoom.
 fn viewport(window: &Window) -> f32 {
-    f32::from(window.viewport_size().width) / f32::from(window.rem_size()) * BASE_REM
+    css(window, window.viewport_size().width)
 }
 
 /// `drawerWidth`: the preferred width, leaving the page's peek.
@@ -65,7 +72,71 @@ impl Route {
     }
 }
 
+/// The projects sidebar handle's drag.
+pub struct ResizeSidebar;
+
 impl Navigation {
+    /// `startSidebarResize`'s strip, centred on the docked sidebar's outer edge.
+    pub(crate) fn sidebar_handle(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let nav = cx.weak_entity();
+        let extent = Extent {
+            size: width,
+            min: SidebarWidth::MIN,
+            max: SidebarWidth::MAX,
+            grows: 1.,
+        };
+        let resize = move |next, _: &mut Window, cx: &mut App| {
+            let _ = nav.update(cx, |nav, cx| {
+                nav.set_sidebar_width(next, cx);
+                nav.save();
+            });
+        };
+        let handle = splitter::keyed("sidebar-resize", Axis::X, extent, resize, cx)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(zpx(-4.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |nav, e: &MouseDownEvent, window, _| {
+                    nav.sidebar_resize_from = Some((width, css(window, e.position.x)));
+                }),
+            )
+            .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| gpui::Empty));
+        // Deferred, so the half over the page paints and takes the press above it.
+        deferred(tracked("sidebar-resize", handle)).into_any_element()
+    }
+
+    pub(crate) fn drag_sidebar(
+        &mut self,
+        e: &DragMoveEvent<ResizeSidebar>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((width, from)) = self.sidebar_resize_from {
+            self.set_sidebar_width(width + css(window, e.event.position.x) - from, cx);
+        }
+    }
+
+    /// A dragged pane's width is written once, when the drag lets go.
+    pub(crate) fn end_pane_drag(&mut self) {
+        let (sidebar, aside) = (
+            self.sidebar_resize_from.take(),
+            self.aside_resize_from.take(),
+        );
+        if sidebar.or(aside).is_some() {
+            self.save();
+        }
+    }
+
+    fn set_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let next = SidebarWidth::new(width);
+        if next != self.state.sidebar_width {
+            self.state.sidebar_width = next;
+            cx.notify();
+        }
+    }
+
     /// Takes the window's width for this frame; growing past a breakpoint closes what it opened.
     pub(crate) fn follow_viewport(&mut self, window: &Window) {
         let width = viewport(window);
@@ -125,7 +196,7 @@ impl Navigation {
             );
         shown.then(|| match self.narrow() {
             true => SIDEBAR_NARROW,
-            false => SIDEBAR,
+            false => self.state.sidebar_width.get(),
         })
     }
 
@@ -136,9 +207,9 @@ impl Navigation {
 
     /// The docked aside's width: the drawer's rule, so a wide drag on a narrower page leaves the
     /// panes their peek rather than running off the window. A docked page is at least
-    /// `NARROW - RAIL - SIDEBAR` wide, so this never drops below the aside's minimum.
+    /// `NARROW - RAIL - SidebarWidth::MAX` wide, so this never drops below the aside's minimum.
     pub fn docked_aside_width(&self) -> f32 {
-        drawer_width(self.aside_width.get(), self.page_width())
+        drawer_width(self.state.aside_width.get(), self.page_width())
     }
 
     /// The scrim and the open drawer, over the body row; the scrim sits right of the sidebar.
@@ -165,7 +236,7 @@ impl Navigation {
             Drawer::Project => None,
             Drawer::Library => None,
             Drawer::Diff => {
-                let width = drawer_width(self.aside_width.get(), self.page_width());
+                let width = drawer_width(self.state.aside_width.get(), self.page_width());
                 let item = (self.route.item().map(str::to_string))
                     .filter(|_| !crate::features::review::shown(self));
                 (item.and_then(|ws| crate::features::changes::panel(self, &ws, true, cx))).map(
@@ -269,13 +340,14 @@ impl Navigation {
 
 #[cfg(test)]
 mod tests {
-    use super::{drawer_width, NARROW, PEEK, RAIL, SIDEBAR};
+    use super::{drawer_width, NARROW, PEEK, RAIL};
+    use crate::state::SidebarWidth;
 
     #[test]
     fn a_docked_aside_fits_the_narrowest_docked_page() {
-        let page = NARROW - RAIL - SIDEBAR;
+        let page = NARROW - RAIL - SidebarWidth::MAX;
         assert_eq!(drawer_width(700., page), page - PEEK);
         assert!(drawer_width(700., page) >= 380.);
-        assert_eq!(drawer_width(700., 1180. - RAIL - SIDEBAR), 700.);
+        assert_eq!(drawer_width(700., 1180. - RAIL - SidebarWidth::MAX), 700.);
     }
 }

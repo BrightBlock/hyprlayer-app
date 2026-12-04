@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 
 use super::super::ui;
 use super::super::Ctx;
+use super::super::HarnessTab;
 use super::sign_in::{self, Settles, SignIn};
 use super::{call_in, error_note, is_free_model, link, on, primary, Op};
 
@@ -145,6 +146,7 @@ impl ProviderPicker {
                 if this.save.land(result).is_some() {
                     this.settles.auth.update(cx, |q, cx| q.invalidate(cx));
                     window.close_dialog(cx);
+                    super::reauth::succeeded(&this.ctx, HarnessTab::Opencode, cx);
                 }
                 cx.notify();
             },

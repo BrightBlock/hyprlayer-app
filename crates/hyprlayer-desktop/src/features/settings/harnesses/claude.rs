@@ -11,7 +11,7 @@ use gpui::{
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::providers::ClaudeAuthStatus;
-use hyprlayer_core::settings::ClaudeSettings;
+use hyprlayer_core::settings::{ClaudeSettings, ProviderSettings};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -19,14 +19,16 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
+use super::super::ui::Click;
 use super::super::ui::{self, Committed, Field, Pick};
 use super::super::Ctx;
+use super::super::HarnessTab;
 use super::models::{detail, effort_choices, model_choices, name};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     attempt, auth_card, binary_card, counted_title, detail_rows, disclosure, docs, error_note,
-    item_row, link, loading, on, on_pick, patch, primary, providers, query, query_dump,
-    run_in_terminal, spinning,
+    item_row, link, loading, login, login_button, on, on_pick, patch, patch_sign_in, primary,
+    providers, query, query_dump, reauth, spinning,
 };
 use crate::catalog::{
     claude_models, claude_probe, known_model_keys, model_option, normalize_visible_model_keys,
@@ -97,7 +99,7 @@ impl ClaudeTab {
             )
         });
         cx.subscribe(&key, |this, _, Committed(text), cx| {
-            this.save_key(text.clone(), cx)
+            this.save_key(text.clone(), false, cx)
         })
         .detach();
         cx.subscribe(&base_url, |this, _, Committed(text), cx| {
@@ -137,20 +139,28 @@ impl ClaudeTab {
         claude_models(self.probe.read(cx).last().map(|p| p.models.as_slice()))
     }
 
-    fn save_key(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Only the Save button with a key counts as a sign-in, as in Tauri.
+    fn save_key(&mut self, text: String, signing_in: bool, cx: &mut Context<Self>) {
         let key = text.trim().to_string();
-        patch(&self.ctx, cx, move |p| {
+        let signs_in = signing_in && !key.is_empty();
+        let write = move |p: &mut ProviderSettings| {
             p.claude.api_key = (!key.is_empty()).then(|| key.clone())
-        });
+        };
+        match signs_in {
+            true => patch_sign_in(&self.ctx, HarnessTab::Claude, cx, write),
+            false => patch(&self.ctx, cx, write),
+        }
     }
 
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if Mode::of(&providers(&self.ctx, cx).claude) == mode {
             return;
         }
-        patch(&self.ctx, cx, move |p| {
-            p.claude.auth_mode = Some(mode.id().into())
-        });
+        let write = move |p: &mut ProviderSettings| p.claude.auth_mode = Some(mode.id().into());
+        match mode {
+            Mode::Cli => patch_sign_in(&self.ctx, HarnessTab::Claude, cx, write),
+            Mode::ApiKey => patch(&self.ctx, cx, write),
+        }
     }
 
     fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -279,8 +289,29 @@ impl ClaudeTab {
                 ))
             })
             .children(error_note(q.error(), cx))
-            // G5: "Run claude login" opens `claude auth login` in an embedded terminal.
-            .child(run_in_terminal("claude auth login", cx))
+            .child(login_button(
+                "settings:harness:claude:login",
+                "Run claude login",
+                self.run_login(&status),
+                cx,
+            ))
+    }
+
+    fn run_login(&self, status: &Entity<Query<(), ClaudeAuthStatus>>) -> Click {
+        let (ctx, status) = (self.ctx.clone(), status.clone());
+        ui::click(move |window, cx| {
+            let (done, status) = (ctx.clone(), status.clone());
+            let spec = login::Spec {
+                title: "Sign in to Claude Code",
+                command: "claude auth login",
+                tail: "in a terminal.",
+            };
+            let signed_in = move |cx: &mut App| {
+                status.update(cx, |q, cx| q.invalidate(cx));
+                reauth::succeeded(&done, HarnessTab::Claude, cx);
+            };
+            login::open(&ctx, spec, signed_in, window, cx);
+        })
     }
 
     fn api_key_panel(&self, claude: &ClaudeSettings, cx: &mut Context<Self>) -> Div {
@@ -313,7 +344,7 @@ impl ClaudeTab {
                         !dirty,
                         on(&this, |t, _, cx| {
                             let text = t.key.read(cx).text(cx);
-                            t.save_key(text, cx);
+                            t.save_key(text, true, cx);
                         }),
                         cx,
                     )),

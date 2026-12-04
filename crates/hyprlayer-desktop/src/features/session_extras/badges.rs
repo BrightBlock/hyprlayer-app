@@ -25,8 +25,8 @@ const MAX_AVATARS: usize = 3;
 /// The session a pane's active tab shows, and that tab's id.
 fn shown(nav: &Navigation, workstream: &str, pane: u32) -> Option<(String, u32)> {
     let tabs = nav.state.tabs.get(workstream)?;
-    let id = *tabs.active.get(&pane)?;
-    let tab = tabs.tabs.iter().find(|t| t.id == id)?;
+    let tab = tabs.active_in(pane)?;
+    let id = tab.id;
     (tab.spec.kind == SESSION)
         .then(|| tab.spec.key.clone())
         .flatten()

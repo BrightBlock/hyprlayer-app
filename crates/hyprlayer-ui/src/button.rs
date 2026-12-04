@@ -4,7 +4,7 @@
 use crate::scale::zpx;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
+    div, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement, SharedString,
     Stateful, Styled,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -49,6 +49,19 @@ pub fn with_icon(
 /// An unlabelled `button`; the caller adds its children, as a busy one's spinner first.
 pub fn bare(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> {
     frame(id, variant, cx)
+}
+
+/// The webview's `disabled:opacity-50` on an accent fill. GPUI fades each primitive on its own, so
+/// element opacity would leave the label lighter than the group fade does.
+pub fn faded_primary<E: Styled>(el: E, cx: &App) -> E {
+    el.bg(tokens(cx).accent.opacity(0.5))
+        .border_color(gpui::transparent_black())
+        .text_color(faded_ink(cx))
+}
+
+fn faded_ink(cx: &App) -> Hsla {
+    let t = tokens(cx);
+    t.panel.blend(t.accent_ink.opacity(0.5))
 }
 
 fn frame(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> {
@@ -155,7 +168,7 @@ pub fn web_button_state(
         .border_1()
         .font_weight(FontWeight::MEDIUM)
         .when(!inert, |b| b.cursor_pointer())
-        .when(inert, |b| b.opacity(0.5));
+        .when(inert && look != Look::Primary, |b| b.opacity(0.5));
     let (border, bg, ink, hover) = match look {
         Look::Primary => (t.accent, Some(t.accent), t.accent_ink, t.accent_hover),
         Look::Ghost => (t.edge, Some(t.panel_2), t.ink, t.edge.opacity(0.6)),
@@ -165,7 +178,16 @@ pub fn web_button_state(
         .when_some(bg, |b, bg| b.bg(bg))
         .text_color(ink)
         .when(!inert, |b| b.hover(move |s| s.bg(hover)))
-        .when(busy, |b| b.child(spinner(spin, ink)))
+        .when(inert && look == Look::Primary, |b| faded_primary(b, cx))
+        .when(busy, |b| {
+            b.child(spinner(
+                spin,
+                match look {
+                    Look::Primary => faded_ink(cx),
+                    _ => ink,
+                },
+            ))
+        })
         .child(label.into())
 }
 
@@ -209,6 +231,5 @@ pub fn primary(button: Button, disabled: bool, cx: &App) -> Button {
     if !disabled {
         return button;
     }
-    let t = tokens(cx);
-    button.bg(t.accent).text_color(t.accent_ink).opacity(0.5)
+    faded_primary(button, cx)
 }

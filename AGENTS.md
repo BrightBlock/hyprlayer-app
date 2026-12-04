@@ -164,10 +164,36 @@ The call returns before the merge lands: wait until `gh pr view $n --json state`
 `MERGED` (a GET on the same path plus `/<uuid from the response>` says why one failed).
 A stack merges bottom-up, one call per PR, since rules can be bypassed only on the
 bottom-most unmerged one. GitHub rewrites the heads above after each merge, so before
-the next call wait until that PR's `baseRefName` is `main` and it is `MERGEABLE`, fetch
-`main` and its new `headRefOid`, and compare `git rev-parse <headRefOid>^{tree}` with
-`git merge-tree --write-tree origin/main <its validated head>`. If they match, use the
-new head as `sha`; if not, stop and have it validated again.
+the next call wait until that PR's `baseRefName` is `main` and it is `MERGEABLE`, then
+fetch `main` and its new `headRefOid`. The new head's tree must be the validated tree
+plus only what `main` gained from outside the stack:
+
+```sh
+below=<validated head SHA of the PR below> validated=<this PR's validated head SHA>
+git merge-base --is-ancestor $below $validated
+git rev-parse <headRefOid>^{tree}
+git merge-tree --write-tree --merge-base=$below origin/main $validated
+```
+
+If `$below` is an ancestor and the two trees match, use the new head as `sha` and show the
+comparison in a PR comment. If not, or `merge-tree` reports a conflict, stop and have it
+validated again: a lower PR fixed after this one was validated would otherwise be undone
+in the expected tree. A match says nothing about how outside code changes work with the
+stack, so if `main` gained more than docs from outside it, run the compile gate on the new
+head before merging. `--merge-base` is needed because the PR below landed as a squash: without it git
+falls back to the commit under the whole stack, finds the lower PR's changes on both
+sides, and can report a conflict that is not there. The bottom PR has no PR below, so
+leave `--merge-base` out for it.
+
+For example, #211 (validated `d76c7ae6`) had been squashed onto a `main` that had also
+gained #210's docs change, and GitHub rewrote #212's head from the validated `e4921b91`
+to `93730ad0`:
+
+```sh
+git rev-parse 93730ad0^{tree}                                             # f2099e5f
+git merge-tree --write-tree --merge-base=d76c7ae6 2e6b0c3b e4921b91       # f2099e5f
+git merge-tree --write-tree 2e6b0c3b e4921b91                             # conflict in format.rs
+```
 
 The squash body is GitHub's default, built from the branch's commit messages; an empty
 `commit_message` does not clear it. Keep attribution trailers and WIP or resume notes

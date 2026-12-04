@@ -5,14 +5,14 @@
 use std::time::Duration;
 
 use gpui::{AppContext as _, Focusable as _};
-use hyprlayer_core::{Harness, Stage};
+use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_desktop::features::tour::steps::SAFE_FIRST_TASK;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
 use hyprlayer_e2e::desktop::{painted, Shell};
-use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
-use hyprlayer_server::streams::StreamStartOpts;
 use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -244,7 +244,6 @@ fn gpui_tour() {
         d["shell"]["lead"]["dock"] == json!("closed") && outlines(&mut shell, "lead-dock"),
         json!({ "dock": d["shell"]["lead"]["dock"] }),
     );
-    let lead_session = d["shell"]["lead"]["session"].as_str().map(str::to_string);
 
     j.step("the expand step points at the dock's arrow and completes when the dock opens");
     shell.click("tour-next");
@@ -280,11 +279,25 @@ fn gpui_tour() {
             && tour(&d)["active"]["tryIt"] == json!("waiting"),
         json!({ "active": active(&d), "side": tour(&d)["view"]["side"], "tryIt": tour(&d)["active"]["tryIt"] }),
     );
+    let (_, d) = shell.wait(SETTLE, |d| d["shell"]["lead"]["session"].is_string());
+    let lead = text(&d, "/shell/lead/session");
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
+    let env = agent_env(&sandbox, &lead);
+    j.alias(env_var(&env, "HYPRLAYER_AGENT_TOKEN"), "$LEAD_TOKEN");
+    let mut mcp = io.handle().block_on(async {
+        let mut mcp = McpDriver::start(&env, false);
+        mcp.initialize("2025-06-18").await;
+        mcp
+    });
     let task = text(
-        &io.handle()
-            .block_on(create_workstream(&mut j, &client, &project, "Tour task")),
-        "/item/id",
+        &parsed(
+            &io.handle()
+                .block_on(mcp.call("create_workstream", json!({ "title": "Tour task" }))),
+        ),
+        "/id",
     );
+    j.alias(&task, "$TASK");
     let (spawned, d) = shell.wait(SETTLE, |d| tour(d)["active"]["tryIt"] == json!("done"));
     j.guard(
         "the new workstream completes the step and becomes the tour's task",
@@ -293,41 +306,30 @@ fn gpui_tour() {
     );
 
     j.step("the agent step opens the task agent's tab");
-    let agent = io.handle().block_on(async {
-        let (session, _, stream, events) = client
-            .start_stage_session_stream(
-                task.clone(),
-                Stage::General,
-                "Tour task".into(),
-                Vec::new(),
-                StreamStartOpts {
-                    harness: Some(Harness::Claude),
-                    parent_session_id: lead_session.clone(),
-                    ..StreamStartOpts::default()
-                },
-            )
-            .await
-            .expect("start the task agent");
-        j.call(
-            &client,
-            Request::LaunchAndConverse {
-                session_id: session.id.clone(),
-            },
-        )
-        .await
-        .expect("launch_and_converse");
-        let _ = client.cancel_stream(stream).await;
-        drop(events);
-        session.id
-    });
+    let agent = text(
+        &parsed(&io.handle().block_on(mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "Tour task", "workstream_id": task }),
+        ))),
+        "/sessionId",
+    );
     j.alias(&agent, "$AGENT");
-    // Started over RPC, its row names no Lead parent, so the step falls back to the task's
-    // workstream and its newest session; listed first, or the workstream's seed opens the tab.
+    // Listed first, or the workstream's seed opens the tab.
     let deadline = std::time::Instant::now() + SETTLE;
     while !lists(&mut shell, &agent) && std::time::Instant::now() < deadline {
         shell.wait(Duration::from_millis(100), |_| false);
     }
     let listed = lists(&mut shell, &agent);
+    let rows = io.handle().block_on(client.list_active_sessions());
+    j.guard(
+        "the Lead's child names the Lead's session as its parent, which is how the tour finds it",
+        rows.is_ok_and(|rows| {
+            rows.iter().any(|a| {
+                a.session.id == agent && a.session.parent_session_id.as_deref() == Some(&lead)
+            })
+        }),
+        json!({}),
+    );
     shell.click("tour-next");
     let (shown, d) = shell.wait(SETTLE, |d| {
         shows(d, "fr.agent")
@@ -499,4 +501,8 @@ fn gpui_tour() {
     shell.quit();
     drop(server);
     j.finish();
+}
+
+fn parsed(result: &Value) -> Value {
+    serde_json::from_str(&tool_text(result)).unwrap_or(Value::Null)
 }

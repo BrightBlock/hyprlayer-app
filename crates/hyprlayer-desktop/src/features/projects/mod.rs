@@ -19,7 +19,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
+use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::dashboard::{self, fleet::Activity};
@@ -105,6 +105,7 @@ fn rail_tile(id: &'static str, key: Key) -> Stateful<Div> {
 fn rail_button(
     id: &'static str,
     key: Key,
+    title: &'static str,
     active: bool,
     t: Tokens,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
@@ -112,6 +113,7 @@ fn rail_button(
     tracked(
         id,
         rail_tile(id, key)
+            .tooltip(tip(title))
             .text_color(if active { t.ink } else { t.ink_dim })
             .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
             .when(active, |el| {
@@ -253,6 +255,23 @@ impl Navigation {
             self.route == Route::Library,
             self.route.project_path().is_some(),
         );
+        let multiplexed = (self.settings.read(cx).last()).is_some_and(|s| s.multiplexer.enabled);
+        let (home, home_title) = match multiplexed {
+            true => (
+                Key::Multiplexer,
+                "Home · Multiplexer mode on (Settings → Advanced)",
+            ),
+            false => (Key::Home, "Home"),
+        };
+        let panel_shown = match self.compact() {
+            true => self.drawer == Some(Drawer::Project),
+            false => !self.state.sidebar_collapsed,
+        };
+        let projects_title = match (on_project, panel_shown) {
+            (false, _) => "Projects",
+            (true, true) => "Hide projects panel",
+            (true, false) => "Show projects panel",
+        };
         let rail = div()
             .w(zpx(RAIL_W))
             .flex_none()
@@ -266,7 +285,8 @@ impl Navigation {
             .bg(t.surface)
             .child(tracked(
                 "rail-home",
-                rail_tile("rail-home", Key::Home)
+                rail_tile("rail-home", home)
+                    .tooltip(tip(home_title))
                     .bg(t.accent)
                     .text_color(t.accent_ink)
                     .shadow_sm()
@@ -278,6 +298,7 @@ impl Navigation {
             .child(rail_button(
                 "rail-projects",
                 Key::Projects,
+                projects_title,
                 on_project,
                 t,
                 {
@@ -303,20 +324,34 @@ impl Navigation {
                     }
                 },
             ))
-            .child(rail_button("rail-library", Key::Library, library, t, {
-                let nav = nav.clone();
-                move |_, cx| {
-                    nav.update(cx, |n, cx| {
-                        let to = if n.route == Route::Library {
-                            Route::Home
-                        } else {
-                            Route::Library
-                        };
-                        n.go(to, cx)
-                    })
-                }
-            }));
-        let panel = self.sidebar_width().map(|w| self.render_panel(w, cx));
+            .child(rail_button(
+                "rail-library",
+                Key::Library,
+                "Library",
+                library,
+                t,
+                {
+                    let nav = nav.clone();
+                    move |_, cx| {
+                        nav.update(cx, |n, cx| {
+                            let to = if n.route == Route::Library {
+                                Route::Home
+                            } else {
+                                Route::Library
+                            };
+                            n.go(to, cx)
+                        })
+                    }
+                },
+            ));
+        let panel = self.sidebar_width().map(|w| {
+            let handle = (!self.narrow()).then(|| self.sidebar_handle(w, cx));
+            div()
+                .relative()
+                .flex()
+                .child(self.render_panel(w, cx))
+                .children(handle)
+        });
         div().flex_none().flex().child(rail).children(panel)
     }
 
@@ -1004,14 +1039,7 @@ impl Navigation {
     /// `ActivityDot idle="dot"`; a running one pulses as `animate-work-pulse` does.
     fn row_dot(&self, workstream: &str, key: String, t: &Tokens, cx: &App) -> AnyElement {
         let activity = self.row_activity(workstream, cx);
-        let fill = match activity {
-            Some(Activity::NeedsYou) => t.warn,
-            Some(Activity::Working) => t.stages.working,
-            Some(Activity::Background) => t.tints.background,
-            Some(Activity::Error) => t.bad,
-            Some(Activity::Review) => t.ok,
-            None => t.ink_dim.opacity(0.4),
-        };
+        let fill = activity_fill(activity, t);
         dashboard::dot(key, 6.0, fill, activity.is_some_and(Activity::running))
     }
 
@@ -1034,6 +1062,18 @@ impl Navigation {
             window,
             cx,
         );
+    }
+}
+
+/// `ActivityDot idle="dot"`'s colour.
+pub fn activity_fill(activity: Option<Activity>, t: &Tokens) -> Hsla {
+    match activity {
+        Some(Activity::NeedsYou) => t.warn,
+        Some(Activity::Working) => t.stages.working,
+        Some(Activity::Background) => t.tints.background,
+        Some(Activity::Error) => t.bad,
+        Some(Activity::Review) => t.ok,
+        None => t.ink_dim.opacity(0.4),
     }
 }
 

@@ -779,8 +779,7 @@ impl HyprlayerCard {
             _ if running => (Key::Loading, None),
             Some(Ok(r)) if r.ok => (Key::Check, Some(t.ok)),
             Some(_) => (Key::Warning, Some(t.bad)),
-            // Nor is its wrench.
-            None => (Key::Sliders, None),
+            None => (Key::Tool, None),
         };
         let actions = div()
             .flex()

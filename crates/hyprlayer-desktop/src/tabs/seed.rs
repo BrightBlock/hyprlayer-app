@@ -41,12 +41,16 @@ pub fn running(spec: &TabSpec) -> Option<&str> {
 }
 
 /// An agent-spawned session's tab: running for whoever spawned it, so closing it detaches.
-fn spawned_session(id: &str, title: Option<String>) -> TabSpec {
+fn spawned_session(id: &str, session: Option<&Session>) -> TabSpec {
     TabSpec {
         origin: Some(SessionOrigin::Agent),
         adopted: true,
-        untitled: title.is_none(),
-        ..TabSpec::keyed(SESSION, id, title.unwrap_or_else(|| "Agent".into()))
+        untitled: session.is_none_or(|s| s.title.is_none()),
+        ..TabSpec::keyed(
+            SESSION,
+            id,
+            session.map_or_else(|| "Agent".into(), session_title),
+        )
     }
 }
 
@@ -220,6 +224,10 @@ impl Navigation {
             .collect();
         let specs = first_tabs(running, workstream, child, &dismissed);
         let tabs = self.tabs(workstream);
+        // `blankTabState`: nothing runs in a spawned workstream yet, so no unstarted tab waits.
+        if child && specs.is_empty() {
+            *tabs = WsTabs::blank();
+        }
         tabs.dismissed = dismissed;
         let Some((first, rest)) = specs.split_first() else {
             return self.save();
@@ -238,35 +246,74 @@ impl Navigation {
         let RuntimeEvent::UiRequested { request } = event else {
             return;
         };
-        let (workstream, spec, focus) = match request {
+        match request {
             UiRequest::OpenSessionTab {
                 workstream_id,
                 session_id,
                 focus,
                 ..
             } => {
-                let title = (self.sessions.read(cx).last())
+                let listed = (self.sessions.read(cx).last())
                     .and_then(|rows| rows.iter().find(|a| a.session.id == *session_id))
-                    .and_then(|a| a.session.title.clone());
-                (workstream_id, spawned_session(session_id, title), *focus)
+                    .map(|a| spawned_session(session_id, Some(&a.session)));
+                match listed {
+                    Some(spec) => self.adopt_spawned(workstream_id, spec, *focus, cx),
+                    None => self.read_spawned(workstream_id, session_id, *focus, cx),
+                }
             }
             UiRequest::OpenTerminalTab {
                 workstream_id,
                 terminal_id,
                 engine_id,
                 ..
-            } => (
-                workstream_id,
-                attached_tab(terminal_id, engine_id.clone()),
-                false,
-            ),
-            _ => return,
+            } => {
+                let spec = attached_tab(terminal_id, engine_id.clone());
+                self.adopt_spawned(workstream_id, spec, false, cx)
+            }
+            _ => {}
+        }
+    }
+
+    /// `openSpawned`: a session the active list doesn't hold yet is read, so its tab opens titled.
+    fn read_spawned(
+        &mut self,
+        workstream: &str,
+        session: &str,
+        focus: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (workstream, session) = (workstream.to_string(), session.to_string());
+        let Some(client) = self.connection.read(cx).client() else {
+            return self.adopt_spawned(&workstream, spawned_session(&session, None), focus, cx);
         };
+        let ws = workstream.clone();
+        let reply = self.io.spawn(async move { client.list_sessions(ws).await });
+        cx.spawn(async move |this, cx| {
+            let rows = reply.await.ok().and_then(|r| {
+                r.inspect_err(|e| log::warn!("reading a spawned session failed: {}", e.message))
+                    .ok()
+            });
+            let found = rows.iter().flatten().find(|s| s.id == session);
+            let spec = spawned_session(&session, found);
+            let _ = this.update(cx, |this, cx| {
+                this.adopt_spawned(&workstream, spec, focus, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn adopt_spawned(
+        &mut self,
+        workstream: &str,
+        spec: TabSpec,
+        focus: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.adopt(workstream, spec, focus) {
             self.save();
             cx.notify();
-        } else if self.seeds.reading.contains(workstream.as_str()) {
-            self.seeds.missed.insert(workstream.clone());
+        } else if self.seeds.reading.contains(workstream) {
+            self.seeds.missed.insert(workstream.to_string());
         }
     }
 
@@ -287,7 +334,7 @@ impl Navigation {
             let _ = this.update(cx, |this, cx| {
                 let sessions = sessions.into_iter().map(|a| {
                     let s = a.session;
-                    (s.workstream_id.clone(), spawned_session(&s.id, s.title))
+                    (s.workstream_id.clone(), spawned_session(&s.id, Some(&s)))
                 });
                 let titles: Vec<_> = (ptys.iter())
                     .filter_map(|p| {

@@ -9,11 +9,13 @@ pub mod state;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
+use hyprlayer_ui::button::{web_button_state, Look, Scale};
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -84,37 +86,19 @@ impl LeadAsk {
 
 impl gpui::Render for LeadAsk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let ready = !self.sending && !self.draft(cx).is_empty();
-        let send = div()
-            .id("lead-ask-send")
-            .relative()
-            .h(zpx(24.0))
-            .px(zpx(8.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(zpx(6.0))
-            .rounded(zpx(3.0))
-            .border_1()
-            .text_color(t.accent_ink)
-            .typed(Type::Ui)
-            .font_weight(FontWeight::MEDIUM)
-            // WebKit's opacity-50 fades the button as one layer; gpui's opacity would fade the label into the fill.
-            .map(|el| {
-                if ready {
-                    el.border_color(t.accent).bg(t.accent)
-                } else {
-                    el.border_color(gpui::transparent_black())
-                        .bg(t.accent.opacity(0.5))
-                }
-            })
-            .when(ready, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(t.accent_hover))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-            })
-            .child("Send");
+        let (sending, empty) = (self.sending, self.draft(cx).is_empty());
+        let send = web_button_state(
+            "lead-ask-send",
+            "Send",
+            Look::Primary,
+            Scale::Sm,
+            sending,
+            empty,
+            cx,
+        )
+        .when(!sending && !empty, |el| {
+            el.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+        });
         div()
             .flex()
             .items_center()
@@ -187,14 +171,16 @@ impl Navigation {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(zpx(4.0))
-                    .px(zpx(6.0))
-                    .h(zpx(22.0))
+                    .flex_none()
+                    .gap(zpx(6.0))
+                    .px(zpx(8.0))
+                    .h(zpx(24.0))
                     .rounded(zpx(3.0))
                     .border_1()
-                    .border_color(t.edge)
+                    .border_color(t.line_strong)
+                    .font_family(fonts::MONO)
                     .typed(Type::Meta)
-                    .text_color(t.ink_dim)
+                    .text_color(t.ink_2)
                     .child(dock::lead_mark(16.0, t))
                     .child(label),
             )

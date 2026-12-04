@@ -607,7 +607,9 @@ impl Render for DiffView {
                     view.update(cx, |this, cx| this.row(ix, cx))
                         .unwrap_or_else(|_| div().into_any_element())
                 })
-                .size_full(),
+                .size_full()
+                // CodeMirror's `.cm-content` padding.
+                .py(zpx(4.)),
             )
     }
 }

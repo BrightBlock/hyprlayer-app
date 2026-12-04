@@ -60,14 +60,39 @@ impl AsideView {
     }
 }
 
+/// Tauri's `sidebarWidth`: the docked projects sidebar in CSS px, `PROJECT_SIDEBAR_MIN`..`MAX`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SidebarWidth(f32);
+
+impl SidebarWidth {
+    pub const MIN: f32 = 180.;
+    pub const MAX: f32 = 360.;
+
+    pub fn new(width: f32) -> Self {
+        Self(width.clamp(Self::MIN, Self::MAX))
+    }
+
+    /// Clamped on read too, so a hand-edited file can't widen it.
+    pub fn get(self) -> f32 {
+        Self::new(self.0).0
+    }
+}
+
+impl Default for SidebarWidth {
+    fn default() -> Self {
+        Self(268.)
+    }
+}
+
 /// Tauri's `diffWidth`: the workstream aside's width in CSS px, `DIFF_SIDEBAR_MIN`..`MAX`.
-/// Kept out of `HostState`, since `partialize` leaves it out of the webview's stored keys.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct AsideWidth(f32);
 
 impl AsideWidth {
-    const MIN: f32 = 380.;
-    const MAX: f32 = 700.;
+    pub const MIN: f32 = 380.;
+    pub const MAX: f32 = 700.;
 
     pub fn new(width: f32) -> Self {
         Self(width.clamp(Self::MIN, Self::MAX))
@@ -88,6 +113,8 @@ impl Default for AsideWidth {
 #[serde(default)]
 pub struct HostState {
     pub sidebar_collapsed: bool,
+    pub sidebar_width: SidebarWidth,
+    pub aside_width: AsideWidth,
     pub collapsed_projects: BTreeSet<String>,
     pub collapsed_parents: BTreeSet<String>,
     /// In the order they were pinned.
@@ -223,5 +250,28 @@ impl ClientState {
             self.file.updates = memory.clone();
             self.writer.save(&self.file);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AsideWidth, HostState, SidebarWidth};
+
+    #[test]
+    fn the_sidebar_width_clamps_and_survives_a_round_trip() {
+        assert_eq!(SidebarWidth::new(90.).get(), SidebarWidth::MIN);
+        assert_eq!(SidebarWidth::new(900.).get(), SidebarWidth::MAX);
+        let dragged = HostState {
+            sidebar_width: SidebarWidth::new(300.),
+            aside_width: AsideWidth::new(520.),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&dragged).unwrap();
+        assert_eq!(serde_json::from_str::<HostState>(&text).unwrap(), dragged);
+        let hand_edited: HostState = serde_json::from_str(r#"{"sidebar_width":4000}"#).unwrap();
+        assert_eq!(hand_edited.sidebar_width.get(), SidebarWidth::MAX);
+        let old: HostState = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.sidebar_width.get(), 268.);
+        assert_eq!(old.aside_width.get(), 420.);
     }
 }

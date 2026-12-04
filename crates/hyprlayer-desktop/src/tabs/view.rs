@@ -1,12 +1,15 @@
 //! The pane grid: each leaf is a tab strip over the active tab's view.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    deferred, div, AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -15,16 +18,66 @@ use hyprlayer_core::settings::Engine;
 use hyprlayer_models::{PtyAgent, PtyAgentState, SessionState, Stage};
 use hyprlayer_ui::icon::{dot, icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::splitter::{self, Axis};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{menu_item, menu_row, sized_menu, tracked};
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
 
 use crate::features::session::composer;
 use crate::features::terminal::{self as terminal, AgentState, TERMINAL};
 use crate::features::{goals, settings, web};
+use crate::keymap;
+use crate::navigation::drawer::css;
 use crate::navigation::Navigation;
 use crate::tabs::seed;
-use crate::tabs::tree::{Dir, Layout, Tab, SESSION};
+use crate::tabs::tree::{can_split_extent, split_floor, Dir, Layout, Tab, SESSION};
+
+/// Pane sizes by pane id.
+pub(crate) type PaneSizes = Rc<RefCell<HashMap<u32, gpui::Size<Pixels>>>>;
+
+/// A "Split pane" menu row: `ContextMenuItem` with its icon, chord and hint.
+fn split_row(
+    id: &'static str,
+    label: &'static str,
+    glyph: Key,
+    chord: Option<String>,
+    hint: Option<&'static str>,
+    off: bool,
+) -> PopupMenuItem {
+    menu_row(id, move |cx| {
+        let t = tokens(cx);
+        div()
+            .w_full()
+            .when(off, |el| el.opacity(0.5))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .text_color(t.ink_dim)
+                            .child(icon(glyph, Size::Sm)),
+                    )
+                    .child(div().min_w_0().flex_1().child(label))
+                    .children(
+                        chord
+                            .as_deref()
+                            .map(|c| chord_hint(c).ml(zpx(8.0)).text_color(t.ink_dim)),
+                    ),
+            )
+            .children(hint.map(|h| {
+                div()
+                    .mt(zpx(2.0))
+                    .typed(Type::Ui)
+                    .text_color(t.warn_ink)
+                    .child(h)
+            }))
+            .into_any_element()
+    })
+    .disabled(off)
+}
 
 /// A dot's tone, named for the paint. `Working` is `--color-working` (`--color-research`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,6 +225,16 @@ fn engine_glyph(engine: &Engine, tab: u32, t: &Tokens) -> AnyElement {
 }
 
 /// `behavior: "smooth"`: about the browser's smooth scroll.
+/// A split handle's drag, naming the split by its path from the root.
+struct ResizeSplit(Vec<bool>);
+
+/// Where a split drag started: its ratio, and the pointer along the split's axis in CSS px.
+#[derive(Clone, Copy)]
+pub(crate) struct SplitFrom {
+    ratio: f32,
+    at: f32,
+}
+
 const GLIDE: Duration = Duration::from_millis(300);
 const FRAME: Duration = Duration::from_millis(16);
 
@@ -461,6 +524,7 @@ impl Navigation {
         let nav = cx.entity();
         let ws = workstream.to_string();
         let multi = self.tabs(workstream).layout.leaves().len() > 1;
+        let zoomed = self.zoomed(workstream) == Some(pane);
         let id = format!("tab-split:{pane}");
         let button = Button::new(SharedString::from(id.clone()))
             .ghost()
@@ -468,44 +532,104 @@ impl Navigation {
             .rounded(gpui::px(3.0))
             .text_color(t.ink_dim)
             .child(icon(Key::Split, Size::Md))
-            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                let split = |dir: Dir| {
-                    let (nav, ws) = (nav.clone(), ws.clone());
-                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                        nav.update(cx, |n, cx| {
-                            n.tabs(&ws).focus_pane(pane);
-                            n.on_split(dir, cx)
-                        })
-                    }
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, window, cx| {
+                let act =
+                    |run: fn(&mut Navigation, &str, u32, &mut Window, &mut Context<Navigation>)| {
+                        let (nav, ws) = (nav.clone(), ws.clone());
+                        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                            nav.update(cx, |n, cx| {
+                                n.tabs(&ws).focus_pane(pane);
+                                run(n, &ws, pane, window, cx)
+                            })
+                        }
+                    };
+                let split = |id, label, glyph, chord, dir| {
+                    let room = nav.read(cx).can_split(pane, dir, window);
+                    let hint = (!room).then_some("Not enough room");
+                    split_row(
+                        id,
+                        label,
+                        glyph,
+                        keymap::shown_chord(chord, cx),
+                        hint,
+                        !room,
+                    )
                 };
-                let merge = {
-                    let (nav, ws) = (nav.clone(), ws.clone());
-                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                        nav.update(cx, |n, cx| {
-                            n.tabs(&ws).focus_pane(pane);
-                            n.tab_command(cx, |t| t.merge_pane(pane))
-                        })
-                    }
+                let right = split(
+                    "menu:split:right",
+                    "Split right",
+                    Key::Split,
+                    "tab.toggleSplit",
+                    Dir::Row,
+                );
+                let down = split(
+                    "menu:split:down",
+                    "Split down",
+                    Key::SplitDown,
+                    "pane.splitDown",
+                    Dir::Col,
+                );
+                let close = split_row(
+                    "menu:split:close",
+                    "Close pane (keep tabs)",
+                    Key::Close,
+                    keymap::shown_chord("pane.close", cx),
+                    None,
+                    !multi,
+                );
+                let (label, glyph) = match zoomed {
+                    true => ("Restore split view", Key::PaneRestore),
+                    false => ("Expand pane", Key::PaneZoom),
                 };
-                menu.item(
-                    PopupMenuItem::new("Split right")
-                        .icon(icon(Key::Split, Size::Sm))
-                        .on_click(split(Dir::Row)),
-                )
-                .item(
-                    PopupMenuItem::new("Split down")
-                        .icon(icon(Key::SplitDown, Size::Sm))
-                        .on_click(split(Dir::Col)),
-                )
-                .item(PopupMenuItem::separator())
-                .item(
-                    PopupMenuItem::new("Close pane (keep tabs)")
-                        .icon(icon(Key::Close, Size::Sm))
-                        .disabled(!multi)
-                        .on_click(merge),
-                )
+                let zoom =
+                    multi.then(|| split_row("menu:split:zoom", label, glyph, None, None, false));
+                let menu = sized_menu(menu, window)
+                    .item(right.on_click(act(|n, _, _, w, cx| n.on_split(Dir::Row, w, cx))))
+                    .item(down.on_click(act(|n, _, _, w, cx| n.on_split(Dir::Col, w, cx))));
+                let menu = zoom.into_iter().fold(menu, |menu, row| {
+                    menu.item(row.on_click(act(|n, ws, pane, _, cx| n.toggle_zoom(ws, pane, cx))))
+                });
+                menu.item(PopupMenuItem::separator())
+                    .item(close.on_click(act(|n, _, pane, _, cx| {
+                        n.tab_command(cx, |t| t.merge_pane(pane))
+                    })))
             });
         tracked(id, div().relative().child(button)).into_any_element()
+    }
+
+    /// `canSplit`: whether the painted pane has room for another beside it.
+    pub(crate) fn can_split(&self, pane: u32, dir: Dir, window: &Window) -> bool {
+        // An expanded pane paints over the whole area; its room is still its place in the layout.
+        let (w, h) = (self.zoom.as_ref())
+            .filter(|(_, zoomed)| *zoomed == pane)
+            .and_then(|(ws, _)| self.state.tabs.get(ws)?.layout.share(pane))
+            .unwrap_or((1.0, 1.0));
+        self.pane_sizes.borrow().get(&pane).is_some_and(|size| {
+            let extent = match dir {
+                Dir::Row => size.width * w,
+                Dir::Col => size.height * h,
+            };
+            can_split_extent(css(window, extent))
+        })
+    }
+
+    /// `maximized`: the one pane shown, until focus leaves it or its split goes.
+    pub(crate) fn zoomed(&mut self, workstream: &str) -> Option<u32> {
+        let pane = (self.zoom.as_ref().filter(|(ws, _)| ws == workstream))?.1;
+        let tabs = self.tabs(workstream);
+        let held = tabs.focused == pane && tabs.layout.leaves().len() > 1;
+        if !held {
+            self.zoom = None;
+        }
+        held.then_some(pane)
+    }
+
+    fn toggle_zoom(&mut self, workstream: &str, pane: u32, cx: &mut Context<Self>) {
+        self.zoom = match self.zoomed(workstream) == Some(pane) {
+            true => None,
+            false => Some((workstream.to_string(), pane)),
+        };
+        cx.notify();
     }
 
     pub fn render_panes(
@@ -517,14 +641,55 @@ impl Navigation {
         if !self.seeded(workstream, cx) {
             return div().size_full().into_any_element();
         }
-        let layout = self.tabs(workstream).layout.clone();
-        self.render_layout(workstream, &layout, window, cx)
+        let layout = match self.zoomed(workstream) {
+            Some(pane) => Layout::Leaf(pane),
+            None => self.tabs(workstream).layout.clone(),
+        };
+        self.render_layout(workstream, &layout, Vec::new(), window, cx)
+    }
+
+    /// `startSplitResize`: the divider moves with the pointer from where the drag took hold,
+    /// keeping both sides' floors; a side already under its floor may stay there.
+    fn drag_split(
+        &mut self,
+        workstream: &str,
+        drag: &DragMoveEvent<ResizeSplit>,
+        path: &[bool],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.split_from.filter(|_| drag.drag(cx).0 == path) else {
+            return;
+        };
+        let Some(Layout::Split { dir, a, b, .. }) = self.tabs(workstream).layout.node(path) else {
+            return;
+        };
+        let (at, extent) = match dir {
+            Dir::Row => (drag.event.position.x, drag.bounds.size.width),
+            Dir::Col => (drag.event.position.y, drag.bounds.size.height),
+        };
+        let size = css(window, extent);
+        let (min_a, min_b) = (a.min_extent(*dir), b.min_extent(*dir));
+        let floor_a = split_floor(size, min_a, min_b);
+        let floor_b = split_floor(size, min_b, min_a);
+        let start = from.ratio * size;
+        let moved = (start + css(window, at) - from.at)
+            .clamp(floor_a.min(start), (size - floor_b).max(floor_a).max(start));
+        self.tabs(workstream).set_ratio(path, moved / size.max(1.));
+        cx.notify();
+    }
+
+    fn end_split_drag(&mut self) {
+        if self.split_from.take().is_some() {
+            self.save();
+        }
     }
 
     fn render_layout(
         &mut self,
         workstream: &str,
         layout: &Layout,
+        path: Vec<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -532,8 +697,9 @@ impl Navigation {
             Layout::Leaf(pane) => self.render_pane(workstream, *pane, window, cx),
             Layout::Split { dir, ratio, a, b } => {
                 let edge = tokens(cx).edge;
-                let a = self.render_layout(workstream, a, window, cx);
-                let b = self.render_layout(workstream, b, window, cx);
+                let child = |right: bool| [path.as_slice(), &[right]].concat();
+                let a = self.render_layout(workstream, a, child(false), window, cx);
+                let b = self.render_layout(workstream, b, child(true), window, cx);
                 let side = |el: AnyElement, share: f32| {
                     div()
                         .flex_basis(zpx(0.0))
@@ -543,20 +709,66 @@ impl Navigation {
                         .flex()
                         .child(el)
                 };
-                let split = div().size_full().flex();
-                match dir {
-                    Dir::Row => split
-                        .flex_row()
-                        .child(side(a, *ratio))
-                        .child(div().w(zpx(1.0)).bg(edge))
-                        .child(side(b, 1.0 - ratio)),
-                    Dir::Col => split
-                        .flex_col()
-                        .child(side(a, *ratio))
-                        .child(div().h(zpx(1.0)).bg(edge))
-                        .child(side(b, 1.0 - ratio)),
-                }
-                .into_any_element()
+                let key: String = path.iter().map(|&r| if r { 'b' } else { 'a' }).collect();
+                let id = format!("split-resize:{key}");
+                let dragged = ResizeSplit(path.clone());
+                let axis = match dir {
+                    Dir::Row => Axis::X,
+                    Dir::Col => Axis::Y,
+                };
+                let strip = splitter::handle(id.clone(), axis)
+                    .absolute()
+                    .occlude()
+                    .map(|el| match dir {
+                        Dir::Row => el.top_0().bottom_0().left(zpx(-4.0)),
+                        Dir::Col => el.left_0().right_0().top(zpx(-4.0)),
+                    })
+                    .on_mouse_down(MouseButton::Left, {
+                        let (ratio, dir) = (*ratio, *dir);
+                        cx.listener(move |this, e: &MouseDownEvent, window, _| {
+                            let at = match dir {
+                                Dir::Row => e.position.x,
+                                Dir::Col => e.position.y,
+                            };
+                            this.split_from = Some(SplitFrom {
+                                ratio,
+                                at: css(window, at),
+                            });
+                        })
+                    })
+                    .on_drag(dragged, |_, _, _, cx| cx.new(|_| gpui::Empty));
+                let line = div()
+                    .relative()
+                    .flex_none()
+                    .bg(edge)
+                    .map(|el| match dir {
+                        Dir::Row => el.w(zpx(1.0)),
+                        Dir::Col => el.h(zpx(1.0)),
+                    })
+                    .child(deferred(tracked(id, strip)));
+                let ws = workstream.to_string();
+                div()
+                    .size_full()
+                    .flex()
+                    .map(|el| match dir {
+                        Dir::Row => el.flex_row(),
+                        Dir::Col => el.flex_col(),
+                    })
+                    .on_drag_move::<ResizeSplit>(cx.listener(move |this, e, window, cx| {
+                        this.drag_split(&ws, e, &path, window, cx)
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.end_split_drag()),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.end_split_drag()),
+                    )
+                    .child(side(a, *ratio))
+                    .child(line)
+                    .child(side(b, 1.0 - ratio))
+                    .into_any_element()
             }
         }
     }
@@ -572,8 +784,8 @@ impl Navigation {
         let tabs = self.tabs(workstream).clone();
         let focused = tabs.focused == pane && tabs.layout.leaves().len() > 1;
         let pane_focused = tabs.focused == pane || tabs.layout.leaves().len() <= 1;
-        let active = tabs.active.get(&pane).copied();
-        let tab = tabs.tabs.iter().find(|tab| Some(tab.id) == active).cloned();
+        let tab = tabs.active_in(pane).cloned();
+        let active = tab.as_ref().map(|tab| tab.id);
         let body = tab
             .as_ref()
             .map(|tab| self.tab_view(workstream, tab, window, cx));
@@ -824,6 +1036,15 @@ impl Navigation {
                     .child(icon(Key::Close, Size::Sm)),
             )
         });
+        let sizes = self.pane_sizes.clone();
+        let measure = gpui::canvas(
+            move |bounds, _, _| {
+                sizes.borrow_mut().insert(pane, bounds.size);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         tracked(
             format!("pane:{pane}"),
             div()
@@ -832,6 +1053,7 @@ impl Navigation {
                 .flex()
                 .flex_col()
                 .min_w_0()
+                .child(measure)
                 .child(
                     div()
                         .h(zpx(40.0))
@@ -908,7 +1130,18 @@ impl Navigation {
                                 .children(close_pane),
                         ),
                 )
-                .child(div().flex_1().min_h_0().children(body)),
+                .child(div().flex_1().min_h_0().map(|el| {
+                    match body {
+                        Some(body) => el.child(body),
+                        None => el
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .typed(Type::Body)
+                            .text_color(t.ink_dim)
+                            .child("No agent in this pane"),
+                    }
+                })),
         )
         .into_any_element()
     }

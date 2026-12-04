@@ -19,6 +19,7 @@ import {
   PageSpinner,
   SegmentedControl,
   TextInput,
+  PaneSeparator,
 } from "@/components/ui";
 import { open } from "@tauri-apps/plugin-dialog";
 
@@ -1075,16 +1076,6 @@ export function ProjectPage() {
       },
     });
   };
-  const startDiffResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    startEdgeDrag(event, {
-      startWidth: diffWidth,
-      min: DIFF_SIDEBAR_MIN,
-      max: DIFF_SIDEBAR_MAX,
-      direction: -1,
-      onResize: setDiffWidth,
-    });
-  };
-
   const renderTabPill = (
     shell: ShellTab,
     opts: {
@@ -1764,7 +1755,7 @@ export function ProjectPage() {
                             role="separator"
                             aria-orientation={row ? "vertical" : "horizontal"}
                             aria-label="Resize agent split"
-                            className={`absolute z-10 bg-transparent hover:bg-edge/60 ${
+                            className={`absolute z-10 bg-transparent ${
                               row
                                 ? "w-2 -translate-x-1/2 cursor-col-resize"
                                 : "h-2 -translate-y-1/2 cursor-row-resize"
@@ -1818,12 +1809,13 @@ export function ProjectPage() {
           </section>
 
           {showAside && !narrow && (
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize diff sidebar"
-              className="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize bg-transparent hover:bg-edge/60"
-              onPointerDown={startDiffResize}
+            <PaneSeparator
+              label="Resize diff sidebar"
+              direction={-1}
+              size={diffWidth}
+              min={DIFF_SIDEBAR_MIN}
+              max={DIFF_SIDEBAR_MAX}
+              onResize={setDiffWidth}
             />
           )}
           <aside

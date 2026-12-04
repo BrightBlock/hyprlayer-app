@@ -1,5 +1,6 @@
 //! The workstream page and its dialogs: create (`create`), rename (`rename`) and archive.
 
+mod archive;
 mod attach_pr;
 pub mod docs;
 
@@ -139,39 +140,6 @@ impl Navigation {
         );
     }
 
-    /// `ArchiveWorkstreamDialog`: a confirm; a failing archive script offers to skip it.
-    pub fn archive_dialog(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.workstream(id, cx) else {
-            return;
-        };
-        let (nav, id, title) = (cx.entity(), id.to_string(), view.item.title.clone());
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let confirm = {
-                let (nav, id) = (nav.clone(), id.clone());
-                move |window: &mut Window, cx: &mut gpui::App| {
-                    window.close_dialog(cx);
-                    nav.update(cx, |n, cx| n.archive_workstream(&id, false, window, cx));
-                }
-            };
-            sized(dialog, Size::Md, window)
-                .title(hyprlayer_ui::dialog::title(format!("Archive {title}?")))
-                .child(
-                    div()
-                        .typed(Type::Body)
-                        .text_color(tokens(cx).ink_dim)
-                        .child("Its worktree moves to the archive and can be restored from there."),
-                )
-                .footer(footer(
-                    |w, cx| w.close_dialog(cx),
-                    "archive-confirm",
-                    "Archive",
-                    Variant::Danger,
-                    confirm,
-                    cx,
-                ))
-        });
-    }
-
     /// `StopAgentDialog`: archiving a working agent stops its turn.
     pub fn stop_agent_dialog(
         &mut self,
@@ -262,19 +230,8 @@ impl Navigation {
         let id = id.to_string();
         self.rpc(
             move |c| async move { c.archive_workstream(target, skip_scripts).await },
-            move |this, result, window, cx| match result {
-                Ok(()) => {
-                    if this.route.item() == Some(id.as_str()) {
-                        let path = this.route.project_path().unwrap_or_default().to_string();
-                        this.go(Route::project(&path), cx);
-                    }
-                    this.workstreams.update(cx, |q, cx| q.invalidate(cx));
-                    this.archived.update(cx, |q, cx| q.invalidate(cx));
-                    this.note("Archived", cx);
-                }
-                Err(e) if e.code == "archive_script_failed" && !skip_scripts => {
-                    this.archive_script_failed(&id, &e.message, window, cx)
-                }
+            move |this, result, _, cx| match result {
+                Ok(()) => this.after_archive(&[id], cx),
                 Err(e) => this.fail(&e, cx),
             },
             window,
@@ -282,34 +239,19 @@ impl Navigation {
         );
     }
 
-    fn archive_script_failed(
-        &mut self,
-        id: &str,
-        message: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (nav, id, message) = (cx.entity(), id.to_string(), message.to_string());
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let skip = {
-                let (nav, id) = (nav.clone(), id.clone());
-                move |window: &mut Window, cx: &mut gpui::App| {
-                    window.close_dialog(cx);
-                    nav.update(cx, |n, cx| n.archive_workstream(&id, true, window, cx));
-                }
-            };
-            sized(dialog, Size::Md, window)
-                .title(hyprlayer_ui::dialog::title("The archive script failed"))
-                .child(div().typed(Type::Body).child(message.clone()))
-                .footer(footer(
-                    |w, cx| w.close_dialog(cx),
-                    "archive-skip",
-                    "Skip script & archive",
-                    Variant::Danger,
-                    skip,
-                    cx,
-                ))
-        });
+    /// Leaves an archived page for its project, re-reads both lists and says so.
+    fn after_archive(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if self
+            .route
+            .item()
+            .is_some_and(|shown| ids.iter().any(|id| id == shown))
+        {
+            let path = self.route.project_path().unwrap_or_default().to_string();
+            self.go(Route::project(&path), cx);
+        }
+        self.workstreams.update(cx, |q, cx| q.invalidate(cx));
+        self.archived.update(cx, |q, cx| q.invalidate(cx));
+        self.note("Archived", cx);
     }
 
     pub fn cycle_stage(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

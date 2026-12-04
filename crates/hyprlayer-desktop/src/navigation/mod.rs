@@ -16,8 +16,8 @@ use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
+    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
@@ -54,18 +54,19 @@ use crate::features::search::SearchPalette;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tasks;
 use crate::features::session_extras;
+use crate::features::settings::reauth::Reauth;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::features::system::System;
 use crate::features::terminal::{AgentState, Detected, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
-use crate::state::{AsideWidth, ClientState, HostState, Toggles};
+use crate::state::{ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
-mod drawer;
+pub mod drawer;
 pub(crate) mod titlebar;
 pub mod toast;
 
@@ -221,10 +222,9 @@ pub struct Navigation {
     pub pty_agents: Option<(String, PtyAgents, Subscription)>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
-    /// `diffWidth`, which the webview keeps for the run only.
-    pub aside_width: AsideWidth,
     /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
     pub aside_resize_from: Option<(f32, f32)>,
+    pub sidebar_resize_from: Option<(f32, f32)>,
     /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
     pub aside_view_chosen: bool,
     /// `autoOpened`: the sessions whose plan has already opened the aside, once each per run.
@@ -286,6 +286,12 @@ pub struct Navigation {
     pub status_open: bool,
     /// Each pane's tab scroller.
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
+    /// The workstream and pane "Expand pane" shows alone.
+    pub(crate) zoom: Option<(String, u32)>,
+    /// Each pane's size as last laid out, which a menu or chord reads before the next frame.
+    pub(crate) pane_sizes: crate::tabs::view::PaneSizes,
+    /// Set while an agent split's handle is held.
+    pub(crate) split_from: Option<crate::tabs::view::SplitFrom>,
     /// What each open agent tab's pill last painted, so only a change re-renders the shell.
     tab_pills: HashMap<(String, u32), Pill>,
     /// Repaints the tab strips while one glides.
@@ -300,6 +306,7 @@ pub struct Navigation {
     route_read: u64,
     /// Workstreams some client is archiving, from `WorkstreamArchiving`.
     pub archiving: std::collections::BTreeSet<String>,
+    pub cards: crate::features::board::Cards,
     pub stage_write: Option<Task<()>>,
     pub create_form: Option<WeakEntity<crate::features::workstreams::create::CreateWorkstream>>,
     /// The create dialog's reads by project, kept across opens.
@@ -569,8 +576,8 @@ impl Navigation {
             scripts,
             pty_agents: None,
             changes: None,
-            aside_width: AsideWidth::default(),
             aside_resize_from: None,
+            sidebar_resize_from: None,
             aside_view_chosen: false,
             plan_auto_opened: HashSet::new(),
             plan_seen_without: HashSet::new(),
@@ -606,6 +613,9 @@ impl Navigation {
             layer_seq: 0,
             status_open: false,
             tab_scroll: HashMap::new(),
+            zoom: None,
+            pane_sizes: Default::default(),
+            split_from: None,
             tab_pills: HashMap::new(),
             tab_glides: None,
             avatars: HashMap::new(),
@@ -615,6 +625,7 @@ impl Navigation {
             pending_stage: None,
             route_read: 0,
             archiving: Default::default(),
+            cards: Default::default(),
             stage_write: None,
             create_form: None,
             create_reads: HashMap::new(),
@@ -735,13 +746,39 @@ impl Navigation {
         self.settings_view
             .get_or_insert_with(|| {
                 let (nav, store) = (cx.weak_entity(), store.clone());
-                let updates = self.updates.clone();
-                cx.new(|cx| SettingsPage::new(nav, store, updates, cx))
+                let (updates, hosts) = (self.updates.clone(), self.hosts.clone());
+                cx.new(|cx| SettingsPage::new(nav, store, updates, hosts, cx))
             })
             .clone()
     }
 
-    /// Settings at `section`, and `harness`'s tab: what G7's sign-in card opens.
+    /// A sign-in card's "Open settings": its harness's tab, remembering the way back.
+    pub fn begin_reauth(
+        &mut self,
+        session: String,
+        harness: Option<HarnessTab>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(harness) = harness {
+            let back = self.route.clone();
+            let reauth = Reauth {
+                session,
+                harness,
+                back,
+            };
+            self.settings_page(cx)
+                .update(cx, |p, cx| p.begin_reauth(reauth, cx));
+        }
+        self.open_settings(Section::Harnesses, harness, cx);
+    }
+
+    pub fn forget_reauth(&mut self, session: &str, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings_view {
+            page.update(cx, |p, cx| p.forget_reauth(session, cx));
+        }
+    }
+
+    /// Settings at `section`, and `harness`'s tab.
     pub fn open_settings(
         &mut self,
         section: Section,
@@ -1463,7 +1500,11 @@ impl Navigation {
         });
     }
 
-    pub(crate) fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
+    pub(crate) fn on_split(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.current_tabs().map(|(_, t)| t.focused);
+        if !focused.is_some_and(|pane| self.can_split(pane, dir, window)) {
+            return;
+        }
         let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
@@ -1473,6 +1514,10 @@ impl Navigation {
     }
 
     fn on_focus_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        let shown = self.current_tabs().map(|(ws, _)| ws.to_string());
+        if shown.is_some_and(|ws| self.zoomed(&ws).is_some()) {
+            return;
+        }
         self.tab_command(cx, |t| t.focus_side(side));
     }
 
@@ -1619,7 +1664,7 @@ impl Navigation {
                 .map(|pane| {
                     json!({
                         "id": pane,
-                        "active": t.active.get(&pane),
+                        "active": t.active_in(pane).map(|tab| tab.id),
                         "tabs": t.in_pane(pane).iter().map(|tab| json!({
                             "id": tab.id,
                             "title": tab.spec.title,
@@ -1639,7 +1684,7 @@ impl Navigation {
             let strips: Vec<Value> = (t.layout.leaves().into_iter())
                 .map(|pane| {
                     let h = self.tab_scroll.get(&(ws.to_string(), pane)).map(|s| &s.handle);
-                    let active = t.active.get(&pane).copied();
+                    let active = t.active_in(pane).map(|tab| tab.id);
                     let at = t.in_pane(pane).iter().position(|tab| Some(tab.id) == active);
                     // Whether the active pill lies wholly inside the strip's viewport.
                     let shown = h.zip(at).and_then(|(h, at)| {
@@ -1876,10 +1921,10 @@ impl Render for Navigation {
                     this.tab_command(cx, |t| t.reopen().is_some())
                 }))
                 .on_action(
-                    cx.listener(|this, _: &TabToggleSplit, _, cx| this.on_split(Dir::Row, cx)),
+                    cx.listener(|this, _: &TabToggleSplit, w, cx| this.on_split(Dir::Row, w, cx)),
                 )
                 .on_action(
-                    cx.listener(|this, _: &PaneSplitDown, _, cx| this.on_split(Dir::Col, cx)),
+                    cx.listener(|this, _: &PaneSplitDown, w, cx| this.on_split(Dir::Col, w, cx)),
                 )
                 .on_action(cx.listener(|this, _: &PaneClose, _, cx| {
                     this.tab_command(cx, |t| {
@@ -1970,10 +2015,20 @@ impl Render for Navigation {
             .child(self.render_title_bar(window, cx))
             .child(
                 div()
+                    .id("shell-body")
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .on_drag_move(cx.listener(Self::drag_sidebar))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|nav, _, _, _| nav.end_pane_drag()),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|nav, _, _, _| nav.end_pane_drag()),
+                    )
                     .child(self.render_sidebar(cx))
                     .child(
                         div()
