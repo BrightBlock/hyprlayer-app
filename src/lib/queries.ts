@@ -678,8 +678,9 @@ export function useLeads(enabled = true) {
   });
 }
 
-export function isSittingLead(sessionId: string): boolean {
-  return queryClient.getQueryData<LeadView[]>(["leads"])?.some((l) => l.sessionId === sessionId) ?? false;
+export function isLeadSession(sessionId: string): boolean {
+  const leads = queryClient.getQueryData<LeadView[]>(["leads"]);
+  return leads?.some((l) => l.sessionId === sessionId || l.replaced?.includes(sessionId)) ?? false;
 }
 
 export function useMessageLead() {

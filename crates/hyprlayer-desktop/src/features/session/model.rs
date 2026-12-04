@@ -748,10 +748,9 @@ impl SessionModel {
             .unwrap_or(false);
         let error = match result {
             Ok(successor) => {
-                self.step(cx, |entry, _| {
+                self.step(cx, |entry, ctx| {
                     if successor.is_some() {
-                        store::forwarded(entry, &send.client_message_id);
-                        Vec::new()
+                        store::forwarded(entry, &send.client_message_id, ctx)
                     } else {
                         store::landed(entry, &send.client_message_id);
                         if handed_back {

@@ -745,6 +745,31 @@ it("does not return a Lead message when the former process exits before the hand
   expect(entryOf(id).items.some((item) => item.kind === "user" && item.text === "switch Lead engines")).toBe(false);
 });
 
+it("sends what was queued during a Lead switch on to the successor, without resuming the old Lead", async () => {
+  const id = await startBusySession();
+  asLead(id);
+  emit(INIT);
+  emit(TURN_DONE);
+  let acknowledge!: (reply: { status: string; data: string }) => void;
+  const receipt = new Promise<{ status: string; data: string }>((resolve) => { acknowledge = resolve; });
+  h.sendUserMessage.mockImplementationOnce(() => receipt as never);
+  const first = sendMessage(id, "switch Lead engines");
+  await vi.waitFor(() => expect(h.sendUserMessage).toHaveBeenCalledTimes(1));
+  await sendMessage(id, "and one more thing");
+  expect(queued(id)).toEqual(["and one more thing"]);
+  emit(EXITED);
+  h.sendUserMessage.mockImplementationOnce(async () => ({ status: "ok", data: "successor" }) as never);
+
+  acknowledge({ status: "ok", data: "successor" });
+  await first;
+  await vi.waitFor(() => expect(queued(id)).toEqual([]));
+
+  expect(h.sendUserMessage).toHaveBeenLastCalledWith(id, "and one more thing", [], null, expect.any(String), null);
+  expect(h.sendUserMessage).toHaveBeenCalledTimes(2);
+  expect(h.resumeSession).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(isWorking(entryOf(id))).toBe(false));
+});
+
 describe("resuming a silent process settles out of `starting`", () => {
   it("a silent resume settles to a resting state instead of pulsing 'Connecting'", async () => {
     const id = await startBusySession();

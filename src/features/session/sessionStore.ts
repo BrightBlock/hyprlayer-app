@@ -42,7 +42,7 @@ import {
   useActiveSessions,
   useWorkstreamDocList,
   workstreamSessionsQuery,
-  isSittingLead,
+  isLeadSession,
 } from "@/lib/queries";
 import { findWorkstreamForNotify, notifyNeedsAttention } from "@/lib/notifications";
 import { useToast } from "@/lib/toast";
@@ -558,7 +558,11 @@ function applyEvent(sessionId: string, event: SessionEvent, synced: Routed | nul
   if (event.kind === "exited" && event.outcome === "spawn_failed" && current.harness === "opencode") {
     void queryClient.invalidateQueries({ queryKey: ["opencode-catalog"] });
   }
-  if (event.kind === "exited") endStream(sessionId, current.workstreamId);
+  if (event.kind === "exited") {
+    endStream(sessionId, current.workstreamId);
+    // Its successor's reply came first, while a prompt this exit cancels still held the queue.
+    if (handedOver.has(sessionId)) flushQueuedMessage(sessionId);
+  }
 }
 
 // The harness holds these for its next step; their echo carries the id.
@@ -583,8 +587,10 @@ const stopped = new Map<string, (messages: QueuedMessage[]) => void>();
 // A Lead handoff can end the old process before the send's reply names its successor, so what
 // that send holds waits for the reply.
 const pendingSendReceipts = new Map<string, boolean>();
+// A successor Lead has answered for these: they are sent to without a resume.
+const handedOver = new Set<string>();
 function awaitReceipt(sessionId: string, clientMessageId: string): void {
-  if (isSittingLead(sessionId)) pendingSendReceipts.set(clientMessageId, false);
+  if (isLeadSession(sessionId)) pendingSendReceipts.set(clientMessageId, false);
 }
 function deferHandBack(message: QueuedMessage): boolean {
   const id = message.clientMessageId;
@@ -1659,7 +1665,10 @@ async function settleSendReceipt(sessionId: string, nonce: string, successor: st
   const workstreamId = entry.workstreamId;
   const mine = (m: QueuedMessage) => m.clientMessageId === nonce;
   const cleaned = returnUnechoed(entry, mine);
-  setEntry(sessionId, { ...cleaned, queued: entry.queued.filter((m) => !mine(m)) });
+  handedOver.add(sessionId);
+  // No turn end is coming for what waits behind this send, so the queue moves on now.
+  setEntry(sessionId, { ...cleaned, queued: entry.queued.filter((m) => !mine(m)), streaming: false, turnAuthor: null });
+  flushQueuedMessage(sessionId);
   try {
     const session = (await unwrap(commands.listSessions(workstreamId))).find((row) => row.id === successor);
     const tabs = useWorkstreamTabsStore.getState().byWs[workstreamId];
@@ -1686,7 +1695,7 @@ async function deliverMessage(
   // in the meantime replays those turns first, so they land above this
   // prompt instead of after it. `flush: false` keeps the settle from sending
   // a queued message ahead of the one being delivered right now.
-  if (!channels.has(sessionId)) await resumeSession(sessionId, { flush: false });
+  if (!channels.has(sessionId) && !handedOver.has(sessionId)) await resumeSession(sessionId, { flush: false });
   const current = entryOf(sessionId);
   if (!current) return "dropped";
   // The resume attached mid-turn, or a pull showed one running: it would land inside that turn.
@@ -1729,6 +1738,8 @@ async function deliverMessage(
     const latest = entryOf(sessionId);
     const mine = (m: QueuedMessage) => m.clientMessageId === clientMessageId;
     if (isAppError(e) && e.code === "session_not_found") {
+      // No Lead took it over after all, so the next send resumes first again.
+      handedOver.delete(sessionId);
       if (latest) {
         const back = returnUnechoed(latest, mine);
         setEntry(sessionId, { ...back, ...unsentTurn(current, latest, back.items) });
@@ -1793,6 +1804,7 @@ async function steerMessage(
     const latest = entryOf(sessionId);
     // Kept for the turn's end: its flush pulls first, and resumes a harness not yet live.
     const keep = isStaleTranscript(e) || (isAppError(e) && e.code === "session_not_found");
+    if (isAppError(e) && e.code === "session_not_found") handedOver.delete(sessionId);
     if (keep && latest) setEntry(sessionId, undeliver(latest, (m) => m.clientMessageId === clientMessageId));
     if (isStaleTranscript(e)) {
       syncInput(sessionId, {
