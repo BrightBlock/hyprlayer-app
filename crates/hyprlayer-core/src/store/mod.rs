@@ -1,4 +1,5 @@
 mod goals;
+mod lead_handoffs;
 mod lead_queue;
 mod library;
 mod migrations;
@@ -10,6 +11,7 @@ mod sessions;
 mod workstreams;
 
 pub use goals::*;
+pub use lead_handoffs::LeadHandoff;
 pub use library::*;
 pub use projects::*;
 pub use pty_agents::*;

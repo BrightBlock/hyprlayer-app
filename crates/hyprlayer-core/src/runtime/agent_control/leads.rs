@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, WorktreeMode};
+use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, WorktreeMode};
 
 use super::{blocking, AgentControlService};
 use crate::error::{CoreError, Result};
@@ -11,7 +11,7 @@ use crate::runtime::sessions::{
     LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
-use crate::store::{Session, Workstream};
+use crate::store::{LeadHandoff, Session, Workstream};
 
 pub(super) const LEAD_TITLE: &str = "Lead Engineer";
 
@@ -257,30 +257,59 @@ impl AgentControlService<'_> {
             )
             .await?;
         let id = started.session.id.clone();
+        // Before the launch, so a codex sandbox opens the worktrees it takes over.
+        let handoff = match &previous {
+            Some(previous) => Some(self.hand_over_lead(project_path, &previous.id, &id).await?),
+            None => None,
+        };
         let launched = sessions.launch_and_converse(started.launch, author).await;
-        if let Some(previous) = previous {
-            match &launched {
-                Ok(()) => self.retire_lead(&previous.id).await?,
-                // So the next message switches again, from the Lead that still works.
-                Err(_) => sessions.set_archived(&id, true).await?,
-            }
+        if let (Err(_), Some(handoff)) = (&launched, handoff) {
+            // So the next message switches again, from the Lead that still works.
+            self.take_back_lead(project_path, handoff).await?;
+            sessions.set_archived(&id, true).await?;
         }
         launched.map(|()| id)
     }
 
-    /// Another engine took over: agents' reports no longer revive it, and its worktrees are free.
-    async fn retire_lead(&self, session_id: &str) -> Result<()> {
+    /// Stops `from` for good and gives `to` the agents it spawned, live or stopped, and its
+    /// worktrees. The caller holds the project's Lead lock, which delivery of reports waits on.
+    async fn hand_over_lead(&self, project: &str, from: &str, to: &str) -> Result<LeadHandoff> {
         let sessions = self.runtime.sessions();
-        if sessions.is_live(session_id).await {
-            sessions.kill(session_id).await?;
+        let db = self.runtime.db.clone();
+        let stopped = from.to_string();
+        blocking(move || db.set_session_person_stopped(&stopped, true)).await?;
+        if sessions.is_live(from).await {
+            sessions.kill(from).await?;
         }
         let db = self.runtime.db.clone();
-        let id = session_id.to_string();
+        let (old, new) = (from.to_string(), to.to_string());
+        let handoff = blocking(move || db.hand_over_lead(&old, &new)).await?;
+        self.relink(project, from, to);
+        Ok(handoff)
+    }
+
+    async fn take_back_lead(&self, project: &str, handoff: LeadHandoff) -> Result<()> {
+        let db = self.runtime.db.clone();
+        let (seq, from) = (handoff.seq, handoff.from.clone());
         blocking(move || {
-            db.set_session_person_stopped(&id, true)?;
-            db.revoke_lead_worktrees_of(&id)
+            db.revert_lead_handoff(seq)?;
+            db.set_session_person_stopped(&from, false)
         })
-        .await
+        .await?;
+        self.relink(project, &handoff.to, &handoff.from);
+        Ok(())
+    }
+
+    fn relink(&self, project: &str, from: &str, to: &str) {
+        let caller = |id: &str| AgentCaller::Session {
+            session_id: id.to_string(),
+        };
+        let (from, to) = (caller(from), caller(to));
+        self.runtime.agent_links.reparent(&from, &to);
+        self.runtime.pty_agents.reparent(&from, &to);
+        let _ = self.runtime.events.send(RuntimeEvent::WorkstreamsChanged {
+            project_path: project.to_string(),
+        });
     }
 
     async fn main_workstream(&self, project_path: &str) -> Result<Workstream> {

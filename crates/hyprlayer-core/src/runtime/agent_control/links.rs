@@ -32,6 +32,14 @@ impl AgentLinks {
         self.lock().get(child_id).cloned()
     }
 
+    /// Moves every child of `from` to `to`, keeping each one's depth.
+    pub(crate) fn reparent(&self, from: &AgentCaller, to: &AgentCaller) {
+        self.lock()
+            .values_mut()
+            .filter(|link| link.parent == *from)
+            .for_each(|link| link.parent = to.clone());
+    }
+
     /// Every child linked to `parent_id`, exited sessions included.
     pub(crate) fn children_of(&self, parent_id: &str) -> Vec<String> {
         self.lock()

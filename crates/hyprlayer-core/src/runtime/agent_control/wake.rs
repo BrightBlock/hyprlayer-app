@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use hyprlayer_models::{
@@ -8,7 +8,7 @@ use hyprlayer_models::{
     SessionState, WaitUntil, Wake, WakeCondition,
 };
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, OwnedMutexGuard};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::pty_agents::asking;
@@ -887,6 +887,11 @@ impl Waiter {
                 _ = &mut cancelled => return,
                 ready = self.caller_ready() => ready,
             };
+            // A Lead switching engines holds this until its successor stands.
+            let _switch = self.wait_out_lead_switch().await;
+            if let Some(successor) = self.successor().await {
+                return self.forward_to(successor, text);
+            }
             if !ready && self.notice {
                 return self.revive_with(&text).await;
             }
@@ -896,6 +901,47 @@ impl Waiter {
             if self.deliver(&text).await {
                 return;
             }
+        }
+    }
+
+    async fn lead_caller(&self) -> Option<(Arc<HyprlayerRuntime>, String)> {
+        let AgentCaller::Session { session_id } = &self.caller else {
+            return None;
+        };
+        let rt = self.runtime.upgrade()?;
+        let session = rt.sessions().get(session_id).await.ok().flatten()?;
+        session.lead.then_some((rt, session.id))
+    }
+
+    async fn wait_out_lead_switch(&self) -> Option<OwnedMutexGuard<()>> {
+        let (rt, _) = self.lead_caller().await?;
+        let key = format!("lead:{}", self.project);
+        Some(rt.agent_spawn_locks.acquire(&key).await)
+    }
+
+    /// Who took over from a retired Lead. One a person has since resumed hears for itself.
+    async fn successor(&self) -> Option<AgentCaller> {
+        let (rt, id) = self.lead_caller().await?;
+        let db = rt.db.clone();
+        blocking(move || match db.session_person_stopped(&id)? {
+            true => db.lead_successor(&id),
+            false => Ok(None),
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("{}: its successor is unreadable: {e}", self.caller.id());
+            None
+        })
+        .map(|session_id| AgentCaller::Session { session_id })
+    }
+
+    fn forward_to(&self, successor: AgentCaller, text: String) {
+        let Some(rt) = self.runtime.upgrade() else {
+            return;
+        };
+        if self.notice || rt.wakes.take(self.caller.id(), &self.wake.id) {
+            rt.agent_control()
+                .notify_spawner(successor, self.project.clone(), text);
         }
     }
 

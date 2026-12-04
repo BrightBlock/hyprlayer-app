@@ -154,17 +154,6 @@ impl Db {
         })
     }
 
-    /// A Lead that hands its project to another engine keeps none of its worktrees.
-    pub fn revoke_lead_worktrees_of(&self, session_id: &str) -> Result<()> {
-        self.with(|conn| {
-            conn.execute(
-                "UPDATE lead_worktree_owners SET revoked = 1 WHERE session_id = ?1",
-                [session_id],
-            )?;
-            Ok(())
-        })
-    }
-
     pub fn insert_workstream(&self, new: NewWorkstream) -> Result<Workstream> {
         self.insert_child_workstream(new, None)
     }

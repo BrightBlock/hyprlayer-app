@@ -7,8 +7,8 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
-    AgentSignal, AgentStatusReport, PermissionMode, PtyAgent, PtyAgentState, RuntimeEvent,
-    UiRequest,
+    AgentCaller, AgentSignal, AgentStatusReport, PermissionMode, PtyAgent, PtyAgentState,
+    RuntimeEvent, UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -407,6 +407,13 @@ impl PtyAgents {
         lock(&self.entries)
             .get(terminal_id)
             .is_some_and(|e| e.switch_pending)
+    }
+
+    pub(crate) fn reparent(&self, from: &AgentCaller, to: &AgentCaller) {
+        lock(&self.entries)
+            .values_mut()
+            .filter(|entry| entry.agent.spawned_by.as_ref() == Some(from))
+            .for_each(|entry| entry.agent.spawned_by = Some(to.clone()));
     }
 
     pub(crate) fn permission_mode(&self, terminal_id: &str) -> Option<PermissionMode> {
