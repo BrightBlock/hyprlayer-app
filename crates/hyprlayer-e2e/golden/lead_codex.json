@@ -133,6 +133,7 @@
           "evidence": {
             "code": "lead_codex_guard",
             "leadStays": true,
+            "neverStopped": true,
             "stillOwns": "ok"
           },
           "guard": "the launch is refused with a remedy, and the claude Lead stays, still owning its worktrees",
