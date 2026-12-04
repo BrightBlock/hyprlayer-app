@@ -5,15 +5,17 @@
       "guards": [
         {
           "evidence": {
-            "inline": true,
-            "promptInline": true,
-            "replied": true
+            "code": "binary_too_old",
+            "launched": 0,
+            "namesFloor": true,
+            "namesFound": true,
+            "remedyNamesFloor": true
           },
-          "guard": "its --agents is the inline JSON, the Lead's prompt in it, and the session runs",
+          "guard": "the refusal is binary_too_old, names both versions, says what to update to, and no claude launched",
           "ok": true
         }
       ],
-      "step": "the Lead starts on claude 2.1.280"
+      "step": "a Lead on claude 2.1.280 is refused"
     }
   ]
 }

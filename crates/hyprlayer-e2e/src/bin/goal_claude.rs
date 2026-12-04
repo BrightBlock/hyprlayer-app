@@ -12,6 +12,14 @@ const TRIP: &str = r#","terminal_reason":"budget_exhausted","errors":["Reached m
 const SPIN: Duration = Duration::from_millis(100);
 const REMOTE_URL: &str = "https://claude.ai/code/session_e2e_lead";
 
+/// The oldest claude a Lead may launch on, so every scenario's Lead starts unless it sets `version`.
+fn default_version() -> String {
+    let version = hyprlayer_core::runtime::agent_control::inject::CLAUDE_HOOK_FAILURE_MIN
+        .map(|part| part.to_string())
+        .join(".");
+    format!("{version} (Claude Code)\n")
+}
+
 fn main() {
     #[cfg(unix)]
     unsafe {
@@ -25,12 +33,11 @@ fn main() {
         .and_then(Path::parent)
         .expect("the sandbox root")
         .join("goal-control");
-    if let Some(version) = args
-        .first()
-        .filter(|a| *a == "--version")
-        .and_then(|_| fs::read_to_string(base.join("version")).ok())
-    {
-        print!("{version}");
+    if args.first().is_some_and(|a| a == "--version") {
+        print!(
+            "{}",
+            fs::read_to_string(base.join("version")).unwrap_or_else(|_| default_version())
+        );
         return;
     }
     let mut launch = Launch::default();
