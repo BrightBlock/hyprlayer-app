@@ -47,6 +47,12 @@ moved); pass `--uninstall` / `-Uninstall` to remove it, `--help` for the rest of
 the flags. Prerequisites are the full build toolchain above — no signing or
 publish credentials.
 
+`--remote <ssh-host>` (Linux and macOS) also puts the same commit's server on a
+Linux host as that host's server for the dev profile. The host runs
+`dev-install-linux.sh --server-only`, which builds and installs only
+`~/.local/bin/hyprlayer-server`: no pnpm, frontend or desktop app, so the host
+needs only git, cargo and Zig. The host's ssh alias must pin the dev profile.
+
 ### The GPUI desktop
 
 `--gpui` (`-Gpui` on Windows) builds and installs the GPUI desktop
