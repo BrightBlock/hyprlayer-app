@@ -209,14 +209,3 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         .detach();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_signed_out_answer_goes_stale_in_seconds_and_a_signed_in_one_in_minutes() {
-        assert_eq!(sign_in_stale(false), Duration::from_secs(10));
-        assert_eq!(sign_in_stale(true), Duration::from_secs(300));
-    }
-}

@@ -1894,7 +1894,7 @@ export function useClaudeProbe(enabled = true) {
     queryKey: ["claude-probe"],
     queryFn: () => unwrap(commands.claudeProbe()),
     enabled,
-    staleTime: 5 * 60_000,
+    staleTime: (query) => signInStaleTime(Boolean(query.state.data?.models.length)),
   });
 }
 
