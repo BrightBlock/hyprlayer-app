@@ -48,6 +48,9 @@ pub struct LeadView {
     pub session_id: Option<String>,
     #[serde(default)]
     pub session_harness: Option<Harness>,
+    /// Earlier Lead sessions whose messages now go to `session_id`.
+    #[serde(default)]
+    pub replaced: Vec<String>,
     pub driving: Vec<String>,
     pub live_children: u32,
     pub project_rules: Option<String>,

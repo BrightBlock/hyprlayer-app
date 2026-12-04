@@ -200,6 +200,14 @@
           },
           "guard": "the successor opens in the same workstream and gets one message",
           "ok": true
+        },
+        {
+          "evidence": {
+            "harness": "codex",
+            "told": true
+          },
+          "guard": "the replaced Lead's tab says so and opens the current Lead",
+          "ok": true
         }
       ],
       "step": "sending in the Lead's workstream tab follows the new engine"

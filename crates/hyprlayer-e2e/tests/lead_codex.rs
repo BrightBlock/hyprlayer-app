@@ -274,6 +274,48 @@ async fn lead_codex() {
     );
     drop(mcp);
 
+    j.step("a message still addressed to the replaced claude Lead reaches codex");
+    // A desktop resumes the session it types into before it sends.
+    let resumed_claude = c
+        .resume_session_stream(claude.clone(), None, None, None, None)
+        .await
+        .expect("resume the replaced Lead");
+    let before = turn_count(&c, &codex).await;
+    let took = c
+        .send_chat_message(
+            claude.clone(),
+            "E2E_LATE".into(),
+            vec![],
+            None,
+            Some("lead-chat-late".into()),
+            None,
+        )
+        .await
+        .expect("send to the replaced Lead");
+    turns_done(&c, &codex, before + 1).await;
+    let mut holds = Vec::new();
+    for id in [&claude, &codex] {
+        let log = c.get_session_log(id.clone()).await.expect("transcript");
+        holds.push(log.iter().any(|item| matches!(&item.event,
+            SessionEvent::UserMessage { client_message_id: Some(id), .. } if id == "lead-chat-late"
+        )));
+    }
+    stopped(&c, &claude).await;
+    drop(resumed_claude);
+    let view = lead_view(&mut j, &c).await;
+    let late = json!({
+        "listedReplaced": view["replaced"] == json!([claude]),
+        "successor": took.as_ref() == Some(&codex),
+        "claudeHolds": holds[0],
+        "codexHolds": holds[1],
+        "claudeStopped": !live(&c, &claude).await,
+    });
+    j.guard(
+        "codex takes it and names itself, and the resumed claude Lead is stopped",
+        late == json!({ "listedReplaced": true, "successor": true, "claudeHolds": false, "codexHolds": true, "claudeStopped": true }),
+        late.clone(),
+    );
+
     j.step("the Lead moves back to claude");
     set_harness(&mut j, &c, &project, Harness::Claude).await;
     let back = message_lead(&mut j, &c, &project, "E2E_BACK")
@@ -442,6 +484,13 @@ async fn turn_count(c: &RpcClient, session_id: &str) -> usize {
 async fn turns_done(c: &RpcClient, session_id: &str, turns: usize) {
     let deadline = tokio::time::Instant::now() + IO;
     while turn_count(c, session_id).await < turns && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn stopped(c: &RpcClient, session_id: &str) {
+    let deadline = tokio::time::Instant::now() + IO;
+    while live(c, session_id).await && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

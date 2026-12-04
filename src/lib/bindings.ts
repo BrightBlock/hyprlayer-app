@@ -1437,6 +1437,8 @@ export type LeadView = {
 	workstreamId: string | null,
 	sessionId: string | null,
 	sessionHarness?: Harness | null,
+	/**  Earlier Lead sessions whose messages now go to `session_id`. */
+	replaced?: string[],
 	driving: string[],
 	liveChildren: number,
 	projectRules: string | null,

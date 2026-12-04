@@ -183,6 +183,7 @@ impl Desktop {
             watch.clone(),
             drafts.clone(),
             navigation.downgrade(),
+            navigation.read(cx).leads.clone(),
         );
         kinds::register(SESSION, tabs, cx);
         crate::features::session_extras::register(

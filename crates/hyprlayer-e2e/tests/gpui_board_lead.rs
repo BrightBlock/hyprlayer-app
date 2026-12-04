@@ -559,6 +559,17 @@ fn gpui_board_lead() {
         input && followed && delivered == 1,
         json!({"followed": followed, "turns": delivered}),
     );
+    shell.nav(|nav, _, cx| nav.select_agent_tab(&own, &lead_session, "Lead Engineer", cx));
+    let (told, _) = shell.wait(SETTLE, |d| painted(d, "lead-replaced:open"));
+    let opened = told && shell.click("lead-replaced:open");
+    let (back, d) = shell.wait(SETTLE, |d| {
+        !painted(d, "lead-replaced:open") && d["shell"]["controls"]["harness"] == json!("codex")
+    });
+    j.guard(
+        "the replaced Lead's tab says so and opens the current Lead",
+        told && opened && back,
+        json!({ "told": told, "harness": d["shell"]["controls"]["harness"] }),
+    );
     let lead_session = io.handle().block_on(async {
         client
             .set_lead_harness(project.clone(), Harness::Claude)

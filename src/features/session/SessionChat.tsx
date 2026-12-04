@@ -134,6 +134,7 @@ import {
 } from "./sessionStore";
 import { dismissHeld, noteComposerInput, setDivider, syncOf, useTranscriptSync } from "./syncStore";
 import { canSend } from "./transcriptSync";
+import { ReplacedLeadNotice } from "./ReplacedLeadNotice";
 import { pendingCount, sentenceDevice, SyncComposerNotice, syncNotice } from "./SyncComposerNotice";
 import { BackgroundTasksIndicator } from "./BackgroundTasksIndicator";
 import { retryWrites } from "./retryPick";
@@ -1381,6 +1382,7 @@ export function SessionChat({
   return (
     <div ref={dropRef} className="relative flex min-h-0 flex-1 flex-col">
       {dragOver && <DropOverlay icon="image" label="Drop to attach" />}
+      <ReplacedLeadNotice projectPath={view.item.projectPath} workstreamId={workstreamId} sessionId={shell.sessionId} />
       {!terminal && !pendingQuestion && prompts.length > 0 && (
         <PromptHistoryStack
           prompts={prompts}

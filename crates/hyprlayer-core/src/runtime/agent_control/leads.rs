@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, WorktreeMode};
@@ -71,6 +71,13 @@ impl AgentControlService<'_> {
             .max_by(|a, b| a.started_at.total_cmp(&b.started_at));
         let session_id = sitting.map(|l| l.id.clone());
         let lead = self.runtime.settings.get().await.agent_control.lead();
+        let replaced = lead_links
+            .iter()
+            .filter(|l| lead.enabled && Some(&l.id) != session_id.as_ref())
+            .map(|l| l.id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let harness = lead.harness(&project_path);
         let remote_control = lead.remote_control.contains(&project_path);
         let path = project_path.clone();
@@ -105,6 +112,7 @@ impl AgentControlService<'_> {
             workstream_id: main,
             session_id,
             session_harness: sitting.map(|l| l.harness),
+            replaced,
             project_path,
             driving,
             live_children,
@@ -230,29 +238,34 @@ impl AgentControlService<'_> {
             let _one_lead = self.lock_lead(&main.project_path).await;
             let settings = self.runtime.settings.get().await.agent_control.lead();
             let rows = sessions.list(&main.id).await?;
-            let previous = newest_lead(&rows);
-            if settings.enabled
-                && main.is_inplace()
-                && previous.is_some_and(|lead| {
-                    lead.id == session_id && lead.harness != settings.harness(&main.project_path)
-                })
-            {
-                let reservation =
-                    nonce.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string);
-                self.runtime
-                    .session_actors
-                    .reserve_user_turn(
-                        session_id,
-                        reservation.clone(),
-                        context.base_rev,
-                        context.author.clone(),
-                        false,
-                    )
-                    .await?;
+            let sitting = newest_lead(&rows).filter(|_| settings.enabled && main.is_inplace());
+            let replaced = sitting.is_some_and(|lead| lead.id != session_id);
+            let switching = sitting.is_some_and(|lead| {
+                lead.id == session_id && lead.harness != settings.harness(&main.project_path)
+            });
+            if replaced || switching {
+                // The reply names the successor only once it has the message, so this session
+                // is held as busy meanwhile. A replaced one takes nothing, so its base is moot.
+                let reservation = switching.then(|| {
+                    nonce.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string)
+                });
+                if let Some(reservation) = &reservation {
+                    self.runtime
+                        .session_actors
+                        .reserve_user_turn(
+                            session_id,
+                            reservation.clone(),
+                            context.base_rev,
+                            context.author.clone(),
+                            false,
+                        )
+                        .await?;
+                }
+                let previous = sitting.cloned();
                 let result = self
                     .deliver_lead(
                         main,
-                        previous.cloned(),
+                        previous,
                         settings,
                         LeadMessage {
                             text,
@@ -266,11 +279,20 @@ impl AgentControlService<'_> {
                         },
                     )
                     .await;
-                self.runtime
-                    .session_actors
-                    .release_user_turn(session_id, reservation)
-                    .await;
-                return result.map(Some);
+                if let Some(reservation) = reservation {
+                    self.runtime
+                        .session_actors
+                        .release_user_turn(session_id, reservation)
+                        .await;
+                }
+                let took = result?;
+                // A client resumes a session to send into it; a replaced Lead is not left running.
+                if replaced && sessions.is_live(session_id).await {
+                    if let Err(error) = sessions.kill(session_id).await {
+                        tracing::warn!(session = %session_id, %error, "failed to stop a replaced Lead");
+                    }
+                }
+                return Ok(Some(took));
             }
             self.note_human_turn(session_id);
             return sessions

@@ -33,7 +33,6 @@ export type SessionControlsSnapshot = {
     activeMs: number;
     activeSince: number | null;
   } | null;
-  /** Present when the focused session is a project's Lead Engineer. */
 };
 
 export type SessionControlActions = {

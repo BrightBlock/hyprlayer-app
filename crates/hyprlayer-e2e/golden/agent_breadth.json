@@ -557,6 +557,7 @@
               "projectRules": null,
               "remoteControl": false,
               "remoteControlUrl": null,
+              "replaced": [],
               "sessionHarness": "claude",
               "sessionId": "$PROJECT_LEAD",
               "summary": null,
