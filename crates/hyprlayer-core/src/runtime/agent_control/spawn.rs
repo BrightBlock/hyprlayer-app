@@ -202,6 +202,15 @@ impl AgentControlService<'_> {
         parent: &AgentCaller,
         whose: &str,
     ) -> Result<OwnedMutexGuard<()>> {
+        if let AgentCaller::Session { session_id } = parent {
+            let db = self.runtime.db.clone();
+            let id = session_id.clone();
+            if blocking(move || db.lead_successor(&id)).await?.is_some() {
+                return Err(denied(
+                    "Lead switching is in progress; try again after the new Lead starts",
+                ));
+            }
+        }
         let slot = self.runtime.agent_spawn_locks.acquire(parent.id()).await;
         let control = self.runtime.settings.get().await.agent_control;
         let lead = control.lead();

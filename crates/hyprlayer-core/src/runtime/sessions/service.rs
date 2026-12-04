@@ -1271,10 +1271,11 @@ impl SessionService<'_> {
             Ok(home)
         })
         .await?;
-        let credential_store = match home.join("auth.json").is_file() {
-            true => "file",
-            false => "keyring",
-        };
+        if !home.join("auth.json").is_file() {
+            return Err(refused(
+                "Codex uses keyring credentials tied to the user's real CODEX_HOME; sign in with file-based credentials before switching the Lead",
+            ));
+        }
         let text = |path: &Path| path.to_string_lossy().into_owned();
         Ok(CodexLead {
             env: vec![
@@ -1287,7 +1288,7 @@ impl SessionService<'_> {
                     "projects.{}.trust_level='untrusted'",
                     toml::Value::String(project_path.to_string())
                 ),
-                format!("cli_auth_credentials_store='{credential_store}'"),
+                "cli_auth_credentials_store='file'".to_string(),
             ]
             .into_iter()
             .flat_map(|pair| ["-c".to_string(), pair])
@@ -2532,10 +2533,30 @@ fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<
         "model_reasoning_effort",
         "model_reasoning_summary",
     ];
-    let filtered = table
-        .into_iter()
+    let provider = table.get("model_provider").and_then(toml::Value::as_str);
+    let mut filtered = table
+        .iter()
         .filter(|(key, _)| allowed.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<toml::Table>();
+    if let Some(provider) = provider.and_then(|name| {
+        table
+            .get("model_providers")
+            .and_then(toml::Value::as_table)
+            .and_then(|providers| providers.get(name))
+    }) {
+        filtered.insert(
+            "model_providers".into(),
+            toml::Value::Table(toml::Table::from_iter([(
+                filtered
+                    .get("model_provider")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+                provider.clone(),
+            )])),
+        );
+    }
     if filtered.is_empty() {
         return Ok(());
     }

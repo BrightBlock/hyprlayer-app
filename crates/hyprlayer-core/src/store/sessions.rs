@@ -370,8 +370,8 @@ impl Db {
     pub fn live_lead_session_ids(&self) -> Result<std::collections::HashSet<String>> {
         self.with(|conn| {
             let mut statement = conn.prepare(
-                "SELECT id FROM sessions WHERE origin = 'lead' AND state IN
-                 ('starting', 'running', 'awaiting_permission', 'awaiting_question')",
+                "SELECT id FROM sessions WHERE origin = 'lead' AND archived_at IS NULL
+                 AND ended_at IS NULL",
             )?;
             let ids = statement
                 .query_map([], |row| row.get(0))?
