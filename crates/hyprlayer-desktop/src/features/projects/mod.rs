@@ -19,7 +19,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
+use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::dashboard::{self, fleet::Activity};
@@ -253,6 +253,14 @@ impl Navigation {
             self.route == Route::Library,
             self.route.project_path().is_some(),
         );
+        let multiplexed = (self.settings.read(cx).last()).is_some_and(|s| s.multiplexer.enabled);
+        let (home, home_title) = match multiplexed {
+            true => (
+                Key::Multiplexer,
+                "Home · Multiplexer mode on (Settings → Advanced)",
+            ),
+            false => (Key::Home, "Home"),
+        };
         let rail = div()
             .w(zpx(RAIL_W))
             .flex_none()
@@ -266,7 +274,8 @@ impl Navigation {
             .bg(t.surface)
             .child(tracked(
                 "rail-home",
-                rail_tile("rail-home", Key::Home)
+                rail_tile("rail-home", home)
+                    .tooltip(tip(home_title))
                     .bg(t.accent)
                     .text_color(t.accent_ink)
                     .shadow_sm()
