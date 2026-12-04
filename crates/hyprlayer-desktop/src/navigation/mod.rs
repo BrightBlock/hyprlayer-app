@@ -974,10 +974,18 @@ impl Navigation {
             self.drop_view(&id, tab, cx);
         }
         if changed {
+            self.prune_tab_scroll(&id);
             self.save();
             cx.notify();
         }
         changed
+    }
+
+    /// Pane ids are reused, so a gone pane's scroller must not outlive it.
+    fn prune_tab_scroll(&mut self, workstream: &str) {
+        if let Some(tabs) = self.state.tabs.get(workstream) {
+            (self.tab_scroll).retain(|(ws, pane), _| ws != workstream || tabs.layout.holds(*pane));
+        }
     }
 
     fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
@@ -1215,6 +1223,7 @@ impl Navigation {
             };
             if let Some(tab) = closed {
                 self.drop_view(&place.workstream, tab, cx);
+                self.prune_tab_scroll(&place.workstream);
             }
         }
         self.save();

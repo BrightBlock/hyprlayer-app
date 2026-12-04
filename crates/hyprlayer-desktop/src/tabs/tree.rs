@@ -197,6 +197,13 @@ impl Layout {
         }
     }
 
+    pub fn holds(&self, pane: u32) -> bool {
+        match self {
+            Self::Leaf(id) => *id == pane,
+            Self::Split { a, b, .. } => a.holds(pane) || b.holds(pane),
+        }
+    }
+
     fn first(&self) -> u32 {
         match self {
             Self::Leaf(id) => *id,
