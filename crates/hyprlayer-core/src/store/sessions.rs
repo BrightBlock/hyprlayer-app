@@ -367,6 +367,19 @@ fn preview_of(text: &str) -> Option<String> {
 }
 
 impl Db {
+    pub fn live_lead_session_ids(&self) -> Result<std::collections::HashSet<String>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id FROM sessions WHERE origin = 'lead' AND state IN
+                 ('starting', 'running', 'awaiting_permission', 'awaiting_question')",
+            )?;
+            let ids = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+            Ok(ids)
+        })
+    }
+
     pub fn insert_session(&self, new: NewSession) -> Result<Session> {
         let session = Session {
             id: new.id,

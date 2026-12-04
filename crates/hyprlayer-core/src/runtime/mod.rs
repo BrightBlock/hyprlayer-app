@@ -203,6 +203,7 @@ impl HyprlayerRuntime {
 
         let db_path = paths.app_data_dir.join("hyprlayer.db");
         let db = Arc::new(Db::open(&db_path)?);
+        prune_lead_dirs(&paths.app_data_dir, &db)?;
 
         let mut cut_off = HashSet::new();
         if let Ok(queued) = db.pending_wakes() {
@@ -905,6 +906,28 @@ impl HyprlayerRuntime {
             ids: Vec::new(),
         });
     }
+}
+
+fn prune_lead_dirs(app_data_dir: &Path, db: &Db) -> Result<()> {
+    let live = db.live_lead_session_ids()?;
+    for parent in ["lead-scratch", "codex-lead"] {
+        let root = app_data_dir.join(parent);
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|id| !live.contains(id))
+            {
+                std::fs::remove_dir_all(path)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Kills the harness a cut-off session left running, so its relaunch is the only one; returns the pids signalled.

@@ -279,6 +279,11 @@ impl AgentControlService<'_> {
                 self.take_back_lead(project_path, handoff).await?;
             }
             (Ok(()), Some(handoff)) => {
+                // A spawn admitted just before the first handoff can commit after launch;
+                // repeat the move while the project Lead lock still excludes new switches.
+                if let Err(error) = self.hand_over_lead(project_path, &handoff.from, &id).await {
+                    tracing::warn!(from = %handoff.from, to = %id, %error, "failed to reconcile Lead handoff");
+                }
                 if sessions.is_live(&handoff.from).await {
                     if let Err(error) = sessions.kill(&handoff.from).await {
                         tracing::warn!(session = %handoff.from, %error, "failed to stop previous Lead after handoff");
