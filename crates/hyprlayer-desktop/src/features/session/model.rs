@@ -15,7 +15,7 @@ use hyprlayer_client::session::transcript::{is_terminal, Attachment, ItemKind, T
 use hyprlayer_core::models::{
     ClientRef, LogCursor, QuestionAnswers, Session, SessionRev, SessionTurns,
 };
-use hyprlayer_core::{Harness, PermissionMode, RuntimeEvent, SessionEvent};
+use hyprlayer_core::{Harness, PermissionMode, RuntimeEvent, SessionEvent, SessionState};
 use hyprlayer_models::ThoughtsIndexUpdateKind;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WatchedSession;
@@ -45,6 +45,8 @@ const FOLD_RESTARTS: usize = 3;
 const SYNCED_FLASH: Duration = Duration::from_secs(3);
 /// How often a showing sign-in card checks whether the harness is signed in again.
 const AUTH_POLL: Duration = Duration::from_secs(5);
+/// Cap on queued stream frames coalesced into one UI update before yielding to the event loop.
+const FRAME_BATCH: usize = 256;
 
 /// Set by a test that runs Stop's check itself (`stop_due`), once it has seen the turn end.
 #[cfg(feature = "test-support")]
@@ -233,6 +235,20 @@ fn mint() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
 impl SessionModel {
     /// `restoreSessionIfNeeded` for a session row: fold its log, then attach if the server runs it.
     pub fn open(
@@ -246,9 +262,22 @@ impl SessionModel {
     ) -> Self {
         let (tx, mut rx) = unbounded_channel();
         let drain = cx.spawn(async move |this, cx| {
-            while let Some(msg) = rx.recv().await {
-                if this.update(cx, |this, cx| this.handle(msg, cx)).is_err() {
+            let mut pending = None;
+            loop {
+                let Some(first) = (match pending.take() {
+                    Some(msg) => Some(msg),
+                    None => rx.recv().await,
+                }) else {
                     return;
+                };
+                let updated = this.update(cx, |this, cx| {
+                    pending = this.drain_batch(first, &mut rx, cx);
+                });
+                if updated.is_err() {
+                    return;
+                }
+                if pending.is_some() || !rx.is_empty() {
+                    yield_now().await;
                 }
             }
         });
@@ -919,6 +948,47 @@ impl SessionModel {
             },
             _ => {}
         }
+    }
+
+    /// Lifecycle edge observers (`Composer`'s turn clock, `Ready`) transition on: a frame burst
+    /// flushes whenever this changes so no turn start, wait or end is coalesced away.
+    fn phase_key(&self) -> Option<(SessionState, bool, bool)> {
+        self.entry.as_ref().map(|e| {
+            (
+                e.view.state,
+                store::is_busy(&e.view),
+                store::is_working(&e.view),
+            )
+        })
+    }
+
+    /// Handles `first`, then drains consecutive queued `Frame`s up to `FRAME_BATCH` while the
+    /// lifecycle edge holds. A peeked non-frame message is returned for the next update.
+    fn drain_batch(
+        &mut self,
+        first: Msg,
+        rx: &mut UnboundedReceiver<Msg>,
+        cx: &mut Context<Self>,
+    ) -> Option<Msg> {
+        let is_frame = matches!(first, Msg::Frame(..));
+        let before = self.phase_key();
+        self.handle(first, cx);
+        if !is_frame || self.phase_key() != before {
+            return None;
+        }
+        for _ in 1..FRAME_BATCH {
+            let Ok(next) = rx.try_recv() else {
+                return None;
+            };
+            if !matches!(next, Msg::Frame(..)) {
+                return Some(next);
+            }
+            self.handle(next, cx);
+            if self.phase_key() != before {
+                return None;
+            }
+        }
+        None
     }
 
     fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {

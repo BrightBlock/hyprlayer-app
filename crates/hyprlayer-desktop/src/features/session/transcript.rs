@@ -169,10 +169,7 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut subscriptions = vec![
-            cx.observe(&model, |this, _, cx| {
-                this.retail();
-                this.rebuild(cx);
-            }),
+            cx.observe(&model, |this, _, cx| this.on_model(cx)),
             cx.observe(&ready, |this, _, cx| this.place_ready(cx)),
         ];
         subscriptions.extend(
@@ -501,15 +498,30 @@ impl Transcript {
             .map_or(0, |(rev, _)| self.local_rev.saturating_sub(rev))
     }
 
+    /// Rebuilds from the model while keeping the mounted window bounded even when a whole turn
+    /// lands in one batch.
+    fn on_model(&mut self, cx: &mut Context<Self>) {
+        let prev_last = self.built.last.clone();
+        self.retail(prev_last.clone());
+        self.rebuild(cx);
+        if self.retail(prev_last) {
+            self.rebuild(cx);
+        }
+    }
+
     /// Keeps the window bounded as turns land: following, rows scrolled off the top drop; scrolled
-    /// up, the window's end holds, so nothing the reader sees moves.
-    fn retail(&mut self) {
+    /// up, the window's end holds at `hold_at`, so nothing the reader sees moves.
+    fn retail(&mut self, hold_at: Option<String>) -> bool {
         let gap = f32::from(self.scroll.max_offset().y + self.scroll.offset().y);
         let over = self.built.rows.len() > rows::TAIL_ITEMS + FOLLOW_SLACK;
         if self.stuck && gap <= 2. && over {
             self.trim_top();
-        } else if !self.stuck && over && self.until.is_none() {
-            self.until = self.built.last.clone();
+            true
+        } else if !self.stuck && over && self.until.is_none() && hold_at.is_some() {
+            self.until = hold_at;
+            true
+        } else {
+            false
         }
     }
 
