@@ -1,12 +1,14 @@
-//! `Toast` (`lib/toast.ts`, `components/Toast.tsx`): one at a time, bottom right above every layer.
+//! `Toast` (`lib/toast.ts`, `components/Toast.tsx`): one at a time, bottom right above every layer,
+//! raised over any composer it would cover.
 //! A plain one counts down five seconds; one with an action stays until dismissed unless `timed`.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    div, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    canvas, div, point, px, AnyElement, App, Bounds, Context, Element, ElementId, FontWeight,
+    Global, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Task, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::pop_shadow;
@@ -24,6 +26,112 @@ const SECONDS: u32 = 5;
 /// `STATUS_BAR_HEIGHT + 24` and `right-6`.
 const BOTTOM: f32 = 58.0;
 const RIGHT: f32 = 24.0;
+/// Between a raised toast and the composer under it.
+const CLEARANCE: f32 = 8.0;
+
+/// The composers painted this frame.
+#[derive(Default)]
+pub struct Composers(Vec<Bounds<Pixels>>);
+
+impl Global for Composers {}
+
+impl Composers {
+    /// Called by the root view at the top of its render, before this frame's composers record.
+    pub fn clear(cx: &mut App) {
+        cx.default_global::<Self>().0.clear();
+    }
+}
+
+/// A toast never covers `el`, which must be positioned: the probe fills its padding box.
+pub fn keep_clear<E: ParentElement + Styled>(el: E) -> E {
+    el.child(
+        canvas(
+            |bounds, window, cx| {
+                let visible = bounds.intersect(&window.content_mask().bounds);
+                if !visible.is_empty() {
+                    cx.default_global::<Composers>().0.push(visible);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+/// How far up `toast` moves to overlap none of `kept`, taken lowest first so that clearing one
+/// can raise it into the next. It stops at the window's top.
+fn rise(toast: Bounds<Pixels>, mut kept: Vec<Bounds<Pixels>>, clearance: Pixels) -> Pixels {
+    kept.sort_by(|a, b| f32::from(b.bottom()).total_cmp(&f32::from(a.bottom())));
+    kept.iter()
+        .fold(px(0.0), |up, k| {
+            let raised = Bounds::new(toast.origin - point(px(0.0), up), toast.size);
+            if raised.intersects(k) {
+                toast.bottom() - k.top() + clearance
+            } else {
+                up
+            }
+        })
+        .min(toast.top())
+}
+
+/// Places its child at prepaint: the toast is deferred, so every composer has recorded by then,
+/// in this same frame.
+struct Raised(AnyElement);
+
+impl Element for Raised {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let clearance = zpx(CLEARANCE).to_pixels(window.rem_size());
+        let up = rise(
+            bounds,
+            cx.default_global::<Composers>().0.clone(),
+            clearance,
+        );
+        window.with_element_offset(point(px(0.0), -up), |window| self.0.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -383,20 +491,43 @@ impl Navigation {
                     .children(action),
             );
         // Reversed so the pill, first in Tauri's row, paints over the card it overlaps.
-        Some(
-            tracked(
-                "toast",
-                div()
-                    .absolute()
-                    .right(zpx(RIGHT + aside))
-                    .bottom(zpx(BOTTOM))
-                    .flex()
-                    .flex_row_reverse()
-                    .items_start()
-                    .child(tracked("toast:card", card))
-                    .child(pill),
-            )
-            .into_any_element(),
-        )
+        let placed = tracked(
+            "toast",
+            div()
+                .absolute()
+                .right(zpx(RIGHT + aside))
+                .bottom(zpx(BOTTOM))
+                .flex()
+                .flex_row_reverse()
+                .items_start()
+                .child(tracked("toast:card", card))
+                .child(pill),
+        );
+        Some(Raised(placed.into_any_element()).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::size;
+
+    use super::*;
+
+    fn at(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    #[test]
+    fn a_toast_rises_only_over_the_composers_it_would_cover() {
+        let toast = at(600.0, 500.0, 300.0, 80.0);
+        let up = |kept: &[Bounds<Pixels>]| rise(toast, kept.to_vec(), px(8.0));
+        assert_eq!(up(&[]), px(0.0));
+        // Beside it, as when the toast sits left of a docked aside.
+        assert_eq!(up(&[at(0.0, 520.0, 500.0, 80.0)]), px(0.0));
+        assert_eq!(up(&[at(100.0, 520.0, 700.0, 80.0)]), px(68.0));
+        // A second pane's composer, stacked where the first would raise it.
+        let stacked = [at(100.0, 400.0, 700.0, 80.0), at(100.0, 520.0, 700.0, 80.0)];
+        assert_eq!(up(&stacked), px(188.0));
+        assert_eq!(up(&[at(100.0, 20.0, 700.0, 580.0)]), px(500.0));
     }
 }

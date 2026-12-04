@@ -32,6 +32,7 @@ use crate::features::tour::Tour;
 use crate::features::{terminal, web};
 use crate::io::Io;
 use crate::keymap::{Dismiss, HelpResumeTour, HelpTour, HelpWhatsNew};
+use crate::navigation::toast::Composers;
 use crate::navigation::{AppearanceChanged, NavEvent, Navigation, Route};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
@@ -515,6 +516,7 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         Tracker::clear(cx);
+        Composers::clear(cx);
         let appearance = &self.navigation.read(cx).appearance;
         window.set_rem_size(appearance.rem_size());
         // Only macOS lets a window move the platform's buttons.
