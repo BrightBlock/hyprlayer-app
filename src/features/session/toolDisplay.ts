@@ -53,18 +53,18 @@ function firstLine(value: string): string {
   return nl === -1 ? trimmed : `${trimmed.slice(0, nl).trim()} …`;
 }
 
-// Claude Code's own limits for the collapsed Bash header (P3s in 2.1.300).
-const COMMAND_MAX_LINES = 2;
 const COMMAND_MAX_CHARS = 160;
 
 function commandSummary(value: string): string {
-  const command = value.trim();
-  const clipped = command
+  const command = value
     .split("\n")
-    .slice(0, COMMAND_MAX_LINES)
-    .join("\n")
-    .slice(0, COMMAND_MAX_CHARS);
-  return clipped.length < command.length ? `${clipped.trim()}…` : command;
+    .map((line) => line.trim().replace(/\t/g, " "))
+    .filter(Boolean)
+    .join(" ⏎ ");
+  const chars = Array.from(command);
+  return chars.length > COMMAND_MAX_CHARS
+    ? `${chars.slice(0, COMMAND_MAX_CHARS).join("").trimEnd()}…`
+    : command;
 }
 
 // Claude Code lists every arg for MCP and unknown tools; the cap is ours.
@@ -428,8 +428,21 @@ export function resultLine(
   return { text, more: Math.max(0, lines.length - 1) };
 }
 
-export function prettyToolInput(input: string): string {
+function displayScript(script: string): string {
+  return script
+    .split("\n")
+    .map((line) => line.trimEnd().replace(/\t/g, "    "))
+    .join("\n")
+    .replace(/^\n+|\n+$/g, "");
+}
+
+export function prettyToolInput(input: string, name?: string, naming?: ToolNaming): string {
   if (!input) return "";
+  if (name === "Bash" && naming?.harness === "codex") {
+    const obj = parseToolInput(input);
+    const script = obj && displayScript(shellCommand(obj, naming));
+    if (script) return script;
+  }
   try {
     return JSON.stringify(JSON.parse(input), null, 2);
   } catch {

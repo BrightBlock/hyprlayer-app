@@ -708,7 +708,7 @@ impl<'a> Fold<'a> {
             input: if input.is_empty() || input == "{}" {
                 String::new()
             } else {
-                tools::pretty_input(input)
+                tools::pretty_input(name, input, naming)
             },
             skill_body: skill_body.clone(),
             result: result.clone().filter(|_| name != "Skill"),

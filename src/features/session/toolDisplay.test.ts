@@ -20,6 +20,7 @@ import {
   toolDisplayName,
   toolFilePath,
   toolSummary,
+  type ToolNaming,
 } from "./toolDisplay";
 
 describe("toolDisplayName", () => {
@@ -135,10 +136,22 @@ describe("parseToolInput", () => {
 });
 
 describe("toolSummary", () => {
-  it("surfaces the bash command, collapsing to one line", () => {
-    expect(toolSummary("Bash", '{"command":"git status"}')).toBe("git status");
-    expect(toolSummary("Bash", '{"command":"line one\\nline two"}')).toBe("line one\nline two");
-    expect(toolSummary("Bash", '{"command":"one\\ntwo\\nthree"}')).toBe("one\ntwo…");
+  it("keeps a single-line Claude command row as before", () => {
+    const input = '{"command":"git status"}';
+    const claude: ToolNaming = { harness: "claude", mcpServers: [] };
+    expect(toolSummary("Bash", input, claude)).toBe("git status");
+    expect(prettyToolInput(input, "Bash", claude)).toBe('{\n  "command": "git status"\n}');
+  });
+
+  it("previews a Codex script on one line and expands it with its lines", () => {
+    const naming: ToolNaming = { harness: "codex", mcpServers: [] };
+    const command = "/usr/bin/bash -lc 'if true; then \t\n\techo\tone\r\n\nfi\n'";
+    const input = JSON.stringify({ command, cwd: "/repo" });
+    expect(toolSummary("Bash", input, naming)).toBe("if true; then ⏎ echo one ⏎ fi");
+    expect(prettyToolInput(input, "Bash", naming)).toBe("if true; then\n    echo    one\n\nfi");
+  });
+
+  it("caps the Bash preview after joining the lines", () => {
     const long = "git log && ".repeat(30);
     expect(toolSummary("Bash", JSON.stringify({ command: long }))).toBe(`${long.slice(0, 160).trim()}…`);
   });
