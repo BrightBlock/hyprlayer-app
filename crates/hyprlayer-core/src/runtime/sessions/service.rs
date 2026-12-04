@@ -2545,6 +2545,21 @@ fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<
             .and_then(toml::Value::as_table)
             .and_then(|providers| providers.get(name))
     }) {
+        let safe_provider = provider
+            .as_table()
+            .map(|provider| {
+                provider
+                    .iter()
+                    .filter(|(key, _)| {
+                        matches!(
+                            key.as_str(),
+                            "name" | "base_url" | "wire_api" | "query_params"
+                        )
+                    })
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         filtered.insert(
             "model_providers".into(),
             toml::Value::Table(toml::Table::from_iter([(
@@ -2553,7 +2568,7 @@ fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<
                     .and_then(toml::Value::as_str)
                     .unwrap_or_default()
                     .into(),
-                provider.clone(),
+                toml::Value::Table(safe_provider),
             )])),
         );
     }

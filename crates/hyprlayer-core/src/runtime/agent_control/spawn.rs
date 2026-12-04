@@ -202,6 +202,7 @@ impl AgentControlService<'_> {
         parent: &AgentCaller,
         whose: &str,
     ) -> Result<OwnedMutexGuard<()>> {
+        let slot = self.runtime.agent_spawn_locks.acquire(parent.id()).await;
         if let AgentCaller::Session { session_id } = parent {
             let db = self.runtime.db.clone();
             let id = session_id.clone();
@@ -211,7 +212,6 @@ impl AgentControlService<'_> {
                 ));
             }
         }
-        let slot = self.runtime.agent_spawn_locks.acquire(parent.id()).await;
         let control = self.runtime.settings.get().await.agent_control;
         let lead = control.lead();
         let (max, which) = if lead.enabled && self.is_lead(parent).await {

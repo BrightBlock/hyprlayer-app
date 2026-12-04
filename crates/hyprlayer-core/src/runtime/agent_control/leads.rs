@@ -417,6 +417,6 @@ impl AgentControlService<'_> {
 fn newest_lead(sessions: &[Session]) -> Option<&Session> {
     sessions
         .iter()
-        .filter(|s| s.lead && s.archived_at.is_none())
+        .filter(|s| s.lead && s.archived_at.is_none() && s.ended_at.is_none())
         .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
 }
