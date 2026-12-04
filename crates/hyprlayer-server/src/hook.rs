@@ -757,14 +757,31 @@ impl<'g> Walk<'g> {
             return false;
         }
         let paths = positionals(args, &[]);
-        let Some((_, target)) = paths
-            .first()
-            .zip(paths.last())
-            .filter(|(source, target)| source != target)
-        else {
-            return false;
+        let target = args
+            .iter()
+            .position(|arg| arg == "-t" || arg == "--target-directory")
+            .and_then(|index| args.get(index + 1))
+            .map(String::as_str)
+            .or_else(|| paths.last().copied())
+            .unwrap_or(".");
+        let sources = if args
+            .iter()
+            .any(|arg| arg == "-t" || arg == "--target-directory")
+        {
+            paths
+                .iter()
+                .filter(|path| **path != target)
+                .copied()
+                .collect()
+        } else if paths.len() > 1 {
+            paths[..paths.len() - 1].to_vec()
+        } else {
+            paths.clone()
         };
-        paths[..paths.len() - 1]
+        if sources.is_empty() {
+            return false;
+        }
+        sources
             .iter()
             .any(|source| self.guard.place(&self.at.join(source)) == Place::Shared)
             && self.guard.place(&self.at.join(target)) == Place::Owned
@@ -1028,6 +1045,7 @@ fn changes_shared_git(sub: &str, rest: &[String]) -> bool {
             .is_some_and(|verb| REMOTE_WRITES.contains(verb)),
         "tag" => tag_writes(rest),
         "stash" => true,
+        "notes" | "replace" => true,
         _ => false,
     }
 }
@@ -1799,6 +1817,15 @@ mod tests {
         assert!(p
             .bash(
                 &format!("ln {}/README.md {}/copy", p.repo.display(), p.wt.display()),
+                &p.outside
+            )
+            .is_some());
+        assert!(p
+            .bash(&format!("ln {}/README.md", p.repo.display()), &p.wt)
+            .is_some());
+        assert!(p
+            .bash(
+                &format!("ln -t {} {}/README.md", p.wt.display(), p.repo.display()),
                 &p.outside
             )
             .is_some());
