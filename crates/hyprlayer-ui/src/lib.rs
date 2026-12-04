@@ -20,6 +20,7 @@ pub mod popover;
 pub mod rows;
 pub mod scale;
 pub mod segmented;
+pub mod splitter;
 pub mod terminal;
 pub mod theme;
 pub mod track;

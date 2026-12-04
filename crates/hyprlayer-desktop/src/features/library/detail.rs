@@ -25,6 +25,7 @@ use hyprlayer_ui::icon::{icon, spinner, Key, Size};
 use hyprlayer_ui::note::{dismissible, error_note};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
+use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -742,16 +743,23 @@ impl DocDetail {
     }
 
     fn separator(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let edge = tokens(cx).edge;
-        div()
-            .id("doc-rail-separator")
+        let extent = Extent {
+            size: width,
+            min: RAIL_MIN,
+            max: RAIL_MAX,
+            grows: -1.0,
+        };
+        let this = cx.weak_entity();
+        let resize = move |next, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                this.change_memory(true, cx, |m| m.rail_width = Some(next));
+                cx.notify();
+            });
+        };
+        splitter::keyed("doc-rail-separator", Axis::X, extent, resize, cx)
             .relative()
-            .flex_none()
-            .w(zpx(8.0))
             .mx(zpx(-4.0))
             .h_full()
-            .cursor_col_resize()
-            .hover(move |s| s.bg(edge.opacity(0.6)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {

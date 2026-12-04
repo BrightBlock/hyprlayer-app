@@ -46,7 +46,8 @@ use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::note::{dismissible, error_note};
 use hyprlayer_ui::popover::{popover, trigger};
 use hyprlayer_ui::rows::{row, Tier};
-use hyprlayer_ui::scale::{zpx, BASE_REM};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
@@ -67,6 +68,7 @@ use crate::features::session::{ready, rows};
 use crate::features::settings::store::Settings;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::features::workshop::chrome::menu_item;
+use crate::navigation::drawer::css;
 use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
 use crate::state::{AsideView, AsideWidth};
@@ -303,15 +305,24 @@ pub fn aside(
     let docked = nav.scripts.read(cx).right_dock(workstream);
     let panel = panel(nav, workstream, !docked, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
-    let handle = div()
-        .id("changes-resize")
+    let nav_entity = cx.weak_entity();
+    let extent = Extent {
+        size: width,
+        min: AsideWidth::MIN,
+        max: AsideWidth::MAX,
+        grows: -1.,
+    };
+    let widen = move |next, _: &mut Window, cx: &mut App| {
+        let _ = nav_entity.update(cx, |nav, cx| {
+            nav.aside_width = AsideWidth::new(next);
+            cx.notify();
+        });
+    };
+    let handle = splitter::keyed("changes-resize", Axis::X, extent, widen, cx)
         .absolute()
         .top_0()
         .bottom_0()
         .left(zpx(-5.))
-        .w(zpx(8.))
-        .cursor_col_resize()
-        .hover(move |s| s.bg(t.edge.opacity(0.6)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |nav, e: &MouseDownEvent, window, _| {
@@ -675,11 +686,6 @@ pub struct Resize;
 /// Whether the aside shows: `!diffHidden`, and not `isNarrow`, where Tauri moves it into a drawer.
 pub fn shows(nav: &Navigation) -> bool {
     !nav.state.changes_hidden && !nav.narrow()
-}
-
-/// A window length in CSS px, at the current zoom.
-fn css(window: &Window, length: gpui::Pixels) -> f32 {
-    f32::from(length) / f32::from(window.rem_size()) * BASE_REM
 }
 
 /// `startEdgeDrag`: the delta from where the drag started, since the pointer sits anywhere in the

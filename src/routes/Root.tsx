@@ -14,7 +14,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
@@ -43,7 +42,6 @@ import { triggerActiveFileSave } from "@/lib/fileSave";
 import { docTitle } from "@/features/library/text";
 import { WorkstreamActivityDot, WorkstreamBuildPhase } from "@/features/session/WorkstreamActivity";
 import { WorkstreamPlanning } from "@/features/plan/WorkstreamPlanning";
-import { startEdgeDrag } from "@/lib/resize";
 import {
   isDetachedHead,
   isFolderWorkstream,
@@ -56,7 +54,6 @@ import {
   drawerWidth,
   NAV_RAIL_WIDTH,
   projectSidebarWidth,
-  PROJECT_SIDEBAR_DEFAULT,
   PROJECT_SIDEBAR_MAX,
   PROJECT_SIDEBAR_MIN,
   TITLEBAR_INSET,
@@ -92,6 +89,7 @@ import {
   rowClass,
   RowSpine,
   Spinner,
+  PaneSeparator,
 } from "@/components/ui";
 import { ArchivingMark, ArchivingRow } from "@/components/Archiving";
 import { RepoAvatar } from "@/components/RepoAvatar";
@@ -418,7 +416,8 @@ export function Root() {
     prevNarrowRef.current = narrow;
     prevCompactRef.current = compact;
   }, [narrow, compact, setNarrowDrawer]);
-  const [sidebarWidth, setSidebarWidth] = useState(PROJECT_SIDEBAR_DEFAULT);
+  const sidebarWidth = useUiStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useUiStore((s) => s.setSidebarWidth);
 
   const projects = useMemo(
     () => bootstrap.data?.projects ?? [],
@@ -739,16 +738,6 @@ export function Root() {
   const minContentOffset =
     leftClusterRight + LEFT_CLUSTER_CLEARANCE - HEADER_CONTENT_PAD;
   const contentOffset = minContentOffset;
-  const startSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (collapsed) return;
-    startEdgeDrag(event, {
-      startWidth: sidebarWidth,
-      min: PROJECT_SIDEBAR_MIN,
-      max: PROJECT_SIDEBAR_MAX,
-      direction: 1,
-      onResize: setSidebarWidth,
-    });
-  };
 
   useEffect(() => {
     const arm = () => void commands.watchWorktree(activeWorkstreamId ?? null);
@@ -1560,12 +1549,12 @@ export function Root() {
         )}
 
         {!collapsed && !narrow && !onLibrary && !onSettings && !onWorkshop && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize project sidebar"
-            className="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize bg-transparent hover:bg-edge/60"
-            onPointerDown={startSidebarResize}
+          <PaneSeparator
+            label="Resize project sidebar"
+            size={sidebarWidth}
+            min={PROJECT_SIDEBAR_MIN}
+            max={PROJECT_SIDEBAR_MAX}
+            onResize={setSidebarWidth}
           />
         )}
 

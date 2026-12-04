@@ -316,7 +316,14 @@ impl Navigation {
                     })
                 }
             }));
-        let panel = self.sidebar_width().map(|w| self.render_panel(w, cx));
+        let panel = self.sidebar_width().map(|w| {
+            let handle = (!self.narrow()).then(|| self.sidebar_handle(w, cx));
+            div()
+                .relative()
+                .flex()
+                .child(self.render_panel(w, cx))
+                .children(handle)
+        });
         div().flex_none().flex().child(rail).children(panel)
     }
 

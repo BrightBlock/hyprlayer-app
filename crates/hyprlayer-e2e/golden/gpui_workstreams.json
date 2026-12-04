@@ -118,9 +118,25 @@
               "scripts",
               "show_dot_files",
               "sidebar_collapsed",
+              "sidebar_width",
               "tabs",
               "tasks_collapsed"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the projects sidebar's edge drags it within 180 to 360, and the width is saved",
+      "guards": [
+        {
+          "guard": "dragging 60 right widens 268 to 328, it stops at 360 and 180, and the file keeps the last",
+          "ok": true,
+          "evidence": {
+            "wider": 328.0,
+            "ceiling": 360.0,
+            "floor": 180.0,
+            "restored": 268.0
           }
         }
       ]

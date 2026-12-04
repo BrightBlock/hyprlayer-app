@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { PROJECT_SIDEBAR_DEFAULT, PROJECT_SIDEBAR_MAX, PROJECT_SIDEBAR_MIN } from "./layout";
 import { LEAD_DOCK_MAX, LEAD_DOCK_MIN, useUiStore } from "./uiStore";
 
 const KEY = "hyprlayer:ui";
@@ -17,6 +18,27 @@ async function rehydrateWith(state: Record<string, unknown>) {
 beforeEach(() => {
   localStorage.clear();
   useUiStore.setState({ leadDockWidth: 300, leadPanelHidden: false });
+});
+
+describe("projects sidebar width", () => {
+  it("clamps to its bounds when set or stored", async () => {
+    useUiStore.getState().setSidebarWidth(5000);
+    expect(useUiStore.getState().sidebarWidth).toBe(PROJECT_SIDEBAR_MAX);
+    await rehydrateWith({ sidebarWidth: 10 });
+    expect(useUiStore.getState().sidebarWidth).toBe(PROJECT_SIDEBAR_MIN);
+    await rehydrateWith({ sidebarWidth: "wide" });
+    expect(useUiStore.getState().sidebarWidth).toBe(PROJECT_SIDEBAR_DEFAULT);
+  });
+
+  it("persists across a reload", async () => {
+    useUiStore.getState().setSidebarWidth(320);
+    expect(persisted()).toMatchObject({ sidebarWidth: 320 });
+    const saved = localStorage.getItem(KEY)!;
+    useUiStore.setState({ sidebarWidth: PROJECT_SIDEBAR_DEFAULT });
+    localStorage.setItem(KEY, saved);
+    await useUiStore.persist.rehydrate();
+    expect(useUiStore.getState().sidebarWidth).toBe(320);
+  });
 });
 
 describe("Lead panel width", () => {

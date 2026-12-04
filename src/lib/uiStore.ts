@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
+import { PROJECT_SIDEBAR_DEFAULT, PROJECT_SIDEBAR_MAX, PROJECT_SIDEBAR_MIN } from "./layout";
 import { clamp } from "./resize";
 
 const DIFF_SIDEBAR_WIDTH = 420;
@@ -40,6 +41,8 @@ export type UiStore = {
   diffHidden: boolean;
   toggleDiff: () => void;
   diffWidth: number;
+  sidebarWidth: number;
+  setSidebarWidth: (width: number) => void;
   setDiffWidth: (width: number) => void;
   tasksCollapsed: boolean;
   toggleTasks: () => void;
@@ -94,6 +97,11 @@ export const useUiStore = create<UiStore>()(
       toggleDiff: () => set((state) => ({ diffHidden: !state.diffHidden })),
       diffWidth: DIFF_SIDEBAR_WIDTH,
       setDiffWidth: (width) => set({ diffWidth: width }),
+      sidebarWidth: PROJECT_SIDEBAR_DEFAULT,
+      setSidebarWidth: (width) =>
+        set({
+          sidebarWidth: storedSize(width, PROJECT_SIDEBAR_DEFAULT, PROJECT_SIDEBAR_MIN, PROJECT_SIDEBAR_MAX),
+        }),
       tasksCollapsed: false,
       toggleTasks: () => set((state) => ({ tasksCollapsed: !state.tasksCollapsed })),
       leadDockExpanded: [],
@@ -167,6 +175,7 @@ export const useUiStore = create<UiStore>()(
             typeof p.workshopNavCollapsed === "boolean"
               ? p.workshopNavCollapsed
               : agentsCollapsed === true,
+          sidebarWidth: storedSize(p.sidebarWidth, PROJECT_SIDEBAR_DEFAULT, PROJECT_SIDEBAR_MIN, PROJECT_SIDEBAR_MAX),
           leadDockExpanded: Array.isArray(p.leadDockExpanded) ? p.leadDockExpanded : [],
           leadDockWidth: storedSize(p.leadDockWidth, LEAD_DOCK_WIDTH, LEAD_DOCK_MIN, LEAD_DOCK_MAX),
           leadPanelHidden: p.leadPanelHidden === true,
@@ -174,6 +183,7 @@ export const useUiStore = create<UiStore>()(
       },
       partialize: (s) => ({
         diffHidden: s.diffHidden,
+        sidebarWidth: s.sidebarWidth,
         tasksCollapsed: s.tasksCollapsed,
         leadDockExpanded: s.leadDockExpanded,
         asideView: s.asideView,

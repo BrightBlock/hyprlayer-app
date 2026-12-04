@@ -11,13 +11,13 @@ import {
   PageSpinner,
   SaveStatus,
   SegmentedControl,
+  PaneSeparator,
 } from "@/components/ui";
 import { Icon } from "@/components/Icon";
 import type { DocContent } from "@/lib/bindings";
 import { useDoc, useMarkDocRead, useRevealDoc } from "@/lib/queries";
 import { clearActiveFileSave, setActiveFileSave } from "@/lib/fileSave";
 import { IS_MACOS } from "@/lib/platform";
-import { startEdgeDrag } from "@/lib/resize";
 import { useReducedMotion } from "@/lib/useReducedMotion";
 import { DOC_RAIL_MAX, DOC_RAIL_MIN, useUiStore } from "@/lib/uiStore";
 import { activeHeading, createActiveHeading, jumpToElement, jumpToHeading } from "./editor/contentsNav";
@@ -360,20 +360,13 @@ function DocBody({ id, doc, settled }: BodyProps) {
       </div>
       {docRailOpen && (
         <>
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize panels"
-            className="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize bg-transparent hover:bg-edge/60"
-            onPointerDown={(e) =>
-              startEdgeDrag(e, {
-                startWidth: docRailWidth,
-                min: DOC_RAIL_MIN,
-                max: DOC_RAIL_MAX,
-                direction: -1,
-                onResize: setDocRailWidth,
-              })
-            }
+          <PaneSeparator
+            label="Resize panels"
+            direction={-1}
+            size={docRailWidth}
+            min={DOC_RAIL_MIN}
+            max={DOC_RAIL_MAX}
+            onResize={setDocRailWidth}
           />
           <DocRail
             doc={doc}

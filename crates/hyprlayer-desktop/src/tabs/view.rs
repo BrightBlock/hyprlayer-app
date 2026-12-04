@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    deferred, div, AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -15,6 +15,7 @@ use hyprlayer_core::settings::Engine;
 use hyprlayer_models::{PtyAgent, PtyAgentState, SessionState, Stage};
 use hyprlayer_ui::icon::{dot, icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::splitter::{self, Axis};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{menu_item, menu_row, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -22,9 +23,10 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use crate::features::session::composer;
 use crate::features::terminal::{self as terminal, AgentState, TERMINAL};
 use crate::features::{goals, settings, web};
+use crate::navigation::drawer::css;
 use crate::navigation::Navigation;
 use crate::tabs::seed;
-use crate::tabs::tree::{Dir, Layout, Tab, SESSION};
+use crate::tabs::tree::{split_floor, Dir, Layout, Tab, SESSION};
 
 /// A dot's tone, named for the paint. `Working` is `--color-working` (`--color-research`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,6 +174,9 @@ fn engine_glyph(engine: &Engine, tab: u32, t: &Tokens) -> AnyElement {
 }
 
 /// `behavior: "smooth"`: about the browser's smooth scroll.
+/// A split handle's drag, naming the split by its path from the root.
+struct ResizeSplit(Vec<bool>);
+
 const GLIDE: Duration = Duration::from_millis(300);
 const FRAME: Duration = Duration::from_millis(16);
 
@@ -518,13 +523,49 @@ impl Navigation {
             return div().size_full().into_any_element();
         }
         let layout = self.tabs(workstream).layout.clone();
-        self.render_layout(workstream, &layout, window, cx)
+        self.render_layout(workstream, &layout, Vec::new(), window, cx)
+    }
+
+    /// `startSplitResize`: the drag follows the pointer across the split, keeping both sides'
+    /// floors.
+    fn drag_split(
+        &mut self,
+        workstream: &str,
+        drag: &DragMoveEvent<ResizeSplit>,
+        path: &[bool],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if drag.drag(cx).0 != path {
+            return;
+        }
+        let Some(Layout::Split { dir, a, b, .. }) = self.tabs(workstream).layout.node(path) else {
+            return;
+        };
+        let (offset, extent) = match dir {
+            Dir::Row => (
+                drag.event.position.x - drag.bounds.left(),
+                drag.bounds.size.width,
+            ),
+            Dir::Col => (
+                drag.event.position.y - drag.bounds.top(),
+                drag.bounds.size.height,
+            ),
+        };
+        let (size, at) = (css(window, extent), css(window, offset));
+        let (min_a, min_b) = (a.min_extent(*dir), b.min_extent(*dir));
+        let floor_a = split_floor(size, min_a, min_b);
+        let floor_b = split_floor(size, min_b, min_a);
+        let ratio = at.clamp(floor_a, (size - floor_b).max(floor_a)) / size.max(1.);
+        self.tabs(workstream).set_ratio(path, ratio);
+        cx.notify();
     }
 
     fn render_layout(
         &mut self,
         workstream: &str,
         layout: &Layout,
+        path: Vec<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -532,8 +573,9 @@ impl Navigation {
             Layout::Leaf(pane) => self.render_pane(workstream, *pane, window, cx),
             Layout::Split { dir, ratio, a, b } => {
                 let edge = tokens(cx).edge;
-                let a = self.render_layout(workstream, a, window, cx);
-                let b = self.render_layout(workstream, b, window, cx);
+                let child = |right: bool| [path.as_slice(), &[right]].concat();
+                let a = self.render_layout(workstream, a, child(false), window, cx);
+                let b = self.render_layout(workstream, b, child(true), window, cx);
                 let side = |el: AnyElement, share: f32| {
                     div()
                         .flex_basis(zpx(0.0))
@@ -543,20 +585,46 @@ impl Navigation {
                         .flex()
                         .child(el)
                 };
-                let split = div().size_full().flex();
-                match dir {
-                    Dir::Row => split
-                        .flex_row()
-                        .child(side(a, *ratio))
-                        .child(div().w(zpx(1.0)).bg(edge))
-                        .child(side(b, 1.0 - ratio)),
-                    Dir::Col => split
-                        .flex_col()
-                        .child(side(a, *ratio))
-                        .child(div().h(zpx(1.0)).bg(edge))
-                        .child(side(b, 1.0 - ratio)),
-                }
-                .into_any_element()
+                let key: String = path.iter().map(|&r| if r { 'b' } else { 'a' }).collect();
+                let id = format!("split-resize:{key}");
+                let dragged = ResizeSplit(path.clone());
+                let axis = match dir {
+                    Dir::Row => Axis::X,
+                    Dir::Col => Axis::Y,
+                };
+                let strip = splitter::handle(id.clone(), axis)
+                    .absolute()
+                    .occlude()
+                    .map(|el| match dir {
+                        Dir::Row => el.top_0().bottom_0().left(zpx(-4.0)),
+                        Dir::Col => el.left_0().right_0().top(zpx(-4.0)),
+                    })
+                    .on_drag(dragged, |_, _, _, cx| cx.new(|_| gpui::Empty));
+                let line = div()
+                    .relative()
+                    .flex_none()
+                    .bg(edge)
+                    .map(|el| match dir {
+                        Dir::Row => el.w(zpx(1.0)),
+                        Dir::Col => el.h(zpx(1.0)),
+                    })
+                    .child(deferred(tracked(id, strip)));
+                let ws = workstream.to_string();
+                div()
+                    .size_full()
+                    .flex()
+                    .map(|el| match dir {
+                        Dir::Row => el.flex_row(),
+                        Dir::Col => el.flex_col(),
+                    })
+                    .on_drag_move::<ResizeSplit>(cx.listener(move |this, e, window, cx| {
+                        this.drag_split(&ws, e, &path, window, cx)
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.save()))
+                    .child(side(a, *ratio))
+                    .child(line)
+                    .child(side(b, 1.0 - ratio))
+                    .into_any_element()
             }
         }
     }

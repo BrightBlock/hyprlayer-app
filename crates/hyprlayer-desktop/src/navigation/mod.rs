@@ -16,8 +16,8 @@ use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
+    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
@@ -66,7 +66,7 @@ use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
-mod drawer;
+pub mod drawer;
 pub(crate) mod titlebar;
 pub mod toast;
 
@@ -226,6 +226,7 @@ pub struct Navigation {
     pub aside_width: AsideWidth,
     /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
     pub aside_resize_from: Option<(f32, f32)>,
+    pub sidebar_resize_from: Option<(f32, f32)>,
     /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
     pub aside_view_chosen: bool,
     /// `autoOpened`: the sessions whose plan has already opened the aside, once each per run.
@@ -573,6 +574,7 @@ impl Navigation {
             changes: None,
             aside_width: AsideWidth::default(),
             aside_resize_from: None,
+            sidebar_resize_from: None,
             aside_view_chosen: false,
             plan_auto_opened: HashSet::new(),
             plan_seen_without: HashSet::new(),
@@ -1999,10 +2001,20 @@ impl Render for Navigation {
             .child(self.render_title_bar(window, cx))
             .child(
                 div()
+                    .id("shell-body")
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .on_drag_move(cx.listener(Self::drag_sidebar))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|nav, _, _, _| nav.end_sidebar_drag()),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|nav, _, _, _| nav.end_sidebar_drag()),
+                    )
                     .child(self.render_sidebar(cx))
                     .child(
                         div()
