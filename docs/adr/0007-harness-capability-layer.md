@@ -243,6 +243,17 @@ Two related, harness-aware seams sit alongside it:
   Where a probe shows no sandbox confines (no codex, Windows), a commit that would run a
   hook or filter is refused, except stock Git LFS filters and the stock thoughts hooks when
   they chain to no older hook.
+- *(Amended 2026-12-04 —)* **A Lead never starts a project script unconfined.** A script runs
+  files from the worktree the Lead writes, so `run_script`, the setup script of a workstream a
+  Lead creates and the archive script of one it archives run in the same sandbox as its commits,
+  writing only that worktree and a scratch folder. The host's `/tmp` is never writable. On Linux
+  the system's `bwrap` mounts an empty `/tmp` for each run, and without it the script's output
+  says so. macOS can't give one, so a tool that insists on writing `/tmp` fails there: pnpm 12.8
+  does, and pnpm 12.26 uses `XDG_RUNTIME_DIR`, which points into scratch. Local ports stay closed: a dev server a Lead
+  starts serves nothing outside the sandbox, no port is offered for it, and the user runs it
+  themselves to open it. Where no sandbox confines, the script is refused. Scripts the user or
+  another agent starts run as before. That includes agents a Lead spawns: they are builders with
+  their own unsandboxed shells, so confining their `run_script` would close nothing.
 
 ## Rationale
 

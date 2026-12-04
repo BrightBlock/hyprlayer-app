@@ -518,7 +518,7 @@ const TOOLS: [Tool; 42] = [
     },
     Tool {
         name: "run_script",
-        description: "Runs a workstream's setup or run script in the background; read it with script_output.",
+        description: "Runs a workstream's setup or run script in the background; read it with script_output. A Lead's runs in an OS sandbox that writes only the worktree and opens no reachable port.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["kind"], "properties": {

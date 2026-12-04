@@ -874,6 +874,8 @@ pub(crate) async fn prepare_stream(
                     kind,
                     cols,
                     rows,
+                    // Streams are the user's: agents are refused above.
+                    by: core_scripts::StartedBy::Other,
                 })
                 .await
                 .wire()?;

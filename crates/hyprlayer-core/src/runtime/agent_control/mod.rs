@@ -4,6 +4,8 @@ pub(crate) mod codex_remote;
 mod commit_sandbox;
 pub mod inject;
 mod lead_memory;
+pub(crate) mod lead_sandbox;
+pub(crate) mod lead_scripts;
 mod lead_worktrees;
 mod leads;
 pub(crate) mod links;
@@ -29,6 +31,7 @@ use hyprlayer_models::{
 };
 
 use super::attribution::DocWriter;
+use super::scripts::StartedBy;
 use super::HyprlayerRuntime;
 use crate::error::{CoreError, Result};
 use crate::settings::AgentControlSettings;
@@ -468,11 +471,13 @@ impl AgentControlService<'_> {
         if include_children && children.iter().any(|c| c.id == identity.workstream_id) {
             return Err(denied("an agent cannot archive its own workstream"));
         }
+        let by = StartedBy::caller(Some(identity));
         let archive = |id: &str| {
-            workstreams.archive(super::workstreams::ArchiveWorkstreamRequest {
+            let request = super::workstreams::ArchiveWorkstreamRequest {
                 id: id.to_string(),
                 skip_scripts: false,
-            })
+            };
+            workstreams.archive_by(request, by)
         };
         // Its children archive first, so the parent reads archiving from the start.
         let parent = include_children

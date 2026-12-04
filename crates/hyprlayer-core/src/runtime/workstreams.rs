@@ -34,6 +34,7 @@ use super::doc_status;
 use super::pr_watcher::{
     cached_lookup, cached_lookup_any_ref, edit_cached_pr, failure_cause, store_lookup, PrBudget,
 };
+use super::scripts::StartedBy;
 use super::HyprlayerRuntime;
 
 pub type WorkstreamGitStatus = worktree::WorktreeStatus;
@@ -356,18 +357,28 @@ impl WorkstreamService<'_> {
         Ok(thoughts.effective_config_for(project_path))
     }
 
-    async fn run_lifecycle(&self, item: &Workstream, kind: ScriptKind) -> Option<RunPhase> {
+    async fn run_lifecycle(
+        &self,
+        item: &Workstream,
+        kind: ScriptKind,
+        by: StartedBy,
+    ) -> Result<Option<RunPhase>> {
         if let Some(runner) = &self.runtime.lifecycle_runner {
-            return runner.run(item, kind).await;
+            return Ok(runner.run(item, kind).await);
         }
-        self.runtime
+        let ran = self
+            .runtime
             .scripts()
             .run_lifecycle(RunLifecycleRequest {
                 workstream: item.clone(),
                 kind,
+                by,
             })
-            .await
-            .unwrap_or(None)
+            .await;
+        match ran {
+            Err(refused @ CoreError::LeadScriptUnconfined { .. }) => Err(refused),
+            ran => Ok(ran.unwrap_or(None)),
+        }
     }
 
     pub async fn list(&self, req: ListWorkstreamsRequest) -> Result<Vec<Workstream>> {
@@ -1869,8 +1880,17 @@ impl WorkstreamService<'_> {
     }
 
     pub async fn archive(&self, req: ArchiveWorkstreamRequest) -> Result<Workstream> {
+        self.archive_by(req, StartedBy::Other).await
+    }
+
+    /// `archive`, with the archive script run as whoever asked.
+    pub async fn archive_by(
+        &self,
+        req: ArchiveWorkstreamRequest,
+        by: StartedBy,
+    ) -> Result<Workstream> {
         let what = format!("archive workstream {}", req.id);
-        let archived = logged(&what, self.archive_inner(req)).await?;
+        let archived = logged(&what, self.archive_inner(req, by)).await?;
         self.announce_list_change(&archived.project_path);
         Ok(archived)
     }
@@ -1889,7 +1909,11 @@ impl WorkstreamService<'_> {
         Ok((item, held))
     }
 
-    async fn archive_inner(&self, req: ArchiveWorkstreamRequest) -> Result<Workstream> {
+    async fn archive_inner(
+        &self,
+        req: ArchiveWorkstreamRequest,
+        by: StartedBy,
+    ) -> Result<Workstream> {
         ensure_running(self.runtime)?;
         let ArchiveWorkstreamRequest { id, skip_scripts } = req;
         let peek = self.find(&id).await?;
@@ -1919,7 +1943,7 @@ impl WorkstreamService<'_> {
         }
 
         if !skip_scripts
-            && self.run_lifecycle(&item, ScriptKind::Archive).await == Some(RunPhase::Failed)
+            && self.run_lifecycle(&item, ScriptKind::Archive, by).await? == Some(RunPhase::Failed)
         {
             return Err(CoreError::ArchiveScriptFailed);
         }
