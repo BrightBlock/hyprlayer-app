@@ -15,8 +15,16 @@ use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 
 const SETTLE: Duration = Duration::from_secs(30);
-const SETUP: &str = "pwd > \"$HOME/e2e-setup-ran\"";
-const ARCHIVE: &str = "pwd > \"$HOME/e2e-archive-ran\"";
+const SETUP_SH: &str = "pwd > \"$HOME/e2e-setup-ran\"";
+const ARCHIVE_SH: &str = "pwd > \"$HOME/e2e-archive-ran\"";
+#[cfg(unix)]
+const SETUP: &str = SETUP_SH;
+#[cfg(unix)]
+const ARCHIVE: &str = ARCHIVE_SH;
+#[cfg(windows)]
+const SETUP: &str = "pwd > \"$env:USERPROFILE/e2e-setup-ran\"";
+#[cfg(windows)]
+const ARCHIVE: &str = "pwd > \"$env:USERPROFILE/e2e-archive-ran\"";
 const RUN_LINES: [&str; 4] = ["npm ci", "npm test", "npm run lint", "npm run build"];
 
 fn ps(d: &Value) -> &Value {
@@ -87,13 +95,11 @@ fn types_json(types: &[BranchPrefix]) -> Value {
         .collect::<Vec<_>>())
 }
 
-#[cfg(unix)]
-fn set_writable(dir: &Path, writable: bool) {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = if writable { 0o755 } else { 0o555 };
-    std::fs::create_dir_all(dir).expect("create the settings dir");
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
-        .expect("chmod the settings dir");
+fn block_save(repo: &Path) -> impl FnOnce() {
+    // The settings writer creates this file before replacing settings.toml.
+    let tmp = hyprlayer_core::repo_settings::settings_path(repo).with_extension("toml.tmp");
+    std::fs::create_dir(&tmp).expect("block the temporary settings file");
+    move || std::fs::remove_dir(&tmp).expect("unblock the temporary settings file")
 }
 
 #[test]
@@ -101,6 +107,11 @@ fn gpui_project_settings() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_project_settings", &sandbox);
+    #[cfg(windows)]
+    {
+        j.alias(SETUP, SETUP_SH);
+        j.alias(ARCHIVE, ARCHIVE_SH);
+    }
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let gone = sandbox.fixture_repo("gone", &[("README.md", "# gone\n")]);
     let notes = sandbox.home.join("notes");
@@ -405,9 +416,7 @@ fn gpui_project_settings() {
     );
 
     j.step("a save the server refuses shows a dismissable error and keeps the list");
-    let settings_dir = Path::new(&project).join(".hyprlayer");
-    #[cfg(unix)]
-    set_writable(&settings_dir, false);
+    let unblock_save = block_save(Path::new(&project));
     fill(&mut shell, "psettings-pattern-input", "secrets.json");
     shell.key("enter");
     let (failed, d) = shell.wait(SETTLE, |d| {
@@ -420,17 +429,15 @@ fn gpui_project_settings() {
     let (dismissed, _) = shell.wait(SETTLE, |d| {
         ps(d)["files"]["saveError"].is_null() && !painted(d, "psettings-files-save-error")
     });
-    #[cfg(unix)]
-    set_writable(&settings_dir, true);
+    unblock_save();
     j.guard(
-        "the write fails on the read-only settings dir; the note shows, then dismisses",
+        "the blocked write fails; the note shows, then dismisses",
         failed && noted && dismissed && stored == ["certs/"] && patterns == json!(["certs/"]),
         json!({ "stored": stored, "patterns": patterns }),
     );
 
     j.step("a branch type committed unchanged is saved again, as Tauri's editor does");
-    #[cfg(unix)]
-    set_writable(&settings_dir, false);
+    let unblock_save = block_save(Path::new(&project));
     shell.click("psettings-types:0:edit");
     let (editing, _) = shell.wait(SETTLE, |d| painted(d, "psettings-types:0:prefix"));
     shell.click("psettings-types:0:prefix");
@@ -441,25 +448,22 @@ fn gpui_project_settings() {
     let closed_row = ps(&d)["types"]["editor"]["editing"].is_null();
     shell.click("psettings-types-save-error:dismiss");
     shell.wait(SETTLE, |d| ps(d)["types"]["saveError"].is_null());
-    #[cfg(unix)]
-    set_writable(&settings_dir, true);
+    unblock_save();
     j.guard(
-        "Enter on an unchanged row sends the list, so the read-only dir refuses it",
+        "Enter on an unchanged row sends the list, so the blocked write fails",
         editing && sent && closed_row,
         json!({ "sent": sent, "rowClosed": closed_row }),
     );
 
     j.step("a refused script save shows its note, not Saving…, and close sends the edit again");
     const KEPT: &str = "echo kept";
-    #[cfg(unix)]
-    set_writable(&settings_dir, false);
+    let unblock_save = block_save(Path::new(&project));
     fill(&mut shell, "psettings-script:run", KEPT);
     let (refused, d) = shell.wait(SETTLE, |d| ps(d)["scripts"]["saveError"].is_string());
     let status = ps(&d)["scripts"]["status"].clone();
     let rearmed = ps(&d)["scripts"]["pending"] == json!(true);
     let noted = painted(&d, "psettings-scripts-save-error");
-    #[cfg(unix)]
-    set_writable(&settings_dir, true);
+    unblock_save();
     let closed = close(&mut shell);
     let deadline = Instant::now() + SETTLE;
     let kept = loop {

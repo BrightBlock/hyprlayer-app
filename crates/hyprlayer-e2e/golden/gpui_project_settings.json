@@ -218,7 +218,7 @@
               "certs/"
             ]
           },
-          "guard": "the write fails on the read-only settings dir; the note shows, then dismisses",
+          "guard": "the blocked write fails; the note shows, then dismisses",
           "ok": true
         }
       ],
@@ -231,7 +231,7 @@
             "rowClosed": true,
             "sent": true
           },
-          "guard": "Enter on an unchanged row sends the list, so the read-only dir refuses it",
+          "guard": "Enter on an unchanged row sends the list, so the blocked write fails",
           "ok": true
         }
       ],

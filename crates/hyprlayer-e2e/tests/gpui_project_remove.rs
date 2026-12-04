@@ -91,7 +91,7 @@ fn gpui_project_remove() {
     let alpha = sandbox.fixture_repo("alpha", &[("README.md", "# alpha\n")]);
     let beta = sandbox.fixture_repo("beta", &[("README.md", "# beta\n")]);
     let gamma = sandbox.fixture_repo("gamma", &[("README.md", "# gamma\n")]);
-    let long_name = "a-project-whose-name-runs-on-".repeat(7);
+    let long_name = "a-project-whose-name-runs-on-".repeat(3);
     let long = sandbox.fixture_repo(&long_name, &[("README.md", "# long\n")]);
     let notes = sandbox.home.join("notes");
     std::fs::create_dir_all(&notes).expect("create a plain folder");
