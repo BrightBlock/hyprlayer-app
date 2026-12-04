@@ -268,6 +268,7 @@ pub struct LeadSettings {
     pub project_harnesses: BTreeMap<String, Harness>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub engine_models: BTreeMap<String, LeadModelSettings>,
     pub max_live_children: u32,
     pub rules: Vec<GuardrailRule>,
     pub projects: BTreeMap<String, LeadRuleScope>,
@@ -276,7 +277,31 @@ pub struct LeadSettings {
     pub remote_control: BTreeSet<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase", default)]
+pub struct LeadModelSettings {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 impl LeadSettings {
+    pub fn model_settings(&self, harness: Harness) -> LeadModelSettings {
+        self.engine_models
+            .get(harness.as_str())
+            .cloned()
+            .unwrap_or_else(|| {
+                if harness == Harness::Claude {
+                    LeadModelSettings {
+                        model: self.model.clone(),
+                        effort: self.effort.clone(),
+                    }
+                } else {
+                    LeadModelSettings::default()
+                }
+            })
+    }
+
     pub fn harness(&self, project_path: &str) -> Harness {
         self.project_harnesses
             .get(project_path)
@@ -316,6 +341,7 @@ impl Default for LeadSettings {
             project_harnesses: BTreeMap::new(),
             model: None,
             effort: None,
+            engine_models: BTreeMap::new(),
             max_live_children: 6,
             rules: crate::lead::default_rules(),
             projects: BTreeMap::new(),
@@ -1403,5 +1429,30 @@ mod tests {
         let reparsed: AppSettings = serde_json::from_value(once.clone()).unwrap();
         let twice = serde_json::to_value(&reparsed).unwrap();
         assert_eq!(once, twice);
+    }
+}
+
+#[cfg(test)]
+mod lead_model_tests {
+    use super::*;
+
+    #[test]
+    fn lead_model_preferences_keep_legacy_claude_and_use_the_named_engine() {
+        let lead: LeadSettings = serde_json::from_value(serde_json::json!({
+            "model": "sonnet",
+            "effort": "low",
+            "engineModels": {
+                "codex": { "model": "gpt-6.2-sol", "effort": "high" },
+                "future": { "model": "future-model" }
+            }
+        }))
+        .unwrap();
+        let claude = lead.model_settings(Harness::Claude);
+        let codex = lead.model_settings(Harness::Codex);
+        assert_eq!(claude.model.as_deref(), Some("sonnet"));
+        assert_eq!(claude.effort.as_deref(), Some("low"));
+        assert_eq!(codex.model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(codex.effort.as_deref(), Some("high"));
+        assert!(lead.engine_models.contains_key("future"));
     }
 }

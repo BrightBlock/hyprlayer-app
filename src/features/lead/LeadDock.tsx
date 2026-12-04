@@ -17,7 +17,6 @@ import { answerQuestion, useSessionStore } from "@/features/session/sessionStore
 import { isWorking, type TranscriptItem } from "@/features/session/transcript";
 import { nextDockPhase, type DockEvent, type DockPhase } from "./dockPhase";
 import { LeadMark } from "./LeadChip";
-import { LeadHarnessSwitch } from "./LeadHarnessSwitch";
 import { LeadDockSplit } from "./LeadSplit";
 import {
   clearLeadNote,
@@ -76,10 +75,10 @@ export function LeadDock({
   });
   const note = useLeadNote(workstreamId);
   const send = useMessageLead();
-  const [harnessError, setHarnessError] = useState<unknown>(null);
   const [draft, setDraft] = useState("");
   const effectiveHarness = leadViewHarness(lead.view);
-  const sessionHarness = useSessionStore((s) => (sessionId ? (s.sessions[sessionId]?.harness ?? null) : null));
+  const sessionHarness = useSessionStore((s) => (sessionId ? s.sessions[sessionId]?.harness : undefined)) ??
+    lead.view.sessionHarness ?? null;
   const pendingSwitch = sessionHarness !== null && sessionHarness !== effectiveHarness;
   // Set by a send from the dock; the first message lands before the Lead has a session.
   const [expandOnSession, setExpandOnSession] = useState(false);
@@ -313,13 +312,6 @@ export function LeadDock({
               </div>
             )}
             <form onSubmit={submit} className="flex items-center gap-2 py-1.5 pr-2.5 pl-2">
-              <LeadHarnessSwitch
-                projectPath={projectPath}
-                harness={effectiveHarness}
-                variant="composer"
-                onSelectStart={() => setHarnessError(null)}
-                onError={(e) => setHarnessError(e)}
-              />
               <input
                 ref={input}
                 value={draft}
@@ -333,11 +325,6 @@ export function LeadDock({
               </Button>
             </form>
           </div>
-          {harnessError != null && (
-            <div className="mt-2">
-              <ErrorNote error={harnessError} onDismiss={() => setHarnessError(null)} />
-            </div>
-          )}
           {send.error && (
             <div className="mt-2">
               <ErrorNote error={send.error} onDismiss={() => send.reset()} />

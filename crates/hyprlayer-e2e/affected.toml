@@ -222,3 +222,10 @@
 "src/features/workshop/*" = ["skill_sources"]
 "src/features/workstreams/*" = ["workstream_lifecycle", "workstream_mutations", "workstream_branch_rename", "worktree_files", "pr_lifecycle", "pr_branch_drift", "attached_worktree"]
 "src/*" = []
+
+
+"crates/hyprlayer-core/src/runtime/agent_control/leads.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_spawn_and_message", "agent_skill_plugin", "gpui_board_lead", "gpui_lead_ask"]
+"crates/hyprlayer-core/src/settings.rs" = ["gpui_settings", "lead_codex", "gpui_board_lead"]
+"crates/hyprlayer-core/src/store/sessions.rs" = ["lead_codex", "gpui_board_lead", "gpui_session", "gpui_transcript"]
+"crates/hyprlayer-models/src/agent_control.rs" = ["lead_codex", "agent_control_read", "gpui_board_lead", "gpui_settings"]
+"crates/hyprlayer-server/src/dispatch.rs" = ["lead_codex", "gpui_board_lead", "gpui_session", "gpui_transcript", "agent_spawn_and_message"]

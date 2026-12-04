@@ -30,6 +30,7 @@ pub use crate::tabs::tree::Picks;
 /// What the tab knows of its session: its row while listed and its entry once read.
 #[derive(Clone, Copy)]
 pub struct Facts<'a> {
+    pub lead_harness: Option<Harness>,
     /// The tab holds a session.
     pub started: bool,
     pub row: Option<&'a Row>,
@@ -260,6 +261,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         true => picks.harness.or(row_harness),
         false => row_harness.or(picks.harness),
     }
+    .or(facts.lead_harness)
     .unwrap_or_else(|| default_harness(settings));
 
     let oc_selected: &[String] = providers.map_or(&[], |p| &p.opencode.selected_models);

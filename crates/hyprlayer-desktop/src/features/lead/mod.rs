@@ -325,8 +325,6 @@ impl Navigation {
             "remoteControl": lead.remote_control,
             "remoteUrl": lead.remote_control_url,
             "harness": lead.harness.as_str(),
-            "harnessOpen": self.lead.harness_open,
-            "harnessError": self.lead.harness_error.as_ref().map(|e| &e.message),
         })
     }
 }

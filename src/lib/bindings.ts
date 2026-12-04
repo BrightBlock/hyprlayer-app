@@ -1381,6 +1381,11 @@ export type KeybindingSettings = {
 	overrides?: { [key in string]: string | null },
 };
 
+export type LeadModelSettings = {
+	model?: string | null,
+	effort?: string | null,
+};
+
 export type LeadPermissionMode = PermissionMode | null;
 
 export type LeadQueueChanged = {
@@ -1410,6 +1415,7 @@ export type LeadSettings = {
 	projectHarnesses?: { [key in string]: Harness },
 	model?: string | null,
 	effort?: string | null,
+	engineModels?: { [key in string]: LeadModelSettings },
 	maxLiveChildren?: number,
 	rules?: GuardrailRule[],
 	projects?: { [key in string]: LeadRuleScope },
@@ -1422,6 +1428,7 @@ export type LeadView = {
 	harness?: Harness,
 	workstreamId: string | null,
 	sessionId: string | null,
+	sessionHarness?: Harness | null,
 	driving: string[],
 	liveChildren: number,
 	projectRules: string | null,

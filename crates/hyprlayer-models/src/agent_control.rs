@@ -46,6 +46,8 @@ pub struct LeadView {
     pub harness: Harness,
     pub workstream_id: Option<String>,
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub session_harness: Option<Harness>,
     pub driving: Vec<String>,
     pub live_children: u32,
     pub project_rules: Option<String>,

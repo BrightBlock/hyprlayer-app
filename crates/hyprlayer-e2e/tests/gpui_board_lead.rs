@@ -308,63 +308,36 @@ fn gpui_board_lead() {
         json!({ "dock": lead(&d)["dock"] }),
     );
 
-    j.step("the Lead composer switches engine per project from both the dock and the expanded status bar");
-    let server_lead_harness = || -> Option<Harness> {
+    j.step("the project engine is chosen in Agent control");
+    shell.resize(1400.0, 1300.0);
+    shell.nav(|nav, _, cx| {
+        nav.open_settings(
+            hyprlayer_desktop::features::settings::Section::AgentControl,
+            None,
+            cx,
+        )
+    });
+    let engine = "settings:agent-control:lead:harness";
+    let (settings_ready, _) = shell.wait(SETTLE, |d| painted(d, &format!("{engine}:codex")));
+    shell.click(&format!("{engine}:codex"));
+    let server_harness = || {
         io.handle()
             .block_on(client.list_leads())
-            .ok()?
+            .expect("leads")
             .into_iter()
-            .find(|l| l.project_path == project)
-            .map(|l| l.harness)
+            .find(|lead| lead.project_path == project)
+            .map(|lead| lead.harness)
     };
-    let (dock_ready, d_dock) = shell.wait(SETTLE, |d| {
-        painted(d, "lead-dock-harness") && lead(d)["harness"] == json!("claude")
-    });
-    shell.click("lead-dock-harness");
-    let (dock_menu, _) = shell.wait(SETTLE, |d| {
-        painted(d, "lead-dock-harness:codex") && painted(d, "lead-dock-harness:note")
-    });
-    shell.click("lead-dock-harness:codex");
-    let (switched_codex, d_codex) = shell.wait(SETTLE, |d| {
-        lead(d)["harness"] == json!("codex") && !painted(d, "lead-dock-harness:menu")
-    });
-    let stored_codex = server_lead_harness();
+    let (changed, _) = shell.wait(SETTLE, |_| server_harness() == Some(Harness::Codex));
+    shell.click(&format!("{engine}:claude"));
+    let (restored, _) = shell.wait(SETTLE, |_| server_harness() == Some(Harness::Claude));
     j.guard(
-        "the dock composer defaults to Claude, explains context carryover, and switches to Codex",
-        dock_ready && dock_menu && switched_codex && stored_codex == Some(Harness::Codex),
-        json!({
-            "before": lead(&d_dock)["harness"],
-            "menu": dock_menu,
-            "after": lead(&d_codex)["harness"],
-        }),
+        "Agent control sets the project's engine",
+        settings_ready && changed && restored,
+        json!({ "codex": changed, "claude": restored }),
     );
-    shell.click("lead-dock-expand");
-    let (bar_ready, d_bar) = shell.wait(SETTLE, |d| {
-        lead(d)["dock"] == "open"
-            && painted(d, "status:lead-harness")
-            && d["shell"]["controls"]["leadHarness"] == json!("codex")
-    });
-    shell.click("status:lead-harness");
-    let (bar_menu, _) = shell.wait(SETTLE, |d| {
-        painted(d, "status:lead-harness:claude") && painted(d, "status:lead-harness:note")
-    });
-    shell.click("status:lead-harness:claude");
-    let (switched_claude, d_back) = shell.wait(SETTLE, |d| {
-        lead(d)["harness"] == json!("claude")
-            && d["shell"]["controls"]["leadHarness"] == json!("claude")
-    });
-    let stored_claude = server_lead_harness();
-    j.guard(
-        "the expanded Lead status bar shows the engine switch beside mode and model and switches back to Claude",
-        bar_ready && bar_menu && switched_claude && stored_claude == Some(Harness::Claude),
-        json!({
-            "before": d_bar["shell"]["controls"]["leadHarness"],
-            "menu": bar_menu,
-            "after": d_back["shell"]["controls"]["leadHarness"],
-        }),
-    );
-    shell.click("lead-dock-minimize");
-    shell.wait(SETTLE, |d| lead(d)["dock"] == "closed");
+    shell.nav(|nav, _, cx| nav.go_back(cx));
+    shell.resize(1400.0, 860.0);
 
     j.step("another client's Lead turn waits behind Load, and Send anyway leaves no New from line, as `handleSendAnyway`'s send clears it");
     shell.click("lead-dock-expand");

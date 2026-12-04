@@ -751,7 +751,10 @@ export function useSetLeadHarness() {
         prev?.map((l) => (l.projectPath === updated.projectPath ? updated : l)),
       );
     },
-    onSettled: () => invalidateLeads(),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      return invalidateLeads();
+    },
   });
 }
 

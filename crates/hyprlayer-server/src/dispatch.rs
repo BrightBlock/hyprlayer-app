@@ -1660,8 +1660,25 @@ impl Dispatch for Server {
         client_message_id: Option<String>,
         base_rev: Option<u64>,
     ) -> Result<(), WireError> {
+        let context = SendContext {
+            base_rev,
+            author: self.caller(),
+            sender: None,
+        };
         if self.agent_token().is_none() {
-            self.runtime.agent_control().note_human_turn(&session_id);
+            return self
+                .runtime
+                .agent_control()
+                .send_session_message(
+                    &session_id,
+                    &text,
+                    &attached_docs,
+                    prompt_name.as_deref(),
+                    client_message_id.as_deref(),
+                    context,
+                )
+                .await
+                .wire();
         }
         self.runtime
             .sessions()
@@ -1671,11 +1688,7 @@ impl Dispatch for Server {
                 &attached_docs,
                 prompt_name.as_deref(),
                 client_message_id.as_deref(),
-                SendContext {
-                    base_rev,
-                    author: self.caller(),
-                    sender: None,
-                },
+                context,
             )
             .await
             .wire()

@@ -778,6 +778,12 @@ impl Navigation {
         }
     }
 
+    pub(crate) fn settings_project(&self) -> Option<&str> {
+        self.route
+            .project_path()
+            .or_else(|| self.back.iter().rev().find_map(Route::project_path))
+    }
+
     /// Settings at `section`, and `harness`'s tab.
     pub fn open_settings(
         &mut self,

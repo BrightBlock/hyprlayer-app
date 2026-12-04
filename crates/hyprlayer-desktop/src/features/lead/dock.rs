@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, radians, svg, Anchor, Animation, AnimationExt as _, AnyElement, AnyView, App,
+    canvas, div, radians, svg, Animation, AnimationExt as _, AnyElement, AnyView, App,
     AppContext as _, Context, DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
@@ -18,9 +18,8 @@ use gpui::{
 use gpui_component::{IconName, IconNamed as _};
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_core::models::{RuntimeEvent, UiRequest};
-use hyprlayer_models::{Harness, HostStats, LeadView};
+use hyprlayer_models::{HostStats, LeadView};
 use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -30,12 +29,10 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::harness;
 use super::phase::{DockEvent, DockPhase, QUICK};
 use super::state::{max_beside, WIDTH_MIN};
-use crate::error::UiError;
 use crate::features::session::model::SessionModel;
 use crate::features::session::question::Question;
 use crate::features::session::store;
 use crate::features::session::tab::SessionTab;
-use crate::features::settings::ui as settings_ui;
 use crate::navigation::Navigation;
 use crate::query::{fetch, Query};
 use crate::tabs::kinds;
@@ -90,9 +87,6 @@ pub struct LeadDock {
     question: Option<Entity<Question>>,
     notes: HashMap<String, Note>,
     remote_pending: bool,
-    pub(crate) harness_pending: bool,
-    pub(crate) harness_open: bool,
-    pub(crate) harness_error: Option<UiError>,
     focus_chat: bool,
     /// The project a send from the dock landed for; it expands once the Lead has a session.
     pub expand_on_send: Option<String>,
@@ -768,138 +762,6 @@ impl Navigation {
         }
     }
 
-    /// Project-scoped engine switch (`set_lead_harness(project_path, harness) -> LeadView`).
-    pub fn switch_lead_harness(
-        &mut self,
-        project: String,
-        harness: Harness,
-        from_bar: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.lead.harness_open = false;
-        self.lead.harness_error = None;
-        let unsupported = self
-            .connection
-            .read(cx)
-            .client()
-            .is_some_and(|c| !c.server_features().lead_harness);
-        if unsupported {
-            self.lead.harness_error = Some(UiError::from(
-                hyprlayer_client::error::AppError::server_unavailable_with(
-                    "This Hyprlayer server can't change the Lead's engine.",
-                    "Update it from the Hyprlayer server panel.",
-                ),
-            ));
-            if from_bar {
-                self.controls.open_lead_harness();
-            }
-            cx.notify();
-            return;
-        }
-        self.lead.harness_pending = true;
-        cx.notify();
-        self.rpc(
-            move |c| async move {
-                // server-compat: gated on lead_harness
-                c.set_lead_harness(project, harness).await
-            },
-            move |this, result, _, cx| {
-                this.lead.harness_pending = false;
-                this.leads.update(cx, |q, cx| q.invalidate(cx));
-                match result {
-                    Ok(_) => {
-                        if from_bar {
-                            this.controls.close();
-                        }
-                    }
-                    Err(e) => {
-                        this.lead.harness_error = Some(e);
-                        if from_bar {
-                            this.controls.open_lead_harness();
-                        }
-                    }
-                }
-                cx.notify();
-            },
-            window,
-            cx,
-        );
-    }
-
-    fn lead_dock_harness(&self, lead: &LeadView, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
-        let current = lead.harness;
-        let pending = self.lead.harness_pending;
-        let label = harness::short_label(current);
-        let tooltip = format!("Lead engine: {label}. {}", harness::SWITCH_NOTE);
-        let trigger = tracked(
-            "lead-dock-harness",
-            div()
-                .id("lead-dock-harness")
-                .relative()
-                .h(zpx(28.0))
-                .px(zpx(8.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(zpx(6.0))
-                .rounded(zpx(3.0))
-                .typed(Type::Ui)
-                .text_color(t.ink_2)
-                .when(!pending, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                })
-                .when(pending, |el| el.opacity(0.5).cursor_default())
-                .when(!self.lead.harness_open, |el| el.tooltip(tip(tooltip)))
-                .children(harness::trigger_content(current, pending, cx)),
-        );
-        if pending {
-            return trigger.into_any_element();
-        }
-        let nav_toggle = cx.weak_entity();
-        let nav_pick = cx.weak_entity();
-        let project = lead.project_path.clone();
-        popover("lead-dock-harness:popover")
-            .anchor(Anchor::BottomLeft)
-            .appearance(false)
-            .open(self.lead.harness_open)
-            .on_open_change(move |open, _, cx| {
-                let _ = nav_toggle.update(cx, |this, cx| {
-                    this.lead.harness_open = *open;
-                    cx.notify();
-                });
-            })
-            .trigger(popover::trigger(trigger))
-            .content(move |_, _, cx| {
-                let (nav, project) = (nav_pick.clone(), project.clone());
-                harness::render_menu(
-                    "lead-dock-harness",
-                    current,
-                    None,
-                    move |picked, window, cx| {
-                        let _ = nav.update(cx, |this, cx| {
-                            if picked == current {
-                                this.lead.harness_open = false;
-                                cx.notify();
-                            } else {
-                                this.switch_lead_harness(
-                                    project.clone(),
-                                    picked,
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        });
-                    },
-                    cx,
-                )
-            })
-            .into_any_element()
-    }
-
     fn note_strip(&self, workstream: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let note = self.lead.note(workstream)?.clone();
         let ws = workstream.map(str::to_string);
@@ -976,7 +838,8 @@ impl Navigation {
         let effective = lead.harness;
         let session_harness = self
             .lead_model(cx)
-            .and_then(|m| m.read(cx).entry().and_then(|e| e.harness));
+            .and_then(|m| m.read(cx).entry().and_then(|e| e.harness))
+            .or(lead.session_harness);
         let pending_switch = session_harness.filter(|h| *h != effective).map(|_| {
             tracked(
                 "lead-dock-harness-pending",
@@ -992,22 +855,6 @@ impl Navigation {
                         "Next message starts a fresh {} Lead with context carried over.",
                         harness::short_label(effective)
                     )),
-            )
-        });
-        let harness_switch = self.lead_dock_harness(&lead, cx);
-        let nav_clear = cx.weak_entity();
-        let harness_error = self.lead.harness_error.as_ref().map(|err| {
-            let nav = nav_clear.clone();
-            settings_ui::error_note(
-                "lead-dock-harness:error",
-                err,
-                Some(settings_ui::click(move |_, cx| {
-                    let _ = nav.update(cx, |this, cx| {
-                        this.lead.harness_error = None;
-                        cx.notify();
-                    });
-                })),
-                cx,
             )
         });
         Some(
@@ -1048,11 +895,9 @@ impl Navigation {
                                             .flex()
                                             .items_center()
                                             .pl(zpx(8.0))
-                                            .child(harness_switch)
                                             .child(div().flex_1().min_w_0().child(ask)),
                                     ),
-                            ))
-                            .children(harness_error),
+                            )),
                     ),
             )
             .into_any_element(),

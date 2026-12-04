@@ -69,6 +69,7 @@ export function leadSettings(s: AppSettings): Lead | null {
     projectHarnesses: l.projectHarnesses ?? {},
     model: l.model ?? null,
     effort: l.effort ?? null,
+    engineModels: l.engineModels ?? {},
     maxLiveChildren: l.maxLiveChildren ?? 6,
     rules: (l.rules ?? []).map((r) => ({
       id: r.id ?? "",

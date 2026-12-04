@@ -1,12 +1,12 @@
 import { useState } from "react";
 
-import type { AgentControlSettings as Limits, AppSettings, LeadRuleScope } from "@/lib/bindings";
+import type { AgentControlSettings as Limits, AppSettings, Harness, LeadRuleScope } from "@/lib/bindings";
 import type { AgentControlLevel } from "@/lib/domain/agentControl";
-import { effectiveLeadHarness, LEAD_HARNESSES } from "@/lib/domain/leadHarness";
-import { claudeModels, effortsForModel, modelOptions } from "@/lib/domain/models";
+import { effectiveLeadHarness, LEAD_HARNESSES, LEAD_HARNESS_SWITCH_NOTE } from "@/lib/domain/leadHarness";
+import { claudeModels, codexEfforts, effortsForModel, modelOptions, resolveCodexModelIds } from "@/lib/domain/models";
 import { PERMISSION_MODES } from "@/lib/domain/permissions";
 import { basename } from "@/lib/path";
-import { useClaudeProbe, useLeads, useSetAppSettings } from "@/lib/queries";
+import { useClaudeProbe, useCodexProbe, useLeads, useSetAppSettings, useSetLeadHarness } from "@/lib/queries";
 import { Icon } from "@/components/Icon";
 import { SettingsCard, SettingsCardTitle } from "@/components/SettingsCard";
 import {
@@ -118,6 +118,8 @@ export function AgentControlSettings({ settings, project }: { settings: AppSetti
         <>
           <LeadCard
             lead={lead}
+            project={project}
+            codex={settings.providers?.codex}
             everyAgentLimit={current.maxLiveChildren}
             error={saveLead.isError ? saveLead.error : null}
             onDismissError={() => saveLead.reset()}
@@ -132,17 +134,23 @@ export function AgentControlSettings({ settings, project }: { settings: AppSetti
 
 function LeadCard({
   lead,
+  project,
+  codex,
   everyAgentLimit,
   error,
   onDismissError,
   onPatch,
 }: {
   lead: Lead;
+  project?: string;
+  codex?: NonNullable<AppSettings["providers"]>["codex"];
   everyAgentLimit: number;
   error: unknown;
   onDismissError: () => void;
   onPatch: (next: Partial<Lead>) => void;
 }) {
+  const engine = useSetLeadHarness();
+  const harness = effectiveLeadHarness((project ? lead.projectHarnesses[project] : null) ?? lead.harness);
   return (
     <SettingsCard
       title="Lead Engineer"
@@ -153,6 +161,7 @@ function LeadCard({
           <ErrorNote error={error} onDismiss={onDismissError} />
         </div>
       )}
+      {engine.isError && <ErrorNote error={engine.error} onDismiss={() => engine.reset()} />}
       <div className="divide-y divide-edge/50">
         <SettingRow
           title="Start a Lead on every project"
@@ -167,19 +176,23 @@ function LeadCard({
           Off leaves main as a plain workstream.
         </SettingRow>
         <SettingRow
-          title="Engine"
+          title={project ? `Engine for ${basename(project)}` : "Default engine"}
           control={
             <SegmentedControl
               aria-label="Lead engine"
-              value={effectiveLeadHarness(lead.harness)}
+              value={harness}
               options={LEAD_HARNESSES}
-              onChange={(harness) => onPatch({ harness })}
+              disabled={engine.isPending}
+              onChange={(harness) => {
+                if (project) engine.mutate({ projectPath: project, harness });
+                else onPatch({ harness });
+              }}
             />
           }
         >
-          Default engine for each project&apos;s Lead. You can switch a project&apos;s engine from its Lead composer.
+          {LEAD_HARNESS_SWITCH_NOTE}
         </SettingRow>
-        <SettingRow title="Model" control={<LeadModelPicker lead={lead} onPatch={onPatch} />}>
+        <SettingRow title="Model" control={<LeadModelPicker lead={lead} harness={harness} codex={codex} onPatch={onPatch} />}>
           The Lead plans and judges; its agents use their own stage's model.
         </SettingRow>
         <SettingRow
@@ -215,27 +228,48 @@ function LeadCard({
   );
 }
 
-function LeadModelPicker({ lead, onPatch }: { lead: Lead; onPatch: (next: Partial<Lead>) => void }) {
-  const catalog = claudeModels(useClaudeProbe().data?.models);
-  const models = modelOptions(catalog, (m) => m.flag ?? "").filter((o) => !o.disabled);
-  const value = lead.model ?? "";
+function LeadModelPicker({
+  lead, harness, codex, onPatch,
+}: {
+  lead: Lead;
+  harness: Harness;
+  codex: NonNullable<AppSettings["providers"]>["codex"];
+  onPatch: (next: Partial<Lead>) => void;
+}) {
+  const isCodex = harness === "codex";
+  const catalog = claudeModels(useClaudeProbe(!isCodex).data?.models);
+  const codexCatalog = useCodexProbe(isCodex).data?.models ?? [];
+  const configured = lead.engineModels[harness] ?? (isCodex ? {} : { model: lead.model, effort: lead.effort });
+  const ids = resolveCodexModelIds(codex?.selectedModels, codexCatalog);
+  const defaultId = codex?.defaultModel ?? codex?.selectedModels?.[0];
+  const models = isCodex
+    ? [
+        { value: "", label: defaultId ? `Default (${defaultId})` : "Default" },
+        ...ids.map((id) => ({ value: id, label: id })),
+      ]
+    : modelOptions(catalog, (m) => m.flag ?? "").filter((o) => !o.disabled);
+  const value = configured.model ?? "";
   if (!models.some((o) => o.value === value)) models.push({ value, label: value });
   const selected = catalog.find((m) => (m.flag ?? "") === value);
-  const efforts = selected ? effortsForModel(selected) : [];
+  const efforts = isCodex
+    ? codexEfforts(codexCatalog.find((m) => m.id === (value || defaultId))?.supportedEfforts)
+    : selected ? effortsForModel(selected) : [];
+  const save = (next: typeof configured) =>
+    onPatch({ engineModels: { ...lead.engineModels, [harness]: { ...configured, ...next } } });
   return (
     <div className="flex items-center gap-2">
       <DropdownSelect
         aria-label="Lead model"
         value={value}
-        onChange={(v) => onPatch({ model: v || null, effort: null })}
+        onChange={(v) => save({ model: v || null, effort: null })}
         options={models}
         className="w-[160px]"
       />
       {efforts.length > 0 && (
         <DropdownSelect
           aria-label="Lead effort"
-          value={lead.effort ?? ""}
-          onChange={(v) => onPatch({ effort: v || null })}
+          value={configured.effort ?? ""}
+          onChange={(v) => save({ effort: v || null })}
           options={[{ value: "", label: "Default" }, ...efforts.map((e) => ({ value: e.key, label: e.label }))]}
           className="w-[120px]"
         />

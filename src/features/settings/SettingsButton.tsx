@@ -17,7 +17,7 @@ import {
 } from "./settingsPopoverStore";
 
 /** The header's gear; owns the Settings popover and its Archived worktrees submenu. */
-export function SettingsButton() {
+export function SettingsButton({ project }: { project?: string }) {
   const anchorRef = useRef<HTMLButtonElement>(null);
   const open = useSettingsPopover((s) => s.open);
   const archivedOpen = useArchivedWorktrees((s) => s.open);
@@ -50,7 +50,7 @@ export function SettingsButton() {
       >
         <Icon name="settings" />
       </button>
-      <SettingsPopover open={shown} onClose={closeSettingsPopover} anchorRef={anchorRef} />
+      <SettingsPopover open={shown} onClose={closeSettingsPopover} anchorRef={anchorRef} project={project} />
       <ArchivedWorktreesPopover
         open={archivedShown}
         onClose={closeArchivedWorktrees}

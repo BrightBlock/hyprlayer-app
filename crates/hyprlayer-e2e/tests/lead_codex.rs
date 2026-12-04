@@ -76,15 +76,48 @@ async fn lead_codex() {
 
     j.step("the project's Lead moves to codex");
     set_harness(&mut j, &c, &project, Harness::Codex).await;
-    let codex = message_lead(&mut j, &c, &project, "E2E_SWITCH")
+    let mut settings = c.get_app_settings().await.expect("settings");
+    let mut lead = settings.agent_control.lead();
+    lead.engine_models.insert(
+        "codex".into(),
+        hyprlayer_core::settings::LeadModelSettings {
+            model: Some("gpt-6.2-sol".into()),
+            effort: Some("high".into()),
+        },
+    );
+    settings.agent_control.lead = Some(lead);
+    c.set_app_settings(settings)
         .await
-        .expect("a codex Lead");
+        .expect("save Codex Lead model");
+    j.call(
+        &c,
+        Request::SendUserMessage {
+            session_id: claude.clone(),
+            text: "E2E_SWITCH".into(),
+            attached_docs: vec![],
+            prompt_name: None,
+            client_message_id: None,
+            base_rev: None,
+        },
+    )
+    .await
+    .expect("send from the Claude Lead chat");
+    let codex = c
+        .list_leads()
+        .await
+        .expect("leads")
+        .into_iter()
+        .find(|lead| lead.project_path == project)
+        .and_then(|lead| lead.session_id)
+        .expect("a Codex Lead");
+    assert_ne!(codex, claude);
     j.alias(&codex, "$CODEX_LEAD");
     turns_done(&c, &codex, 1).await;
     let launch = launches(&sandbox, &codex).pop().unwrap_or_default();
     let argv = strings(&launch["argv"]);
     let has = |part: &str| argv.iter().any(|arg| arg.contains(part));
     let thread = request(&sandbox, &codex, "thread/start");
+    assert_eq!(thread["params"]["model"], "gpt-6.2-sol");
     let posture = json!({
         "profile": has("default_permissions='hyprlayer-lead'"),
         "rootReadOnly": has("\":root\" = \"read\""),
