@@ -385,6 +385,12 @@ fn shadow(y: f32, blur: f32, alpha: f32, zoom: f32) -> Vec<BoxShadow> {
     }]
 }
 
+/// A `bg-panel/N` fill that casts a shadow, made opaque: GPUI paints the shadow under the box
+/// too, where CSS casts it outside only, so it would darken a translucent fill.
+fn frosted(t: Tokens, alpha: f32) -> Hsla {
+    t.surface.blend(t.panel.opacity(alpha))
+}
+
 /// `Button` at its default size: ghost, or the filled primary.
 fn button(id: &'static str, primary: bool, t: Tokens) -> Stateful<Div> {
     let base = div()
@@ -1165,7 +1171,7 @@ fn glass(t: Tokens, zoom: f32) -> Div {
         .rounded(zpx(14.0))
         .border_1()
         .border_color(t.edge)
-        .bg(t.panel.opacity(0.75))
+        .bg(frosted(t, 0.75))
         .p(zpx(16.0))
         .shadow(shadow(16.0, 48.0, 0.35, zoom))
 }
@@ -1314,7 +1320,7 @@ fn hero_search(
         .rounded(zpx(13.0))
         .border_1()
         .border_color(t.edge)
-        .bg(t.panel.opacity(0.7))
+        .bg(frosted(t, 0.7))
         .px(zpx(18.0))
         .py(zpx(14.0))
         .shadow(shadow(12.0, 40.0, 0.35, zoom))

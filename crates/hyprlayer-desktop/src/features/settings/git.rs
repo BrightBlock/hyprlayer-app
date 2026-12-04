@@ -12,6 +12,7 @@ use gpui::{
 use gpui_component::input::InputEvent;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::settings::{AppSettings, GitSettings, DEFAULT_BRANCH_PREFIX};
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -331,7 +332,7 @@ impl Render for Git {
                             .child("Preview:")
                             .child(
                                 div()
-                                    .typed(Type::Meta)
+                                    .font_family(fonts::mono().family)
                                     .text_color(t.ink)
                                     .child(format!("{effective}{SAMPLE_SLUG}")),
                             ),
@@ -380,9 +381,9 @@ impl Render for Git {
                                 cx,
                             )
                             .into_any_element(),
-                            ui::row(
+                            ui::row_with(
                                 "Prune ignored files on archive",
-                                Some("Files in worktree.copy (e.g. .env) are kept."),
+                                Some(kept_files(cx).into_any_element()),
                                 self.switch(
                                     "prune-ignored-on-archive",
                                     git.prune_ignored_on_archive,
@@ -398,6 +399,27 @@ impl Render for Git {
                 ),
         )
     }
+}
+
+/// The prune row's detail, with its file names in code.
+fn kept_files(cx: &App) -> Div {
+    let code = |name: &'static str| {
+        div()
+            .typed(Type::Meta)
+            .font_family(fonts::mono().family)
+            .child(name)
+    };
+    div()
+        .typed(Type::Ui)
+        .text_color(tokens(cx).ink_dim)
+        .flex()
+        .items_baseline()
+        .gap(zpx(4.0))
+        .child("Files in")
+        .child(code("worktree.copy"))
+        .child("(e.g.")
+        .child(div().flex().child(code(".env")).child(")"))
+        .child("are kept.")
 }
 
 impl Tab for Git {

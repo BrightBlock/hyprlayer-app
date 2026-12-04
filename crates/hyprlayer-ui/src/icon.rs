@@ -132,6 +132,7 @@ pub enum Key {
     Notifications,
     Plugin,
     Sliders,
+    Multiplexer,
     Hidden,
     Visible,
     Stepper,
@@ -239,6 +240,8 @@ const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
 const SQUARE_FILLED: &[u8] = include_bytes!("../assets/icons/square-filled.svg");
 const CIRCLE_FILLED: &[u8] = include_bytes!("../assets/icons/circle-filled.svg");
 const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
+const LAYOUT_GRID: &[u8] = include_bytes!("../assets/icons/layout-grid.svg");
+const SLIDERS_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/sliders-horizontal.svg");
 const MESSAGE_SQUARE_PLUS: &[u8] = include_bytes!("../assets/icons/message-square-plus.svg");
 const ROCKET: &[u8] = include_bytes!("../assets/icons/rocket.svg");
 const GIT_PULL_REQUEST: &[u8] = include_bytes!("../assets/icons/git-pull-request.svg");
@@ -383,7 +386,8 @@ impl Key {
             Self::Keyboard => return Source::Data(KEYBOARD),
             Self::Notifications => IconName::Bell,
             Self::Plugin => return Source::Data(PUZZLE),
-            Self::Sliders => IconName::Settings2,
+            Self::Sliders => return Source::Data(SLIDERS_HORIZONTAL),
+            Self::Multiplexer => return Source::Data(LAYOUT_GRID),
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,

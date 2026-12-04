@@ -2,8 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::TitleBar;
@@ -11,7 +12,11 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
+
+use crate::features::hosts::domain::{server_rows, servers_headline};
+use crate::features::settings::Section;
+use crate::keymap::{command, effective_chord, format_chord};
 
 use crate::features::lead::phase::DockPhase;
 use crate::navigation::{Navigation, Route};
@@ -225,6 +230,9 @@ impl Navigation {
         if let Some(crumb) = library {
             return self.render_library_crumbs(crumb, cx);
         }
+        if self.settings_section(cx) == Some(Section::Servers) {
+            return self.render_servers_crumbs(cx);
+        }
         let crumbs = div()
             .min_w_0()
             .flex()
@@ -304,6 +312,80 @@ impl Navigation {
             .into_any_element()
     }
 
+    fn settings_section(&self, cx: &App) -> Option<Section> {
+        (self.route == Route::Settings)
+            .then(|| self.settings_view.as_ref().map(|p| p.read(cx).section))
+            .flatten()
+    }
+
+    /// `SettingsCrumb`: Servers gets a way back to General.
+    fn render_servers_crumbs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let back = div()
+            .id("settings-crumb-back")
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(zpx(2.0))
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.ink_dim)
+            .hover(move |s| s.text_color(t.ink))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(Section::General, None, cx)))
+            .child(icon(Key::ChevronLeft, Size::Sm))
+            .child("Settings");
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .typed(Type::Body)
+            .child(tracked("settings-crumb-back", back))
+            .child(div().text_color(t.ink_4).child("/"))
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink)
+                    .child("Servers"),
+            )
+            .into_any_element()
+    }
+
+    /// `SettingsHeaderMeta`: the Settings chord, or on Servers their count.
+    fn settings_meta(&self, cx: &App) -> Option<AnyElement> {
+        let t = tokens(cx);
+        let section = self.settings_section(cx)?;
+        if section == Section::Servers {
+            let hosts = self.hosts.read(cx);
+            let rows = server_rows(&hosts.file, hosts.link(cx).as_ref(), &hosts.checks);
+            return Some(
+                div()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(servers_headline(&rows))
+                    .into_any_element(),
+            );
+        }
+        let overrides = self
+            .services
+            .settings
+            .read(cx)
+            .view()?
+            .keybindings
+            .overrides;
+        let mac = cfg!(target_os = "macos");
+        command("nav.settings")
+            .and_then(|c| effective_chord(c, &overrides, mac))
+            .map(|c| {
+                chord_hint(&format_chord(&c, mac))
+                    .text_color(t.ink_dim)
+                    .into_any_element()
+            })
+    }
+
     fn render_title_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let shown = self.route.item().and_then(|id| self.workstream(id, cx));
@@ -371,6 +453,7 @@ impl Navigation {
             .items_center()
             .gap(zpx(8.0))
             .children(ahead_behind)
+            .children(self.settings_meta(cx))
             .child(self.open_in.clone())
             // "View on GitHub" and `LibrarySyncButton`, ahead of the gear as in `Root.tsx`.
             .children(crate::features::library::title_actions(self, cx))

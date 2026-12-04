@@ -10,14 +10,13 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Sizable as _;
 use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::FileChangeKind;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{button, sm, Variant};
+use hyprlayer_ui::button::{button, sm, web_button, Look, Scale, Variant};
 use hyprlayer_ui::checkbox::checkbox;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::Input;
@@ -33,7 +32,7 @@ use super::{coverage, ReviewTab, Showing};
 use crate::effects::{self, Effect};
 use crate::features::changes::{self, ship};
 use crate::features::plan;
-use crate::features::settings::ui::{segmented, Pick};
+use crate::features::settings::ui::{segmented, segmented_with, Pick};
 use crate::navigation::Navigation;
 use crate::state::DiffMode;
 
@@ -590,34 +589,30 @@ impl ReviewTab {
                 ),
         };
         let path = file.path.clone();
-        let mode_button = |m: DiffMode, label: &'static str| {
-            let id = match m {
-                DiffMode::Unified => "review-mode:unified",
-                DiffMode::Split => "review-mode:split",
-            };
-            let on = mode == m;
-            let (panel, ink, dim) = (t.panel_2, t.ink, t.ink_dim);
-            tracked(
-                id,
-                div()
-                    .id(id)
-                    .relative()
-                    .h(zpx(22.))
-                    .px(zpx(8.))
-                    .flex()
-                    .items_center()
-                    .rounded(zpx(3.))
-                    .typed(Type::Ui)
-                    .text_color(if on { ink } else { dim })
-                    .when(on, |d| d.bg(panel).font_weight(FontWeight::SEMIBOLD))
-                    .when(one_sided, |d| d.opacity(0.5))
-                    .when(!one_sided, |d| {
-                        d.cursor_pointer()
-                            .on_click(act(weak, move |tab, _, cx| tab.choose_mode(m, cx)))
-                    })
-                    .child(label),
-            )
+        let pick: Pick = {
+            let weak = weak.clone();
+            Rc::new(move |v, _, cx| {
+                let m = match v {
+                    "unified" => DiffMode::Unified,
+                    _ => DiffMode::Split,
+                };
+                let _ = weak.update(cx, |tab, cx| tab.choose_mode(m, cx));
+            })
         };
+        let shown = match mode {
+            DiffMode::Unified => "unified",
+            DiffMode::Split => "split",
+        };
+        let layouts = segmented_with(
+            "review-mode",
+            &[
+                ("unified", "Unified", one_sided),
+                ("split", "Side by side", one_sided),
+            ],
+            shown,
+            pick,
+            cx,
+        );
         let step = |id: &'static str, forward: bool, key: Key| {
             let edge = t.edge;
             tracked(
@@ -697,17 +692,7 @@ impl ReviewTab {
                         tab.set_viewed(&path, !is_viewed, cx)
                     })),
             ))
-            .child(
-                div()
-                    .flex()
-                    .gap(zpx(2.))
-                    .p(zpx(2.))
-                    .rounded(zpx(4.))
-                    .border_1()
-                    .border_color(t.edge)
-                    .child(mode_button(DiffMode::Unified, "Unified"))
-                    .child(mode_button(DiffMode::Split, "Side by side")),
-            );
+            .child(layouts);
         let above = (!self.placed.above.is_empty()).then(|| {
             div()
                 .id("review-above")
@@ -768,11 +753,14 @@ impl ReviewTab {
             .when_some(next.filter(|_| !all_viewed), |d, next| {
                 d.child(tracked(
                     "review-next",
-                    Button::new("review-next")
-                        .relative()
-                        .primary()
-                        .label(format!("Mark viewed, next: {}", basename(&next.path)))
-                        .on_click(act(weak, |tab, _, cx| tab.viewed_next(cx))),
+                    web_button(
+                        "review-next",
+                        format!("Mark viewed, next: {}", basename(&next.path)),
+                        Look::Primary,
+                        Scale::Md,
+                        cx,
+                    )
+                    .on_click(act(weak, |tab, _, cx| tab.viewed_next(cx))),
                 ))
             });
         div()

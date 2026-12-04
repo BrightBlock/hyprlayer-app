@@ -738,8 +738,8 @@ impl Navigation {
         self.settings_view
             .get_or_insert_with(|| {
                 let (nav, store) = (cx.weak_entity(), store.clone());
-                let updates = self.updates.clone();
-                cx.new(|cx| SettingsPage::new(nav, store, updates, cx))
+                let (updates, hosts) = (self.updates.clone(), self.hosts.clone());
+                cx.new(|cx| SettingsPage::new(nav, store, updates, hosts, cx))
             })
             .clone()
     }

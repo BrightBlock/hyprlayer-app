@@ -14,6 +14,7 @@ use gpui::{
     Styled as _, Subscription, WeakEntity, Window,
 };
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
+use hyprlayer_ui::button::faded_primary;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
@@ -101,14 +102,9 @@ impl gpui::Render for LeadAsk {
             .text_color(t.accent_ink)
             .typed(Type::Ui)
             .font_weight(FontWeight::MEDIUM)
-            // WebKit's opacity-50 fades the button as one layer; gpui's opacity would fade the label into the fill.
-            .map(|el| {
-                if ready {
-                    el.border_color(t.accent).bg(t.accent)
-                } else {
-                    el.border_color(gpui::transparent_black())
-                        .bg(t.accent.opacity(0.5))
-                }
+            .map(|el| match ready {
+                true => el.border_color(t.accent).bg(t.accent),
+                false => faded_primary(el, cx),
             })
             .when(ready, |el| {
                 el.cursor_pointer()
