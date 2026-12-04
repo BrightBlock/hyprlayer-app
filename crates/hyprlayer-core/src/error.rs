@@ -123,6 +123,9 @@ pub enum CoreError {
     #[error("The Lead Engineer is off.")]
     LeadDisabled,
 
+    #[error("The codex Lead could not start safely: {detail}")]
+    LeadCodexGuard { detail: String },
+
     #[error("Another git command holds the index lock of {path}, so nothing was committed")]
     LeadCommitBusy { path: String },
 
@@ -663,6 +666,9 @@ impl CoreError {
             CoreError::LeadDisabled => Some(
                 "Turn on Start a Lead on every project in Settings → Agent control.".into(),
             ),
+            CoreError::LeadCodexGuard { .. } => Some(
+                "Use codex 0.174.0 or later with agent control on, or choose claude in Settings → Agent control → Lead Engineer.".into(),
+            ),
             CoreError::LeadCommitBusy { .. } => Some(
                 "Wait for that command to finish, then call commit_workstream again.".into(),
             ),
@@ -908,6 +914,7 @@ impl CoreError {
             CoreError::AgentLimitReached { .. } => "agent_limit_reached",
             CoreError::LeadDisabled => "lead_disabled",
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
+            CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
             CoreError::LeadNeedsGit { .. } => "lead_needs_git",
             CoreError::LeadNeedsBranch { .. } => "lead_needs_branch",
             CoreError::LeadQueueItemGone { .. } => "lead_queue_item_gone",

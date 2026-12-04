@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use hyprlayer_models::{AgentCaller, LeadWriteScope, Workstream, WorktreeMode};
+use hyprlayer_models::{AgentCaller, LeadWriteScope, PermissionMode, Workstream, WorktreeMode};
 
 use super::{blocking, denied, AgentControlService, AgentIdentity};
 use crate::claude::memory;
@@ -34,7 +34,42 @@ impl AgentControlService<'_> {
     pub(crate) async fn hand_off_lead_worktree(&self, item: &Workstream) -> Result<()> {
         let _owner = self.hold_lead_worktree(&item.id).await;
         let (db, id) = (self.runtime.db.clone(), item.id.clone());
-        blocking(move || db.revoke_lead_worktree(&id)).await
+        let owner = blocking(move || db.revoke_lead_worktree(&id)).await?;
+        let Some(owner) = owner else {
+            return Ok(());
+        };
+        let root = dunce::canonicalize(&item.worktree_path)?;
+        let sandboxed = self
+            .runtime
+            .sessions()
+            .live_driver(&owner)
+            .await
+            .is_some_and(|driver| {
+                driver
+                    .lead_write_roots()
+                    .is_some_and(|roots| roots.contains(&root))
+            });
+        if sandboxed {
+            return Err(denied(
+                "the Lead's codex sandbox writes there until its next turn; end this turn \
+                 (wake_when brings you back) and spawn again",
+            ));
+        }
+        Ok(())
+    }
+
+    /// What a codex Lead's sandbox opens for writing in `mode`.
+    pub(crate) async fn codex_sandbox_roots(
+        &self,
+        session_id: &str,
+        project_path: &str,
+        mode: PermissionMode,
+    ) -> Result<Vec<PathBuf>> {
+        let scope = self.write_scope_of(session_id, project_path).await?;
+        Ok(match crate::capability::codex_lead_edits(mode) {
+            true => scope.writable,
+            false => vec![scope.scratch],
+        })
     }
 
     pub async fn lead_write_scope(&self, identity: &AgentIdentity) -> Result<LeadWriteScope> {
@@ -366,7 +401,7 @@ fn runs_a_command(key: &str) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use hyprlayer_models::{AgentControlLevel, PermissionMode, Stage};
+    use hyprlayer_models::{AgentControlLevel, Stage};
 
     use super::super::test_runtime;
     use super::*;

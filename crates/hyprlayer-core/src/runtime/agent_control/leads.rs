@@ -170,6 +170,7 @@ impl AgentControlService<'_> {
     ) -> Result<String> {
         let settings = self.runtime.settings.get().await.agent_control.lead();
         let mode = settings.permission_mode();
+        let harness = settings.harness(project_path);
         if !settings.enabled {
             return Err(CoreError::LeadDisabled);
         }
@@ -191,7 +192,8 @@ impl AgentControlService<'_> {
             .await;
         let main = self.main_workstream(project_path).await?;
         let sessions = self.runtime.sessions();
-        if let Some(session) = newest_lead(&sessions.list(&main.id).await?).cloned() {
+        let previous = newest_lead(&sessions.list(&main.id).await?).cloned();
+        if let Some(session) = previous.clone().filter(|s| s.harness == harness) {
             let id = session.id.clone();
             {
                 let op = sessions.op_lock(&id).await;
@@ -242,9 +244,10 @@ impl AgentControlService<'_> {
                     stage: Stage::General,
                     input: text.to_string(),
                     attached_docs: Vec::new(),
-                    harness: Some(Harness::Claude),
-                    model: settings.model,
-                    effort: settings.effort,
+                    harness: Some(harness),
+                    // The Lead's model and effort settings name claude's.
+                    model: settings.model.filter(|_| harness == Harness::Claude),
+                    effort: settings.effort.filter(|_| harness == Harness::Claude),
                     permission_mode: Some(mode),
                     prompt_name: None,
                     client_message_id: None,
@@ -254,8 +257,30 @@ impl AgentControlService<'_> {
             )
             .await?;
         let id = started.session.id.clone();
-        sessions.launch_and_converse(started.launch, author).await?;
-        Ok(id)
+        let launched = sessions.launch_and_converse(started.launch, author).await;
+        if let Some(previous) = previous {
+            match &launched {
+                Ok(()) => self.retire_lead(&previous.id).await?,
+                // So the next message switches again, from the Lead that still works.
+                Err(_) => sessions.set_archived(&id, true).await?,
+            }
+        }
+        launched.map(|()| id)
+    }
+
+    /// Another engine took over: agents' reports no longer revive it, and its worktrees are free.
+    async fn retire_lead(&self, session_id: &str) -> Result<()> {
+        let sessions = self.runtime.sessions();
+        if sessions.is_live(session_id).await {
+            sessions.kill(session_id).await?;
+        }
+        let db = self.runtime.db.clone();
+        let id = session_id.to_string();
+        blocking(move || {
+            db.set_session_person_stopped(&id, true)?;
+            db.revoke_lead_worktrees_of(&id)
+        })
+        .await
     }
 
     async fn main_workstream(&self, project_path: &str) -> Result<Workstream> {
