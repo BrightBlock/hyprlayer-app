@@ -54,6 +54,24 @@
         }
       ],
       "step": "signing back in is seen"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "held": [
+              "sk-fourth"
+            ],
+            "turns": [
+              true,
+              true
+            ]
+          },
+          "guard": "its next turn runs with the new key held",
+          "ok": true
+        }
+      ],
+      "step": "an already open session moves over before its next message"
     }
   ]
 }

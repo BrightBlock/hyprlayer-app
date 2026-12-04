@@ -101,15 +101,10 @@ impl OpenCodeManager {
         config: OpenCodeServerConfig,
     ) -> Result<Arc<OpenCodeServer>, String> {
         let mut guard = self.inner.lock().await;
+        self.retire_if_keys_changed(&mut guard, &config.auth_file);
         if let Some(s) = guard.as_ref() {
             if s.is_ready().await {
-                if !s.keys_changed(&config.auth_file) {
-                    return Ok(s.clone());
-                }
-                tracing::info!("opencode API keys changed on disk; starting a new server");
-                if let Some(stale) = guard.take() {
-                    self.retire(&stale);
-                }
+                return Ok(s.clone());
             }
         }
         if let Some(dead) = guard.take() {
@@ -132,6 +127,21 @@ impl OpenCodeManager {
     pub async fn invalidate(&self) {
         if let Some(server) = self.inner.lock().await.take() {
             self.retire(&server);
+        }
+    }
+
+    /// For a live session about to send, which never reaches `ensure`. A server that is
+    /// starting reads the keys as they are, so the held lock is skipped, not awaited.
+    pub(crate) fn retire_server_with_old_keys(&self, auth_file: &Path) {
+        if let Ok(mut guard) = self.inner.try_lock() {
+            self.retire_if_keys_changed(&mut guard, auth_file);
+        }
+    }
+
+    fn retire_if_keys_changed(&self, current: &mut Option<Arc<OpenCodeServer>>, auth_file: &Path) {
+        if let Some(stale) = current.take_if(|s| s.keys_changed(auth_file)) {
+            tracing::info!("opencode API keys changed on disk; moving to a new server");
+            self.retire(&stale);
         }
     }
 
