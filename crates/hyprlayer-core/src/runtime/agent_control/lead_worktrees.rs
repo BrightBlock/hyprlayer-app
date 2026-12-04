@@ -24,8 +24,9 @@ const COMMIT_HOOKS: [&str; 6] = [
     "reference-transaction",
 ];
 
-/// The hooks `hyprlayer thoughts init` writes, which take nothing from the worktree unless they
-/// chain to an older hook.
+/// The hooks `hyprlayer thoughts init` writes. Without a sandbox, `pre-commit` takes nothing from
+/// the worktree unless it chains to an older hook, and `post-commit` does nothing in a linked
+/// worktree, so it is left out rather than trusted to notice where it is.
 const THOUGHTS_HOOKS: [(&str, &str); 2] = [
     ("pre-commit", include_str!("thoughts_hooks/pre-commit")),
     ("post-commit", include_str!("thoughts_hooks/post-commit")),
@@ -243,10 +244,10 @@ impl AgentControlService<'_> {
             home: &self.runtime.environment.home_dir,
         }
         .hooks(&config)?;
-        let commit = CommitRequest {
+        let request = |hooks: PathBuf| CommitRequest {
             worktree: &worktree,
-            hooks: &hooks,
-            message,
+            hooks,
+            message: message.clone(),
             paths,
         };
         let codex = self.runtime.binaries.resolve(BinaryKind::Codex).await;
@@ -256,7 +257,7 @@ impl AgentControlService<'_> {
             .app_data_dir
             .join("lead-commit")
             .join(&item.id);
-        match CommitSandbox::open(codex, base, &worktree).await {
+        match CommitSandbox::open(codex, base.clone(), &worktree).await {
             Ok(sandbox) => {
                 let lock = worktree.lock_index()?;
                 let old = worktree
@@ -266,6 +267,7 @@ impl AgentControlService<'_> {
                     .run()
                     .await?;
                 sandbox.mirror(&config).await?;
+                let commit = request(hooks);
                 commit.run(|| sandbox.git()).await.map_err(|e| match e {
                     CoreError::AgentControlDenied { detail } => denied(&format!(
                         "{detail}\n(Git and its hooks ran in a sandbox that writes only this \
@@ -287,7 +289,10 @@ impl AgentControlService<'_> {
                         runs.join(", ")
                     )));
                 }
-                commit.run(|| worktree.git()).await?;
+                let vetted = base.join("hooks");
+                let into = vetted.clone();
+                blocking(move || copy_vetted_hooks(&hooks, &into)).await?;
+                request(vetted).run(|| worktree.git()).await?;
             }
         }
         let made = worktree.git().args(["rev-parse", "HEAD"]).run().await?;
@@ -305,7 +310,7 @@ impl AgentControlService<'_> {
 /// The `git add` and `git commit` of one mediated commit, wherever `git` runs them.
 struct CommitRequest<'a> {
     worktree: &'a Worktree,
-    hooks: &'a Path,
+    hooks: PathBuf,
     message: String,
     paths: &'a [String],
 }
@@ -398,6 +403,24 @@ fn is_runnable_hook(path: &Path) -> bool {
     #[cfg(not(unix))]
     let runnable = true;
     meta.is_file() && runnable
+}
+
+/// A folder holding only what an unconfined commit may run, so nothing else can start there.
+fn copy_vetted_hooks(trusted: &Path, into: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(into) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    std::fs::create_dir_all(into)?;
+    let [(name, script), _] = THOUGHTS_HOOKS;
+    if !is_thoughts_hook(name, &trusted.join(name)) {
+        return Ok(());
+    }
+    let hook = into.join(name);
+    std::fs::write(&hook, script)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    Ok(())
 }
 
 fn is_thoughts_hook(name: &str, hook: &Path) -> bool {
@@ -820,6 +843,62 @@ mod tests {
         );
         assert_eq!(git(&p.worktree, &["diff", "--cached", "--name-only"]), "");
         git(&p.checkout, &["fsck", "--strict"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sandboxed_hook_cannot_reach_a_local_socket() {
+        let p = project().await;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = dir.path().join("daemon");
+        let daemon = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (reached, calls) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            daemon.incoming().for_each(|_| {
+                let _ = reached.send(());
+            })
+        });
+        p.hook_into_worktree(&format!(
+            "git credential-cache --socket='{}' get </dev/null 2>asked\nexit 0\n",
+            socket.display()
+        ));
+        p.note();
+        if !p.sandboxed().await {
+            return;
+        }
+
+        p.commit(&p.owned, &["note.md"]).await.unwrap();
+
+        assert!(calls.try_recv().is_err());
+        let asked = std::fs::read_to_string(p.worktree.join("asked")).unwrap();
+        assert!(asked.contains("unable to connect"), "{asked}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_a_sandbox_the_thoughts_post_commit_hook_is_never_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = project().await;
+        p.note();
+        for (name, text) in THOUGHTS_HOOKS {
+            let hook = p.checkout.join(".git/hooks").join(name);
+            std::fs::write(&hook, text).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        p.commit(&p.owned, &["note.md"]).await.unwrap();
+
+        let ran: Vec<_> = std::fs::read_dir(
+            p.rt.paths
+                .app_data_dir
+                .join("lead-commit")
+                .join(&p.owned)
+                .join("hooks"),
+        )
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+        assert_eq!(ran, ["pre-commit"]);
     }
 
     #[cfg(unix)]

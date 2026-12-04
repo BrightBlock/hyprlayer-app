@@ -5,6 +5,10 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
 
 use super::lead_worktrees::config_entries;
 use super::{blocking, denied};
@@ -12,9 +16,16 @@ use crate::error::{CoreError, Result};
 use crate::process::Exec;
 
 const PROFILE: &str = "hyprlayer-commit";
+#[cfg(unix)]
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Succeeds only if the profile really keeps a write outside its roots from landing.
-const PROBE: &str = r#"touch "$1" 2>/dev/null; printf confined"#;
+/// Prints `confined` only when a write outside the profile's roots fails; Git then reports on
+/// stderr whether a local socket is out of reach too. Unix sockets lead to daemons that run
+/// anything for their user (D-Bus, systemd, Docker).
+#[cfg(unix)]
+const PROBE: &str = r#"touch "$1" 2>/dev/null && exit 3
+LC_ALL=C "$2" credential-cache --socket="$3" get </dev/null
+printf confined"#;
 
 /// A Lead's linked worktree, as the server resolved it outside any sandbox.
 #[derive(Clone)]
@@ -85,7 +96,8 @@ impl Drop for IndexLock {
 struct Folders {
     /// codex's home: the profile, and nothing of the user's.
     home: PathBuf,
-    /// The private repository Git commits into, rebuilt for every commit.
+    /// The private repository Git commits into. Each commit gets a new path, so nothing an
+    /// earlier sandbox left running can write it.
     repo: PathBuf,
     /// Temp files and hook-manager caches, kept between commits.
     scratch: PathBuf,
@@ -108,9 +120,11 @@ impl Folders {
         let scratch = base.join("scratch");
         std::fs::create_dir_all(scratch.join("tmp"))?;
         std::fs::create_dir_all(scratch.join("cache"))?;
+        let repo = fresh("repo")?.join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&repo)?;
         Ok(Self {
             home: fresh("home")?,
-            repo: fresh("repo")?,
+            repo,
             staging: fresh("staging")?,
             scratch,
         })
@@ -130,9 +144,6 @@ impl CommitSandbox {
         base: PathBuf,
         worktree: &Worktree,
     ) -> std::result::Result<Self, String> {
-        if cfg!(windows) {
-            return Err("there is none on Windows".into());
-        }
         let codex = codex.ok_or("codex is not installed")?;
         if worktree.common.join("reftable").exists() {
             return Err("it does not support reftable repositories".into());
@@ -153,21 +164,45 @@ impl CommitSandbox {
             worktree: worktree.clone(),
             folders,
         };
-        let canary = sandbox.folders.home.join("canary");
-        let probe = sandbox
+        sandbox.probe().await?;
+        Ok(sandbox)
+    }
+
+    #[cfg(unix)]
+    async fn probe(&self) -> std::result::Result<(), String> {
+        let canary = self.folders.home.join("canary");
+        // Short, as a socket's path must be.
+        let socket = PathBuf::from(format!("/tmp/hl-probe-{}", uuid::Uuid::new_v4().simple()));
+        let listener =
+            std::os::unix::net::UnixListener::bind(&socket).map_err(|e| e.to_string())?;
+        let ran = self
             .command(Path::new("sh"))
             .args(["-c", PROBE, "sh"])
             .arg(&canary)
+            .arg(&self.worktree.git)
+            .arg(&socket)
+            .timeout(PROBE_TIMEOUT)
             .run_unchecked()
-            .await
-            .map_err(|e| e.to_string())?;
-        match probe.exit_code == Some(0) && probe.stdout == "confined" && !canary.exists() {
-            true => Ok(sandbox),
+            .await;
+        drop(listener);
+        let _ = std::fs::remove_file(&socket);
+        let out = ran.map_err(|e| e.to_string())?;
+        let confined = out.exit_code == Some(0)
+            && out.stdout == "confined"
+            && out.stderr.contains("unable to connect to cache daemon")
+            && !canary.exists();
+        match confined {
+            true => Ok(()),
             false => Err(format!(
                 "`codex sandbox` does not confine here: {}",
-                probe.stderr.trim()
+                out.stderr.trim()
             )),
         }
+    }
+
+    #[cfg(not(unix))]
+    async fn probe(&self) -> std::result::Result<(), String> {
+        Err("there is none on Windows".into())
     }
 
     fn command(&self, program: &Path) -> Exec {
@@ -178,7 +213,9 @@ impl CommitSandbox {
             .env("CODEX_HOME", &folders.home)
             .env("TMPDIR", folders.scratch.join("tmp"))
             .env("XDG_CACHE_HOME", folders.scratch.join("cache"))
-            .args(["sandbox", "-C"])
+            // The managed proxy is what keeps local sockets and this machine's ports out of
+            // reach while the network stays up for hook managers' installs.
+            .args(["sandbox", "--enable", "network_proxy", "-C"])
             .arg(&folders.home)
             .args(["-P", PROFILE, "--"])
             .arg(program)
@@ -287,7 +324,7 @@ impl CommitSandbox {
         let (from, index) = (self.worktree.git_dir.join("index"), staging.join("index"));
         let copy = index.clone();
         blocking(move || {
-            copy_missing(&private, &shared.join("lfs/objects"))?;
+            copy_lfs_objects(&private, &shared.join("lfs/objects"))?;
             copy_missing(&from, &copy)
         })
         .await?;
@@ -327,7 +364,13 @@ fn profile(worktree: &Path, folders: &Folders) -> String {
     ]
     .into_iter()
     .collect();
-    let network: toml::Table = [("enabled".to_string(), true.into())].into_iter().collect();
+    let domains: toml::Table = [("*".to_string(), "allow".into())].into_iter().collect();
+    let network: toml::Table = [
+        ("enabled".to_string(), true.into()),
+        ("domains".to_string(), domains.into()),
+    ]
+    .into_iter()
+    .collect();
     let rules: toml::Table = [
         ("filesystem".to_string(), filesystem.into()),
         ("network".to_string(), network.into()),
@@ -402,6 +445,50 @@ fn copy_missing(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Brings over the LFS objects a sandboxed clean filter stored, keeping only those whose bytes
+/// hash to their name and place.
+fn copy_lfs_objects(from: &Path, to: &Path) -> Result<()> {
+    let entries = |dir: &Path| -> Result<Vec<String>> {
+        match std::fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => std::fs::read_dir(dir)?
+                .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+                .collect(),
+            _ => Ok(Vec::new()),
+        }
+    };
+    for first in entries(from)? {
+        for second in entries(&from.join(&first))? {
+            let folder = Path::new(&first).join(&second);
+            for oid in entries(&from.join(&folder))? {
+                let source = from.join(&folder).join(&oid);
+                let named = oid.len() == 64 && oid.starts_with(&format!("{first}{second}"));
+                if named && std::fs::symlink_metadata(&source)?.is_file() {
+                    copy_verified(&source, &to.join(&folder), &oid)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Hashes the copy rather than the source, which could still change.
+fn copy_verified(source: &Path, folder: &Path, sha256: &str) -> Result<()> {
+    let target = folder.join(sha256);
+    if target.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(folder)?;
+    let partial = folder.join(format!("{sha256}.partial"));
+    std::fs::copy(source, &partial)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(&partial)?, &mut hasher)?;
+    match format!("{:x}", hasher.finalize()) == sha256 {
+        true => std::fs::rename(&partial, target)?,
+        false => std::fs::remove_file(&partial)?,
+    }
+    Ok(())
+}
+
 /// Keeps the modification time: Git compares an index's against its entries to spot racy edits.
 fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::copy(from, to)?;
@@ -415,6 +502,29 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_lfs_objects_that_hash_to_their_name_are_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("private"), dir.path().join("shared"));
+        let good = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        let forged = format!("2cf2{}", "0".repeat(60));
+        let folder = from.join("2c/f2");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(good), "hello").unwrap();
+        std::fs::write(folder.join(&forged), "poison").unwrap();
+        std::fs::write(folder.join("planted"), "x").unwrap();
+        std::fs::write(from.join("planted"), "x").unwrap();
+
+        copy_lfs_objects(&from, &to).unwrap();
+
+        let kept: Vec<_> = std::fs::read_dir(to.join("2c/f2"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(kept, [good]);
+        assert!(!to.join("planted").exists());
+    }
 
     #[test]
     fn the_private_config_repeats_every_file_entry_but_the_worktrees_own() {

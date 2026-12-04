@@ -237,7 +237,8 @@ Two related, harness-aware seams sit alongside it:
 - *(Amended 2026-12-04 —)* **A Lead's mediated commit never runs hooks unconfined.** Hook
   managers read their commands from the worktree the Lead writes, so `commit_workstream`
   runs Git under `codex sandbox`, for a Lead on either harness, writing only that worktree,
-  a private copy of the repository and scratch folders. The real `.git` stays read-only
+  a private copy of the repository and scratch folders, with codex's managed network proxy, so
+  public hosts answer while local sockets and ports do not. The real `.git` stays read-only
   there; the server publishes the objects, the index and the branch itself, with hooks off.
   Where a probe shows no sandbox confines (no codex, Windows), a commit that would run a
   hook or filter is refused, except stock Git LFS filters and the stock thoughts hooks when
