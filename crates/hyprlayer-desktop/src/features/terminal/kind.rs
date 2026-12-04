@@ -109,19 +109,23 @@ pub fn engine(id: &str, settings: Option<&hyprlayer_core::settings::AppSettings>
         .flatten())
     .find(|e| e.id == id)
     .cloned();
-    let mut engine = configured
+    let base = configured
         .or_else(|| Engine::builtins().into_iter().find(|e| e.id == id))
         .unwrap_or_else(|| Engine {
             id: id.to_string(),
             ..Engine::default()
         });
-    if engine.glyph.is_empty() {
-        engine.glyph = "▸".into();
+    Engine {
+        glyph: filled(base.glyph, "▸"),
+        accent_token: filled(base.accent_token, "--color-accent"),
+        ..base
     }
-    if engine.accent_token.is_empty() {
-        engine.accent_token = "--color-accent".into();
-    }
-    engine
+}
+
+fn filled(field: String, fallback: &str) -> String {
+    Some(field)
+        .filter(|f| !f.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 /// `resolveEngine`'s label: the configured one, else the id.
