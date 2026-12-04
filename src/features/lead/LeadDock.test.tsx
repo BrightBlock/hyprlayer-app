@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { LeadView } from "@/lib/bindings";
+import type { Harness, LeadView } from "@/lib/bindings";
 import { queryClient } from "@/lib/queryClient";
 import type { ProjectLead } from "./lead";
 import { LeadDock } from "./LeadDock";
@@ -14,6 +14,7 @@ const ipc = vi.hoisted(() => ({
   listActiveSessions: vi.fn(),
   listWorkstreamSessions: vi.fn(),
   setLeadRemoteControl: vi.fn(),
+  setLeadHarness: vi.fn(),
 }));
 vi.mock("@/lib/bindings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/bindings")>();
@@ -27,8 +28,13 @@ vi.mock("./LeadSplit", () => ({ LeadDockSplit: ({ children }: { children: unknow
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
 
-const view = (sessionId: string | null, summary: string | null = null): LeadView => ({
-  projectPath: "/repo",
+const view = (
+  sessionId: string | null,
+  summary: string | null = null,
+  harness?: Harness,
+  projectPath = "/repo",
+): LeadView => ({
+  projectPath,
   workstreamId: "main",
   sessionId,
   driving: [],
@@ -37,12 +43,21 @@ const view = (sessionId: string | null, summary: string | null = null): LeadView
   remoteControl: false,
   remoteControlUrl: null,
   summary,
+  ...(harness !== undefined ? { harness } : {}),
 });
 
 const lead = (v: LeadView) => ({ view: v, settings: {} }) as unknown as ProjectLead;
 
 /** ProjectPipeline's wiring: expanded only with a session, saved on expand and minimize. */
-function Board({ v, onExpand, onMinimize }: { v: LeadView; onExpand: () => void; onMinimize: () => void }) {
+function Board({
+  v,
+  onExpand,
+  onMinimize,
+}: {
+  v: LeadView;
+  onExpand: () => void;
+  onMinimize: () => void;
+}) {
   const [saved, setSaved] = useState(false);
   return (
     <div className="relative">
@@ -75,10 +90,14 @@ beforeEach(() => {
   ipc.listActiveSessions.mockReturnValue(ok([]));
   ipc.listWorkstreamSessions.mockReturnValue(ok([]));
   ipc.setLeadRemoteControl.mockReturnValue(ok(null));
+  ipc.setLeadHarness.mockImplementation((projectPath: string, harness: Harness) =>
+    ok(view("lead-session", null, harness, projectPath)),
+  );
 });
 afterEach(() => {
   cleanup();
   queryClient.clear();
+  vi.clearAllMocks();
 });
 
 const mount = (v: LeadView, onExpand = vi.fn(), onMinimize = vi.fn()) => {
@@ -129,5 +148,46 @@ describe("sending from the collapsed Lead dock", () => {
     await waitFor(() => expect(ipc.messageLead).toHaveBeenCalled());
     await act(async () => {});
     expect(onExpand).not.toHaveBeenCalled();
+  });
+});
+
+describe("Lead composer engine switch", () => {
+  it("defaults to Claude when LeadView.harness is omitted and shows Codex when set", () => {
+    const { rerender } = mount(view("lead-session", null, undefined, "/repo-a"));
+    expect(screen.getByRole("button", { name: "Lead engine: Claude" }).textContent).toContain("Claude");
+
+    rerender(view("lead-session", null, "codex", "/repo-a"));
+    const trigger = screen.getByRole("button", { name: "Lead engine: Codex" });
+    expect(trigger.textContent).toContain("Codex");
+
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu", { name: "Lead engine" });
+    expect(menu.textContent).toContain("Starts a fresh Lead with context carried over on the next message.");
+  });
+
+  it("calls set_lead_harness scoped to the project and does not call message_lead", async () => {
+    mount(view("lead-session", null, "claude", "/repo-project"));
+    fireEvent.click(screen.getByRole("button", { name: "Lead engine: Claude" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Codex" }));
+
+    await waitFor(() => expect(ipc.setLeadHarness).toHaveBeenCalledWith("/repo-project", "codex"));
+    expect(ipc.messageLead).not.toHaveBeenCalled();
+  });
+
+  it("shows an inline error with its remedy when switching the engine fails", async () => {
+    ipc.setLeadHarness.mockResolvedValue({
+      status: "error",
+      error: {
+        code: "server_unavailable",
+        message: "This Hyprlayer server can't change the Lead's engine.",
+        remedy: "Update it from the Hyprlayer server panel.",
+      },
+    });
+    mount(view("lead-session", null, "claude", "/repo"));
+    fireEvent.click(screen.getByRole("button", { name: "Lead engine: Claude" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Codex" }));
+
+    expect(await screen.findByText("This Hyprlayer server can't change the Lead's engine.")).toBeTruthy();
+    expect(screen.getByText("Update it from the Hyprlayer server panel.")).toBeTruthy();
   });
 });

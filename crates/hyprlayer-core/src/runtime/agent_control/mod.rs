@@ -2,6 +2,8 @@
 
 pub(crate) mod codex_remote;
 pub mod inject;
+mod lead_memory;
+mod lead_worktrees;
 mod leads;
 pub(crate) mod links;
 pub(crate) mod notices;
@@ -215,8 +217,10 @@ impl AgentControlService<'_> {
         if identity.report_only {
             return Err(denied("a report-only session cannot change anything"));
         }
-        // codex approves every hyprlayer tool unasked, so only bypass, which asks nothing anyway, may mutate.
+        // codex approves every hyprlayer tool unasked, so only bypass, which asks nothing anyway, may
+        // mutate; the Lead's launch allows them unasked on either engine.
         if identity.harness == Some(Harness::Codex)
+            && !identity.lead
             && mode != Some(PermissionMode::BypassPermissions)
         {
             return Err(denied("a codex session changes things only in bypass mode"));
@@ -374,6 +378,7 @@ impl AgentControlService<'_> {
             depth: identity.depth,
             parent: identity.parent.clone(),
             report_only: identity.report_only,
+            lead: identity.lead,
         }
     }
 

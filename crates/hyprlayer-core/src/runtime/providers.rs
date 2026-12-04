@@ -713,6 +713,7 @@ impl ProviderService<'_> {
             ephemeral: true,
             env: vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
             developer_instructions: (!system.is_empty()).then(|| system.to_string()),
+            lead: None,
             extra_args: Vec::new(),
         })
         .await?;

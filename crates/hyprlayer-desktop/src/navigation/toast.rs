@@ -315,6 +315,16 @@ impl Navigation {
                     .render(Some(Box::new(act)), cx),
             )
         });
+        let aside = if self.route.item().is_some()
+            && !crate::features::review::shown(self)
+            && (crate::features::changes::shows(self)
+                || self.drawer == Some(super::drawer::Drawer::Diff))
+        {
+            self.docked_aside_width()
+        } else {
+            0.0
+        };
+        let max_width = (self.viewport.0 - aside - RIGHT - 32.0).clamp(0.0, 384.0);
         // Tauri's card swallows clicks; unoccluded, a click also lands on what's beneath.
         let card = div()
             .occlude()
@@ -322,8 +332,8 @@ impl Navigation {
             .flex()
             .items_start()
             .gap(zpx(12.0))
-            .min_w(zpx(288.0))
-            .max_w(zpx(384.0))
+            .min_w(zpx(max_width.min(288.0)))
+            .max_w(zpx(max_width))
             .px(zpx(16.0))
             .py(zpx(14.0))
             .rounded(zpx(8.0))
@@ -378,7 +388,7 @@ impl Navigation {
                 "toast",
                 div()
                     .absolute()
-                    .right(zpx(RIGHT))
+                    .right(zpx(RIGHT + aside))
                     .bottom(zpx(BOTTOM))
                     .flex()
                     .flex_row_reverse()

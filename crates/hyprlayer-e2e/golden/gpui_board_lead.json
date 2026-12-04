@@ -85,6 +85,29 @@
       ]
     },
     {
+      "step": "the Lead composer switches engine per project from both the dock and the expanded status bar",
+      "guards": [
+        {
+          "guard": "the dock composer defaults to Claude, explains context carryover, and switches to Codex",
+          "ok": true,
+          "evidence": {
+            "before": "claude",
+            "menu": true,
+            "after": "codex"
+          }
+        },
+        {
+          "guard": "the expanded Lead status bar shows the engine switch beside mode and model and switches back to Claude",
+          "ok": true,
+          "evidence": {
+            "before": "codex",
+            "menu": true,
+            "after": "claude"
+          }
+        }
+      ]
+    },
+    {
       "step": "another client's Lead turn waits behind Load, and Send anyway leaves no New from line, as `handleSendAnyway`'s send clears it",
       "guards": [
         {

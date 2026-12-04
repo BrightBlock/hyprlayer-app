@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { AgentControlSettings as Limits, AppSettings, LeadRuleScope } from "@/lib/bindings";
 import type { AgentControlLevel } from "@/lib/domain/agentControl";
+import { effectiveLeadHarness, LEAD_HARNESSES } from "@/lib/domain/leadHarness";
 import { claudeModels, effortsForModel, modelOptions } from "@/lib/domain/models";
 import { PERMISSION_MODES } from "@/lib/domain/permissions";
 import { basename } from "@/lib/path";
@@ -15,6 +16,7 @@ import {
   DropdownSelect,
   ErrorNote,
   IconButton,
+  SegmentedControl,
   SettingRow,
   TextArea,
   TextInput,
@@ -41,10 +43,11 @@ const limit = (n: number) => (Number.isInteger(n) && n >= 1 && n <= 50 ? n : nul
 
 export function AgentControlSettings({ settings, project }: { settings: AppSettings; project?: string }) {
   const save = useSetAppSettings();
+  const saveLead = useSetAppSettings();
   const current = agentControlSettings(settings);
   const lead = leadSettings(settings);
   const patch = (next: Partial<Limits>) => save.mutate(withAgentControl(settings, next));
-  const patchLead = (next: Partial<Lead>) => save.mutate(withLead(settings, next));
+  const patchLead = (next: Partial<Lead>) => saveLead.mutate(withLead(settings, next));
 
   return (
     <>
@@ -113,7 +116,13 @@ export function AgentControlSettings({ settings, project }: { settings: AppSetti
 
       {lead && (
         <>
-          <LeadCard lead={lead} everyAgentLimit={current.maxLiveChildren} onPatch={patchLead} />
+          <LeadCard
+            lead={lead}
+            everyAgentLimit={current.maxLiveChildren}
+            error={saveLead.isError ? saveLead.error : null}
+            onDismissError={() => saveLead.reset()}
+            onPatch={patchLead}
+          />
           <GuardrailsCard lead={lead} project={project} onPatch={patchLead} />
         </>
       )}
@@ -124,10 +133,14 @@ export function AgentControlSettings({ settings, project }: { settings: AppSetti
 function LeadCard({
   lead,
   everyAgentLimit,
+  error,
+  onDismissError,
   onPatch,
 }: {
   lead: Lead;
   everyAgentLimit: number;
+  error: unknown;
+  onDismissError: () => void;
   onPatch: (next: Partial<Lead>) => void;
 }) {
   return (
@@ -135,6 +148,11 @@ function LeadCard({
       title="Lead Engineer"
       description="One per project, on its main checkout. It starts, checks and lands work in the project's workstreams, inside the guardrails below."
     >
+      {error != null && (
+        <div className="mb-3">
+          <ErrorNote error={error} onDismiss={onDismissError} />
+        </div>
+      )}
       <div className="divide-y divide-edge/50">
         <SettingRow
           title="Start a Lead on every project"
@@ -147,6 +165,19 @@ function LeadCard({
           }
         >
           Off leaves main as a plain workstream.
+        </SettingRow>
+        <SettingRow
+          title="Engine"
+          control={
+            <SegmentedControl
+              aria-label="Lead engine"
+              value={effectiveLeadHarness(lead.harness)}
+              options={LEAD_HARNESSES}
+              onChange={(harness) => onPatch({ harness })}
+            />
+          }
+        >
+          Default engine for each project&apos;s Lead. You can switch a project&apos;s engine from its Lead composer.
         </SettingRow>
         <SettingRow title="Model" control={<LeadModelPicker lead={lead} onPatch={onPatch} />}>
           The Lead plans and judges; its agents use their own stage's model.

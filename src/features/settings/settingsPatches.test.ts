@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AppSettings } from "@/lib/bindings";
-import { quickSettings, withConfirmQuit, withDefaultHarness, withNotify } from "./settingsPatches";
+import { leadSettings, quickSettings, withConfirmQuit, withDefaultHarness, withLead, withNotify } from "./settingsPatches";
 
 describe("quickSettings", () => {
   it("reads the server defaults when a slice is absent", () => {
@@ -40,5 +40,15 @@ describe("patches", () => {
     expect(next.quit).toEqual({ confirm: false });
     expect(next.devTools).toBe(true);
     expect(next.git).toBe(s.git);
+  });
+
+  it("defaults Lead harness to null and preserves it across patches", () => {
+    const base: AppSettings = { agentControl: { lead: { enabled: true } } };
+    expect(leadSettings(base)?.harness).toBeNull();
+    const codex = withLead(base, { harness: "codex" });
+    expect(leadSettings(codex)?.harness).toBe("codex");
+    const updated = withLead(codex, { maxLiveChildren: 8 });
+    expect(leadSettings(updated)?.harness).toBe("codex");
+    expect(leadSettings(updated)?.maxLiveChildren).toBe(8);
   });
 });

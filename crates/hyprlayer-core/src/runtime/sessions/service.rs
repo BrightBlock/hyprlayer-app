@@ -14,7 +14,8 @@ use crate::claude::{
     memory, ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig,
 };
 use crate::codex::{
-    config_sets_developer_instructions, CodexDriver, CollabMode, SpawnConfig as CodexSpawnConfig,
+    config_sets_developer_instructions, CodexDriver, CollabMode, LeadSandbox,
+    SpawnConfig as CodexSpawnConfig,
 };
 use crate::error::{CoreError, Result};
 use crate::lead;
@@ -28,6 +29,7 @@ use crate::runtime::doc_status;
 use crate::runtime::HyprlayerRuntime;
 use crate::skills;
 use crate::store::{FirstTurnRecord, LogCursor, NewSession, Session, SessionLogEntry, Workstream};
+use crate::AgentControlEndpoint;
 use hyprlayer_models::{ClientRef, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
 
@@ -274,6 +276,18 @@ impl SessionService<'_> {
         held: &OpGuard<'_>,
     ) -> Result<Arc<dyn AgentDriver>> {
         let driver = self.require_live(session_id).await?;
+        if self
+            .lead_sandbox_outdated(session_id, driver.as_ref())
+            .await?
+            && is_idle(&self.runtime.session_actors, session_id).await
+        {
+            tracing::info!("session {session_id}: relaunching for the Lead's new write access");
+            if let Err(e) = self.relaunch_in_place(session_id, true, held).await {
+                self.end_kept_streams(session_id).await;
+                return Err(e);
+            }
+            return self.require_live(session_id).await;
+        }
         self.runtime
             .opencode
             .retire_server_with_old_keys(&self.runtime.paths.opencode_auth_file);
@@ -299,6 +313,32 @@ impl SessionService<'_> {
             return Err(e);
         }
         self.require_live(session_id).await
+    }
+
+    /// Whether a codex Lead's sandbox no longer matches the worktrees it owns. It is rebuilt only
+    /// between turns; mid-turn the guard hook already refuses what was taken away.
+    async fn lead_sandbox_outdated(
+        &self,
+        session_id: &str,
+        driver: &dyn AgentDriver,
+    ) -> Result<bool> {
+        let Some(active) = driver.lead_write_roots() else {
+            return Ok(false);
+        };
+        let session = self.require_row(session_id).await?;
+        let project = self
+            .runtime
+            .workstreams()
+            .find(&session.workstream_id)
+            .await?
+            .project_path;
+        let mode = self.permission_mode(session_id).await;
+        let wanted = self
+            .runtime
+            .agent_control()
+            .codex_sandbox_roots(session_id, &project, mode.unwrap_or(PermissionMode::Auto))
+            .await?;
+        Ok(active != wanted)
     }
 
     pub async fn send(
@@ -1156,6 +1196,101 @@ impl SessionService<'_> {
         .await
         .ok()
         .flatten()
+    }
+
+    async fn lead_memory_index(&self, project_path: &str) -> Option<String> {
+        let paths = &self.runtime.paths;
+        let managed = paths.claude_managed_settings_files.clone();
+        let config = paths.claude_config_dir.clone();
+        let home = self.runtime.environment.home_dir.clone();
+        let project = PathBuf::from(project_path);
+        blocking(move || {
+            let (dir, _) = memory::resolve(&managed, &config, &home, &project, None);
+            Ok(memory::read_index(&dir))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    async fn codex_lead_instructions(&self, project_path: &str) -> String {
+        let settings = self.runtime.settings.get().await.agent_control.lead();
+        let rules = lead::rules_in_effect(&settings, project_path);
+        let prompt = lead::agent(&settings, rules.as_deref()).prompt;
+        let memory = self
+            .lead_memory_index(project_path)
+            .await
+            .map_or_else(String::new, |index| {
+                format!("\n## Project memory\n\nThe index of what is saved:\n\n{index}\n")
+            });
+        format!("{prompt}\n{}{memory}", lead::CODEX_NOTES)
+    }
+
+    /// Everything a codex Lead launches with, refused unless its guarantees can hold.
+    async fn codex_lead(
+        &self,
+        session: &Session,
+        project_path: &str,
+        endpoint: Option<&AgentControlEndpoint>,
+        mode: PermissionMode,
+    ) -> Result<CodexLead> {
+        let refused = |detail: &str| CoreError::LeadCodexGuard {
+            detail: detail.to_string(),
+        };
+        let status = self.runtime.binaries.status(BinaryKind::Codex).await;
+        let verified = status
+            .version
+            .as_deref()
+            .and_then(parse_semver)
+            .is_some_and(|version| version >= inject::CODEX_LEAD_MIN);
+        if !verified {
+            return Err(refused("codex 0.174.0 is the oldest verified for a Lead"));
+        }
+        let endpoint = endpoint.ok_or_else(|| refused("agent control is not available"))?;
+        let control = self.runtime.agent_control();
+        let scratch = control
+            .write_scope_of(&session.id, project_path)
+            .await?
+            .scratch;
+        let writable = control
+            .codex_sandbox_roots(&session.id, project_path, mode)
+            .await?;
+        // An app-owned home: the user's exec-policy rules would run commands outside the sandbox,
+        // and codex has no switch to ignore them. Only the sign-in is shared.
+        let home = self
+            .runtime
+            .paths
+            .app_data_dir
+            .join("codex-lead")
+            .join(&session.id);
+        let auth = self.runtime.paths.codex_home.join("auth.json");
+        let home = blocking(move || {
+            link_codex_auth(&auth, &home)?;
+            Ok(home)
+        })
+        .await?;
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        Ok(CodexLead {
+            env: vec![
+                ("CODEX_HOME".into(), text(&home)),
+                (lead::LEAD_SCRATCH_ENV.into(), text(&scratch)),
+                ("TMPDIR".into(), text(&scratch)),
+            ],
+            args: [
+                format!(
+                    "projects.{}.trust_level='untrusted'",
+                    toml::Value::String(project_path.to_string())
+                ),
+                "cli_auth_credentials_store='file'".to_string(),
+            ]
+            .into_iter()
+            .flat_map(|pair| ["-c".to_string(), pair])
+            .collect(),
+            sandbox: LeadSandbox {
+                guard: inject::codex_lead_guard_command(&endpoint.ctl, project_path),
+                writable,
+            },
+        })
     }
 
     /// Review notes ride along only for Implement, and never over a user's own instructions.
@@ -2063,12 +2198,25 @@ impl SessionService<'_> {
                     unreachable!("codex harness yields a codex launch policy")
                 };
 
+                let lead = match session.lead {
+                    true => Some(
+                        self.codex_lead(session, project_path, endpoint, permission_mode)
+                            .await?,
+                    ),
+                    false => None,
+                };
                 let mut extra_args = Vec::new();
                 if let Some(endpoint) = endpoint {
-                    if self.codex_supports_mcp().await {
-                        let read_only = permission_mode != PermissionMode::BypassPermissions;
+                    if session.lead || self.codex_supports_mcp().await {
+                        let read_only =
+                            !session.lead && permission_mode != PermissionMode::BypassPermissions;
                         match inject::codex_mcp_args(&endpoint.ctl, &identity_env, read_only) {
                             Some(args) => extra_args = args,
+                            None if session.lead => {
+                                return Err(CoreError::LeadCodexGuard {
+                                    detail: "the agent-control tools could not be configured".into(),
+                                })
+                            }
                             None => tracing::info!(
                                 "codex session {} gets no MCP server: a value cannot be a TOML literal",
                                 session.id
@@ -2078,6 +2226,10 @@ impl SessionService<'_> {
                 }
                 let mut env = self.runtime.child_env().await;
                 env.extend(identity_env);
+                if let Some(lead) = &lead {
+                    env.extend(lead.env.clone());
+                    extra_args.extend(lead.args.clone());
+                }
                 let mut skill_roots = skills::skill_roots(
                     Some(Path::new(&session.cwd)),
                     &self.runtime.skills().skill_home(),
@@ -2086,7 +2238,10 @@ impl SessionService<'_> {
                     skill_roots.push(plugin.join("skills"));
                 }
 
-                let developer_instructions = self.codex_developer_instructions(session).await;
+                let developer_instructions = match &lead {
+                    Some(_) => Some(self.codex_lead_instructions(project_path).await),
+                    None => self.codex_developer_instructions(session).await,
+                };
 
                 let resume_thread = resume
                     .then(|| session.provider_session_id.clone())
@@ -2120,6 +2275,7 @@ impl SessionService<'_> {
                     ephemeral: false,
                     env,
                     developer_instructions,
+                    lead: lead.map(|lead| lead.sandbox),
                     extra_args,
                 })
                 .await?;
@@ -2133,7 +2289,7 @@ impl SessionService<'_> {
             }
             Harness::Claude => {
                 let claude = self.runtime.binaries.require(BinaryKind::Claude).await?;
-                let add_dirs = self.thoughts_add_dirs(project_path).await?;
+                let mut add_dirs = self.thoughts_add_dirs(project_path).await?;
                 let LaunchPolicy::Claude {
                     permission_mode,
                     mut allowed_tools,
@@ -2192,6 +2348,19 @@ impl SessionService<'_> {
                 // agent's own `git push` fails where a terminal's succeeds (ADR-0009 §7).
                 env.extend(self.runtime.environment.overlay_env());
                 env.extend(identity_env);
+                if session.lead {
+                    let scratch = self
+                        .runtime
+                        .agent_control()
+                        .write_scope_of(&session.id, project_path)
+                        .await?
+                        .scratch;
+                    env.push((
+                        lead::LEAD_SCRATCH_ENV.into(),
+                        scratch.to_string_lossy().into_owned(),
+                    ));
+                    add_dirs.push(scratch);
+                }
 
                 let (driver, rx) = ClaudeDriver::spawn(SpawnConfig {
                     claude_bin: claude,
@@ -2326,6 +2495,24 @@ impl SessionService<'_> {
             live_rewound: false,
         })
     }
+}
+
+struct CodexLead {
+    env: Vec<(String, String)>,
+    args: Vec<String>,
+    sandbox: LeadSandbox,
+}
+
+fn link_codex_auth(auth: &Path, home: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(home)?;
+    let link = home.join("auth.json");
+    if !auth.is_file() || std::fs::symlink_metadata(&link).is_ok() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(auth, link);
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_file(auth, link);
 }
 
 fn spawn_relay(

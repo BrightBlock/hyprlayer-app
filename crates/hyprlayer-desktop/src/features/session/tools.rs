@@ -63,19 +63,22 @@ fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-// Claude Code's own limits for the collapsed Bash header (P3s in 2.1.300).
-const COMMAND_MAX_LINES: usize = 2;
 const COMMAND_MAX_CHARS: usize = 160;
 const ARGS_MAX_CHARS: usize = 160;
 
 fn command_summary(value: &str) -> String {
-    let command = value.trim();
-    let lines: Vec<&str> = command.split('\n').take(COMMAND_MAX_LINES).collect();
-    let clipped = clip(&lines.join("\n"), COMMAND_MAX_CHARS);
-    if clipped.chars().count() < command.chars().count() {
-        format!("{}…", clipped.trim())
+    let command = value
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ⏎ ")
+        .replace('\t', " ");
+    let clipped = clip(&command, COMMAND_MAX_CHARS);
+    if clipped.len() < command.len() {
+        format!("{}…", clipped.trim_end())
     } else {
-        command.to_string()
+        command
     }
 }
 
@@ -936,10 +939,29 @@ pub fn result_line(name: &str, input: &str, content: &str, is_error: bool) -> Re
     }
 }
 
-pub fn pretty_input(input: &str) -> String {
-    serde_json::from_str::<Value>(input)
-        .ok()
-        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+fn display_script(script: &str) -> String {
+    script
+        .lines()
+        .map(|line| line.trim_end().replace('\t', "    "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_matches('\n')
+        .to_string()
+}
+
+pub fn pretty_input(name: &str, input: &str, naming: Naming) -> String {
+    let value = serde_json::from_str::<Value>(input).ok();
+    value
+        .as_ref()
+        .and_then(Value::as_object)
+        .filter(|_| name == "Bash" && codex(naming))
+        .map(|obj| display_script(&shell_command(obj, naming)))
+        .filter(|script| !script.is_empty())
+        .or_else(|| {
+            value
+                .as_ref()
+                .and_then(|v| serde_json::to_string_pretty(v).ok())
+        })
         .unwrap_or_else(|| input.to_string())
 }
 
@@ -973,7 +995,39 @@ pub fn doc_title(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::is_plan_path;
+    use super::{is_plan_path, pretty_input, summary, Harness, Naming};
+
+    #[test]
+    fn a_codex_script_previews_on_one_line_and_expands_with_its_lines() {
+        let naming = Naming {
+            harness: Some(Harness::Codex),
+            ..Naming::default()
+        };
+        let command = "/usr/bin/bash -lc 'if true; then \t\n\techo\tone\r\n\nfi\n'";
+        let input = serde_json::json!({ "command": command, "cwd": "/repo" }).to_string();
+        assert_eq!(
+            summary("Bash", &input, naming),
+            "if true; then ⏎ echo one ⏎ fi"
+        );
+        assert_eq!(
+            pretty_input("Bash", &input, naming),
+            "if true; then\n    echo    one\n\nfi"
+        );
+    }
+
+    #[test]
+    fn a_claude_command_row_reads_as_before() {
+        let input = r#"{"command":"git status"}"#;
+        let naming = Naming {
+            harness: Some(Harness::Claude),
+            ..Naming::default()
+        };
+        assert_eq!(summary("Bash", input, naming), "git status");
+        assert_eq!(
+            pretty_input("Bash", input, naming),
+            "{\n  \"command\": \"git status\"\n}"
+        );
+    }
 
     #[test]
     fn a_plan_sits_directly_in_plans() {

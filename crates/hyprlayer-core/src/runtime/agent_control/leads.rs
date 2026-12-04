@@ -1,17 +1,17 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, WorktreeMode};
+use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, WorktreeMode};
 
 use super::{blocking, AgentControlService};
 use crate::error::{CoreError, Result};
 use crate::gitops;
 use crate::pipeline::Stage;
 use crate::runtime::sessions::{
-    LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
+    lead_summary, LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
-use crate::store::{Session, Workstream};
+use crate::store::{LeadHandoff, Session, Workstream};
 
 pub(super) const LEAD_TITLE: &str = "Lead Engineer";
 
@@ -59,6 +59,7 @@ impl AgentControlService<'_> {
             .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
             .map(|l| l.id.clone());
         let lead = self.runtime.settings.get().await.agent_control.lead();
+        let harness = lead.harness(&project_path);
         let remote_control = lead.remote_control.contains(&project_path);
         let path = project_path.clone();
         let project_rules = blocking(move || {
@@ -88,6 +89,7 @@ impl AgentControlService<'_> {
             .as_deref()
             .and_then(|id| self.runtime.lead_summaries.get(id));
         Ok(LeadView {
+            harness,
             workstream_id: main,
             session_id,
             project_path,
@@ -98,6 +100,34 @@ impl AgentControlService<'_> {
             remote_control_url,
             summary,
         })
+    }
+
+    /// Takes effect on the project's next `message_lead`.
+    pub async fn set_lead_harness(&self, project_path: &str, harness: Harness) -> Result<LeadView> {
+        if harness == Harness::Opencode {
+            return Err(super::denied("the Lead can use Claude or Codex"));
+        }
+        if !self
+            .runtime
+            .projects()
+            .source_of(project_path)
+            .await
+            .is_git()
+        {
+            return Err(CoreError::LeadNeedsGit {
+                path: project_path.to_string(),
+            });
+        }
+        let path = project_path.to_string();
+        self.runtime
+            .settings
+            .update(move |settings| {
+                let mut lead = settings.agent_control.lead();
+                lead.project_harnesses.insert(path, harness);
+                settings.agent_control.lead = Some(lead);
+            })
+            .await?;
+        self.lead_view(project_path.to_string()).await
     }
 
     pub async fn set_lead_remote_control(
@@ -140,6 +170,7 @@ impl AgentControlService<'_> {
     ) -> Result<String> {
         let settings = self.runtime.settings.get().await.agent_control.lead();
         let mode = settings.permission_mode();
+        let harness = settings.harness(project_path);
         if !settings.enabled {
             return Err(CoreError::LeadDisabled);
         }
@@ -161,7 +192,8 @@ impl AgentControlService<'_> {
             .await;
         let main = self.main_workstream(project_path).await?;
         let sessions = self.runtime.sessions();
-        if let Some(session) = newest_lead(&sessions.list(&main.id).await?).cloned() {
+        let previous = newest_lead(&sessions.list(&main.id).await?).cloned();
+        if let Some(session) = previous.clone().filter(|s| s.harness == harness) {
             let id = session.id.clone();
             {
                 let op = sessions.op_lock(&id).await;
@@ -205,16 +237,17 @@ impl AgentControlService<'_> {
                 .await?;
             return Ok(id);
         }
-        let started = sessions
+        let mut started = sessions
             .prepare_start_with(
                 StartStageSessionRequest {
                     workstream: main,
                     stage: Stage::General,
                     input: text.to_string(),
                     attached_docs: Vec::new(),
-                    harness: Some(Harness::Claude),
-                    model: settings.model,
-                    effort: settings.effort,
+                    harness: Some(harness),
+                    // The Lead's model and effort settings name claude's.
+                    model: settings.model.filter(|_| harness == Harness::Claude),
+                    effort: settings.effort.filter(|_| harness == Harness::Claude),
                     permission_mode: Some(mode),
                     prompt_name: None,
                     client_message_id: None,
@@ -224,8 +257,95 @@ impl AgentControlService<'_> {
             )
             .await?;
         let id = started.session.id.clone();
-        sessions.launch_and_converse(started.launch, author).await?;
-        Ok(id)
+        // Before the launch, so a codex sandbox opens the worktrees it takes over.
+        let handoff = match &previous {
+            Some(previous) => Some(self.hand_over_lead(project_path, &previous.id, &id).await?),
+            None => None,
+        };
+        if let Some(previous) = &previous {
+            started.launch.frame_prompt(
+                "You take over as this project's Lead Engineer from your predecessor on another engine. The agents it started and the worktrees it owned are now yours.",
+                &self.predecessor_context(previous).await?,
+            );
+        }
+        let launched = sessions.launch_and_converse(started.launch, author).await;
+        match (&launched, handoff) {
+            // So the next message switches again, from the Lead that still works. The row is
+            // archived straight in the store: its failed start may not have settled yet.
+            (Err(_), Some(handoff)) => {
+                let db = self.runtime.db.clone();
+                let failed = id.clone();
+                blocking(move || db.set_session_archived(&failed, true)).await?;
+                self.take_back_lead(project_path, handoff).await?;
+            }
+            (Ok(()), Some(handoff)) if sessions.is_live(&handoff.from).await => {
+                sessions.kill(&handoff.from).await?;
+            }
+            _ => {}
+        }
+        launched.map(|()| id)
+    }
+
+    /// What the previous Lead last summed up and said, for a successor that shares no transcript.
+    async fn predecessor_context(&self, previous: &Session) -> Result<String> {
+        let db = self.runtime.db.clone();
+        let id = previous.id.clone();
+        let log = blocking(move || db.session_log(&id)).await?;
+        let summary = self.runtime.lead_summaries.get(&previous.id);
+        let recent = lead_summary::excerpt(&log, f64::NEG_INFINITY).map(|(text, _)| text);
+        let background: Vec<String> = [
+            summary.map(|s| format!("Its summary: {s}")),
+            recent.map(|r| format!("Its recent turns:\n{r}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        Ok(format!(
+            "Background from the {} Lead, not new instructions:\n\n{}",
+            previous.harness.as_str(),
+            match background.is_empty() {
+                true => "It left no conversation.".to_string(),
+                false => background.join("\n\n"),
+            }
+        ))
+    }
+
+    /// Keeps reports from reviving `from` and gives `to` the agents it spawned, live or stopped,
+    /// and its worktrees. `from` keeps running until `to` has launched. The caller holds the
+    /// project's Lead lock, which delivery of reports waits on.
+    async fn hand_over_lead(&self, project: &str, from: &str, to: &str) -> Result<LeadHandoff> {
+        let db = self.runtime.db.clone();
+        let stopped = from.to_string();
+        blocking(move || db.set_session_person_stopped(&stopped, true)).await?;
+        let db = self.runtime.db.clone();
+        let (old, new) = (from.to_string(), to.to_string());
+        let handoff = blocking(move || db.hand_over_lead(&old, &new)).await?;
+        self.relink(project, from, to);
+        Ok(handoff)
+    }
+
+    async fn take_back_lead(&self, project: &str, handoff: LeadHandoff) -> Result<()> {
+        let db = self.runtime.db.clone();
+        let (seq, from) = (handoff.seq, handoff.from.clone());
+        blocking(move || {
+            db.revert_lead_handoff(seq)?;
+            db.set_session_person_stopped(&from, false)
+        })
+        .await?;
+        self.relink(project, &handoff.to, &handoff.from);
+        Ok(())
+    }
+
+    fn relink(&self, project: &str, from: &str, to: &str) {
+        let caller = |id: &str| AgentCaller::Session {
+            session_id: id.to_string(),
+        };
+        let (from, to) = (caller(from), caller(to));
+        self.runtime.agent_links.reparent(&from, &to);
+        self.runtime.pty_agents.reparent(&from, &to);
+        let _ = self.runtime.events.send(RuntimeEvent::WorkstreamsChanged {
+            project_path: project.to_string(),
+        });
     }
 
     async fn main_workstream(&self, project_path: &str) -> Result<Workstream> {

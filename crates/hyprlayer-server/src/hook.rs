@@ -5,10 +5,12 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hyprlayer_models::{AgentSignal, ClaudeWorktreeAnswer, ClaudeWorktreeEvent};
+use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
+use hyprlayer_models::{AgentSignal, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope};
 use serde_json::Value;
 
 use crate::client::RpcClient;
+use crate::shell::{self, is_name, Command, Item, Part, Script, Simple, Word, KEYWORDS};
 
 /// A slow or hung server must never stall the agent's turn.
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
@@ -298,7 +300,8 @@ fn truncate(mut s: String, max_bytes: usize) -> String {
     s
 }
 
-const MUTATING_GIT: [&str; 24] = [
+/// Changes a checkout's branch, index or files.
+const MUTATING_GIT: [&str; 20] = [
     "add",
     "am",
     "apply",
@@ -310,7 +313,6 @@ const MUTATING_GIT: [&str; 24] = [
     "merge",
     "mv",
     "pull",
-    "push",
     "read-tree",
     "rebase",
     "reset",
@@ -319,271 +321,702 @@ const MUTATING_GIT: [&str; 24] = [
     "rm",
     "stash",
     "switch",
-    "symbolic-ref",
     "update-index",
-    "update-ref",
-    "worktree",
 ];
 
-const WORKTREE_READS: [&str; 1] = ["list"];
 const BRANCH_WRITES: [&str; 12] = [
     "-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy", "--force", "-u",
 ];
-const PREFIXES: [&str; 7] = ["env", "command", "exec", "nohup", "time", "builtin", "eval"];
-const KEYWORDS: [&str; 8] = ["!", "if", "then", "else", "elif", "do", "while", "until"];
+/// The branch flags that reach past the branch a worktree has checked out.
+const SHARED_BRANCH_WRITES: [&str; 9] = [
+    "-d", "-D", "--delete", "-m", "-M", "--move", "-f", "--force", "-C",
+];
+const REMOTE_WRITES: [&str; 8] = [
+    "add",
+    "rename",
+    "remove",
+    "rm",
+    "set-url",
+    "set-head",
+    "set-branches",
+    "prune",
+];
+const CONFIG_READS: [&str; 8] = [
+    "--get",
+    "--get-all",
+    "--get-regexp",
+    "--get-urlmatch",
+    "--get-color",
+    "--get-colorbool",
+    "--list",
+    "-l",
+];
+const CONFIG_WRITES: [&str; 8] = [
+    "--unset",
+    "--unset-all",
+    "--add",
+    "--replace-all",
+    "--rename-section",
+    "--remove-section",
+    "--edit",
+    "-e",
+];
+const CONFIG_VALUED: [&str; 6] = ["-f", "--file", "--blob", "--type", "--default", "--comment"];
+const GIT_ENV: [&str; 2] = ["GIT_DIR", "GIT_WORK_TREE"];
+const PREFIXES: [&str; 6] = ["env", "command", "exec", "nohup", "time", "builtin"];
+const DECLARES: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
 const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
+const PATCH_HEADERS: [&str; 4] = [
+    "*** Add File: ",
+    "*** Update File: ",
+    "*** Delete File: ",
+    "*** Move to: ",
+];
+/// Under claude's 5 s hook timeout.
+const SCOPE_BUDGET: Duration = Duration::from_secs(3);
+const UNREADABLE: &str = "The Lead's guard could not read this tool call, so it is refused.";
+/// Stands for what a word's expansion can't know; a bash string never holds a NUL.
+const UNKNOWN: char = '\0';
 
-/// `hyprlayer-server lead-guard <checkout>`: a Lead's PreToolUse hook that refuses writes to its
-/// main checkout. It reads the shell forms a model writes: git and file-writing commands, redirects
-/// and paths through symlinks. Code run by an interpreter (`python -c`, `node -e`, `perl -e`) is
-/// not read, so the Lead's prompt rules that out.
-pub fn run_lead_guard(checkout: &str) -> i32 {
+/// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
+/// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
+/// folder: its file tools write nowhere else but claude's memory folder, and its shell may not
+/// write the main checkout or another agent's worktree, nor change the project's shared `.git`
+/// beyond its own branches. The guard reads the shell forms a model writes: git and file-writing
+/// commands, redirects, substitutions and paths through symlinks. Code run by an interpreter
+/// (`python -c`, `node -e`, `perl -e`) is not read, so the Lead's prompt rules that out.
+pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
     let env = |name: &str| std::env::var(name).ok();
-    let reason = read_stdin().map_or_else(
-        || Some(UNREADABLE.to_string()),
-        |raw| refusal_for(&raw, Path::new(checkout), &env),
-    );
-    if let Some(reason) = reason {
-        let answer = serde_json::json!({ "hookSpecificOutput": {
+    let checkout = Path::new(checkout);
+    let raw = read_stdin().unwrap_or_default();
+    // A call the strictest scope lets pass needs no round trip to the server.
+    let reason = match Guard::new(checkout, None, &env).refusal(&raw, codex) {
+        None => None,
+        Some(_) => {
+            let scope = tokio::time::timeout(SCOPE_BUDGET, crate::mcp::lead_write_scope())
+                .await
+                .ok()
+                .flatten();
+            Guard::new(checkout, scope.as_ref(), &env).refusal(&raw, codex)
+        }
+    };
+    let answer = match reason {
+        Some(reason) => serde_json::json!({ "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": reason,
-        } });
-        let _ = writeln!(std::io::stdout(), "{answer}");
-    }
+        } }),
+        // codex parses stdout as JSON after exit 0.
+        None if codex => serde_json::json!({}),
+        None => return 0,
+    };
+    let _ = writeln!(std::io::stdout(), "{answer}");
     0
 }
 
-const UNREADABLE: &str = "The Lead's guard could not read this tool call, so it is refused.";
-
-fn refusal_for(raw: &[u8], checkout: &Path, env: &Env) -> Option<String> {
-    match serde_json::from_slice::<Value>(raw) {
-        Ok(payload) => lead_refusal(&payload, checkout, env),
-        Err(_) => Some(UNREADABLE.to_string()),
-    }
-}
-
-/// The hook runs in claude's environment, which its Bash tool shares, so `env` stands in for
+/// The hook runs in the agent's environment, which its shell tool shares, so `env` stands in for
 /// variables the command does not assign itself.
 type Env = dyn Fn(&str) -> Option<String>;
 
-fn lead_refusal(payload: &Value, checkout: &Path, env: &Env) -> Option<String> {
-    let checkout = resolve(checkout);
-    let input = payload.get("tool_input");
-    let cwd = payload
-        .get("cwd")
-        .and_then(Value::as_str)
-        .map_or(checkout.clone(), PathBuf::from);
-    let refuse = |what: &str| {
-        Some(format!(
-            "The Lead writes no code: {what} in the main checkout is refused. \
-Create a workstream and spawn an agent to make the change."
-        ))
-    };
-    let Some(tool) = payload.get("tool_name").and_then(Value::as_str) else {
-        return Some(UNREADABLE.to_string());
-    };
-    match tool {
-        "Edit" | "Write" | "NotebookEdit" => {
-            let Some(path) = ["file_path", "notebook_path"]
-                .iter()
-                .find_map(|key| input?.get(key)?.as_str())
-            else {
-                return Some(UNREADABLE.to_string());
-            };
-            under(&cwd.join(path), &checkout).then(|| refuse("a file edit"))?
+/// Where a path sits in the Lead's write scope, from the most guarded to the least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// The main checkout or another agent's worktree.
+    Shared,
+    /// Inside a `.git` in a worktree the Lead owns.
+    OwnedGit,
+    Owned,
+    Outside,
+}
+
+struct Roots {
+    /// The main checkout and the protected worktrees.
+    shared: Vec<PathBuf>,
+    writable: Vec<PathBuf>,
+    memory_dir: Option<PathBuf>,
+}
+
+struct Guard<'a> {
+    checkout: PathBuf,
+    /// `None` before the scope is known, when every path counts as shared.
+    roots: Option<Roots>,
+    /// Folders where a write may name a file the guard can't know: scratch and the temp dirs.
+    temp: Vec<PathBuf>,
+    env: &'a Env,
+}
+
+impl<'a> Guard<'a> {
+    fn new(checkout: &Path, scope: Option<&LeadWriteScope>, env: &'a Env) -> Self {
+        let checkout = resolve(checkout);
+        let known = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
+            paths
+                .into_iter()
+                .filter(|path| path.is_absolute())
+                .map(|path| resolve(&path))
+                .collect()
+        };
+        let roots = scope.map(|scope| Roots {
+            shared: known(scope.protected.clone())
+                .into_iter()
+                .chain([checkout.clone()])
+                .collect(),
+            writable: known(scope.writable.clone()),
+            memory_dir: known(vec![scope.memory_dir.clone()]).pop(),
+        });
+        let temp = scope
+            .map(|scope| scope.scratch.clone())
+            .into_iter()
+            .chain(
+                [LEAD_SCRATCH_ENV, "TMPDIR"]
+                    .into_iter()
+                    .filter_map(env)
+                    .map(PathBuf::from),
+            )
+            .chain([PathBuf::from("/tmp")])
+            .collect();
+        Guard {
+            checkout,
+            roots,
+            temp: known(temp),
+            env,
         }
-        "Bash" => {
-            let Some(command) = input.and_then(|i| i.get("command")).and_then(Value::as_str) else {
-                return Some(UNREADABLE.to_string());
-            };
-            let shell = Shell {
-                env,
-                vars: HashMap::new(),
-            };
-            bash_refusal(command, &cwd, &checkout, shell).and_then(|what| refuse(&what))
+    }
+
+    fn place(&self, path: &Path) -> Place {
+        let Some(roots) = &self.roots else {
+            return Place::Shared;
+        };
+        let path = resolve(path);
+        if roots.shared.iter().any(|root| path.starts_with(root)) {
+            return Place::Shared;
         }
-        _ => None,
+        roots
+            .writable
+            .iter()
+            .find_map(|root| path.strip_prefix(root).ok())
+            .map_or(Place::Outside, |inside| {
+                match inside.components().any(|part| part.as_os_str() == ".git") {
+                    true => Place::OwnedGit,
+                    false => Place::Owned,
+                }
+            })
+    }
+
+    /// The file tools write in the Lead's own worktrees and, unless it's a patch, claude's memory.
+    fn may_edit(&self, path: &Path, memory: bool) -> bool {
+        let in_memory = || {
+            let memory_dir = self.roots.as_ref().and_then(|r| r.memory_dir.as_ref());
+            memory && memory_dir.is_some_and(|dir| resolve(path).starts_with(dir))
+        };
+        match self.place(path) {
+            Place::Owned => true,
+            Place::Shared => false,
+            Place::OwnedGit | Place::Outside => in_memory(),
+        }
+    }
+
+    /// A shell write to an expanded `target`. One the guard can't resolve is refused, unless all
+    /// it lacks is a name inside a known directory under scratch or a temp dir.
+    fn write_refused(&self, at: &Path, target: &str) -> bool {
+        match target.split_once(UNKNOWN) {
+            None => {
+                let path = at.join(target);
+                !resolve(&path).starts_with("/dev") && self.place(&path) <= Place::OwnedGit
+            }
+            Some((known, tail)) => known
+                .rfind('/')
+                .map(|end| resolve(&at.join(&known[..=end])))
+                .filter(|dir| !tail.contains("..") && self.temp.iter().any(|t| dir.starts_with(t)))
+                .is_none_or(|dir| self.place(&dir) <= Place::OwnedGit),
+        }
+    }
+
+    fn refusal(&self, raw: &[u8], codex: bool) -> Option<String> {
+        let Ok(payload) = serde_json::from_slice::<Value>(raw) else {
+            return Some(UNREADABLE.into());
+        };
+        let Some(tool) = payload.get("tool_name").and_then(Value::as_str) else {
+            return Some(UNREADABLE.into());
+        };
+        let input = payload.get("tool_input");
+        let text = |key: &str| input?.get(key)?.as_str();
+        let cwd = payload
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map_or_else(|| self.checkout.clone(), PathBuf::from);
+        let refused = match tool {
+            "apply_patch" => {
+                let paths = text("command").map(patch_paths).unwrap_or_default();
+                let allowed = !paths.is_empty()
+                    && paths
+                        .iter()
+                        .all(|path| self.may_edit(&cwd.join(path), false));
+                (!allowed).then(|| "a patch".to_string())
+            }
+            "Edit" | "Write" | "NotebookEdit" => {
+                let Some(path) = text("file_path").or_else(|| text("notebook_path")) else {
+                    return Some(UNREADABLE.into());
+                };
+                (!self.may_edit(&cwd.join(path), true)).then(|| "a file edit".to_string())
+            }
+            "Bash" => {
+                let Some(command) = text("command") else {
+                    return Some(UNREADABLE.into());
+                };
+                let script = shell::parse(command);
+                // codex may report a cwd other than the command's workdir.
+                [Some(&cwd), codex.then_some(&self.checkout)]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|dir| Walk::new(self, dir).script(&script))
+            }
+            _ => None,
+        };
+        refused.map(|what| {
+            format!(
+                "The Lead writes only in the workstream worktrees it owns and its scratch folder \
+(`$HYPRLAYER_LEAD_SCRATCH`). Refused {what}."
+            )
+        })
     }
 }
 
-fn bash_refusal(command: &str, cwd: &Path, checkout: &Path, mut shell: Shell) -> Option<String> {
-    let mut at = cwd.to_path_buf();
-    let mut previous: Option<PathBuf> = None;
-    let mut pushed: Vec<PathBuf> = Vec::new();
-    for segment in segments(command) {
-        for target in redirect_targets(&segment) {
-            match shell.resolve(&at, target) {
-                Some(path) if path == Path::new("/dev/null") || !under(&path, checkout) => {}
-                Some(_) => return Some("a shell redirect".into()),
-                None => {
-                    return Some(format!(
-                        "a shell redirect to `{target}`, which the guard cannot resolve,"
-                    ))
-                }
-            }
+fn patch_paths(patch: &str) -> Vec<&str> {
+    patch
+        .lines()
+        .filter_map(|line| {
+            PATCH_HEADERS
+                .iter()
+                .find_map(|header| line.strip_prefix(header))
+        })
+        .map(str::trim)
+        .collect()
+}
+
+/// A shell as the guard follows it through one command line.
+#[derive(Clone)]
+struct Walk<'g> {
+    guard: &'g Guard<'g>,
+    at: PathBuf,
+    previous: Option<PathBuf>,
+    pushed: Vec<PathBuf>,
+    /// What the command line assigns, with `UNKNOWN` where a value can't be known.
+    vars: HashMap<String, String>,
+}
+
+impl<'g> Walk<'g> {
+    fn new(guard: &'g Guard<'g>, cwd: &Path) -> Self {
+        Walk {
+            guard,
+            at: cwd.to_path_buf(),
+            previous: None,
+            pushed: Vec::new(),
+            vars: HashMap::new(),
         }
-        let words: Vec<String> = segment
-            .split_whitespace()
-            .map(|w| w.trim_matches(['(', ')', '{', '}']).to_string())
-            .filter(|w| !w.is_empty() && !w.contains('>'))
+    }
+
+    fn script(&mut self, script: &Script) -> Option<String> {
+        let fed: Vec<usize> = script
+            .0
+            .iter()
+            .filter(|item| reads_script_from_stdin(&item.command))
+            .map(|item| item.pipeline)
             .collect();
-        if let Some(assigned) = assignments(&words) {
-            for (name, value) in assigned {
-                let value = shell.expand(value);
-                shell.vars.insert(name.to_string(), value);
+        script.0.iter().find_map(|item| {
+            let fed = fed.contains(&item.pipeline);
+            match &item.command {
+                Command::Subshell(inner) => self.clone().script(inner),
+                Command::Simple(simple) if item.forked => self.clone().simple(simple, fed),
+                Command::Simple(simple) => self.simple(simple, fed),
             }
-            continue;
+        })
+    }
+
+    /// `fed` when a shell in its pipeline runs what it sends to stdin.
+    fn simple(&mut self, simple: &Simple, fed: bool) -> Option<String> {
+        let all = (simple.words.iter())
+            .chain(&simple.writes)
+            .chain(&simple.stdin)
+            .chain(&simple.other);
+        if let Some(refused) = all
+            .flat_map(Word::subs)
+            .find_map(|sub| self.clone().script(sub))
+        {
+            return Some(refused);
         }
-        let words = program_words(&words);
-        let Some((program, args)) = words.split_first() else {
-            continue;
-        };
-        let program = unquote(program);
-        let program = Path::new(program)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(program);
-        let into_checkout = |word: &str| {
-            shell
-                .resolve(&at, word)
-                .is_none_or(|path| under(&path, checkout))
-        };
+        if let Some(target) = simple
+            .writes
+            .iter()
+            .find(|target| self.guard.write_refused(&self.at, &self.expand(target)))
+        {
+            return Some(match self.expand(target).contains(UNKNOWN) {
+                true => format!(
+                    "a shell redirect to `{}`, which the guard cannot resolve,",
+                    target.text
+                ),
+                false => "a shell redirect".into(),
+            });
+        }
+        if let Some(refused) = simple
+            .stdin
+            .iter()
+            .filter(|_| fed)
+            .find_map(|body| self.clone().script(&shell::parse(&self.expand(body))))
+        {
+            return Some(refused);
+        }
+        if let Some(assigned) = assignments(&simple.words) {
+            for (name, value) in assigned {
+                let value = self.assigned(&value);
+                self.vars.insert(name, value);
+            }
+            return None;
+        }
+        let words: Vec<String> = simple.words.iter().map(|w| self.expand(w)).collect();
+        let (prefix, words) = words.split_at(program_start(&words));
+        let (program, args) = words.split_first()?;
+        let program = base_name(program);
         match program {
             "cd" | "pushd" => {
-                let dir = args.iter().find(|a| *a == "-" || !a.starts_with('-'));
-                // An unknown directory may be the checkout.
-                let to = match dir.map(String::as_str) {
-                    Some("-") => Some(previous.clone().unwrap_or_else(|| checkout.to_path_buf())),
-                    Some(dir) => match shell.resolve(&at, dir) {
-                        Some(path) => Some(path).filter(|d| d.is_dir()),
-                        None => Some(checkout.to_path_buf()),
-                    },
-                    None => shell.lookup("HOME").map(PathBuf::from),
-                };
-                if let Some(to) = to {
-                    if program == "pushd" {
-                        pushed.push(at.clone());
-                    }
-                    previous = Some(std::mem::replace(&mut at, to));
-                }
+                self.cd(program, args);
+                None
             }
             "popd" => {
-                if let Some(to) = pushed.pop() {
-                    previous = Some(std::mem::replace(&mut at, to));
+                if let Some(to) = self.pushed.pop() {
+                    self.previous = Some(std::mem::replace(&mut self.at, to));
                 }
+                None
             }
-            "git" => {
-                let (repo, sub, rest) = git_target(&shell, &at, args);
-                let in_checkout = repo.is_none_or(|r| under(&r, checkout));
-                if in_checkout && sub.is_some_and(|s| git_writes(s, rest)) {
-                    return Some(format!("`git {}`", sub.unwrap_or_default()));
-                }
+            "git" => self.git(prefix, args),
+            "eval" => self.clone().script(&shell::parse(&args.join(" "))),
+            sh if SHELLS.contains(&sh) => {
+                shell_command(args).and_then(|command| self.clone().script(&shell::parse(command)))
             }
-            _ => {
-                if shell_writes(program, args).into_iter().any(into_checkout) {
-                    return Some(format!("`{program}`"));
-                }
-            }
+            _ => shell_writes(program, args)
+                .into_iter()
+                .any(|target| self.guard.write_refused(&self.at, target))
+                .then(|| format!("`{program}`")),
         }
     }
-    None
+
+    fn cd(&mut self, program: &str, args: &[String]) {
+        let dir = args.iter().find(|a| *a == "-" || !a.starts_with('-'));
+        // An unknown directory may be the checkout.
+        let to = match dir.map(String::as_str) {
+            Some("-") => Some(
+                self.previous
+                    .clone()
+                    .unwrap_or_else(|| self.guard.checkout.clone()),
+            ),
+            Some(dir) => match join(&self.at, dir) {
+                Some(path) => Some(path).filter(|d| d.is_dir()),
+                None => Some(self.guard.checkout.clone()),
+            },
+            None => Some(self.lookup("HOME"))
+                .filter(|home| !home.contains(UNKNOWN))
+                .map(PathBuf::from),
+        };
+        if let Some(to) = to {
+            if program == "pushd" {
+                self.pushed.push(self.at.clone());
+            }
+            self.previous = Some(std::mem::replace(&mut self.at, to));
+        }
+    }
+
+    fn git(&self, prefix: &[String], args: &[String]) -> Option<String> {
+        let mut dir = Some(self.at.clone());
+        let mut repos: Vec<String> = prefix
+            .iter()
+            .filter_map(|word| {
+                let (name, value) = word.split_once('=')?;
+                GIT_ENV.contains(&name).then(|| value.to_string())
+            })
+            .chain(
+                GIT_ENV
+                    .iter()
+                    .filter_map(|name| self.vars.get(*name).cloned()),
+            )
+            .collect();
+        let mut i = 0;
+        let (sub, rest) = loop {
+            let arg = args.get(i)?;
+            let value = || args.get(i + 1).cloned().unwrap_or_else(|| UNKNOWN.into());
+            match arg.as_str() {
+                "-C" => {
+                    dir = dir.and_then(|d| join(&d, &value()));
+                    i += 2;
+                }
+                "--git-dir" | "--work-tree" => {
+                    repos.push(value());
+                    i += 2;
+                }
+                "-c" | "--namespace" | "--config-env" => i += 2,
+                flag if flag.starts_with("--git-dir=") || flag.starts_with("--work-tree=") => {
+                    repos.extend(flag.split_once('=').map(|(_, v)| v.to_string()));
+                    i += 1;
+                }
+                flag if flag.starts_with('-') => i += 1,
+                sub => break (sub, &args[i + 1..]),
+            }
+        };
+        let place = repos
+            .iter()
+            .map(|repo| dir.as_ref().and_then(|d| join(d, repo)))
+            .chain([dir.clone()])
+            .map(|repo| repo.map_or(Place::Shared, |repo| self.guard.place(&repo)))
+            .min()
+            .unwrap_or(Place::Shared);
+        let refused = match place {
+            Place::Shared | Place::OwnedGit => changes_checkout(sub, rest),
+            Place::Owned => changes_shared_git(sub, rest),
+            Place::Outside => false,
+        };
+        refused.then(|| format!("`git {sub}`"))
+    }
+
+    /// A word as bash would expand it, with `UNKNOWN` for each part the guard can't know.
+    fn expand(&self, word: &Word) -> String {
+        word.parts
+            .iter()
+            .map(|part| match part {
+                Part::Lit { text, .. } => text.clone(),
+                Part::Tilde(user) if user.is_empty() => self.lookup("HOME"),
+                Part::Var(name) => self.lookup(name),
+                Part::Digits => "0".into(),
+                Part::Tilde(_) | Part::Opaque(_) | Part::Sub(_) => UNKNOWN.into(),
+            })
+            .collect()
+    }
+
+    fn lookup(&self, name: &str) -> String {
+        self.vars
+            .get(name)
+            .cloned()
+            .or_else(|| (self.guard.env)(name))
+            .unwrap_or_else(|| UNKNOWN.into())
+    }
+
+    fn assigned(&self, value: &Word) -> String {
+        match value.parts.as_slice() {
+            [Part::Sub(script)] => self.mktemp(script).unwrap_or_else(|| UNKNOWN.into()),
+            _ => self.expand(value),
+        }
+    }
+
+    /// The path `$(mktemp …)` prints: a known folder and a name the guard can't know.
+    fn mktemp(&self, script: &Script) -> Option<String> {
+        let [Item {
+            command: Command::Simple(simple),
+            ..
+        }] = script.0.as_slice()
+        else {
+            return None;
+        };
+        let words: Vec<String> = simple.words.iter().map(|w| self.expand(w)).collect();
+        let (program, args) = words.split_first()?;
+        (program == "mktemp").then_some(())?;
+        let mut dir = None;
+        let mut template = None;
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "-p" => dir = args.next().cloned(),
+                a if a.starts_with("--tmpdir=") => dir = a.split_once('=').map(|(_, d)| d.into()),
+                a if a.starts_with("-p") => dir = Some(a[2..].into()),
+                a if a.starts_with('-') => {}
+                a => template = Some(a.to_string()),
+            }
+        }
+        let tmpdir = Some(self.lookup("TMPDIR")).filter(|t| !t.is_empty() && !t.contains(UNKNOWN));
+        let base = dir
+            .or_else(|| template.and_then(|t| t.rfind('/').map(|end| t[..end].to_string())))
+            .or(tmpdir)
+            .unwrap_or_else(|| "/tmp".into());
+        Some(format!("{}/{UNKNOWN}", self.at.join(base).display()))
+    }
 }
 
-/// Splits on `;`, newlines, `&` and `|`, except the `|` and `&` of `>|`, `>&` and `&>`.
-fn segments(command: &str) -> Vec<String> {
-    let chars: Vec<char> = command.chars().collect();
-    let mut out = vec![String::new()];
-    for (i, &c) in chars.iter().enumerate() {
-        let glued = i > 0 && chars[i - 1] == '>' || chars.get(i + 1) == Some(&'>');
-        match c {
-            ';' | '\n' => out.push(String::new()),
-            '&' | '|' if !glued => out.push(String::new()),
-            _ => out.last_mut().expect("never empty").push(c),
+/// `dir` joined with an expanded word, `None` when part of the word is unknown.
+fn join(dir: &Path, word: &str) -> Option<PathBuf> {
+    (!word.contains(UNKNOWN)).then(|| dir.join(word))
+}
+
+fn base_name(program: &str) -> &str {
+    Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program)
+}
+
+/// Where the program starts, past what runs a command rather than being it: `VAR=x`,
+/// `env -u X`, `command`, `nohup`, `if`, `{`.
+fn program_start(words: &[String]) -> usize {
+    let mut i = 0;
+    while let Some(word) = words.get(i) {
+        let assignment = word.split_once('=').is_some_and(|(name, _)| is_name(name));
+        let after_prefix = i > 0 && PREFIXES.contains(&words[i - 1].as_str());
+        if assignment || PREFIXES.contains(&word.as_str()) || KEYWORDS.contains(&word.as_str()) {
+            i += 1;
+        } else if word == "-u" && i > 0 && words[i - 1] == "env" {
+            i += 2;
+        } else if word.starts_with('-') && after_prefix {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i.min(words.len())
+}
+
+fn is_command_flag(arg: &str) -> bool {
+    arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c')
+}
+
+/// The command string of `sh -c '…'` (or `-ec`, `-lc`); `None` when the shell runs a file.
+fn shell_command(args: &[String]) -> Option<&str> {
+    let flag = args.iter().position(|arg| is_command_flag(arg))?;
+    args[flag + 1..]
+        .iter()
+        .find(|arg| !arg.starts_with('-'))
+        .map(String::as_str)
+}
+
+/// A shell with no command and no script file, which runs whatever reaches its stdin.
+fn reads_script_from_stdin(command: &Command) -> bool {
+    let Command::Simple(simple) = command else {
+        return false;
+    };
+    let words: Vec<String> = simple
+        .words
+        .iter()
+        .map(|w| w.literal().unwrap_or_default())
+        .collect();
+    let words = &words[program_start(&words)..];
+    words.split_first().is_some_and(|(program, args)| {
+        SHELLS.contains(&base_name(program))
+            && args
+                .iter()
+                .all(|arg| arg.starts_with('-') && !is_command_flag(arg))
+    })
+}
+
+/// A command that only assigns variables, which then last for the rest of the line.
+fn assignments(words: &[Word]) -> Option<Vec<(String, Word)>> {
+    let declared = words
+        .first()
+        .and_then(Word::literal)
+        .is_some_and(|w| DECLARES.contains(&w.as_str()));
+    let words = &words[usize::from(declared)..];
+    if words.is_empty() {
+        return None;
+    }
+    words.iter().map(assignment).collect()
+}
+
+/// `NAME=value`, split where bash splits it.
+fn assignment(word: &Word) -> Option<(String, Word)> {
+    let (
+        Part::Lit {
+            text,
+            quoted: false,
+        },
+        rest,
+    ) = word.parts.split_first()?
+    else {
+        return None;
+    };
+    let (name, value) = text.split_once('=')?;
+    if !is_name(name) {
+        return None;
+    }
+    let head = (!value.is_empty()).then(|| Part::Lit {
+        text: value.into(),
+        quoted: false,
+    });
+    let parts = head.into_iter().chain(rest.iter().cloned()).collect();
+    Some((
+        name.into(),
+        Word {
+            parts,
+            text: word.text.clone(),
+        },
+    ))
+}
+
+/// Writes to the project's shared `.git` beyond the branch a worktree has checked out.
+fn changes_shared_git(sub: &str, rest: &[String]) -> bool {
+    match sub {
+        "worktree" => rest.first().is_some_and(|w| w != "list"),
+        "update-ref" => true,
+        "symbolic-ref" => symbolic_ref_writes(rest),
+        "branch" => rest
+            .iter()
+            .any(|w| SHARED_BRANCH_WRITES.contains(&w.as_str())),
+        "config" => config_writes(rest),
+        "remote" => positionals(rest, &[])
+            .first()
+            .is_some_and(|verb| REMOTE_WRITES.contains(verb)),
+        _ => false,
+    }
+}
+
+/// Changes a checkout or the refs and config it shares.
+fn changes_checkout(sub: &str, rest: &[String]) -> bool {
+    changes_shared_git(sub, rest)
+        || match sub {
+            "branch" => rest.iter().any(|w| BRANCH_WRITES.contains(&w.as_str())),
+            _ => MUTATING_GIT.contains(&sub),
+        }
+}
+
+fn symbolic_ref_writes(rest: &[String]) -> bool {
+    let deletes = rest.iter().any(|w| w == "-d" || w == "--delete");
+    deletes || positionals(rest, &["-m"]).len() >= 2
+}
+
+fn config_writes(rest: &[String]) -> bool {
+    let has = |flags: &[&str]| rest.iter().any(|w| flags.contains(&w.as_str()));
+    if has(&CONFIG_READS) {
+        return false;
+    }
+    let positional = positionals(rest, &CONFIG_VALUED);
+    has(&CONFIG_WRITES)
+        || match positional.first().copied() {
+            Some("set" | "unset" | "rename-section" | "remove-section" | "edit") => true,
+            Some("get" | "list") => false,
+            _ => positional.len() >= 2,
+        }
+}
+
+/// The arguments that are not flags, skipping the values of `valued` flags.
+fn positionals<'a>(args: &'a [String], valued: &[&str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if valued.contains(&arg.as_str()) {
+            args.next();
+        } else if !arg.starts_with('-') {
+            out.push(arg.as_str());
         }
     }
     out
 }
 
-fn redirect_targets(segment: &str) -> Vec<&str> {
-    let mut targets = Vec::new();
-    let mut rest = segment;
-    while let Some(at) = rest.find('>') {
-        let mut after = rest[at + 1..].trim_start_matches('>');
-        let dup = after.starts_with('&');
-        after = after.trim_start_matches(['|', '&']);
-        let skip = after.len();
-        if dup && after.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
-            rest = &rest[rest.len() - skip..];
-            continue;
-        }
-        let after = after.trim_start();
-        let end = after
-            .find(|c: char| c.is_whitespace() || "<>;|&()".contains(c))
-            .unwrap_or(after.len());
-        let target = &after[..end];
-        if !target.is_empty() {
-            targets.push(target);
-        }
-        rest = &after[end..];
-    }
-    targets
-}
-
-/// Drops what runs a command rather than being it: `VAR=x`, `env -u X`, `command`, `sh -c`.
-fn program_words(words: &[String]) -> &[String] {
-    let mut i = 0;
-    while let Some(word) = words.get(i) {
-        let assignment = word.split_once('=').is_some_and(|(name, _)| is_name(name));
-        if assignment || PREFIXES.contains(&word.as_str()) || KEYWORDS.contains(&word.as_str()) {
-            i += 1;
-        } else if word == "-u" && i > 0 && words[i - 1] == "env" {
-            i += 2;
-        } else if word.starts_with('-') && i > 0 && PREFIXES.contains(&words[i - 1].as_str()) {
-            i += 1;
-        } else if SHELLS.contains(&word.as_str()) && words.get(i + 1).is_some_and(|w| w == "-c") {
-            i += 2;
-        } else {
-            break;
-        }
-    }
-    &words[i.min(words.len())..]
-}
-
-fn git_writes(sub: &str, rest: &[String]) -> bool {
-    match sub {
-        "worktree" => rest
-            .first()
-            .is_some_and(|w| !WORKTREE_READS.contains(&w.as_str())),
-        "branch" => rest.iter().any(|w| BRANCH_WRITES.contains(&w.as_str())),
-        _ => MUTATING_GIT.contains(&sub),
-    }
-}
-
 /// The paths a file-writing command changes, for the commands a model reaches for.
 fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
-    let positional = |skip_value: &[&str]| {
-        let mut out = Vec::new();
-        let mut args = args.iter();
-        while let Some(arg) = args.next() {
-            if skip_value.contains(&arg.as_str()) {
-                args.next();
-            } else if !arg.starts_with('-') {
-                out.push(arg.as_str());
-            }
-        }
-        out
-    };
     match program {
-        "tee" | "rm" | "rmdir" | "touch" | "mkdir" | "mv" | "shred" | "unlink" => positional(&[]),
-        "truncate" => positional(&["-s", "-r"]),
+        "tee" | "rm" | "rmdir" | "touch" | "mkdir" | "mv" | "shred" | "unlink" => {
+            positionals(args, &[])
+        }
+        "truncate" => positionals(args, &["-s", "-r"]),
         "cp" | "ln" | "install" | "rsync" => {
             let target = args
                 .iter()
                 .position(|a| a == "-t" || a == "--target-directory")
                 .and_then(|i| args.get(i + 1));
             target.map_or_else(
-                || positional(&[]).last().copied().into_iter().collect(),
+                || positionals(args, &[]).last().copied().into_iter().collect(),
                 |t| vec![t.as_str()],
             )
         }
@@ -593,7 +1026,7 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
                 .any(|a| a.starts_with("-i") || a.starts_with("--in-place")) =>
         {
             let scripted = args.iter().any(|a| a == "-e" || a == "-f");
-            let mut files = positional(&["-e", "-f"]);
+            let mut files = positionals(args, &["-e", "-f"]);
             if !scripted && !files.is_empty() {
                 files.remove(0);
             }
@@ -602,112 +1035,6 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
         "dd" => args.iter().filter_map(|a| a.strip_prefix("of=")).collect(),
         _ => Vec::new(),
     }
-}
-
-/// The repo a git command runs in, `None` when it can't be known, its subcommand and the rest.
-fn git_target<'a>(
-    shell: &Shell,
-    at: &Path,
-    args: &'a [String],
-) -> (Option<PathBuf>, Option<&'a str>, &'a [String]) {
-    let mut repo = Some(at.to_path_buf());
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-C" => {
-                let dir = args.get(i + 1).map_or("", String::as_str);
-                repo = repo.and_then(|r| shell.resolve(&r, dir));
-                i += 2;
-            }
-            "-c" | "--git-dir" | "--work-tree" | "--namespace" => i += 2,
-            flag if flag.starts_with('-') => i += 1,
-            sub => return (repo, Some(unquote(sub)), &args[i + 1..]),
-        }
-    }
-    (repo, None, &[])
-}
-
-struct Shell<'a> {
-    env: &'a Env,
-    /// A shell variable's value; `None` when the guard cannot know it.
-    vars: HashMap<String, Option<String>>,
-}
-
-impl Shell<'_> {
-    /// A word as bash would expand it, or `None` when part of it can't be known: a command
-    /// substitution, `~user`, a parameter operator, or a variable set nowhere the guard can see.
-    fn expand(&self, word: &str) -> Option<String> {
-        if let Some(literal) = word.strip_prefix('\'').and_then(|w| w.strip_suffix('\'')) {
-            return Some(literal.to_string());
-        }
-        let word = unquote(word);
-        if word.contains("$(") || word.contains('`') {
-            return None;
-        }
-        let mut out = String::new();
-        let mut rest = match word.strip_prefix('~') {
-            Some(after) if after.is_empty() || after.starts_with('/') => {
-                out.push_str(&self.lookup("HOME")?);
-                after
-            }
-            Some(_) => return None,
-            None => word,
-        };
-        while let Some(at) = rest.find('$') {
-            out.push_str(&rest[..at]);
-            let after = &rest[at + 1..];
-            let (name, tail) = match after.strip_prefix('{') {
-                Some(braced) => braced.split_at(braced.find('}')?),
-                None => after.split_at(
-                    after
-                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                        .unwrap_or(after.len()),
-                ),
-            };
-            if !is_name(name) {
-                return None;
-            }
-            out.push_str(&self.lookup(name)?);
-            rest = tail.strip_prefix('}').unwrap_or(tail);
-        }
-        out.push_str(rest);
-        Some(out)
-    }
-
-    fn lookup(&self, name: &str) -> Option<String> {
-        match self.vars.get(name) {
-            Some(value) => value.clone(),
-            None => (self.env)(name),
-        }
-    }
-
-    fn resolve(&self, at: &Path, word: &str) -> Option<PathBuf> {
-        Some(at.join(self.expand(word)?))
-    }
-}
-
-fn is_name(word: &str) -> bool {
-    word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// A segment that only assigns variables, which then last for the rest of the command.
-fn assignments(words: &[String]) -> Option<Vec<(&str, &str)>> {
-    let words = match words.first().map(String::as_str) {
-        Some("export" | "local" | "declare" | "readonly") => &words[1..],
-        _ => words,
-    };
-    if words.is_empty() {
-        return None;
-    }
-    words
-        .iter()
-        .map(|w| w.split_once('=').filter(|(name, _)| is_name(name)))
-        .collect()
-}
-
-fn unquote(word: &str) -> &str {
-    word.trim_matches(['"', '\''])
 }
 
 /// Lexically normalised, then resolved through its nearest existing ancestor, so a symlink or
@@ -739,16 +1066,16 @@ fn resolve(path: &Path) -> PathBuf {
     }
 }
 
-fn under(path: &Path, checkout: &Path) -> bool {
-    resolve(path).starts_with(checkout)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    fn process_env(name: &str) -> Option<String> {
+        std::env::var(name).ok()
     }
 
     fn checkout() -> (tempfile::TempDir, PathBuf) {
@@ -760,13 +1087,19 @@ mod tests {
         (dir, repo)
     }
 
+    /// The guard with a scope that protects only the checkout.
+    fn refusal(payload: Value, checkout: &Path, env: &Env) -> Option<String> {
+        let scope = LeadWriteScope::default();
+        Guard::new(checkout, Some(&scope), env).refusal(payload.to_string().as_bytes(), false)
+    }
+
     fn bash(command: &str, cwd: &Path, checkout: &Path) -> Option<String> {
         let payload = serde_json::json!({
             "tool_name": "Bash",
             "cwd": cwd,
             "tool_input": { "command": command },
         });
-        lead_refusal(&payload, checkout, &|name| std::env::var(name).ok())
+        refusal(payload, checkout, &process_env)
     }
 
     #[test]
@@ -782,7 +1115,9 @@ mod tests {
             "{ git commit -m x; }",
             "sh -c \"git commit -m x\"",
             "bash -c 'cd src && git commit -m x'",
-            "nohup git push",
+            "bash -ec 'git commit -m x'",
+            "eval \"git commit -m x\"",
+            "nohup git switch main",
         ] {
             assert!(bash(command, &repo, &repo).is_some(), "{command}");
         }
@@ -795,7 +1130,7 @@ mod tests {
             "if true; then git commit -m x; fi",
             "if false; then :; else git commit -m x; fi",
             "for f in a; do git add $f; done",
-            "while true; do git push; break; done",
+            "while true; do git switch main; break; done",
             "! git commit -m x",
         ] {
             assert!(bash(command, &repo, &repo).is_some(), "{command}");
@@ -814,6 +1149,8 @@ mod tests {
             format!("pushd {outside_s}; popd; git commit -m x"),
             format!("cd {outside_s} && cd {repo_s} && cd {outside_s} && cd - && git add -A"),
             "cd -; git commit -m x".to_string(),
+            format!("(cd {outside_s}); git commit -m x"),
+            format!("cd {outside_s} | true; git commit -m x"),
         ] {
             assert!(bash(&command, &repo, &repo).is_some(), "{command}");
         }
@@ -853,6 +1190,8 @@ mod tests {
             "echo hi >&README.md",
             "echo hi &> README.md",
             "echo hi >>README.md",
+            "echo hi 1>README.md",
+            "cat <>README.md",
         ] {
             assert!(bash(command, &repo, &repo).is_some(), "{command}");
         }
@@ -896,10 +1235,12 @@ mod tests {
     fn a_payload_the_guard_cannot_read_is_refused() {
         let (_dir, repo) = checkout();
         let array = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": ["rm x"]}});
-        assert!(lead_refusal(&array, &repo, &no_env).is_some());
+        assert!(refusal(array, &repo, &no_env).is_some());
         let no_path = serde_json::json!({"tool_name": "Write", "tool_input": {}});
-        assert!(lead_refusal(&no_path, &repo, &no_env).is_some());
-        assert!(refusal_for(b"not json", &repo, &no_env).is_some());
+        assert!(refusal(no_path, &repo, &no_env).is_some());
+        let scope = LeadWriteScope::default();
+        let guard = Guard::new(&repo, Some(&scope), &no_env);
+        assert!(guard.refusal(b"not json", false).is_some());
     }
 
     #[test]
@@ -920,6 +1261,11 @@ mod tests {
             "cat README.md 2>/dev/null",
             "ls -la >/dev/null 2>&1",
             "gh pr view 1 --json title",
+            "git push origin main",
+            "git push origin v1",
+            "gh pr merge 1 --squash",
+            "gh api -X PUT repos/owner/repo/pulls/1/merge",
+            "gh release create v1",
             "echo done >&2",
             "sed -n 1,20p README.md",
             "FOO=1 cargo metadata --format-version 1",
@@ -935,14 +1281,78 @@ mod tests {
         ] {
             assert_eq!(bash(&command, &repo, &repo), None, "{command}");
         }
-        let edit = serde_json::json!({
-            "tool_name": "Edit",
-            "cwd": repo,
-            "tool_input": {"file_path": elsewhere.join("a.rs")},
-        });
-        assert_eq!(lead_refusal(&edit, &repo, &no_env), None);
         let other = serde_json::json!({"tool_name": "Read", "tool_input": {"file_path": "x"}});
-        assert_eq!(lead_refusal(&other, &repo, &no_env), None);
+        assert_eq!(refusal(other, &repo, &no_env), None);
+    }
+
+    #[test]
+    fn quoted_and_escaped_operators_are_text() {
+        let (_dir, repo) = checkout();
+        for command in [
+            "rg 'a|rm -rf' src",
+            "rg \"a|b\" src; rg 'x;y' src",
+            "git log --format='%h -> %s'",
+            "git log --format=\"%h -> %s\" -3",
+            "jq 'select(.n > 1)' README.md",
+            "echo 'a & b > c'",
+            "echo a\\>b \\| c",
+            "grep -E '(foo)>bar' README.md",
+            "awk '{ print $1 > \"/dev/stderr\" }' README.md",
+        ] {
+            assert_eq!(bash(command, &repo, &repo), None, "{command}");
+        }
+        assert!(bash("echo 'a > b' > README.md", &repo, &repo).is_some());
+        assert!(bash("echo \"x\"> README.md", &repo, &repo).is_some());
+    }
+
+    #[test]
+    fn heredoc_bodies_comments_and_tests_are_not_commands() {
+        let (_dir, repo) = checkout();
+        for command in [
+            "cat <<'EOF'\necho hi > README.md\ngit commit -m x\nEOF",
+            "cat > /tmp/note.md <<EOF\nrm README.md; a > b\nEOF\necho done",
+            "cat <<-EOF | head\n\tgit switch main\n\tEOF",
+            "ls # > README.md",
+            "echo hi # && git commit -m x",
+            "[[ a > b ]] && echo yes",
+            "if [[ $a > $b ]]; then echo yes; fi",
+            "(( x > 0 )) && echo yes",
+            "for (( i = 0; i > -1; i-- )); do break; done",
+            "echo $(( 3 > 2 ))",
+        ] {
+            assert_eq!(bash(command, &repo, &repo), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn what_a_shell_reads_from_a_heredoc_is_checked() {
+        let (_dir, repo) = checkout();
+        for command in [
+            "bash <<'EOF'\ngit commit -m x\nEOF",
+            "sh -s <<EOF\necho hi > README.md\nEOF",
+            "cat <<'EOF' | sh\ngit switch main\nEOF",
+            "bash <<< 'git commit -m x'",
+            "cat <<EOF\n$(git commit -m x)\nEOF",
+        ] {
+            assert!(bash(command, &repo, &repo).is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn substitutions_run_their_commands() {
+        let (_dir, repo) = checkout();
+        for command in [
+            "x=$(git commit -m y)",
+            "echo `git commit -m y`",
+            "echo \"$(touch README.md)\"",
+            "echo \"$(echo $(rm README.md))\"",
+            "diff <(git switch main) /dev/null",
+            "echo ${x:-$(git commit -m y)}",
+            "[[ -n $(git commit -m y) ]]",
+        ] {
+            assert!(bash(command, &repo, &repo).is_some(), "{command}");
+        }
+        assert_eq!(bash("x=$(git rev-parse HEAD); echo $x", &repo, &repo), None);
     }
 
     fn bash_at_home(command: &str) -> Option<String> {
@@ -952,7 +1362,7 @@ mod tests {
             "tool_input": { "command": command },
         });
         let env = |name: &str| (name == "HOME").then(|| "/home/u".to_string());
-        lead_refusal(&payload, Path::new("/home/u/repo"), &env)
+        refusal(payload, Path::new("/home/u/repo"), &env)
     }
 
     #[test]
@@ -986,8 +1396,328 @@ mod tests {
             "cd $SOMEWHERE && echo hi > x",
             "git -C ~/repo commit -m x",
             "git -C $UNSET commit -m x",
+            "git --git-dir=/home/u/repo/.git commit -m x",
+            "GIT_DIR=/home/u/repo/.git git -C /tmp commit -m x",
         ] {
             assert!(bash_at_home(command).is_some(), "{command}");
         }
+    }
+
+    #[test]
+    fn a_temp_file_with_an_unknown_name_may_be_written() {
+        let (dir, repo) = checkout();
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let tmpdir = dir.path().join("tmpdir");
+        std::fs::create_dir_all(&tmpdir).unwrap();
+        let (scratch_s, tmpdir_s) = (scratch.display().to_string(), tmpdir.display().to_string());
+        let env = move |name: &str| match name {
+            "HYPRLAYER_LEAD_SCRATCH" => Some(scratch_s.clone()),
+            "TMPDIR" => Some(tmpdir_s.clone()),
+            _ => None,
+        };
+        let run = |command: &str| {
+            let payload = serde_json::json!({
+                "tool_name": "Bash",
+                "cwd": repo,
+                "tool_input": { "command": command },
+            });
+            refusal(payload, &repo, &env)
+        };
+        for command in [
+            "echo hi > /tmp/out.$$",
+            "echo hi > /tmp/run-$RANDOM.log 2> /tmp/err.$!",
+            "f=$(mktemp); echo hi > \"$f\" && rm -f \"$f\"",
+            "d=\"$(mktemp -d)\"; echo hi > $d/x.txt; rm -rf \"$d\"",
+            "d=$(mktemp -d -t lead.XXXX); touch $d/a",
+            "echo hi > $HYPRLAYER_LEAD_SCRATCH/notes.md",
+            "echo hi > \"$TMPDIR/x\"",
+            "echo hi > /tmp/$UNSET.txt",
+            "echo hi > $HYPRLAYER_LEAD_SCRATCH/$(date +%s)/x",
+        ] {
+            assert_eq!(run(command), None, "{command}");
+        }
+        for command in [
+            "echo hi > README$$",
+            "echo hi > /tmp/$UNSET/../../README.md",
+            "f=$(mktemp -p src); echo hi > $f",
+            "rm -rf $UNSET",
+            "echo hi > $UNSET",
+        ] {
+            assert!(run(command).is_some(), "{command}");
+        }
+    }
+
+    struct Project {
+        _dir: tempfile::TempDir,
+        repo: PathBuf,
+        /// A worktree the Lead owns.
+        wt: PathBuf,
+        /// Another agent's worktree.
+        other: PathBuf,
+        scratch: PathBuf,
+        memory: PathBuf,
+        outside: PathBuf,
+    }
+
+    impl Project {
+        fn new() -> Self {
+            let (dir, repo) = checkout();
+            let make = |name: &str| {
+                let path = dir.path().join(name);
+                std::fs::create_dir_all(&path).unwrap();
+                path.canonicalize().unwrap()
+            };
+            let (wt, other, scratch) = (make("wt"), make("other"), make("scratch"));
+            let (memory, outside) = (make("memory"), make("outside"));
+            Project {
+                _dir: dir,
+                repo,
+                wt,
+                other,
+                scratch,
+                memory,
+                outside,
+            }
+        }
+
+        fn scope(&self) -> LeadWriteScope {
+            LeadWriteScope {
+                writable: vec![self.scratch.clone(), self.wt.clone()],
+                protected: vec![self.other.clone()],
+                scratch: self.scratch.clone(),
+                memory_dir: self.memory.clone(),
+            }
+        }
+
+        fn call(&self, tool: &str, input: Value, cwd: &Path, codex: bool) -> Option<String> {
+            let payload = serde_json::json!({ "tool_name": tool, "cwd": cwd, "tool_input": input });
+            let scope = self.scope();
+            Guard::new(&self.repo, Some(&scope), &no_env)
+                .refusal(payload.to_string().as_bytes(), codex)
+        }
+
+        fn edit(&self, path: &Path) -> Option<String> {
+            self.call(
+                "Edit",
+                serde_json::json!({ "file_path": path }),
+                &self.repo,
+                false,
+            )
+        }
+
+        fn patch(&self, patch: &str, cwd: &Path) -> Option<String> {
+            self.call(
+                "apply_patch",
+                serde_json::json!({ "command": patch }),
+                cwd,
+                true,
+            )
+        }
+
+        fn bash(&self, command: &str, cwd: &Path) -> Option<String> {
+            self.call(
+                "Bash",
+                serde_json::json!({ "command": command }),
+                cwd,
+                false,
+            )
+        }
+    }
+
+    #[test]
+    fn file_tools_write_only_in_owned_worktrees_and_memory() {
+        let p = Project::new();
+        assert_eq!(p.edit(&p.wt.join("src/lib.rs")), None);
+        assert_eq!(p.edit(&p.scratch.join("plan.md")), None);
+        assert_eq!(p.edit(&p.memory.join("MEMORY.md")), None);
+        for path in [
+            p.repo.join("README.md"),
+            p.other.join("a.rs"),
+            p.outside.join("a.rs"),
+            p.wt.join(".git"),
+            p.wt.join("sub/.git/config"),
+            p.wt.join("../repo/README.md"),
+        ] {
+            assert!(p.edit(&path).is_some(), "{}", path.display());
+        }
+        let notebook = serde_json::json!({ "notebook_path": p.wt.join("n.ipynb") });
+        assert_eq!(p.call("NotebookEdit", notebook, &p.repo, false), None);
+        let relative = serde_json::json!({ "file_path": "src/lib.rs" });
+        assert_eq!(p.call("Write", relative.clone(), &p.wt, false), None);
+        assert!(p.call("Write", relative, &p.repo, false).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_an_owned_worktree_is_where_it_points() {
+        let p = Project::new();
+        std::os::unix::fs::symlink(&p.repo, p.wt.join("back")).unwrap();
+        assert!(p.edit(&p.wt.join("back/README.md")).is_some());
+        assert!(p
+            .bash(&format!("echo hi > {}/back/x", p.wt.display()), &p.outside)
+            .is_some());
+    }
+
+    #[test]
+    fn a_patch_writes_only_in_owned_worktrees() {
+        let p = Project::new();
+        let patch = |headers: &str| format!("*** Begin Patch\n{headers}\n*** End Patch");
+        let wt = p.wt.display();
+        for body in [
+            format!("*** Update File: {wt}/src/lib.rs\n@@\n-a\n+b"),
+            format!("*** Add File: {wt}/new.rs\n+x"),
+            format!("*** Update File: {wt}/a.rs\n*** Move to: {wt}/b.rs"),
+        ] {
+            assert_eq!(p.patch(&patch(&body), &p.outside), None, "{body}");
+        }
+        assert_eq!(p.patch(&patch("*** Add File: notes.md\n+x"), &p.wt), None);
+        for body in [
+            format!(
+                "*** Update File: {wt}/a.rs\n*** Move to: {}/a.rs",
+                p.repo.display()
+            ),
+            format!("*** Delete File: {}/x", p.other.display()),
+            format!("*** Add File: {}/MEMORY.md\n+x", p.memory.display()),
+            format!("*** Add File: {wt}/.git/hooks/pre-commit\n+x"),
+            "*** Begin Patch".to_string(),
+        ] {
+            assert!(p.patch(&patch(&body), &p.wt).is_some(), "{body}");
+        }
+        assert!(p
+            .patch(&patch("*** Add File: README.md\n+x"), &p.repo)
+            .is_some());
+        assert!(p.patch("no headers here", &p.wt).is_some());
+    }
+
+    #[test]
+    fn git_in_an_owned_worktree_keeps_to_its_branch() {
+        let p = Project::new();
+        let wt = p.wt.display();
+        for command in [
+            "git commit -am x",
+            "git add -A",
+            "git rebase origin/main",
+            "git switch -c feat/x",
+            "git reset --hard HEAD~1",
+            "git branch -u origin/feat",
+            "git worktree list",
+            "git config --get user.name",
+            "git config user.name",
+            "git config --list --show-origin",
+            "git symbolic-ref --short HEAD",
+            "git remote -v",
+            "git remote get-url origin",
+            "git push -u origin HEAD",
+        ] {
+            assert_eq!(p.bash(command, &p.wt), None, "{command}");
+            assert_eq!(
+                p.bash(&format!("git -C {wt} {}", &command[4..]), &p.repo),
+                None,
+                "{command}"
+            );
+        }
+        for command in [
+            "git worktree add ../x",
+            "git worktree remove ../other",
+            "git update-ref refs/heads/main HEAD",
+            "git symbolic-ref HEAD refs/heads/main",
+            "git branch -D main",
+            "git branch -f main HEAD",
+            "git branch -m main old",
+            "git config user.email x@y",
+            "git config --unset core.hooksPath",
+            "git config set core.hooksPath /tmp",
+            "git config --add remote.origin.fetch x",
+            "git remote set-url origin x",
+            "git remote add fork x",
+        ] {
+            assert!(p.bash(command, &p.wt).is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn the_checkout_and_other_worktrees_stay_read_only() {
+        let p = Project::new();
+        for command in [
+            "git config --get remote.origin.url",
+            "git config -l",
+            "git config core.bare",
+            "git status --short",
+        ] {
+            assert_eq!(p.bash(command, &p.repo), None, "{command}");
+        }
+        for cwd in [&p.repo, &p.other] {
+            for command in [
+                "git commit -m x",
+                "git config user.name x",
+                "git config --replace-all user.name x",
+                "echo hi > notes.md",
+                "touch a",
+            ] {
+                assert!(
+                    p.bash(command, cwd).is_some(),
+                    "{command} in {}",
+                    cwd.display()
+                );
+            }
+        }
+        let other = p.other.display();
+        assert!(p
+            .bash(&format!("git -C {other} switch main"), &p.wt)
+            .is_some());
+        assert!(p.bash(&format!("rm -rf {other}/src"), &p.outside).is_some());
+        assert!(p.bash("echo hi > .git/config", &p.wt).is_some());
+        for command in [
+            "echo hi > notes.md",
+            "git init && git commit --allow-empty -m x",
+            "git config user.name x",
+        ] {
+            assert_eq!(p.bash(command, &p.outside), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn codex_shell_commands_are_also_read_from_the_checkout() {
+        let p = Project::new();
+        let codex = |command: &str, cwd: &Path| {
+            p.call("Bash", serde_json::json!({ "command": command }), cwd, true)
+        };
+        for command in ["git commit -m x", "git switch main", "echo hi > notes.md"] {
+            assert_eq!(p.bash(command, &p.wt), None, "{command}");
+            assert!(codex(command, &p.wt).is_some(), "{command}");
+        }
+        let wt = p.wt.display();
+        for command in [
+            format!("git -C {wt} commit -m x"),
+            format!("cd {wt} && echo hi > notes.md"),
+            "git log --oneline | head".to_string(),
+        ] {
+            assert_eq!(codex(&command, &p.outside), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn without_a_scope_file_tools_are_refused_and_the_checkout_stays_guarded() {
+        let p = Project::new();
+        let unreachable = LeadWriteScope::default();
+        let guard = Guard::new(&p.repo, Some(&unreachable), &no_env);
+        let call = |tool: &str, input: Value| {
+            let payload =
+                serde_json::json!({ "tool_name": tool, "cwd": p.repo, "tool_input": input });
+            guard.refusal(payload.to_string().as_bytes(), false)
+        };
+        let edit = serde_json::json!({ "file_path": p.wt.join("a.rs") });
+        assert!(call("Edit", edit).is_some());
+        assert!(call("Bash", serde_json::json!({ "command": "git commit -m x" })).is_some());
+        let tmp = serde_json::json!({ "command": "git diff > /tmp/x.diff" });
+        assert_eq!(call("Bash", tmp.clone()), None);
+        let strict = Guard::new(&p.repo, None, &no_env);
+        let payload = serde_json::json!({ "tool_name": "Bash", "cwd": p.repo, "tool_input": tmp });
+        assert!(strict
+            .refusal(payload.to_string().as_bytes(), false)
+            .is_some());
+        let read = serde_json::json!({ "tool_name": "Bash", "cwd": p.repo, "tool_input": { "command": "rg -n 'a > b' src 2>/dev/null" } });
+        assert_eq!(strict.refusal(read.to_string().as_bytes(), false), None);
     }
 }

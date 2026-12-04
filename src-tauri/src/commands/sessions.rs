@@ -478,6 +478,26 @@ pub async fn message_lead(
         .map_err(AppError::from)
 }
 
+/// The engine of this project's Lead, from its next message on.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_lead_harness(
+    state: State<'_, AppState>,
+    project_path: String,
+    harness: Harness,
+) -> CmdResult<LeadView> {
+    let client = state.client()?;
+    if !client.server_features().lead_harness {
+        return Err(AppError::server_unavailable_with(
+            "This Hyprlayer server can't change the Lead's engine.",
+            "Update it from the Hyprlayer server panel.",
+        ));
+    }
+    // server-compat: gated on lead_harness
+    let view = client.set_lead_harness(project_path, harness).await;
+    view.map_err(AppError::from)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn set_lead_remote_control(

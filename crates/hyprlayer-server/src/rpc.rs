@@ -78,10 +78,11 @@ use hyprlayer_core::{
 };
 use hyprlayer_models::{
     AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
-    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats, LeadQueueItem, LeadView, MessageDelivery,
-    PendingPrompt, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt,
-    ScriptRuntime, SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest,
-    SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats, LeadMemoryRequest, LeadQueueItem,
+    LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PromptAnswer, PtyAgent,
+    PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionRev, SessionTurns,
+    SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil,
+    Wake, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde::{Deserialize, Serialize};
@@ -292,6 +293,10 @@ hyprlayer_proto::commands! {
     LaunchAndConverse: launch_and_converse(session_id: String) -> ();
     ListLeads: list_leads() -> Vec<LeadView>;
     MessageLead: message_lead(project_path: String, text: String) -> String;
+    SetLeadHarness: set_lead_harness(project_path: String, harness: Harness) -> LeadView;
+    LeadWriteScope: lead_write_scope() -> LeadWriteScope;
+    LeadMemory: lead_memory(request: LeadMemoryRequest) -> serde_json::Value;
+    CommitWorkstream: commit_workstream(workstream_id: String, message: String, paths: Vec<String>) -> String;
     SetLeadRemoteControl: set_lead_remote_control(project_path: String, enabled: bool) -> LeadView;
     ListLeadQueue: list_lead_queue(project_path: String) -> Vec<LeadQueueItem>;
     AddLeadQueueItem: add_lead_queue_item(project_path: String, title: String, summary: String) -> LeadQueueItem;

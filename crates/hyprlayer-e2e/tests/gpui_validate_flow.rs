@@ -16,7 +16,7 @@ use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::features::review::flow::FAIL_VALIDATE_STARTS;
 use hyprlayer_desktop::features::review::reads::{FAILED_READS, FAIL_READS};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
+use hyprlayer_desktop::tabs::tree::{Dir, TabSpec, SESSION};
 use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -416,6 +416,13 @@ fn gpui_validate_flow() {
     j.step(
         "Run until met… from the board's card reuses the live implement session building the plan",
     );
+    let scratch_ws = ws.clone();
+    let other_pane = shell.nav(move |n, _, cx| {
+        let tabs = n.tabs(&scratch_ws);
+        tabs.split(Dir::Col, TabSpec::agent("Other pane"));
+        cx.notify();
+        tabs.focused
+    });
     shell.click(&project_row);
     let card = format!("card:{ws}");
     let (board, _) = shell.wait(SETTLE, |d| page(d) == "board" && painted(d, &card));
@@ -426,8 +433,28 @@ fn gpui_validate_flow() {
         d["shell"]["route"]["workstream"] == json!(ws) && view(d, "goal")["ready"] == true
     });
     let target = tab_key(&d, "goal").map(|k| k["target"].clone());
+    let panes = d["shell"]["tabs"]["panes"].as_array().into_iter().flatten();
+    let pane_of = |kind: &str, key: Option<&str>| {
+        panes.clone().find_map(|pane| {
+            pane["tabs"]
+                .as_array()?
+                .iter()
+                .any(|tab| tab["kind"] == kind && key.is_none_or(|key| tab["key"] == key))
+                .then(|| pane["id"].as_u64())
+                .flatten()
+        })
+    };
+    let implement_pane = pane_of("session", Some(&implement));
+    let reused_pane = implement_pane.is_some()
+        && implement_pane != Some(u64::from(other_pane))
+        && pane_of("goal", None) == implement_pane;
     let run_in = view(&d, "goal")["runIn"]["mode"].clone();
     let reclosed = close_tab(&mut shell, "goal");
+    let scratch_ws = ws.clone();
+    shell.nav(move |n, _, cx| {
+        n.tabs(&scratch_ws).close_pane(other_pane);
+        cx.notify();
+    });
     j.guard(
         "the sheet targets that session, not a new one",
         closed
@@ -436,8 +463,9 @@ fn gpui_validate_flow() {
             && sheet
             && target == Some(json!({ "kind": "session", "id": implement }))
             && run_in == "this"
+            && reused_pane
             && reclosed,
-        json!({ "target": target, "runIn": run_in }),
+        json!({ "target": target, "runIn": run_in, "reusedPane": reused_pane }),
     );
 
     j.step("a Validate in new agent the server refuses says so, and validation is still offered");

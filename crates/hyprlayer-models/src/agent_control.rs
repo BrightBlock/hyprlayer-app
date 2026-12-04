@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Harness, PermissionMode, Stage};
@@ -40,6 +42,8 @@ impl AgentControlLevel {
 #[serde(rename_all = "camelCase")]
 pub struct LeadView {
     pub project_path: String,
+    #[serde(default)]
+    pub harness: Harness,
     pub workstream_id: Option<String>,
     pub session_id: Option<String>,
     pub driving: Vec<String>,
@@ -324,6 +328,31 @@ pub struct AgentWhoami {
     pub depth: u32,
     pub parent: Option<AgentCaller>,
     pub report_only: bool,
+    #[serde(default)]
+    pub lead: bool,
+}
+
+/// Where a Lead's tools may write, as its guard reads it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LeadWriteScope {
+    /// Its scratch folder and the worktrees it created and still owns.
+    pub writable: Vec<PathBuf>,
+    /// The project's other worktrees.
+    pub protected: Vec<PathBuf>,
+    pub scratch: PathBuf,
+    /// The project's claude memory folder, which claude's file tools write.
+    pub memory_dir: PathBuf,
+}
+
+/// One operation on the project memory a Lead shares across engines.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase")]
+pub enum LeadMemoryRequest {
+    List,
+    Read { name: String },
+    Write { name: String, content: String },
+    Rename { name: String, new_name: String },
+    Delete { name: String },
 }
 
 /// An agent's ask of every attached desktop.

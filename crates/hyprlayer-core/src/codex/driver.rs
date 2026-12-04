@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -23,6 +23,8 @@ use hyprlayer_models::session::{ClientRef, QuestionAnswers};
 const STDERR_RING_LINES: usize = 200;
 const EVENT_CHANNEL_CAP: usize = 1024;
 const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+const LEAD_PROFILE: &str = "hyprlayer-lead";
+const LEAD_HOOK_MATCHER: &str = "Bash|apply_patch";
 
 const REQUEST_USER_INPUT_CONFIG: &str = "tools.experimental_request_user_input.enabled=true";
 // Opt-in since codex 0.152; without it `turn/plan/updated` never fires.
@@ -57,6 +59,15 @@ pub(crate) fn initialize_params() -> Value {
     })
 }
 
+/// A project's Lead: a read-only filesystem with network, and its guard on every shell call and patch.
+#[derive(Debug, Clone)]
+pub struct LeadSandbox {
+    /// The PreToolUse hook command, trusted by hash for this thread only.
+    pub guard: String,
+    /// Its scratch folder and owned worktrees; never empty.
+    pub writable: Vec<PathBuf>,
+}
+
 pub struct SpawnConfig {
     pub codex_bin: PathBuf,
     pub cwd: PathBuf,
@@ -70,6 +81,7 @@ pub struct SpawnConfig {
     pub ephemeral: bool,
     pub env: Vec<(String, String)>,
     pub developer_instructions: Option<String>,
+    pub lead: Option<LeadSandbox>,
     /// Per-spawn `-c` pairs after the fixed app-server args.
     pub extra_args: Vec<String>,
 }
@@ -92,6 +104,7 @@ pub struct CodexDriver {
     state: Arc<StdMutex<Translator>>,
     killer: Killer,
     paginated: bool,
+    lead_write_roots: Option<Vec<PathBuf>>,
 }
 
 impl CodexDriver {
@@ -107,6 +120,9 @@ impl CodexDriver {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(lead) = &config.lead {
+            cmd.args(lead.config_args());
+        }
         for (k, v) in &config.env {
             cmd.env(k, v);
         }
@@ -170,6 +186,7 @@ impl CodexDriver {
             state,
             killer: Killer { pid },
             paginated: false,
+            lead_write_roots: config.lead.as_ref().map(|lead| lead.writable.clone()),
         };
 
         let started = driver.handshake(&config).await;
@@ -198,6 +215,41 @@ impl CodexDriver {
         Ok((driver, primary_rx))
     }
 
+    pub(crate) fn lead_write_roots(&self) -> Option<&[PathBuf]> {
+        self.lead_write_roots.as_deref()
+    }
+
+    /// Trust for exactly the injected guard, by the hash codex reports for it, in this thread only;
+    /// the user's own codex settings are never written.
+    async fn trust_lead_guard(&self, lead: &LeadSandbox, cwd: &Path) -> Result<Value> {
+        let listing = self.request("hooks/list", json!({ "cwds": [cwd] })).await?;
+        let hook = lead_hook(&listing, &lead.guard);
+        let (key, hash) = hook
+            .and_then(|hook| hook["key"].as_str().zip(hook["currentHash"].as_str()))
+            .ok_or_else(|| lead_guard_error("codex did not load the Lead's guard hook"))?;
+        Ok(json!({ "hooks.state": { (key): { "trusted_hash": hash, "enabled": true } } }))
+    }
+
+    async fn verify_lead(&self, lead: &LeadSandbox, thread: &Value, thread_id: &str) -> Result<()> {
+        if !lead_sandbox_matches(&thread["sandbox"], &lead.writable)
+            || thread["activePermissionProfile"]["id"] != LEAD_PROFILE
+            || thread["approvalPolicy"] != "never"
+        {
+            return Err(lead_guard_error(
+                "codex did not apply the read-only filesystem with network and approval never",
+            ));
+        }
+        let listing = self
+            .request("hooks/list", json!({ "threadId": thread_id }))
+            .await?;
+        match lead_hook(&listing, &lead.guard) {
+            Some(hook) if hook["trustStatus"] == "trusted" => Ok(()),
+            _ => Err(lead_guard_error(
+                "codex does not trust the Lead's guard hook",
+            )),
+        }
+    }
+
     async fn handshake(&self, config: &SpawnConfig) -> Result<(String, Option<String>, bool)> {
         self.request("initialize", initialize_params()).await?;
         self.notify("initialized", json!({}))?;
@@ -213,7 +265,10 @@ impl CodexDriver {
                 .await;
         }
 
-        let (method, params) = thread_params(config);
+        let (method, mut params) = thread_params(config);
+        if let Some(lead) = &config.lead {
+            params["config"] = self.trust_lead_guard(lead, &config.cwd).await?;
+        }
 
         let rpc_id = self.next_rpc_id();
         self.state
@@ -233,6 +288,9 @@ impl CodexDriver {
                 detail: format!("{method} returned no thread id"),
             })?
             .to_string();
+        if let Some(lead) = &config.lead {
+            self.verify_lead(lead, &result, &thread_id).await?;
+        }
         let model = result
             .get("model")
             .and_then(Value::as_str)
@@ -705,13 +763,20 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
         "approvalPolicy": approval_policy,
         "sandbox": sandbox,
     });
+    if config.lead.is_some() {
+        params
+            .as_object_mut()
+            .expect("thread params object")
+            .remove("sandbox");
+        params["approvalPolicy"] = json!("never");
+    }
     if let Some(model) = &config.model {
         params["model"] = json!(model);
     }
     if let Some(instructions) = &config.developer_instructions {
         params["developerInstructions"] = json!(instructions);
     }
-    if sandbox == "workspace-write" {
+    if config.lead.is_none() && sandbox == "workspace-write" {
         let roots: Vec<String> = config
             .add_dirs
             .iter()
@@ -736,6 +801,75 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
             ("thread/start", params)
         }
     }
+}
+
+fn lead_guard_error(detail: &str) -> CoreError {
+    CoreError::LeadCodexGuard {
+        detail: detail.to_string(),
+    }
+}
+
+impl LeadSandbox {
+    fn config_args(&self) -> Vec<String> {
+        let filesystem: toml::Table = std::iter::once((":root".to_string(), "read".into()))
+            .chain(self.writable.iter().flat_map(|root| {
+                let git = root.join(".git");
+                let write = (root.to_string_lossy().into_owned(), "write".into());
+                let read = git
+                    .exists()
+                    .then(|| (git.to_string_lossy().into_owned(), "read".into()));
+                std::iter::once(write).chain(read)
+            }))
+            .collect();
+        [
+            format!("default_permissions='{LEAD_PROFILE}'"),
+            format!(
+                "permissions.{LEAD_PROFILE}.filesystem={}",
+                toml::Value::Table(filesystem)
+            ),
+            format!("permissions.{LEAD_PROFILE}.network.enabled=true"),
+            "features.hooks=true".to_string(),
+            "features.multi_agent=false".to_string(),
+            "features.multi_agent_v2=false".to_string(),
+            "features.request_permissions_tool=false".to_string(),
+            format!(
+                "hooks.PreToolUse=[{{matcher='{LEAD_HOOK_MATCHER}',hooks=[{{type='command',command={},timeout=5,onFailure='block'}}]}}]",
+                toml::Value::String(self.guard.clone())
+            ),
+        ]
+        .into_iter()
+        .flat_map(|pair| ["-c".to_string(), pair])
+        .collect()
+    }
+}
+
+/// The posture codex reports for the thread: writes in exactly `roots`, the temp folders excluded.
+fn lead_sandbox_matches(sandbox: &Value, roots: &[PathBuf]) -> bool {
+    let reported = sandbox["writableRoots"].as_array();
+    sandbox["type"] == "workspaceWrite"
+        && sandbox["networkAccess"] == true
+        && sandbox["excludeTmpdirEnvVar"] == true
+        && sandbox["excludeSlashTmp"] == true
+        && reported.is_some_and(|reported| {
+            reported.len() == roots.len()
+                && roots.iter().all(|root| reported.contains(&json!(root)))
+        })
+}
+
+fn lead_hook<'a>(listing: &'a Value, guard: &str) -> Option<&'a Value> {
+    listing["data"]
+        .as_array()?
+        .iter()
+        .filter_map(|entry| entry["hooks"].as_array())
+        .flatten()
+        .find(|hook| {
+            hook["source"] == "sessionFlags"
+                && hook["eventName"] == "preToolUse"
+                && hook["handlerType"] == "command"
+                && hook["command"] == guard
+                && hook["matcher"] == LEAD_HOOK_MATCHER
+                && hook["enabled"] == true
+        })
 }
 
 pub fn config_sets_developer_instructions(config_toml: &str) -> bool {
@@ -1045,6 +1179,55 @@ mod tests {
     use crate::claude::PermissionMode;
 
     #[test]
+    fn a_lead_starts_only_under_exactly_its_sandbox() {
+        let roots = [PathBuf::from("/scratch"), PathBuf::from("/wt")];
+        let applied = json!({
+            "type": "workspaceWrite",
+            "writableRoots": ["/wt", "/scratch"],
+            "networkAccess": true,
+            "excludeTmpdirEnvVar": true,
+            "excludeSlashTmp": true,
+        });
+        assert!(lead_sandbox_matches(&applied, &roots));
+        for (key, loosened) in [
+            ("type", json!("dangerFullAccess")),
+            ("writableRoots", json!(["/wt", "/scratch", "/main"])),
+            ("writableRoots", json!(["/wt", "/main"])),
+            ("networkAccess", json!(false)),
+            ("excludeTmpdirEnvVar", json!(false)),
+            ("excludeSlashTmp", json!(false)),
+        ] {
+            let mut sandbox = applied.clone();
+            sandbox[key] = loosened;
+            assert!(!lead_sandbox_matches(&sandbox, &roots), "{key}");
+        }
+    }
+
+    #[test]
+    fn only_the_injected_hook_is_taken_for_the_leads_guard() {
+        let guard = json!({
+            "source": "sessionFlags",
+            "eventName": "preToolUse",
+            "handlerType": "command",
+            "command": "guard",
+            "matcher": LEAD_HOOK_MATCHER,
+            "enabled": true,
+        });
+        let listing = |hook: &Value| json!({ "data": [{ "hooks": [hook] }] });
+        assert!(lead_hook(&listing(&guard), "guard").is_some());
+        for (key, other) in [
+            ("source", json!("user")),
+            ("command", json!("true")),
+            ("matcher", json!("Bash")),
+            ("enabled", json!(false)),
+        ] {
+            let mut hook = guard.clone();
+            hook[key] = other;
+            assert!(lead_hook(&listing(&hook), "guard").is_none(), "{key}");
+        }
+    }
+
+    #[test]
     fn rollback_count_maps_ordinal_to_turns_dropped() {
         assert_eq!(rollback_count(2, 5).ok(), Some(4));
         assert_eq!(rollback_count(5, 5).ok(), Some(1));
@@ -1139,6 +1322,7 @@ mod tests {
             state: Arc::new(StdMutex::new(state)),
             killer: Killer { pid: None },
             paginated,
+            lead_write_roots: None,
         };
         (driver, FakeCodex { requests, pending })
     }
@@ -1378,6 +1562,7 @@ mod tests {
             ephemeral: false,
             env: Vec::new(),
             developer_instructions: developer_instructions.map(str::to_string),
+            lead: None,
             extra_args: Vec::new(),
         }
     }

@@ -149,6 +149,10 @@ pub trait AgentDriver: Send + Sync {
         false
     }
 
+    fn lead_write_roots(&self) -> Option<&[std::path::PathBuf]> {
+        None
+    }
+
     fn respond_permission(
         &self,
         request_id: &str,
@@ -275,6 +279,9 @@ impl AgentDriver for CodexDriver {
     }
     fn observed_collab_mode(&self) -> Option<String> {
         self.observed_collab_mode()
+    }
+    fn lead_write_roots(&self) -> Option<&[std::path::PathBuf]> {
+        self.lead_write_roots()
     }
     fn send_user_turn(
         &self,

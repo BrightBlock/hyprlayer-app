@@ -8,6 +8,7 @@ use gpui::{
     Div, Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     PathBuilder, Pixels, Rems, RenderOnce, SharedString, Styled, Window,
 };
+use gpui_base::{GlobalState, TextSelection};
 use gpui_component::popover::Popover;
 use gpui_component::Selectable;
 
@@ -16,6 +17,23 @@ use crate::theme::tokens;
 
 pub fn popover(id: impl Into<ElementId>) -> Popover {
     Popover::new(id).anchor(Anchor::TopLeft).offset(px(4.0))
+}
+
+/// A fallback context menu yields to child controls that claim the press for text editing.
+pub fn context_menu_trigger(body: Div) -> Div {
+    body.capture_any_mouse_down(|event, _, cx| {
+        if event.button == MouseButton::Right {
+            GlobalState::reset_text_selection_suppression(cx);
+        }
+    })
+    .on_mouse_down(MouseButton::Right, |event, window, cx| {
+        if window.default_prevented()
+            || GlobalState::is_text_selection_suppressed(cx)
+            || TextSelection::is_selectable_at(event.position, window, cx)
+        {
+            cx.stop_propagation();
+        }
+    })
 }
 
 /// `BAR_POPOVER`'s width: the title and status bars' panels (Settings, Servers).
@@ -198,5 +216,65 @@ pub fn roving_step(from: usize, len: usize, key: &str) -> Option<usize> {
         "home" => Some(0),
         "end" => Some(last),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, Context, Entity, Modifiers, Render, TestAppContext};
+    use gpui_component::input::{Input, InputState};
+    use gpui_component::menu::ContextMenuExt as _;
+    use gpui_component::Root;
+
+    use super::*;
+
+    struct MenuProbe {
+        input: Entity<InputState>,
+        edit_opened: Rc<Cell<bool>>,
+        fallback_opened: Rc<Cell<bool>>,
+    }
+
+    impl Render for MenuProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let edit = self.edit_opened.clone();
+            let fallback = self.fallback_opened.clone();
+            div()
+                .relative()
+                .size_full()
+                .child(div().absolute().inset_0().context_menu(move |menu, _, _| {
+                    fallback.set(true);
+                    menu
+                }))
+                .child(context_menu_trigger(div().size_full().child(
+                    Input::context_menu(Input::new(&self.input), move |menu, _, _| {
+                        edit.set(true);
+                        menu
+                    }),
+                )))
+        }
+    }
+
+    #[gpui::test]
+    fn the_input_menu_takes_precedence_over_the_fallback(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let edit_opened = Rc::new(Cell::new(false));
+        let fallback_opened = Rc::new(Cell::new(false));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            let view = cx.new(|_| MenuProbe {
+                input,
+                edit_opened: edit_opened.clone(),
+                fallback_opened: fallback_opened.clone(),
+            });
+            Root::new(view, window, cx)
+        });
+
+        let at = point(px(12.), px(12.));
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+
+        assert!(edit_opened.get());
+        assert!(!fallback_opened.get());
     }
 }

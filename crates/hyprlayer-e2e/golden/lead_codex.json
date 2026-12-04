@@ -1,0 +1,146 @@
+{
+  "scenario": "lead_codex",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "memory": "ok",
+            "spawn": "ok"
+          },
+          "guard": "its memory is saved, its agent starts and it keeps a worktree",
+          "ok": true
+        }
+      ],
+      "step": "the claude Lead saves a memory, starts an agent and keeps a worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "approvalPolicy": "never",
+            "home": [
+              {
+                "link": true,
+                "name": "auth.json"
+              }
+            ],
+            "hookTrust": {
+              "stub:pre_tool_use:0": {
+                "enabled": true,
+                "trusted_hash": "sha256:stub-guard"
+              }
+            },
+            "network": true,
+            "opensDelegated": false,
+            "opensOwned": true,
+            "ownHome": true,
+            "profile": true,
+            "projectUntrusted": true,
+            "rootReadOnly": true,
+            "sandboxParam": false
+          },
+          "guard": "codex starts read-only with network and no approvals, trusting only the guard's hash, on its own home holding just the sign-in, writing the owned worktree and not the delegated one",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "askedBefore": true,
+            "background": true,
+            "claudeStopped": true,
+            "memoryIndex": true,
+            "prompt": true
+          },
+          "guard": "it carries the Lead's prompt and claude's memory index, opens on its predecessor's conversation, and the claude Lead is stopped",
+          "ok": true
+        }
+      ],
+      "step": "the project's Lead moves to codex"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "commit": "deny",
+            "ownPatch": "allow",
+            "patch": "deny",
+            "read": "allow",
+            "shellWrite": "deny"
+          },
+          "guard": "a shell write, a patch and a commit there are denied; a patch in its own worktree and a read pass",
+          "ok": true
+        }
+      ],
+      "step": "the codex Lead's guard refuses the main checkout"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "mainMoved": false,
+            "message": "docs: mine",
+            "outcome": "ok"
+          },
+          "guard": "the server commits there without the attribution trailer, and main does not move",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "claudeStillStopped": true,
+            "memory": true,
+            "message": true,
+            "reportReachesCodex": true
+          },
+          "guard": "it reads claude's memory, messages the inherited agent, and that agent's report reaches it without reviving the claude Lead",
+          "ok": true
+        }
+      ],
+      "step": "it commits in the worktree it took over, and manages the agent it inherited"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "opensFresh": true,
+            "spawnElsewhere": "ok",
+            "spawnWhileOpen": true
+          },
+          "guard": "the next turn's sandbox writes the new worktree, a spawn into it waits for another turn, and a spawn elsewhere works",
+          "ok": true
+        }
+      ],
+      "step": "a worktree it creates opens on its next turn, and cannot be given away while open"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "background": true,
+            "codexReply": true,
+            "codexStopped": true,
+            "message": "ok",
+            "newSession": true
+          },
+          "guard": "a new claude Lead opens on codex's conversation and manages the same agent",
+          "ok": true
+        }
+      ],
+      "step": "the Lead moves back to claude"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": "lead_codex_guard",
+            "leadStays": true,
+            "neverStopped": true,
+            "stillOwns": "ok"
+          },
+          "guard": "the launch is refused with a remedy, and the claude Lead stays, still owning its worktrees",
+          "ok": true
+        }
+      ],
+      "step": "codex will not trust the guard's hook"
+    }
+  ]
+}

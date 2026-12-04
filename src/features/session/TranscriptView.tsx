@@ -427,6 +427,7 @@ const ToolBlock = memo(function ToolBlock({
   const result = item.result;
   const bgRunning = useBackgroundRunning(item.toolUseId);
   const toolName = useToolName(item.name);
+  const naming = useContext(ToolNames);
   const isFileTool = toolFilePath(item.name, item.input) !== null;
   const isSkill = item.name === "Skill";
   const summary =
@@ -475,7 +476,7 @@ const ToolBlock = memo(function ToolBlock({
         <div className="mt-1 space-y-2 border-l border-edge pl-3">
           {item.input && item.input !== "{}" && (
             <pre className="selectable max-h-48 overflow-auto rounded bg-surface/60 p-2 text-meta text-ink-dim">
-              {prettyToolInput(item.input)}
+              {prettyToolInput(item.input, item.name, naming)}
             </pre>
           )}
           {item.skillBody && (

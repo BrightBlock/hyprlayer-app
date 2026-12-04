@@ -169,6 +169,7 @@
                 "sessionId": "$SESSION"
               },
               "depth": 0,
+              "lead": false,
               "level": "read",
               "parent": null,
               "permissionMode": "default",
@@ -189,6 +190,7 @@
                 "terminalId": "$PTY"
               },
               "depth": 0,
+              "lead": false,
               "level": "read",
               "parent": null,
               "permissionMode": "default",

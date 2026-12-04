@@ -4,6 +4,8 @@ import { Icon } from "@/components/Icon";
 import { Button, ErrorNote, IconButton, Spinner } from "@/components/ui";
 import type { LeadView, WorkstreamView } from "@/lib/bindings";
 import { openExternalUrl } from "@/lib/browser";
+import { HARNESS_SHORT_LABEL } from "@/lib/domain/harnessing";
+import { leadViewHarness } from "@/lib/domain/leadHarness";
 import { formatCompactAge } from "@/lib/format";
 import { errorMessage } from "@/lib/ipc";
 import { useMessageLead, useSetLeadRemoteControl, useWorkstreamSessions } from "@/lib/queries";
@@ -15,6 +17,7 @@ import { answerQuestion, useSessionStore } from "@/features/session/sessionStore
 import { isWorking, type TranscriptItem } from "@/features/session/transcript";
 import { nextDockPhase, type DockEvent, type DockPhase } from "./dockPhase";
 import { LeadMark } from "./LeadChip";
+import { LeadHarnessSwitch } from "./LeadHarnessSwitch";
 import { LeadDockSplit } from "./LeadSplit";
 import {
   clearLeadNote,
@@ -73,7 +76,11 @@ export function LeadDock({
   });
   const note = useLeadNote(workstreamId);
   const send = useMessageLead();
+  const [harnessError, setHarnessError] = useState<unknown>(null);
   const [draft, setDraft] = useState("");
+  const effectiveHarness = leadViewHarness(lead.view);
+  const sessionHarness = useSessionStore((s) => (sessionId ? (s.sessions[sessionId]?.harness ?? null) : null));
+  const pendingSwitch = sessionHarness !== null && sessionHarness !== effectiveHarness;
   // Set by a send from the dock; the first message lands before the Lead has a session.
   const [expandOnSession, setExpandOnSession] = useState(false);
   const [phase, setPhase] = useState<DockPhase>(expanded ? "open" : "closed");
@@ -300,7 +307,19 @@ export function LeadDock({
             className="rounded-card border border-edge bg-surface focus-within:border-ink-dim/70"
           >
             {note && workstreamId && <NoteStrip note={note} workstreamId={workstreamId} />}
-            <form onSubmit={submit} className="flex items-center gap-2.5 py-1.5 pr-2.5 pl-3.5">
+            {pendingSwitch && (
+              <div className="border-b border-edge-2 px-3.5 py-1.5 text-ui text-ink-dim">
+                Next message starts a fresh {HARNESS_SHORT_LABEL[effectiveHarness]} Lead with context carried over.
+              </div>
+            )}
+            <form onSubmit={submit} className="flex items-center gap-2 py-1.5 pr-2.5 pl-2">
+              <LeadHarnessSwitch
+                projectPath={projectPath}
+                harness={effectiveHarness}
+                variant="composer"
+                onSelectStart={() => setHarnessError(null)}
+                onError={(e) => setHarnessError(e)}
+              />
               <input
                 ref={input}
                 value={draft}
@@ -314,6 +333,11 @@ export function LeadDock({
               </Button>
             </form>
           </div>
+          {harnessError != null && (
+            <div className="mt-2">
+              <ErrorNote error={harnessError} onDismiss={() => setHarnessError(null)} />
+            </div>
+          )}
           {send.error && (
             <div className="mt-2">
               <ErrorNote error={send.error} onDismiss={() => send.reset()} />

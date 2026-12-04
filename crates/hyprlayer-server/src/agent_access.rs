@@ -63,6 +63,7 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::RemoveProject { .. } => Access::Excluded("it removes a project"),
         Request::ListLeads { .. }
         | Request::MessageLead { .. }
+        | Request::SetLeadHarness { .. }
         | Request::SetLeadRemoteControl { .. } => Access::Excluded("the Lead is the user's own"),
         Request::ListLeadQueue { project_path }
         | Request::AddLeadQueueItem { project_path, .. }
@@ -73,6 +74,10 @@ pub(crate) fn access(request: &Request) -> Access {
             Access::Full(Scope::Project(project_path.clone()))
         }
         Request::HostStats {} => Access::Excluded("host load is the user's view"),
+        Request::LeadWriteScope {} | Request::LeadMemory { .. } => Access::Read(Scope::Caller),
+        Request::CommitWorkstream { workstream_id, .. } => {
+            Access::Full(Scope::Workstream(workstream_id.clone()))
+        }
         Request::QueryDocs { .. } => Access::Read(Scope::Filtered),
         Request::GetDoc { id, .. } => Access::Read(Scope::Doc(id.clone())),
         Request::SaveDoc { id, .. } => Access::Full(Scope::WritableDoc(id.clone())),

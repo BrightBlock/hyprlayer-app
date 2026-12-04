@@ -12,9 +12,9 @@ use hyprlayer_core::runtime::reviews::AddReviewCommentRequest;
 use hyprlayer_core::settings::GoalSettings;
 use hyprlayer_core::{ScriptKind, Stage, WorktreeMode};
 use hyprlayer_models::{
-    AgentCaller, AgentControlLevel, AgentWhoami, GoalLimits, GoalSource, GoalSpec, MessageDelivery,
-    PromptAnswer, PtyAgent, RevealTarget, ReviewSide, SessionEvent, SpawnPtyAgentRequest,
-    SpawnSessionRequest, SpawnedAgent, WaitUntil, WakeCondition,
+    AgentCaller, AgentControlLevel, AgentWhoami, GoalLimits, GoalSource, GoalSpec, LeadWriteScope,
+    MessageDelivery, PromptAnswer, PtyAgent, RevealTarget, ReviewSide, SessionEvent,
+    SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, WaitUntil, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde_json::{json, Value};
@@ -60,6 +60,12 @@ impl AgentEnv {
             whoami,
         })
     }
+}
+
+/// The calling Lead's write scope, `None` when the server can't say.
+pub(crate) async fn lead_write_scope() -> Option<LeadWriteScope> {
+    let agent = AgentEnv::from_env()?.connect().await.ok()?;
+    agent.client.lead_write_scope().await.ok()
 }
 
 fn unreachable(socket: &std::path::Path, e: ConnectError) -> WireError {
@@ -149,7 +155,10 @@ fn with_props(mut base: Value, extra: Value) -> Value {
     base
 }
 
-const TOOLS: [Tool; 40] = [
+/// Listed only to a project's Lead.
+const LEAD_TOOLS: [&str; 2] = ["commit_workstream", "lead_memory"];
+
+const TOOLS: [Tool; 42] = [
     Tool {
         name: READ_TOOLS[0],
         description: "Who this agent is to hyprlayer: its session or terminal, workstream, project and control level.",
@@ -390,6 +399,27 @@ const TOOLS: [Tool; 40] = [
                 "terminal_id": { "type": "string", "description": "A running PTY agent; or give session_id." },
             } })
         },
+    },
+    Tool {
+        name: "lead_memory",
+        description: "Reads and changes the project memory the Lead shares across engines: claude's memory folder, with its MEMORY.md index kept in step. `list` before you `read`. `write` takes the whole file: frontmatter with name, description and metadata.type (user, feedback, project or reference), then the fact.",
+        read_only: false,
+        schema: || json!({ "type": "object", "required": ["operation"], "properties": {
+            "operation": { "type": "string", "enum": ["list", "read", "write", "rename", "delete"] },
+            "name": { "type": "string", "description": "The memory's file name, such as release-process.md" },
+            "new_name": { "type": "string" },
+            "content": { "type": "string" },
+        } }),
+    },
+    Tool {
+        name: "commit_workstream",
+        description: "Commits your own change in a workstream you created and still own, on its branch. Name `paths` to commit those, new files included; leave them out to commit every tracked change.",
+        read_only: false,
+        schema: || json!({ "type": "object", "required": ["workstream_id", "message"], "properties": {
+            "workstream_id": { "type": "string" },
+            "message": { "type": "string" },
+            "paths": { "type": "array", "items": { "type": "string" }, "description": "Relative to the workstream's worktree." },
+        } }),
     },
     Tool {
         name: "queue_add",
@@ -1013,6 +1043,23 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
             }
             Ok(json!("renamed"))
         }
+        "lead_memory" => {
+            client
+                .lead_memory(
+                    serde_json::from_value(args.clone())
+                        .map_err(|e| bad_args(format!("lead_memory: {e}")))?,
+                )
+                .await
+        }
+        "commit_workstream" => encode(
+            client
+                .commit_workstream(
+                    required(args, "workstream_id")?.into(),
+                    required(args, "message")?.into(),
+                    parsed::<Vec<String>>(args, "paths")?.unwrap_or_default(),
+                )
+                .await?,
+        ),
         "queue_add" => encode(
             client
                 .add_lead_queue_item(
@@ -1205,6 +1252,10 @@ impl Session {
         let tools: Vec<Value> = TOOLS
             .iter()
             .filter(|t| t.read_only || full)
+            .filter(|t| {
+                !LEAD_TOOLS.contains(&t.name)
+                    || self.agent.as_ref().is_some_and(|agent| agent.whoami.lead)
+            })
             .map(|t| {
                 json!({
                     "name": t.name,

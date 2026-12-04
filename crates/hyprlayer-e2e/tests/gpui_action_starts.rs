@@ -397,8 +397,6 @@ fn gpui_action_starts() {
             && approve["shown"] == true
             && approve["blocked"].is_null()
     });
-    // The refused Validate's toast covers the aside's buttons.
-    shell.click("toast:dismiss");
     shell.click("plan-build-mode:once");
     let approved = shell.click("plan-approve");
     let implement = agent_opened(&mut shell, "Implement");

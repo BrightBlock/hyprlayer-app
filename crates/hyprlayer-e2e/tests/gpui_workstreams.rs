@@ -465,7 +465,9 @@ fn gpui_workstreams() {
         expanded && alone && stayed && restored,
         json!({}),
     );
-    let split = shell.click("tab-split:2") && shell.click("menu:split:down");
+    let split = shell.right_click("pane:2")
+        && shell.wait(SETTLE, |d| painted(d, "menu:split:down")).0
+        && shell.click("menu:split:down");
     let (three, _) = shell.wait(SETTLE, |d| tab_counts(d) == [3, 1, 1]);
     let (closed, _) = press(&mut shell, &mut chords, "tab.close");
     j.guard(
