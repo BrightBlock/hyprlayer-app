@@ -286,6 +286,8 @@ pub struct Navigation {
     pub status_open: bool,
     /// Each pane's tab scroller.
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
+    /// Set while an agent split's handle is held.
+    pub(crate) split_from: Option<crate::tabs::view::SplitFrom>,
     /// What each open agent tab's pill last painted, so only a change re-renders the shell.
     tab_pills: HashMap<(String, u32), Pill>,
     /// Repaints the tab strips while one glides.
@@ -607,6 +609,7 @@ impl Navigation {
             layer_seq: 0,
             status_open: false,
             tab_scroll: HashMap::new(),
+            split_from: None,
             tab_pills: HashMap::new(),
             tab_glides: None,
             avatars: HashMap::new(),

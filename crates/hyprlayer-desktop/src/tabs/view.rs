@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -176,6 +176,13 @@ fn engine_glyph(engine: &Engine, tab: u32, t: &Tokens) -> AnyElement {
 /// `behavior: "smooth"`: about the browser's smooth scroll.
 /// A split handle's drag, naming the split by its path from the root.
 struct ResizeSplit(Vec<bool>);
+
+/// Where a split drag started: its ratio, and the pointer along the split's axis in CSS px.
+#[derive(Clone, Copy)]
+pub(crate) struct SplitFrom {
+    ratio: f32,
+    at: f32,
+}
 
 const GLIDE: Duration = Duration::from_millis(300);
 const FRAME: Duration = Duration::from_millis(16);
@@ -526,8 +533,8 @@ impl Navigation {
         self.render_layout(workstream, &layout, Vec::new(), window, cx)
     }
 
-    /// `startSplitResize`: the drag follows the pointer across the split, keeping both sides'
-    /// floors.
+    /// `startSplitResize`: the divider moves with the pointer from where the drag took hold,
+    /// keeping both sides' floors; a side already under its floor may stay there.
     fn drag_split(
         &mut self,
         workstream: &str,
@@ -536,29 +543,31 @@ impl Navigation {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if drag.drag(cx).0 != path {
+        let Some(from) = self.split_from.filter(|_| drag.drag(cx).0 == path) else {
             return;
-        }
+        };
         let Some(Layout::Split { dir, a, b, .. }) = self.tabs(workstream).layout.node(path) else {
             return;
         };
-        let (offset, extent) = match dir {
-            Dir::Row => (
-                drag.event.position.x - drag.bounds.left(),
-                drag.bounds.size.width,
-            ),
-            Dir::Col => (
-                drag.event.position.y - drag.bounds.top(),
-                drag.bounds.size.height,
-            ),
+        let (at, extent) = match dir {
+            Dir::Row => (drag.event.position.x, drag.bounds.size.width),
+            Dir::Col => (drag.event.position.y, drag.bounds.size.height),
         };
-        let (size, at) = (css(window, extent), css(window, offset));
+        let size = css(window, extent);
         let (min_a, min_b) = (a.min_extent(*dir), b.min_extent(*dir));
         let floor_a = split_floor(size, min_a, min_b);
         let floor_b = split_floor(size, min_b, min_a);
-        let ratio = at.clamp(floor_a, (size - floor_b).max(floor_a)) / size.max(1.);
-        self.tabs(workstream).set_ratio(path, ratio);
+        let start = from.ratio * size;
+        let moved = (start + css(window, at) - from.at)
+            .clamp(floor_a.min(start), (size - floor_b).max(floor_a).max(start));
+        self.tabs(workstream).set_ratio(path, moved / size.max(1.));
         cx.notify();
+    }
+
+    fn end_split_drag(&mut self) {
+        if self.split_from.take().is_some() {
+            self.save();
+        }
     }
 
     fn render_layout(
@@ -599,6 +608,19 @@ impl Navigation {
                         Dir::Row => el.top_0().bottom_0().left(zpx(-4.0)),
                         Dir::Col => el.left_0().right_0().top(zpx(-4.0)),
                     })
+                    .on_mouse_down(MouseButton::Left, {
+                        let (ratio, dir) = (*ratio, *dir);
+                        cx.listener(move |this, e: &MouseDownEvent, window, _| {
+                            let at = match dir {
+                                Dir::Row => e.position.x,
+                                Dir::Col => e.position.y,
+                            };
+                            this.split_from = Some(SplitFrom {
+                                ratio,
+                                at: css(window, at),
+                            });
+                        })
+                    })
                     .on_drag(dragged, |_, _, _, cx| cx.new(|_| gpui::Empty));
                 let line = div()
                     .relative()
@@ -620,7 +642,14 @@ impl Navigation {
                     .on_drag_move::<ResizeSplit>(cx.listener(move |this, e, window, cx| {
                         this.drag_split(&ws, e, &path, window, cx)
                     }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.save()))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.end_split_drag()),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.end_split_drag()),
+                    )
                     .child(side(a, *ratio))
                     .child(line)
                     .child(side(b, 1.0 - ratio))

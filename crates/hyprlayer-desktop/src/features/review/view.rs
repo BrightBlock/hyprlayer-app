@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, deferred, div, relative, Anchor, AnyElement, App, Context, Div, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use gpui_component::tooltip::Tooltip;
@@ -732,6 +732,7 @@ impl ReviewTab {
                 .child(diff.clone())
                 .into_any_element(),
         };
+        let hover = t.accent_hover;
         let footer = div()
             .h(zpx(48.))
             .flex_none()
@@ -760,6 +761,9 @@ impl ReviewTab {
                         Scale::Md,
                         cx,
                     )
+                    .tab_index(0)
+                    .focus_visible(move |s| s.bg(hover))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(act(weak, |tab, _, cx| tab.viewed_next(cx))),
                 ))
             });

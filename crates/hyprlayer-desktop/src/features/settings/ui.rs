@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, deferred, div, Anchor, AnyElement, App, AppContext as _, Bounds, Context, Div, Edges,
     ElementId, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Stateful,
+    MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
@@ -502,6 +502,11 @@ pub fn segmented_with(
                         true => el.opacity(0.5),
                         false => el
                             .cursor_pointer()
+                            .tab_index(0)
+                            .focus_visible(move |s| s.bg(t.accent_soft))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
                             .when(!selected, |el| el.hover(move |s| s.text_color(t.ink)))
                             .on_click(move |_, window, cx| on(&v, window, cx)),
                     }),

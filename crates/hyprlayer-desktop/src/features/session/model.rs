@@ -34,6 +34,8 @@ use super::sync::SyncPhase;
 use super::written;
 use crate::connection::{Connection, Notice};
 use crate::error::UiError;
+use crate::features::settings::reauth::SignIns;
+use crate::features::settings::HarnessTab;
 use crate::io::Io;
 use crate::navigation::toast::Tone;
 
@@ -292,8 +294,17 @@ impl SessionModel {
             _drain: drain,
             _notices: notices,
         };
+        cx.observe_global::<SignIns>(|this, cx| this.signed_in(cx))
+            .detach();
         this.read_open(cx);
         this
+    }
+
+    fn signed_in(&mut self, cx: &mut Context<Self>) {
+        let latest = cx.global::<SignIns>().latest;
+        if self.auth_card().map(HarnessTab::from) == latest && latest.is_some() {
+            self.retry_auth(cx);
+        }
     }
 
     pub fn id(&self) -> &str {

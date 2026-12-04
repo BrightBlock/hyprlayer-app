@@ -561,8 +561,9 @@ impl Navigation {
             .child(tracked(
                 "board-new",
                 new_label
-                    .h(zpx(32.0))
-                    // `px-3` plus the accent border Tauri's primary button draws.
+                    // `Button`'s `px-3 py-1.5` plus the accent border its primary draws.
+                    .h_auto()
+                    .py(zpx(7.0))
                     .px(zpx(13.0))
                     .gap(zpx(8.0))
                     .typed(Type::Body)

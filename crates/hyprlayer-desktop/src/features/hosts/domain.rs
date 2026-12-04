@@ -253,7 +253,7 @@ pub fn active(file: &HostsFile) -> Option<&str> {
         .then_some(active)
 }
 
-/// `serversHeadline`: the rows counted, and how many of them can't be reached.
+/// `serversHeadline`.
 pub fn servers_headline(rows: &[ServerRow]) -> String {
     let total = rows.len();
     let s = if total == 1 { "" } else { "s" };

@@ -1,7 +1,7 @@
 //! `lib/reauth.ts`: a sign-in card's "Open settings" remembers the agent it came from, so a
 //! sign-in there goes back.
 
-use gpui::{App, Context};
+use gpui::{App, BorrowAppContext as _, Context, Global};
 
 use super::{Ctx, HarnessTab, SettingsPage};
 use crate::navigation::Route;
@@ -40,8 +40,18 @@ impl SettingsPage {
     }
 }
 
-/// A sign-in for `harness` landed: back to the agent that asked for it.
+/// The latest successful sign-in, which an open sign-in card retries on, as Tauri's count does:
+/// a login that replaces an expired one gains nothing the auth poll could see.
+#[derive(Default)]
+pub struct SignIns {
+    pub latest: Option<HarnessTab>,
+}
+
+impl Global for SignIns {}
+
+/// A sign-in for `harness` landed: its agent retries, and settings goes back to it.
 pub fn succeeded(ctx: &Ctx, harness: HarnessTab, cx: &mut App) {
+    cx.update_default_global::<SignIns, _>(|s, _| s.latest = Some(harness));
     let _ = ctx.page.update(cx, |page, cx| {
         if page.reauth.as_ref().is_some_and(|r| r.harness == harness) {
             page.return_from_reauth(cx);
