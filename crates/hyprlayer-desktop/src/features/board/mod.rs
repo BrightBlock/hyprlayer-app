@@ -9,7 +9,6 @@ use gpui::{
 };
 use gpui_component::menu::PopupMenu;
 use hyprlayer_client::error::AppError;
-use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_core::CoreError;
 use hyprlayer_models::workstream::PrState;
@@ -201,18 +200,16 @@ impl Triage {
         }
     }
 
-    fn of(sessions: &[&ActiveSession]) -> Self {
-        sessions
-            .iter()
-            .map(|a| match a.session.state {
-                SessionState::AwaitingPermission | SessionState::AwaitingQuestion => Self::NeedsYou,
-                SessionState::SpawnFailed | SessionState::Crashed => Self::Failed,
-                _ if a.session.working => Self::Running,
-                SessionState::Running | SessionState::Starting => Self::Finished,
-                _ => Self::Idle,
-            })
-            .min()
-            .unwrap_or(Self::Idle)
+    /// `triageKeyOf`.
+    fn of(activity: Option<fleet::Activity>) -> Self {
+        use fleet::Activity as A;
+        match activity {
+            Some(A::NeedsYou) => Self::NeedsYou,
+            Some(A::Error) => Self::Failed,
+            Some(A::Review) => Self::Finished,
+            Some(A::Working | A::Background) => Self::Running,
+            None => Self::Idle,
+        }
     }
 }
 
@@ -749,7 +746,6 @@ impl Navigation {
     fn render_triage(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let list = self.board_workstreams(project, cx);
-        let sessions = self.sessions.read(cx).last().cloned().unwrap_or_default();
         let mut body = div()
             .id("triage")
             .flex_1()
@@ -761,13 +757,7 @@ impl Navigation {
         for group in Triage::ALL {
             let members: Vec<&WorkstreamView> = list
                 .iter()
-                .filter(|w| {
-                    let mine: Vec<&ActiveSession> = sessions
-                        .iter()
-                        .filter(|a| a.workstream.id == w.item.id)
-                        .collect();
-                    Triage::of(&mine) == group
-                })
+                .filter(|w| Triage::of(self.card_live(w, cx).map(|live| live.activity)) == group)
                 .collect();
             if members.is_empty() {
                 continue;

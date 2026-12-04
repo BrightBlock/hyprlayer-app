@@ -59,29 +59,12 @@ fn changes(child: &ChildWorkstream) -> String {
 }
 
 impl ArchiveDialog {
-    fn load_children(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let (id, dialog) = (self.view.item.id.clone(), cx.weak_entity());
-        let _ = self.nav.update(cx, |n, cx| {
-            n.rpc(
-                move |c| async move { c.list_child_workstreams(id).await },
-                move |_, result, _, cx| {
-                    let _ = dialog.update(cx, |d, cx| {
-                        d.children = result.unwrap_or_default();
-                        cx.notify();
-                    });
-                },
-                window,
-                cx,
-            )
-        });
-    }
-
-    /// Children go first; a failure leaves the dialog up with the error.
     fn clear_error(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         cx.notify();
     }
 
+    /// Children go first; a failure leaves the dialog up with the error.
     fn run(&mut self, skip_scripts: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending {
             return;
@@ -96,31 +79,34 @@ impl ArchiveDialog {
             .map(|c| c.id.clone())
             .chain([self.view.item.id.clone()])
             .collect();
-        let (sent, dialog) = (ids.clone(), cx.weak_entity());
-        let _ = self.nav.update(cx, |n, cx| {
-            n.rpc(
-                move |c| async move {
-                    for id in sent {
-                        c.archive_workstream(id, skip_scripts).await?;
-                    }
-                    Ok(())
-                },
-                move |nav, result, window, cx| match result {
-                    Ok(()) => {
-                        window.close_dialog(cx);
-                        nav.after_archive(&ids, cx);
-                    }
-                    Err(e) => {
-                        let _ = dialog.update(cx, |d, cx| {
-                            d.pending = false;
-                            d.error = Some(e);
-                            cx.notify();
-                        });
-                    }
-                },
-                window,
-                cx,
-            )
+        let (sent, dialog, nav) = (ids.clone(), cx.weak_entity(), self.nav.clone());
+        // `rpc` fails a disconnected call inline, which must not reenter this update.
+        window.defer(cx, move |window, cx| {
+            let _ = nav.update(cx, |n, cx| {
+                n.rpc(
+                    move |c| async move {
+                        for id in sent {
+                            c.archive_workstream(id, skip_scripts).await?;
+                        }
+                        Ok(())
+                    },
+                    move |nav, result, window, cx| match result {
+                        Ok(()) => {
+                            window.close_dialog(cx);
+                            nav.after_archive(&ids, cx);
+                        }
+                        Err(e) => {
+                            let _ = dialog.update(cx, |d, cx| {
+                                d.pending = false;
+                                d.error = Some(e);
+                                cx.notify();
+                            });
+                        }
+                    },
+                    window,
+                    cx,
+                )
+            });
         });
     }
 
@@ -182,7 +168,9 @@ impl ArchiveDialog {
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .when(!pending, |d| {
-                    d.cursor_pointer()
+                    d.tab_index(0)
+                        .cursor_pointer()
+                        .focus_visible(move |s| s.text_color(ink))
                         .hover(move |s| s.text_color(ink))
                         .on_click(cx.listener(|d, _, _, cx| {
                             d.with_children = !d.with_children;
@@ -284,7 +272,18 @@ impl Navigation {
             pending: false,
             error: None,
         });
-        dialog.update(cx, |d, cx| d.load_children(window, cx));
+        let (id, asking) = (id.to_string(), dialog.downgrade());
+        self.rpc(
+            move |c| async move { c.list_child_workstreams(id).await },
+            move |_, result, _, cx| {
+                let _ = asking.update(cx, |d, cx| {
+                    d.children = result.unwrap_or_default();
+                    cx.notify();
+                });
+            },
+            window,
+            cx,
+        );
         window.open_dialog(cx, move |d, window, cx| {
             let pending = dialog.read(cx).pending;
             sized(d, Size::Md, window)

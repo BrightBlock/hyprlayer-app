@@ -7,11 +7,11 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _,
+    Styled as _, Subscription,
 };
 use gpui_component::menu::ContextMenuExt as _;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::pr::{ChecksState, PrLookup, PrState as LookupState, PrStatus, ReviewDecision};
+use hyprlayer_core::pr::{ChecksState, PrState as LookupState, PrStatus, ReviewDecision};
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::workstream::PrState;
@@ -28,13 +28,14 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::Column;
 use crate::events::Topic;
+use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::{self, fleet, model::compact_age};
 use crate::features::plan::doc as plan_doc;
 use crate::features::projects::activity_fill;
+use crate::features::review::flow::{known_pr, pr_query, PrQuery};
 use crate::features::session::live;
 use crate::features::session_extras::sessions::stage_label;
 use crate::features::settings::ui::{badge, Tone};
-use crate::features::{agents::model::model_display_name, review::flow::known_pr};
 use crate::format::{compact_count, now_ms};
 use crate::navigation::Navigation;
 use crate::query::{fetch, Query};
@@ -42,7 +43,7 @@ use crate::query::{fetch, Query};
 /// What the cards read beyond the lists the shell holds, and which folds are open.
 #[derive(Default)]
 pub struct Cards {
-    prs: HashMap<String, Entity<Query<String, PrLookup>>>,
+    prs: HashMap<String, (PrQuery, Subscription)>,
     plans: HashMap<String, Entity<Query<String, Document>>>,
     open_folds: HashSet<String>,
 }
@@ -232,14 +233,9 @@ impl Navigation {
             .collect();
         for (id, column, attached, plan) in wanted {
             if column == Column::Review && attached && !self.cards.prs.contains_key(&id) {
-                let read = fetch(|c: Arc<RpcClient>, ws: String| async move {
-                    c.workstream_pr_status(ws).await
-                });
-                let query = self
-                    .services
-                    .query(id.clone(), &[Topic::Workstreams], read, cx);
+                let (query, changed) = pr_query(&self.services, &id, cx);
                 cx.observe(&query, |_, _, cx| cx.notify()).detach();
-                self.cards.prs.insert(id, query);
+                self.cards.prs.insert(id, (query, changed));
             }
             let Some(path) = plan.filter(|_| column == Column::Implementing) else {
                 continue;
@@ -286,6 +282,8 @@ impl Navigation {
             .flex()
             .flex_col()
             .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(|s| s.bg(t.panel_2))
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, _, cx| this.open_card(&id, cx)
@@ -500,7 +498,7 @@ impl Navigation {
                 .then(|| pr_number(w))
                 .flatten()
                 .map(|n| {
-                    let lookup = self.cards.prs.get(id).and_then(|q| q.read(cx).last());
+                    let lookup = self.cards.prs.get(id).and_then(|(q, _)| q.read(cx).last());
                     pr_summary(
                         n,
                         known_pr(lookup).filter(|s| s.state != LookupState::Closed),
@@ -587,10 +585,12 @@ impl Navigation {
                 .items_center()
                 .gap(zpx(6.0))
                 .cursor_pointer()
+                .tab_index(0)
                 .font_family(fonts::MONO)
                 .typed(Type::Meta)
                 .text_color(t.ink_dim)
                 .hover(move |s| s.text_color(ink))
+                .focus_visible(move |s| s.text_color(ink))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(&id, cx)))
                 .child(icon(
                     if open {
