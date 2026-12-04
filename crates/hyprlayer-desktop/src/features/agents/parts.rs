@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{mode, tokens, Mode};
+use hyprlayer_ui::theme::{mode, tokens, Stages};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -19,19 +19,15 @@ use crate::features::workshop::chrome::{editor_at_least, text_input};
 
 /// `PHASE_COLOR`'s stage colours per mode; any other folder gets the muted dot.
 pub fn folder_color(folder: &str, cx: &App) -> Hsla {
-    let dark = mode(cx) == Mode::Dark;
-    let hex = match folder {
-        "Discover" => Some(if dark { 0x38bdf8 } else { 0x0284c7 }),
-        "Design" => Some(if dark { 0xfbbf24 } else { 0xb45309 }),
-        "Build" => Some(if dark { 0x34d399 } else { 0x047857 }),
-        "Verify" => Some(if dark { 0xa78bfa } else { 0x6d28d9 }),
-        "Deliver" => Some(if dark { 0x2dd4bf } else { 0x0f766e }),
-        _ => None,
-    };
-    hex.map_or_else(
-        || tokens(cx).ink_dim.opacity(0.55),
-        |hex| gpui::rgb(hex).into(),
-    )
+    let stages = Stages::of(mode(cx));
+    match folder {
+        "Discover" => stages.research,
+        "Design" => stages.plan,
+        "Build" => stages.implement,
+        "Verify" => stages.validate,
+        "Deliver" => stages.commit,
+        _ => tokens(cx).ink_dim.opacity(0.55),
+    }
 }
 
 /// `EditorSection`; `first` drops the divider above it, as `first:` does.
