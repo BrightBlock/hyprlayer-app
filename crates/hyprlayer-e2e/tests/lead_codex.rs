@@ -275,9 +275,11 @@ async fn lead_codex() {
     set_harness(&mut j, &c, &project, Harness::Codex).await;
     let refused = message_lead(&mut j, &c, &project, "E2E_REFUSED").await;
     let view = lead_view(&mut j, &c).await;
+    let old_token = token(&sandbox, &back);
     set_harness(&mut j, &c, &project, Harness::Claude).await;
     let resumed = message_lead(&mut j, &c, &project, "E2E_STILL_HERE").await;
-    turns_done(&c, &back, 2).await;
+    // The child's reports took turns of their own, so only the relaunch's token marks it.
+    eventually(IO, || token(&sandbox, &back) != old_token).await;
     std::fs::write(owned.1.join("again.txt"), "again\n").expect("another edit");
     let mut mcp = lead_mcp(&mut j, &sandbox, &back, "$CLAUDE_TOKEN_3").await;
     let commit = outcome(
@@ -349,6 +351,10 @@ async fn lead_mcp(j: &mut Journey, sandbox: &Sandbox, id: &str, alias: &str) -> 
     let mut mcp = McpDriver::start(&env, false);
     mcp.initialize("2025-06-18").await;
     mcp
+}
+
+fn token(sandbox: &Sandbox, id: &str) -> String {
+    env_var(&agent_env(sandbox, id), "HYPRLAYER_AGENT_TOKEN").to_string()
 }
 
 /// A workstream's id and worktree, as the Lead created it.
