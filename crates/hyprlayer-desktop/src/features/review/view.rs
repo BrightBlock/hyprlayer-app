@@ -527,6 +527,7 @@ impl ReviewTab {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(zpx(4.))
+                    .pt(zpx(2.))
                     .pb(zpx(10.))
                     .children(sections)
                     .when(none_match, |d| {
