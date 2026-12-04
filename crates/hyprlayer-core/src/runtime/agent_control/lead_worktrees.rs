@@ -10,11 +10,30 @@ use super::{blocking, denied, AgentControlService, AgentIdentity};
 use crate::claude::memory;
 use crate::error::{CoreError, Result};
 use crate::process::{binaries::BinaryKind, Exec};
+use crate::runtime::lead_dirs;
+use crate::runtime::workstreams::{CreateWorkstreamRequest, CreateWorkstreamResult};
 
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(600);
 
 impl AgentControlService<'_> {
-    pub async fn record_lead_worktree(
+    /// A new workstream; a Lead's is recorded as its own before the Lead can change hands.
+    pub async fn create_workstream(
+        &self,
+        identity: Option<&AgentIdentity>,
+        request: CreateWorkstreamRequest,
+    ) -> Result<CreateWorkstreamResult> {
+        let _seat = match identity {
+            Some(identity) => self.hold_lead_seat(&identity.caller).await?,
+            None => None,
+        };
+        let created = self.runtime.workstreams().create(request).await?;
+        if let Some(identity) = identity {
+            self.record_lead_worktree(identity, &created.item).await?;
+        }
+        Ok(created)
+    }
+
+    async fn record_lead_worktree(
         &self,
         identity: &AgentIdentity,
         item: &Workstream,
@@ -86,7 +105,7 @@ impl AgentControlService<'_> {
         project_path: &str,
     ) -> Result<LeadWriteScope> {
         let paths = &self.runtime.paths;
-        let scratch = paths.app_data_dir.join("lead-scratch").join(session_id);
+        let scratch = lead_dirs::scratch(&paths.app_data_dir, session_id);
         let managed = paths.claude_managed_settings_files.clone();
         let config_dir = paths.claude_config_dir.clone();
         let home = self.runtime.environment.home_dir.clone();

@@ -367,16 +367,15 @@ fn preview_of(text: &str) -> Option<String> {
 }
 
 impl Db {
-    pub fn live_lead_session_ids(&self) -> Result<std::collections::HashSet<String>> {
+    /// Leads that are archived, or that ended with no conversation to resume.
+    pub fn finished_lead_session_ids(&self) -> Result<Vec<String>> {
         self.with(|conn| {
             let mut statement = conn.prepare(
-                "SELECT id FROM sessions WHERE origin = 'lead' AND archived_at IS NULL
-                 AND ended_at IS NULL",
+                "SELECT id FROM sessions WHERE origin = 'lead' AND (archived_at IS NOT NULL
+                     OR (ended_at IS NOT NULL AND claude_session_id IS NULL))",
             )?;
-            let ids = statement
-                .query_map([], |row| row.get(0))?
-                .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-            Ok(ids)
+            let ids = statement.query_map([], |row| row.get(0))?.collect();
+            ids
         })
     }
 

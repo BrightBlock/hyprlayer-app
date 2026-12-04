@@ -61,7 +61,12 @@ pub struct SpawnCheck {
     /// The child's depth.
     pub depth: u32,
     pub lineage: SessionLineage,
-    /// Held until the child is live, so the caller's next spawn counts it.
+    _admission: Admission,
+}
+
+/// Held until the child is live, so the caller's next spawn counts it and a Lead switch moves it.
+pub(super) struct Admission {
+    _seat: Option<OwnedMutexGuard<()>>,
     _slot: OwnedMutexGuard<()>,
 }
 
@@ -152,7 +157,7 @@ impl AgentControlService<'_> {
                 ),
             });
         }
-        let slot = self.admit_child(&identity.caller, "this agent").await?;
+        let admission = self.admit_child(&identity.caller, "this agent").await?;
         let own = self
             .mode_of(identity)
             .await
@@ -193,25 +198,13 @@ impl AgentControlService<'_> {
                 parent_terminal,
                 lead: false,
             },
-            _slot: slot,
+            _admission: admission,
         })
     }
 
-    pub(super) async fn admit_child(
-        &self,
-        parent: &AgentCaller,
-        whose: &str,
-    ) -> Result<OwnedMutexGuard<()>> {
+    pub(super) async fn admit_child(&self, parent: &AgentCaller, whose: &str) -> Result<Admission> {
+        let seat = self.hold_lead_seat(parent).await?;
         let slot = self.runtime.agent_spawn_locks.acquire(parent.id()).await;
-        if let AgentCaller::Session { session_id } = parent {
-            let db = self.runtime.db.clone();
-            let id = session_id.clone();
-            if blocking(move || db.lead_successor(&id)).await?.is_some() {
-                return Err(denied(
-                    "Lead switching is in progress; try again after the new Lead starts",
-                ));
-            }
-        }
         let control = self.runtime.settings.get().await.agent_control;
         let lead = control.lead();
         let (max, which) = if lead.enabled && self.is_lead(parent).await {
@@ -225,7 +218,10 @@ impl AgentControlService<'_> {
                 detail: format!("{whose} already has {live} live children, {which}"),
             });
         }
-        Ok(slot)
+        Ok(Admission {
+            _seat: seat,
+            _slot: slot,
+        })
     }
 
     /// Reviving an exited spawned session takes a live slot from whoever spawned it.
@@ -233,7 +229,7 @@ impl AgentControlService<'_> {
         &self,
         identity: &AgentIdentity,
         target: &Session,
-    ) -> Result<Option<OwnedMutexGuard<()>>> {
+    ) -> Result<Option<Admission>> {
         Ok(match self.spawner_of(target) {
             Some(parent) if parent == identity.caller => {
                 Some(self.admit_child(&parent, "this agent").await?)
@@ -1709,13 +1705,17 @@ fn mode_name(mode: PermissionMode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::time::Duration;
+
     use hyprlayer_models::{AgentCaller, AgentControlLevel, Harness, PermissionMode};
 
     use super::super::{test_runtime, AgentIdentity};
     use crate::error::CoreError;
     use crate::pipeline::Stage;
+    use crate::runtime::workstreams::CreateWorkstreamRequest;
     use crate::runtime::HyprlayerRuntime;
-    use crate::store::{NewWorkstream, WorktreeMode};
+    use crate::store::{NewSession, NewWorkstream, WorktreeMode};
 
     const PROJECT: &str = "/projects/app";
 
@@ -1837,5 +1837,94 @@ mod tests {
         let own = workstream(&rt, "fix-1", WorktreeMode::Isolated);
 
         spawn_into(&rt, &caller(&own, false), &own).await.unwrap();
+    }
+
+    fn lead_session(rt: &HyprlayerRuntime, id: &str, workstream_id: &str) {
+        rt.db
+            .insert_session(NewSession {
+                id: id.into(),
+                workstream_id: workstream_id.into(),
+                stage: Stage::General,
+                harness: Harness::Claude,
+                cwd: PROJECT.into(),
+                first_input: None,
+            })
+            .unwrap();
+        rt.db.mark_session_lead(id).unwrap();
+    }
+
+    /// What `message_lead` does under the handoff lock.
+    fn hand_over(rt: &HyprlayerRuntime, from: &str, to: &str) {
+        rt.db.set_session_person_stopped(from, true).unwrap();
+        rt.db.hand_over_lead(from, to).unwrap();
+    }
+
+    async fn still_waiting<T>(future: &mut (impl Future<Output = T> + Unpin)) -> bool {
+        tokio::time::timeout(Duration::from_millis(200), future)
+            .await
+            .is_err()
+    }
+
+    #[tokio::test]
+    async fn a_leads_spawn_finishes_before_a_switch_or_is_refused_after_it() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = runtime(root.path()).await;
+        let main = workstream(&rt, "main", WorktreeMode::Inplace);
+        let child = workstream(&rt, "fix-1", WorktreeMode::Isolated);
+        lead_session(&rt, "caller", &main);
+        lead_session(&rt, "next", &main);
+        let lead = caller(&main, true);
+        let control = rt.agent_control();
+
+        let admitted = control
+            .check_spawn(&lead, &child, Stage::General, None, None, &[])
+            .await
+            .unwrap();
+        let mut switch = Box::pin(control.lock_lead(PROJECT));
+        assert!(still_waiting(&mut switch).await);
+        drop(admitted);
+        let switching = switch.await;
+
+        let mut late = Box::pin(spawn_into(&rt, &lead, &child));
+        assert!(still_waiting(&mut late).await);
+        hand_over(&rt, "caller", "next");
+        drop(switching);
+
+        let refused = late.await.unwrap_err();
+        assert!(matches!(refused, CoreError::AgentControlDenied { .. }));
+
+        rt.db.set_session_person_stopped("caller", false).unwrap();
+        spawn_into(&rt, &lead, &child).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_retired_lead_creates_no_workstream() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = runtime(root.path()).await;
+        let main = workstream(&rt, "main", WorktreeMode::Inplace);
+        lead_session(&rt, "caller", &main);
+        lead_session(&rt, "next", &main);
+        hand_over(&rt, "caller", "next");
+
+        let refused = rt
+            .agent_control()
+            .create_workstream(
+                Some(&caller(&main, true)),
+                CreateWorkstreamRequest {
+                    project_path: PROJECT.into(),
+                    title: "late".into(),
+                    base: None,
+                    mode: WorktreeMode::Isolated,
+                    branch: None,
+                    branch_prefix: None,
+                    parent_workstream_id: Some(main.clone()),
+                },
+            )
+            .await
+            .map(drop)
+            .unwrap_err();
+
+        assert!(matches!(refused, CoreError::AgentControlDenied { .. }));
+        assert_eq!(rt.db.list_workstreams(PROJECT, true).unwrap().len(), 1);
     }
 }

@@ -26,6 +26,7 @@ use crate::process::binaries::{parse_semver, BinaryKind};
 use crate::review::sidecar;
 use crate::runtime::agent_control::{inject, AgentIdentity, TokenGuard};
 use crate::runtime::doc_status;
+use crate::runtime::lead_dirs;
 use crate::runtime::HyprlayerRuntime;
 use crate::skills;
 use crate::store::{FirstTurnRecord, LogCursor, NewSession, Session, SessionLogEntry, Workstream};
@@ -704,6 +705,9 @@ impl SessionService<'_> {
         }
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
         blocking(move || db.set_session_archived(&id, archived)).await?;
+        if archived {
+            self.remove_lead_dirs(&session).await;
+        }
         self.announce(session);
         Ok(())
     }
@@ -726,10 +730,27 @@ impl SessionService<'_> {
         }
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
         blocking(move || db.delete_session(&id)).await?;
+        self.remove_lead_dirs(&session).await;
         self.runtime.agent_links.unlink(session_id);
         self.runtime.session_actors.remove(session_id).await;
         self.announce(session);
         Ok(())
+    }
+
+    /// A harness still running holds its directories; the next start prunes them instead.
+    async fn remove_lead_dirs(&self, session: &Session) {
+        if !session.lead || self.is_live(&session.id).await {
+            return;
+        }
+        let (data, id) = (self.runtime.paths.app_data_dir.clone(), session.id.clone());
+        let removed = blocking(move || {
+            lead_dirs::remove(&data, &id);
+            Ok(())
+        })
+        .await;
+        if let Err(e) = removed {
+            tracing::warn!("session {}: its directories stay: {e}", session.id);
+        }
     }
 
     /// Removes a session whose harness never started and that no client was handed.
@@ -1257,12 +1278,7 @@ impl SessionService<'_> {
             .await?;
         // An app-owned home: the user's exec-policy rules would run commands outside the sandbox,
         // and codex has no switch to ignore them. Only the sign-in is shared.
-        let home = self
-            .runtime
-            .paths
-            .app_data_dir
-            .join("codex-lead")
-            .join(&session.id);
+        let home = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
         let auth = self.runtime.paths.codex_home.join("auth.json");
         let user_config = self.runtime.paths.codex_home.join("config.toml");
         let home = blocking(move || {
@@ -1273,7 +1289,7 @@ impl SessionService<'_> {
         .await?;
         if !home.join("auth.json").is_file() {
             return Err(refused(
-                "Codex uses keyring credentials tied to the user's real CODEX_HOME; sign in with file-based credentials before switching the Lead",
+                "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
             ));
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -2522,63 +2538,74 @@ fn link_codex_auth(auth: &Path, home: &Path) -> std::io::Result<()> {
     return std::os::windows::fs::symlink_file(auth, link);
 }
 
+const CODEX_MODEL_KEYS: [&str; 4] = [
+    "model",
+    "model_provider",
+    "model_reasoning_effort",
+    "model_reasoning_summary",
+];
+
+/// None of these holds a credential: `env_key` names the variable that does.
+const CODEX_PROVIDER_KEYS: [&str; 5] = [
+    "name",
+    "base_url",
+    "wire_api",
+    "env_key",
+    "requires_openai_auth",
+];
+
 fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<()> {
     let Ok(text) = std::fs::read_to_string(source) else {
         return Ok(());
     };
-    let table = text.parse::<toml::Table>().map_err(std::io::Error::other)?;
-    let allowed = [
-        "model",
-        "model_provider",
-        "model_reasoning_effort",
-        "model_reasoning_summary",
-    ];
-    let provider = table.get("model_provider").and_then(toml::Value::as_str);
-    let mut filtered = table
-        .iter()
-        .filter(|(key, _)| allowed.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect::<toml::Table>();
-    if let Some(provider) = provider.and_then(|name| {
-        table
-            .get("model_providers")
-            .and_then(toml::Value::as_table)
-            .and_then(|providers| providers.get(name))
-    }) {
-        let safe_provider = provider
-            .as_table()
-            .map(|provider| {
-                provider
-                    .iter()
-                    .filter(|(key, _)| {
-                        matches!(
-                            key.as_str(),
-                            "name" | "base_url" | "wire_api" | "query_params"
-                        )
-                    })
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        filtered.insert(
-            "model_providers".into(),
-            toml::Value::Table(toml::Table::from_iter([(
-                filtered
-                    .get("model_provider")
-                    .and_then(toml::Value::as_str)
-                    .unwrap_or_default()
-                    .into(),
-                toml::Value::Table(safe_provider),
-            )])),
-        );
-    }
-    if filtered.is_empty() {
+    let safe = codex_safe_config(&text.parse().map_err(std::io::Error::other)?);
+    if safe.is_empty() {
         return Ok(());
     }
     std::fs::write(
         destination,
-        toml::to_string(&filtered).map_err(std::io::Error::other)?,
+        toml::to_string(&safe).map_err(std::io::Error::other)?,
     )
+}
+
+/// The user's model and provider choice, with nothing that could carry a literal credential.
+fn codex_safe_config(user: &toml::Table) -> toml::Table {
+    let pick = |table: &toml::Table, keys: &[&str]| -> toml::Table {
+        keys.iter()
+            .filter_map(|key| Some((key.to_string(), table.get(*key)?.clone())))
+            .collect()
+    };
+    let provider = user
+        .get("model_provider")
+        .and_then(toml::Value::as_str)
+        .and_then(|name| {
+            let table = user.get("model_providers")?.get(name)?.as_table()?;
+            let mut provider = pick(table, &CODEX_PROVIDER_KEYS);
+            if let Some(toml::Value::String(url)) = provider.get_mut("base_url") {
+                *url = without_url_credentials(url);
+            }
+            let named = toml::Table::from_iter([(name.to_string(), provider.into())]);
+            Some(("model_providers".to_string(), named.into()))
+        });
+    pick(user, &CODEX_MODEL_KEYS)
+        .into_iter()
+        .chain(provider)
+        .collect()
+}
+
+/// A URL that does not parse is dropped whole, so codex fails rather than guess at it.
+fn without_url_credentials(url: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(url) else {
+        return String::new();
+    };
+    if parsed.username().is_empty() && parsed.password().is_none() && parsed.query().is_none() {
+        return url.to_string();
+    }
+    // Both fail only for a URL with no host, which holds no user or password.
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.to_string()
 }
 
 fn spawn_relay(
@@ -2702,6 +2729,37 @@ fn owes_first_turn(log: &[SessionLogEntry]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_codex_leads_config_carries_no_literal_credential() {
+        let user = r#"
+            model = "m"
+            model_provider = "corp"
+            approval_policy = "never"
+            [model_providers.corp]
+            base_url = "https://user:sk-url@llm.example/v1?api-key=sk-query"
+            wire_api = "responses"
+            env_key = "CORP_KEY"
+            experimental_bearer_token = "sk-bearer"
+            query_params = { api-key = "sk-params" }
+            http_headers = { Authorization = "sk-header" }
+            env_http_headers = { X-Key = "CORP_HEADER" }
+            [model_providers.other]
+            base_url = "https://other.example"
+        "#;
+        let safe = super::codex_safe_config(&user.parse().unwrap());
+        let expected: toml::Table = r#"
+            model = "m"
+            model_provider = "corp"
+            [model_providers.corp]
+            base_url = "https://llm.example/v1"
+            wire_api = "responses"
+            env_key = "CORP_KEY"
+        "#
+        .parse()
+        .unwrap();
+        assert_eq!(safe, expected);
+    }
+
     use super::*;
     use crate::runtime::sessions::delivery::INGRESS_CAPACITY;
 

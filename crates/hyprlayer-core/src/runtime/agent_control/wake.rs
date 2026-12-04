@@ -915,24 +915,20 @@ impl Waiter {
 
     async fn wait_out_lead_switch(&self) -> Option<OwnedMutexGuard<()>> {
         let (rt, _) = self.lead_caller().await?;
-        let key = format!("lead:{}", self.project);
-        Some(rt.agent_spawn_locks.acquire(&key).await)
+        Some(rt.agent_control().lock_lead(&self.project).await)
     }
 
     /// Who took over from a retired Lead. One a person has since resumed hears for itself.
     async fn successor(&self) -> Option<AgentCaller> {
         let (rt, id) = self.lead_caller().await?;
         let db = rt.db.clone();
-        blocking(move || match db.session_person_stopped(&id)? {
-            true => db.lead_successor(&id),
-            false => Ok(None),
-        })
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("{}: its successor is unreadable: {e}", self.caller.id());
-            None
-        })
-        .map(|session_id| AgentCaller::Session { session_id })
+        blocking(move || db.lead_replacement(&id))
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("{}: its successor is unreadable: {e}", self.caller.id());
+                None
+            })
+            .map(|session_id| AgentCaller::Session { session_id })
     }
 
     fn forward_to(&self, successor: AgentCaller, text: String) {
