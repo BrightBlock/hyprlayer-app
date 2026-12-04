@@ -466,6 +466,14 @@ fn gpui_workstreams() {
         expanded && alone && left && dropped && kept && d["shell"]["tabs"]["focused"] == json!(2),
         json!({}),
     );
+    let split = shell.click("tab-split:2") && shell.click("menu:split:down");
+    let (three, _) = shell.wait(SETTLE, |d| tab_counts(d) == [3, 1, 1]);
+    let (closed, _) = press(&mut shell, &mut chords, "tab.close");
+    j.guard(
+        "the split menu splits a pane that has room",
+        split && three && closed && shell.wait(SETTLE, |d| tab_counts(d) == [3, 1]).0,
+        json!({}),
+    );
     shell.nav(|_, window, cx| {
         window.dispatch_action(Box::new(hyprlayer_desktop::keymap::PaneClose), cx)
     });

@@ -1,11 +1,14 @@
 //! The pane grid: each leaf is a tab strip over the active tab's view.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -17,7 +20,7 @@ use hyprlayer_ui::icon::{dot, icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis};
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{menu_item, menu_row, sized_menu, tracked, Tracker};
+use hyprlayer_ui::track::{menu_item, menu_row, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
 
 use crate::features::session::composer;
@@ -28,6 +31,9 @@ use crate::navigation::drawer::css;
 use crate::navigation::Navigation;
 use crate::tabs::seed;
 use crate::tabs::tree::{can_split_extent, split_floor, Dir, Layout, Tab, SESSION};
+
+/// Pane sizes by pane id.
+pub(crate) type PaneSizes = Rc<RefCell<HashMap<u32, gpui::Size<Pixels>>>>;
 
 /// A "Split pane" menu row: `ContextMenuItem` with its icon, chord and hint.
 fn split_row(
@@ -538,7 +544,7 @@ impl Navigation {
                         }
                     };
                 let split = |id, label, glyph, chord, dir| {
-                    let room = nav.read(cx).can_split(pane, dir, window, cx);
+                    let room = nav.read(cx).can_split(pane, dir, window);
                     let hint = (!room).then_some("Not enough room");
                     split_row(
                         id,
@@ -592,11 +598,11 @@ impl Navigation {
     }
 
     /// `canSplit`: whether the painted pane has room for another beside it.
-    pub(crate) fn can_split(&self, pane: u32, dir: Dir, window: &Window, cx: &App) -> bool {
-        Tracker::find(cx, &format!("pane:{pane}")).is_some_and(|b| {
+    pub(crate) fn can_split(&self, pane: u32, dir: Dir, window: &Window) -> bool {
+        self.pane_sizes.borrow().get(&pane).is_some_and(|size| {
             let extent = match dir {
-                Dir::Row => b.size.width,
-                Dir::Col => b.size.height,
+                Dir::Row => size.width,
+                Dir::Col => size.height,
             };
             can_split_extent(css(window, extent))
         })
@@ -1025,6 +1031,15 @@ impl Navigation {
                     .child(icon(Key::Close, Size::Sm)),
             )
         });
+        let sizes = self.pane_sizes.clone();
+        let measure = gpui::canvas(
+            move |bounds, _, _| {
+                sizes.borrow_mut().insert(pane, bounds.size);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         tracked(
             format!("pane:{pane}"),
             div()
@@ -1033,6 +1048,7 @@ impl Navigation {
                 .flex()
                 .flex_col()
                 .min_w_0()
+                .child(measure)
                 .child(
                     div()
                         .h(zpx(40.0))

@@ -420,6 +420,11 @@
           "evidence": {}
         },
         {
+          "guard": "the split menu splits a pane that has room",
+          "ok": true,
+          "evidence": {}
+        },
+        {
           "guard": "pane.close (no default chord) merges the pane's tabs into its sibling",
           "ok": true,
           "evidence": {

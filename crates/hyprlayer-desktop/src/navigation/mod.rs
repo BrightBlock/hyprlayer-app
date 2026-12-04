@@ -288,6 +288,8 @@ pub struct Navigation {
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
     /// The workstream and pane "Expand pane" shows alone.
     pub(crate) zoom: Option<(String, u32)>,
+    /// Each pane's size as last laid out, which a menu or chord reads before the next frame.
+    pub(crate) pane_sizes: crate::tabs::view::PaneSizes,
     /// Set while an agent split's handle is held.
     pub(crate) split_from: Option<crate::tabs::view::SplitFrom>,
     /// What each open agent tab's pill last painted, so only a change re-renders the shell.
@@ -612,6 +614,7 @@ impl Navigation {
             status_open: false,
             tab_scroll: HashMap::new(),
             zoom: None,
+            pane_sizes: Default::default(),
             split_from: None,
             tab_pills: HashMap::new(),
             tab_glides: None,
@@ -1499,7 +1502,7 @@ impl Navigation {
 
     pub(crate) fn on_split(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.current_tabs().map(|(_, t)| t.focused);
-        if !focused.is_some_and(|pane| self.can_split(pane, dir, window, cx)) {
+        if !focused.is_some_and(|pane| self.can_split(pane, dir, window)) {
             return;
         }
         let engine = self.new_tab_engine(cx);
