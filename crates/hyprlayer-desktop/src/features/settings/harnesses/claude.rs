@@ -33,7 +33,7 @@ use crate::catalog::{
     ModelOption, DEFAULT_EFFORT_KEY, DEFAULT_MODEL_KEY,
 };
 use crate::effects::Effect;
-use crate::query::Query;
+use crate::query::{sign_in_stale, Query};
 
 const CHROME_DOCS: &str = "https://code.claude.com/docs/en/chrome";
 const CLAUDE_SETTINGS_REL: &str = ".claude/settings.json";
@@ -229,6 +229,9 @@ impl ClaudeTab {
                     |c| async move { c.claude_auth_status().await },
                     cx,
                 );
+                q.update(cx, |q, cx| {
+                    q.reread_on_focus(|s| sign_in_stale(s.connected), cx)
+                });
                 cx.observe(&q, |_, _, cx| cx.notify()).detach();
                 q
             })

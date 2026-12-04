@@ -443,7 +443,7 @@ export function useGithubOwners(enabled = true) {
       return result.state === "ready" ? result.owners : [];
     },
     enabled,
-    staleTime: 10 * 60_000,
+    staleTime: (query) => (query.state.data?.length ? 10 * 60_000 : 0),
   });
 }
 
@@ -619,7 +619,7 @@ export function useGithubUsername() {
   return useQuery({
     queryKey: ["github-username"],
     queryFn: () => unwrap(commands.githubUsername()),
-    staleTime: 10 * 60_000,
+    staleTime: (query) => (query.state.data ? 10 * 60_000 : 0),
   });
 }
 
@@ -1845,12 +1845,16 @@ export function useSetOllamaDefaultModel() {
   });
 }
 
+// A sign-in or account switch happens outside the app. A signed-out answer is only good long
+// enough not to spawn the CLI on every mount.
+const signInStaleTime = (signedIn: boolean) => (signedIn ? 5 * 60_000 : 10_000);
+
 export function useClaudeAuthStatus(enabled = true) {
   return useQuery({
     queryKey: ["claude-auth-status"],
     queryFn: () => unwrap(commands.claudeAuthStatus()),
     enabled,
-    staleTime: 5 * 60_000,
+    staleTime: (query) => signInStaleTime(query.state.data?.connected ?? false),
   });
 }
 
@@ -1859,7 +1863,7 @@ export function useCodexProbe(enabled = true) {
     queryKey: ["codex-probe"],
     queryFn: () => unwrap(commands.codexProbe()),
     enabled,
-    staleTime: 5 * 60_000,
+    staleTime: (query) => signInStaleTime(Boolean(query.state.data?.auth.method)),
   });
 }
 
@@ -1890,7 +1894,7 @@ export function useClaudeProbe(enabled = true) {
     queryKey: ["claude-probe"],
     queryFn: () => unwrap(commands.claudeProbe()),
     enabled,
-    staleTime: 5 * 60_000,
+    staleTime: (query) => signInStaleTime(Boolean(query.state.data?.models.length)),
   });
 }
 

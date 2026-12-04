@@ -609,7 +609,6 @@ fn gpui_discover() {
     j.step("forty repos scroll in the list, under a fixed header, rail and footer");
     set_repos(&gh_state, &many(40));
     reopen(&mut shell);
-    shell.click("discover:refresh");
     let (read, d) = shell.wait(SETTLE, |d| read_landed(d, 5));
     let (first, last) = (
         "discover:repo:spread/repo-01",
@@ -625,7 +624,7 @@ fn gpui_discover() {
         .map(|id| painted(d, id))
     };
     j.guard(
-        "all forty listed; the first row and the chrome paint, the last sits below the fold",
+        "reopened after an empty list, all forty are read without Refresh; the first row and the chrome paint, the last sits below the fold",
         read && rows(&d).len() == 40
             && painted(&d, first)
             && !painted(&d, last)

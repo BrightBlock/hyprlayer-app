@@ -75,6 +75,11 @@ pub enum Notice {
 
 impl EventEmitter<Notice> for Connection {}
 
+/// The window became active again.
+pub struct Focused;
+
+impl EventEmitter<Focused> for Connection {}
+
 enum Msg {
     Attached {
         generation: u64,

@@ -2,6 +2,7 @@
 //! `auth.json`), the models the composer offers, their defaults, and installing OpenCode.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -67,6 +68,8 @@ impl OpenCodeTab {
             |c| async move { c.opencode_auth_list().await },
             cx,
         );
+        // Reading it spawns nothing: it is `auth.json`.
+        auth.update(cx, |q, cx| q.reread_on_focus(|_| Duration::ZERO, cx));
         // A refresh that lands while "Add models" is open reaches its lists.
         cx.observe(&catalog, |this: &mut Self, _, cx| {
             if let Some(picker) = this.picker.as_ref().and_then(|p| p.upgrade()) {

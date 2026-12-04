@@ -115,7 +115,7 @@ async function pick(label: string, option: string) {
 
 beforeEach(() => {
   b.getBootstrap.mockReturnValue(ok({ settings: {}, binaries: [] }));
-  b.claudeProbe.mockReturnValue(ok({ models: null }));
+  b.claudeProbe.mockReturnValue(ok({ models: [] }));
   b.deriveGoal.mockImplementation(() => ok(SPEC));
   b.startGoal.mockReturnValue(ok(goal()));
   b.getDoc.mockReturnValue(ok({ content: CONTENT, mtimeMs: 5 }));

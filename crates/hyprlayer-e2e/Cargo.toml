@@ -311,6 +311,10 @@ name = "gpui_discover"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_sign_in_focus"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_library"
 required-features = ["gpui"]
 

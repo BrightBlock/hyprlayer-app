@@ -354,7 +354,7 @@
       "step": "forty repos scroll in the list, under a fixed header, rail and footer",
       "guards": [
         {
-          "guard": "all forty listed; the first row and the chrome paint, the last sits below the fold",
+          "guard": "reopened after an empty list, all forty are read without Refresh; the first row and the chrome paint, the last sits below the fold",
           "ok": true,
           "evidence": {
             "rows": 40,
