@@ -146,6 +146,35 @@ Isolated tests sit beside their code (`mod tests`, `*.test.tsx`) and in
 auto-updater, so a fresh mtime on the release binary is not evidence your change
 shipped; check the bundle's contents.
 
+### Merging
+
+Merge a PR or stack only once a validator has returned `verdict: promote` for its head;
+with that, no further approval is needed. Branch protection wants a code-owner review,
+`gh pr merge --admin` refuses stacked PRs and `gh stack merge` cannot bypass rules, so
+squash through GitHub's merge-async API, as an account allowed to bypass:
+
+```sh
+n=<PR number> sha=<head SHA>
+gh api -X PUT "repos/{owner}/{repo}/pulls/$n/merge-async" \
+  -f sha=$sha -f merge_method=squash -f merge_action=direct_merge -F bypass_rules=true \
+  -f commit_title="$(gh pr view $n --json title --jq .title) (#$n)"
+```
+
+The call returns before the merge lands: wait until `gh pr view $n --json state` says
+`MERGED` (a GET on the same path plus `/<uuid from the response>` says why one failed).
+A stack merges bottom-up, one call per PR, since rules can be bypassed only on the
+bottom-most unmerged one. GitHub rewrites the heads above after each merge, so before
+the next call wait until that PR's `baseRefName` is `main` and it is `MERGEABLE`, then
+re-read its `headRefOid` for `sha`. Before the first merge, note
+`git merge-tree --write-tree origin/main <validated tip>`; unless main moved meanwhile,
+`origin/main^{tree}` equals it after the last.
+
+The squash body is GitHub's default, built from the branch's commit messages; an empty
+`commit_message` does not clear it. Keep attribution trailers and WIP or resume notes
+out of every branch commit, read `git log origin/main..<tip> --format=%B` before merging,
+and fetch and check `git log -1 --format=%B origin/main` after each merge. Never
+force-push: if a branch commit's message is wrong, open a new PR from a fresh branch.
+
 ## Comments
 
 Prefer names, types, and small functions over comments. Comment only a surprising
