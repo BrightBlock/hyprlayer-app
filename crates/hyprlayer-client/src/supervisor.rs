@@ -141,20 +141,23 @@ pub async fn connect(
                 replace_own_server(client, app_config_dir, app_data_dir, app_log_dir).await
             }
             Outcome::Connected { client, .. } => {
-                let expected = provision::sha256_file(&server_binary());
+                let own = own_server();
+                let expected = provision::sha256_file(&own.path);
                 if replaces_own_build(
                     client.server_semver(),
-                    SERVER_VERSION,
+                    &own.version,
                     client.server_build(),
                     expected.as_deref(),
                 ) {
                     log::warn!(
-                        "replacing the running server {}: this app ships {SERVER_VERSION}",
-                        server_version::describe(client.server_semver())
+                        "replacing the running server {}: this app starts {}",
+                        server_version::describe(client.server_semver()),
+                        own.version
                     );
                     replace_own_server(client, app_config_dir, app_data_dir, app_log_dir).await
                 } else {
-                    let fit = server_version::exact_fit(client.server_semver());
+                    let fit =
+                        server_version::exact_fit_against(client.server_semver(), &own.version);
                     let outdated = is_outdated(fit, &client, expected.as_deref());
                     Outcome::Connected { client, outdated }
                 }
@@ -951,19 +954,63 @@ fn read_runtime_fatal(app_data_dir: &Path, since: SystemTime) -> Option<AppError
     Some(AppError::from(wire))
 }
 
+const SERVER_FILE: &str = if cfg!(windows) {
+    "hyprlayer-server.exe"
+} else {
+    "hyprlayer-server"
+};
+
 /// Resolves the sibling `hyprlayer-server` binary next to this executable.
 /// Every install shape puts it there: cargo/`tauri dev` target dirs, the
 /// bundled sidecar, `/usr/bin` from the packages, and the dev-install scripts.
 fn server_binary() -> PathBuf {
-    let name = if cfg!(windows) {
-        "hyprlayer-server.exe"
-    } else {
-        "hyprlayer-server"
-    };
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
-        .unwrap_or_else(|| PathBuf::from(name))
+        .and_then(|exe| exe.parent().map(|dir| dir.join(SERVER_FILE)))
+        .unwrap_or_else(|| PathBuf::from(SERVER_FILE))
+}
+
+/// The server this app starts for its own profile, and the version it reports.
+#[derive(Debug, PartialEq)]
+struct OwnServer {
+    path: PathBuf,
+    version: String,
+}
+
+/// A remote dev install puts its server in this host's version slots and stops the
+/// profile's server, so whichever client restarts it must start that build, not an
+/// older one it bundles.
+fn own_server() -> OwnServer {
+    let bundled = OwnServer {
+        path: server_binary(),
+        version: SERVER_VERSION.to_string(),
+    };
+    match dirs::home_dir() {
+        Some(home) => newest_own_server(bundled, &home.join(".hyprlayer/server")),
+        None => bundled,
+    }
+}
+
+fn newest_own_server(bundled: OwnServer, slots: &Path) -> OwnServer {
+    let installed: Vec<OwnServer> = std::fs::read_dir(slots)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path().join(SERVER_FILE);
+            let version = entry.file_name().into_string().ok()?;
+            path.is_file().then_some(OwnServer { path, version })
+        })
+        .collect();
+    let newer = server_version::newer_dev_build(
+        &bundled.version,
+        installed.iter().map(|slot| slot.version.as_str()),
+    )
+    .map(str::to_string);
+    installed
+        .into_iter()
+        .find(|slot| Some(&slot.version) == newer.as_ref())
+        .unwrap_or(bundled)
 }
 
 /// Where a spawned server's stderr file is, and where this spawn starts in it.
@@ -1118,7 +1165,7 @@ async fn spawn_and_connect(
     app_data_dir: &Path,
     app_log_dir: &Path,
 ) -> Outcome {
-    let bin = server_binary();
+    let bin = own_server().path;
     #[cfg(debug_assertions)]
     warn_if_server_predates_sources(&bin);
     // Two seconds of slack for coarse filesystem timestamps.
@@ -1351,6 +1398,75 @@ mod tests {
         assert!(app_set.contains(&"WEBKIT_DISABLE_DMABUF_RENDERER".to_string()));
         let user_set = removed(&[]);
         assert!(!user_set.iter().any(|key| key.starts_with("WEBKIT_")));
+    }
+
+    fn install(root: &Path, version: &str) -> OwnServer {
+        let path = root.join(version).join(SERVER_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, version).unwrap();
+        OwnServer {
+            path,
+            version: version.to_string(),
+        }
+    }
+
+    fn bundled(version: &str) -> OwnServer {
+        OwnServer {
+            path: PathBuf::from("/app").join(SERVER_FILE),
+            version: version.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_dev_app_starts_the_newer_dev_build_a_remote_install_put_in_a_slot() {
+        let slots = tempfile::tempdir().unwrap();
+        install(slots.path(), "999.1.0+dev.100.aaaaaaaa");
+        let newer = install(slots.path(), "999.1.0+dev.102.cccccccc");
+        assert_eq!(
+            newest_own_server(bundled("999.1.0+dev.101.bbbbbbbb"), slots.path()),
+            newer
+        );
+    }
+
+    #[test]
+    fn a_dev_app_starts_its_own_server_when_no_slot_is_newer_or_runnable() {
+        let slots = tempfile::tempdir().unwrap();
+        install(slots.path(), "999.1.0+dev.100.aaaaaaaa");
+        std::fs::create_dir_all(slots.path().join("999.1.0+dev.105.eeeeeeee")).unwrap();
+        let own = "999.1.0+dev.101.bbbbbbbb";
+        assert_eq!(newest_own_server(bundled(own), slots.path()), bundled(own));
+        assert_eq!(
+            newest_own_server(bundled(own), &slots.path().join("none")),
+            bundled(own)
+        );
+    }
+
+    #[test]
+    fn a_release_app_starts_its_own_server_whatever_the_slots_hold() {
+        let slots = tempfile::tempdir().unwrap();
+        install(slots.path(), "999.1.0+dev.102.cccccccc");
+        install(slots.path(), "999.2.0");
+        assert_eq!(
+            newest_own_server(bundled("999.1.0"), slots.path()),
+            bundled("999.1.0")
+        );
+    }
+
+    #[test]
+    fn a_running_older_dev_build_is_replaced_by_the_newer_slot_not_kept_for_the_bundle() {
+        let (running, slot) = ("999.1.0+dev.100.aaaaaaaa", "999.1.0+dev.102.cccccccc");
+        assert!(replaces_own_build(
+            Some(running),
+            slot,
+            Some("sha-running"),
+            Some("sha-slot")
+        ));
+        assert!(!replaces_own_build(
+            Some(slot),
+            slot,
+            Some("sha-slot"),
+            Some("sha-slot")
+        ));
     }
 
     fn host() -> Host {

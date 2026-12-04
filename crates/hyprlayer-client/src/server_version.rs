@@ -103,6 +103,23 @@ pub fn newest_usable<'a>(installed: impl IntoIterator<Item = &'a str>) -> Option
         .map(|(_, name)| name)
 }
 
+/// The newest installed dev build that the commit count puts ahead of `own`. Only a dev
+/// build asks: a release app always starts the server it ships.
+pub fn newer_dev_build<'a>(
+    own: &str,
+    installed: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    dev_commits(own)?;
+    installed
+        .into_iter()
+        .filter(|name| {
+            dev_commits(name).is_some()
+                && name.trim() != own
+                && exact_fit_against(Some(name), own) == Fit::Current
+        })
+        .max_by_key(|name| (parse(name), dev_commits(name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +223,32 @@ mod tests {
         let installed = ["0.0.1", "not-a-version", MIN_SERVER_VERSION, "999.0.0"];
         assert_eq!(newest_usable(installed), Some("999.0.0"));
         assert_eq!(newest_usable(["0.0.1", "junk"]), None);
+    }
+
+    #[test]
+    fn a_dev_app_starts_the_newest_installed_dev_build_ahead_of_its_own() {
+        let installed = [DEV_100, DEV_101, "999.1.0+dev.102.dddddddd", "junk"];
+        assert_eq!(
+            newer_dev_build(DEV_101, installed),
+            Some("999.1.0+dev.102.dddddddd")
+        );
+        assert_eq!(
+            newer_dev_build(DEV_100, ["999.2.0+dev.150.eeeeeeee", DEV_101]),
+            Some("999.2.0+dev.150.eeeeeeee")
+        );
+    }
+
+    #[test]
+    fn a_dev_app_keeps_its_own_server_over_older_equal_and_unordered_installs() {
+        let same_count_other_branch = "999.1.0+dev.101.cccccccc";
+        let installed = [DEV_100, DEV_101, same_count_other_branch, DEV_A, RELEASE];
+        assert_eq!(newer_dev_build(DEV_101, installed), None);
+        assert_eq!(newer_dev_build(DEV_101, ["999.2.0"]), None);
+    }
+
+    #[test]
+    fn a_release_app_never_starts_an_installed_dev_build() {
+        assert_eq!(newer_dev_build(RELEASE, [DEV_101]), None);
+        assert_eq!(newer_dev_build(DEV_A, [DEV_101]), None);
     }
 }
