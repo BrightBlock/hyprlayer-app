@@ -2070,6 +2070,7 @@ impl Render for Composer {
                 .bg(t.panel)
                 .shadow_lg()
                 .typed(Type::Body)
+                .map(keep_clear)
                 .child(
                     div()
                         .border_b_1()
