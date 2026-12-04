@@ -142,8 +142,7 @@ fn gpui_worktree() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_worktree", &sandbox);
-    #[cfg(unix)]
-    let _claude = sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::SESSION_LIFECYCLE);
+    hyprlayer_e2e::goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo(
         "demo",
         &[
@@ -454,7 +453,6 @@ fn gpui_worktree() {
     commit_step(
         &mut j, &io, &mut shell, &client, &sandbox, &ws, &other, &worktree,
     );
-    #[cfg(unix)] // windows: the stub engine is a `#!/bin/sh` script
     cli_step(&mut j, &io, &mut shell, &client, &sandbox, &other_view);
     folder_step(&mut j, &io, &mut shell, &client, &sandbox);
 
@@ -501,7 +499,6 @@ fn commit_step(
         .handle()
         .block_on(client.list_sessions(ws.to_string()))
         .expect("list_sessions");
-    // On windows the launch fails with no harness, but the start still made its row.
     let commits: Vec<_> = sessions
         .iter()
         .filter(|s| s.stage == Stage::Commit)
@@ -522,15 +519,9 @@ fn commit_step(
             && commits.len() == 1,
         json!({ "at_press": at_press, "rebuilt": rebuilt, "commit_sessions": commits.len() }),
     );
-    #[cfg(unix)]
     let reached = reuse(j, io, shell, client, sandbox, ws, &key);
-    #[cfg(not(unix))] // windows: no stub agent runs, so the session never takes a turn
-    let reached = {
-        let _ = sandbox;
-        true
-    };
     j.guard(
-        "with a stub agent (unix), its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
+        "with the stub agent, its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
         reached,
         json!({}),
     );
@@ -538,7 +529,6 @@ fn commit_step(
 
 /// `launchActionInCli`: with the multiplexer's CLI default, Commit and Ship each open an agent
 /// tab that types the stage's prompt, and a Commit while one is busy focuses it.
-#[cfg(unix)]
 fn cli_step(
     j: &mut Journey,
     io: &Io,
@@ -551,14 +541,14 @@ fn cli_step(
     use hyprlayer_core::pipeline::{self, ActionPromptBodies};
     use hyprlayer_core::{Harness, Stage};
     use hyprlayer_e2e::agent_stub::{
-        delivered, install, launch_log, lines, set_engine, update_settings, PTY_CLAUDE,
+        delivered, launch_log, lines, set_engine, stage_pty_hook_claude, update_settings,
     };
     use hyprlayer_e2e::keystrokes;
 
     j.step("with the CLI default, Commit and Ship open a claude-code tab typing the stage's prompt, and a busy Commit is focused, not doubled");
     let (ws, base) = (text(view, "/item/id"), text(view, "/item/baseBranch"));
     let worktree = Path::new(&text(view, "/item/worktreePath")).to_path_buf();
-    let pty_claude = install(sandbox, "pty-claude", PTY_CLAUDE);
+    let pty_claude = stage_pty_hook_claude(sandbox, env!("CARGO_BIN_EXE_pty_hook_claude"));
     io.handle().block_on(async {
         set_engine(j, client, "claude-code", &pty_claude, &[]).await;
         update_settings(j, client, |s| s.multiplexer.enabled = true).await;
@@ -647,8 +637,8 @@ fn cli_step(
             .block_on(client.terminal_write(commit.clone(), keystrokes(line)))
             .is_ok()
     };
-    let ran = write("hold\n") && state(PtyAgentState::Working);
-    let failed = write("fail\n") && state(PtyAgentState::Idle);
+    let ran = write("hold\r") && state(PtyAgentState::Working);
+    let failed = write("fail\r") && state(PtyAgentState::Idle);
     // The runtime events reach the desktop as it runs.
     shell.wait(Duration::from_secs(2), |_| false);
     let first = (d["shell"]["tabs"]["panes"][0]["tabs"].as_array())
@@ -657,7 +647,11 @@ fn cli_step(
         .unwrap_or_default();
     let left = shell.show_tab(first as u32) && shell.wait(SETTLE, |d| active(d).1 != "Commit").0;
     let (_, rerun) = shell.chord("ws.commit");
-    let (doubled, d) = shell.wait(SETTLE, |d| agent_tabs(d, "Commit").len() == 2);
+    let (doubled, d) = shell.wait(SETTLE, |d| {
+        agent_tabs(d, "Commit").len() == 2
+            && active(d).1 == "Commit"
+            && active(d).2["terminalId"].is_string()
+    });
     j.guard(
         "within the launch window, a Commit whose turn ran and failed is done, so Commit opens a new tab",
         ran && failed && left && rerun && doubled,
@@ -676,7 +670,7 @@ fn cli_step(
     // A prompt up keeps it busy past any launch window, once the desktop has its report.
     let asked = io
         .handle()
-        .block_on(client.terminal_write(commit.clone(), keystrokes("ask\n")))
+        .block_on(client.terminal_write(commit.clone(), keystrokes("ask\r")))
         .is_ok()
         && shell
             .wait(SETTLE, |d| {
@@ -763,7 +757,6 @@ fn commit_tabs(dump: &Value) -> Vec<String> {
         .collect()
 }
 
-#[cfg(unix)]
 fn reuse(
     j: &mut Journey,
     io: &Io,
@@ -804,7 +797,11 @@ fn reuse(
         .expect("encode the prompt")
         .trim_matches('"')
         .to_string();
-    let log = sandbox.root.join("harness.log");
+    let log = sandbox
+        .root
+        .join("goal-control")
+        .join(key)
+        .join("stdin.log");
     let delivered = io.handle().block_on(hyprlayer_e2e::eventually(SETTLE, || {
         read(&log).contains(&escaped)
     }));
@@ -916,8 +913,7 @@ fn ship_step(j: &mut Journey, io: &Io, shell: &mut Shell, client: &RpcClient, ws
     let after = live_ships(io, client, ws);
     j.guard(
         "each Ship opens the Ship tab, and one Ship session stays live",
-        // windows: no harness, so the launch fails and no Ship session stays live.
-        first && second && (!cfg!(unix) || (one && after.len() == 1)),
+        first && second && one && after.len() == 1,
         json!({ "live_ship_sessions": after.len() }),
     );
 }

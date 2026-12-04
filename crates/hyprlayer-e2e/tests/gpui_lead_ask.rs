@@ -13,8 +13,8 @@ use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, install, set_engine, set_level, tool_failed, tool_text, update_settings,
-    McpDriver, PTY_CLAUDE,
+    agent_env, env_var, set_engine, set_level, stage_pty_hook_claude, tool_failed, tool_text,
+    update_settings, McpDriver,
 };
 use hyprlayer_e2e::desktop::{notified, notified_since, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -430,7 +430,7 @@ fn gpui_lead_ask() {
     );
 
     j.step("an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect");
-    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    let pty_claude = stage_pty_hook_claude(&sandbox, env!("CARGO_BIN_EXE_pty_hook_claude"));
     io.handle().block_on(async {
         set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
         update_settings(&mut j, &client, |s| s.multiplexer.enabled = true).await;
@@ -532,7 +532,7 @@ fn gpui_lead_ask() {
     };
     let quit = io
         .handle()
-        .block_on(client.terminal_write(ended.clone(), hyprlayer_e2e::keystrokes("end\n")))
+        .block_on(client.terminal_write(ended.clone(), hyprlayer_e2e::keystrokes("end\r")))
         .is_ok();
     let deadline = std::time::Instant::now() + SETTLE;
     while listed_state(&io, &ended) != Some(PtyAgentState::Exited)

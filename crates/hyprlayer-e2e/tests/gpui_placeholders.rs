@@ -83,7 +83,7 @@ fn other_row(d: &Value) -> Option<String> {
 fn gpui_placeholders() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::SESSION_LIFECYCLE);
+    hyprlayer_e2e::goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_placeholders", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -97,12 +97,11 @@ fn gpui_placeholders() {
     let ws = io.handle().block_on(async {
         let view = create_workstream(&mut j, &client, &project, "Placeholders").await;
         let ws = text(&view, "/item/id");
-        // The stub asks its question on the first turn carrying `ASK_QUESTION`.
         let (session, _, stream, events) = client
             .start_stage_session_stream(
                 ws.clone(),
                 Stage::General,
-                "ASK_QUESTION please".into(),
+                "Ask a question".into(),
                 vec![],
                 StreamStartOpts {
                     harness: Some(Harness::Claude),
@@ -111,6 +110,7 @@ fn gpui_placeholders() {
             )
             .await
             .expect("start_stage_session");
+        hyprlayer_e2e::goal_stub::control_for(&sandbox, &session.id, "ask-question", "1");
         j.call(
             &client,
             Request::LaunchAndConverse {

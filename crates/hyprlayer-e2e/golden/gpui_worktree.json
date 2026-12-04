@@ -233,7 +233,7 @@
         },
         {
           "evidence": {},
-          "guard": "with a stub agent (unix), its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
+          "guard": "with the stub agent, its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
           "ok": true
         }
       ],

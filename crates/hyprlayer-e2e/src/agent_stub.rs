@@ -851,6 +851,16 @@ pub fn launch_log(sandbox: &Sandbox, key: &str) -> PathBuf {
     stub_dir(sandbox).join(key)
 }
 
+pub fn stage_pty_hook_claude(sandbox: &Sandbox, exe: &str) -> PathBuf {
+    let dir = sandbox.root.join("engines");
+    std::fs::create_dir_all(&dir).expect("create the engines dir");
+    let path = dir.join(format!("pty-claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::hard_link(exe, &path)
+        .or_else(|_| std::fs::copy(exe, &path).map(drop))
+        .expect("stage the PTY hook stub");
+    path
+}
+
 /// Writes an executable outside the sandbox's `bin`, for an engine command no binary pin names.
 pub fn install(sandbox: &Sandbox, name: &str, script: &str) -> PathBuf {
     let dir = sandbox.root.join("engines");
