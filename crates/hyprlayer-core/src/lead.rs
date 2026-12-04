@@ -63,8 +63,8 @@ pub fn default_rules() -> Vec<GuardrailRule> {
         ),
         (
             "lead-writes-no-code",
-            "The Lead writes no code",
-            "Every change, however small, goes to a spawned agent in its own workstream. The Lead never edits project files, switches branches, or commits in the main checkout.",
+            "Small changes only",
+            "The Lead may make trivial changes in a workstream it creates and still owns. Delegate non-trivial changes to an agent. Keep the main checkout read-only.",
         ),
     ]
     .into_iter()
@@ -77,10 +77,16 @@ pub fn default_rules() -> Vec<GuardrailRule> {
     .collect()
 }
 
-const RETIRED_RULE_TEXTS: [(&str, &str); 1] = [(
-    "briefs-open-with-goal",
-    "Every brief opens with the goal. When the poteto-mode skill is installed, agents run in it.",
-)];
+const RETIRED_RULE_TEXTS: [(&str, &str); 2] = [
+    (
+        "briefs-open-with-goal",
+        "Every brief opens with the goal. When the poteto-mode skill is installed, agents run in it.",
+    ),
+    (
+        "lead-writes-no-code",
+        "Every change, however small, goes to a spawned agent in its own workstream. The Lead never edits project files, switches branches, or commits in the main checkout.",
+    ),
+];
 
 /// Rewrites a stored default rule still holding the text a release retired; an edited one is the user's.
 pub fn refresh_retired_rules(rules: &mut [GuardrailRule]) -> bool {
@@ -93,12 +99,16 @@ pub fn refresh_retired_rules(rules: &mut [GuardrailRule]) -> bool {
             .find(|d| d.id == rule.id)
             .filter(|_| retired)
         {
+            rule.title = fresh.title.clone();
             rule.text = fresh.text.clone();
             changed = true;
         }
     }
     changed
 }
+
+/// Names the Lead's scratch folder to its shell.
+pub const LEAD_SCRATCH_ENV: &str = "HYPRLAYER_LEAD_SCRATCH";
 
 pub fn project_rules_path(checkout: &Path) -> PathBuf {
     checkout
@@ -132,7 +142,7 @@ pub fn agent(settings: &LeadSettings, project_rules: Option<&str>) -> SessionAge
         name: LEAD_AGENT_NAME,
         description: "Starts, checks and lands work in this project's workstreams.",
         prompt: Cow::Owned(prompt),
-        disallowed_tools: &["Edit", "Write", "NotebookEdit"],
+        disallowed_tools: &[],
         hooks: None,
     }
 }

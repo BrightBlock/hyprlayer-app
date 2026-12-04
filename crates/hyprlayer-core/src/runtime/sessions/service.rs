@@ -2133,7 +2133,7 @@ impl SessionService<'_> {
             }
             Harness::Claude => {
                 let claude = self.runtime.binaries.require(BinaryKind::Claude).await?;
-                let add_dirs = self.thoughts_add_dirs(project_path).await?;
+                let mut add_dirs = self.thoughts_add_dirs(project_path).await?;
                 let LaunchPolicy::Claude {
                     permission_mode,
                     mut allowed_tools,
@@ -2192,6 +2192,19 @@ impl SessionService<'_> {
                 // agent's own `git push` fails where a terminal's succeeds (ADR-0009 §7).
                 env.extend(self.runtime.environment.overlay_env());
                 env.extend(identity_env);
+                if session.lead {
+                    let scratch = self
+                        .runtime
+                        .agent_control()
+                        .write_scope_of(&session.id, project_path)
+                        .await?
+                        .scratch;
+                    env.push((
+                        lead::LEAD_SCRATCH_ENV.into(),
+                        scratch.to_string_lossy().into_owned(),
+                    ));
+                    add_dirs.push(scratch);
+                }
 
                 let (driver, rx) = ClaudeDriver::spawn(SpawnConfig {
                     claude_bin: claude,

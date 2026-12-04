@@ -367,6 +367,13 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE sessions ADD COLUMN person_stopped_at REAL;
     ",
+    "
+    CREATE TABLE lead_worktree_owners (
+        workstream_id TEXT PRIMARY KEY REFERENCES workstreams(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        revoked INTEGER NOT NULL DEFAULT 0
+    );
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
