@@ -539,7 +539,9 @@ fn gpui_add_project() {
             && filtered
             && descended
             && closed
-            && got.as_deref().is_some_and(|p| p.ends_with("/code/demo")),
+            && got
+                .as_deref()
+                .is_some_and(|p| Path::new(p).ends_with(Path::new("code").join("demo"))),
         json!({ "chosen": got }),
     );
 

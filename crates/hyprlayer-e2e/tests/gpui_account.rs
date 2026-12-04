@@ -4,6 +4,7 @@
 //! the popover is closed, a failed and a clean sign-out, another client's changes reach the
 //! button, and a dropped server keeps it shut. Needs `--features gpui`.
 
+#[cfg(unix)]
 use std::fs::Permissions;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
@@ -101,30 +102,27 @@ fn face(d: &Value) -> Value {
     })
 }
 
-/// The server reads `account.json` but can't delete it: a read-only dir on Unix, a read-only file
-/// on Windows, where a dir's mode doesn't guard its entries. Answers what to put back.
-fn block_delete(config: &Path) -> (std::path::PathBuf, Permissions) {
-    let target = if cfg!(unix) {
-        config.to_path_buf()
-    } else {
-        config.join("account.json")
-    };
-    let before = std::fs::metadata(&target)
-        .expect("read the permissions")
+/// The server can still read the account while its parent directory blocks deletion.
+#[cfg(unix)]
+fn block_delete(config: &Path) -> impl FnOnce() + '_ {
+    use std::os::unix::fs::PermissionsExt;
+    let before = std::fs::metadata(config)
+        .expect("read configuration directory permissions")
         .permissions();
-    #[cfg(unix)]
-    let blocked = {
-        use std::os::unix::fs::PermissionsExt;
-        Permissions::from_mode(0o555)
-    };
-    #[cfg(not(unix))]
-    let blocked = {
-        let mut p = before.clone();
-        p.set_readonly(true);
-        p
-    };
-    std::fs::set_permissions(&target, blocked).expect("block the delete");
-    (target, before)
+    std::fs::set_permissions(config, Permissions::from_mode(0o555)).expect("block the delete");
+    move || std::fs::set_permissions(config, before).expect("unblock the delete")
+}
+
+#[cfg(windows)]
+fn block_delete(config: &Path) -> impl FnOnce() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(config.join("account.json"))
+        .expect("hold the account file open without delete sharing");
+    move || drop(file)
 }
 
 async fn status(j: &mut Journey, client: &RpcClient) -> Value {
@@ -388,12 +386,12 @@ fn gpui_account() {
     );
 
     j.step("a failed sign-out shows its note until dismissed");
-    let (target, before) = block_delete(&sandbox.app_config);
+    let unblock_delete = block_delete(&sandbox.app_config);
     shell.click("account:sign-out");
     let (failed, d) = shell.wait(SETTLE, |d| {
         op(d, "signOut") == "failed" && painted(d, "account:sign-out-error")
     });
-    std::fs::set_permissions(&target, before).expect("unblock the delete");
+    unblock_delete();
     let read = io.handle().block_on(status(&mut j, &client));
     j.guard(
         "the note shows and the account stays signed in",

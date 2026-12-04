@@ -211,7 +211,7 @@
       "step": "a save the server refuses shows a dismissable error and keeps the list",
       "guards": [
         {
-          "guard": "the write fails on the read-only settings dir; the note shows, then dismisses",
+          "guard": "the blocked write fails; the note shows, then dismisses",
           "ok": true,
           "evidence": {
             "stored": [
@@ -228,7 +228,7 @@
       "step": "a branch type committed unchanged is saved again, as Tauri's editor does",
       "guards": [
         {
-          "guard": "Enter on an unchanged row sends the list, so the read-only dir refuses it",
+          "guard": "Enter on an unchanged row sends the list, so the blocked write fails",
           "ok": true,
           "evidence": {
             "sent": true,
