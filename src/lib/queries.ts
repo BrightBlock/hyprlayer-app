@@ -534,7 +534,8 @@ export function useRecentRepos(enabled = true) {
     queryKey: ["recent-repos"],
     queryFn: () => unwrap(commands.listRecentRepos()),
     enabled,
-    staleTime: 5 * 60_000,
+    // Signed out and a failed `gh` call both read as an empty list, so an empty one is never fresh.
+    staleTime: (query) => (query.state.data?.length ? 5 * 60_000 : 0),
   });
 }
 

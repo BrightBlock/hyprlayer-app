@@ -637,7 +637,14 @@ impl Reads {
 }
 
 /// `useRecentRepos`' `staleTime`.
-const RECENTS_STALE: Duration = Duration::from_secs(300);
+fn recents_stale(last: Option<&Vec<GithubRepo>>) -> Duration {
+    last.filter(|repos| !repos.is_empty())
+        .map_or(Duration::ZERO, |_| Duration::from_secs(300))
+}
+
+fn refresh_recents(recents: &Entity<Query<(), Vec<GithubRepo>>>, cx: &mut App) {
+    recents.update(cx, |q, cx| q.refresh(recents_stale(q.last()), cx));
+}
 
 fn on(
     this: &WeakEntity<AddProject>,
@@ -941,7 +948,7 @@ impl AddProject {
             return;
         }
         if let Some(recents) = &self.recents {
-            recents.update(cx, |q, cx| q.refresh(RECENTS_STALE, cx));
+            refresh_recents(recents, cx);
             return;
         }
         let Ok(recents) = self.nav.update(cx, |nav, cx| nav.add_recents(cx)) else {
@@ -1453,8 +1460,9 @@ impl Navigation {
             let f = fetch(|c: Arc<RpcClient>, ()| async move { c.list_recent_repos().await });
             query(&connection, &io, &[], f, cx)
         });
-        recents.update(cx, |q, cx| q.refresh(RECENTS_STALE, cx));
-        recents.clone()
+        let recents = recents.clone();
+        refresh_recents(&recents, cx);
+        recents
     }
 
     /// `AddProjectDialog` on `mode`; `url` fills Clone's Repository URL, as `initialUrl` does.
