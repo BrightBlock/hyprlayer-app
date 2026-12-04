@@ -65,7 +65,8 @@ fn gpui_fonts() {
     #[cfg(target_os = "macos")]
     let platform: Arc<dyn gpui::PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
     #[cfg(not(target_os = "macos"))]
-    let platform = gpui_platform::current_platform(true).text_system();
+    // Windows headless mode uses NoopTextSystem. The test context still owns the windowing.
+    let platform = gpui_platform::current_platform(!cfg!(windows)).text_system();
     let cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform);
     cx.update(|cx: &mut App| {
         shell::init(cx);
