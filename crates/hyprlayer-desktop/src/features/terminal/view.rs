@@ -1366,9 +1366,12 @@ impl TerminalView {
             .map(|(cells, _)| {
                 let line: String = (cells.iter())
                     .filter(|cell| cell.wide != ghostty_vt::CellWide::SpacerTail)
-                    .map(|cell| match cell.text.is_empty() || cell.style.invisible {
-                        true => " ",
-                        false => &cell.text,
+                    .map(|cell| {
+                        if cell.text.is_empty() || cell.style.invisible {
+                            " "
+                        } else {
+                            &cell.text
+                        }
                     })
                     .collect();
                 line.trim_end().to_string()
