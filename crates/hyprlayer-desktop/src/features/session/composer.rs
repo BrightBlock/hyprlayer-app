@@ -60,6 +60,7 @@ use crate::connection::Connection;
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 use crate::format;
 use crate::io::Io;
+use crate::navigation::toast::keep_clear;
 use crate::tabs::tree::HANDOFF;
 
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
@@ -2069,6 +2070,7 @@ impl Render for Composer {
                 .bg(t.panel)
                 .shadow_lg()
                 .typed(Type::Body)
+                .map(keep_clear)
                 .child(
                     div()
                         .border_b_1()
@@ -2316,10 +2318,12 @@ impl Render for Composer {
         );
         div().px(zpx(16.)).pb(zpx(16.)).pt(zpx(8.)).child(
             div()
+                .relative()
                 .mx_auto()
                 .w(relative(0.9))
                 .flex()
                 .flex_col()
+                .map(keep_clear)
                 .when_some(self.error.clone(), |el, e| {
                     el.child(div().mb(zpx(8.)).typed(Type::Ui).text_color(t.bad).child(e))
                 })
