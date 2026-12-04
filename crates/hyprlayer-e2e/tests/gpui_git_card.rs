@@ -94,7 +94,7 @@ fn gpui_git_card() {
             ));
             shell.resize(window, 860.0);
             shell.nav(|n, _, cx| {
-                n.aside_width = AsideWidth::new(aside);
+                n.state.aside_width = AsideWidth::new(aside);
                 cx.notify();
             });
             shell.next_frames(1);

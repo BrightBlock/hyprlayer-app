@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { PROJECT_SIDEBAR_DEFAULT, PROJECT_SIDEBAR_MAX, PROJECT_SIDEBAR_MIN } from "./layout";
-import { LEAD_DOCK_MAX, LEAD_DOCK_MIN, useUiStore } from "./uiStore";
+import { DIFF_SIDEBAR_MAX, LEAD_DOCK_MAX, LEAD_DOCK_MIN, useUiStore } from "./uiStore";
 
 const KEY = "hyprlayer:ui";
 
@@ -38,6 +38,13 @@ describe("projects sidebar width", () => {
     localStorage.setItem(KEY, saved);
     await useUiStore.persist.rehydrate();
     expect(useUiStore.getState().sidebarWidth).toBe(320);
+  });
+
+  it("keeps the diff aside's width too", async () => {
+    useUiStore.getState().setDiffWidth(5000);
+    expect(persisted()).toMatchObject({ diffWidth: DIFF_SIDEBAR_MAX });
+    await rehydrateWith({ diffWidth: 520 });
+    expect(useUiStore.getState().diffWidth).toBe(520);
   });
 });
 

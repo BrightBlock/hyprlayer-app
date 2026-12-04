@@ -86,8 +86,8 @@ impl Default for SidebarWidth {
 }
 
 /// Tauri's `diffWidth`: the workstream aside's width in CSS px, `DIFF_SIDEBAR_MIN`..`MAX`.
-/// Kept out of `HostState`, since `partialize` leaves it out of the webview's stored keys.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct AsideWidth(f32);
 
 impl AsideWidth {
@@ -114,6 +114,7 @@ impl Default for AsideWidth {
 pub struct HostState {
     pub sidebar_collapsed: bool,
     pub sidebar_width: SidebarWidth,
+    pub aside_width: AsideWidth,
     pub collapsed_projects: BTreeSet<String>,
     pub collapsed_parents: BTreeSet<String>,
     /// In the order they were pinned.
@@ -254,7 +255,7 @@ impl ClientState {
 
 #[cfg(test)]
 mod tests {
-    use super::{HostState, SidebarWidth};
+    use super::{AsideWidth, HostState, SidebarWidth};
 
     #[test]
     fn the_sidebar_width_clamps_and_survives_a_round_trip() {
@@ -262,6 +263,7 @@ mod tests {
         assert_eq!(SidebarWidth::new(900.).get(), SidebarWidth::MAX);
         let dragged = HostState {
             sidebar_width: SidebarWidth::new(300.),
+            aside_width: AsideWidth::new(520.),
             ..Default::default()
         };
         let text = serde_json::to_string(&dragged).unwrap();
@@ -270,5 +272,6 @@ mod tests {
         assert_eq!(hand_edited.sidebar_width.get(), SidebarWidth::MAX);
         let old: HostState = serde_json::from_str("{}").unwrap();
         assert_eq!(old.sidebar_width.get(), 268.);
+        assert_eq!(old.aside_width.get(), 420.);
     }
 }

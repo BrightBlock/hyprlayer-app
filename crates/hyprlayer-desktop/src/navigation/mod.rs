@@ -61,7 +61,7 @@ use crate::features::terminal::{AgentState, Detected, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
-use crate::state::{AsideWidth, ClientState, HostState, Toggles};
+use crate::state::{ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
@@ -222,8 +222,6 @@ pub struct Navigation {
     pub pty_agents: Option<(String, PtyAgents, Subscription)>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
-    /// `diffWidth`, which the webview keeps for the run only.
-    pub aside_width: AsideWidth,
     /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
     pub aside_resize_from: Option<(f32, f32)>,
     pub sidebar_resize_from: Option<(f32, f32)>,
@@ -572,7 +570,6 @@ impl Navigation {
             scripts,
             pty_agents: None,
             changes: None,
-            aside_width: AsideWidth::default(),
             aside_resize_from: None,
             sidebar_resize_from: None,
             aside_view_chosen: false,
@@ -2009,11 +2006,11 @@ impl Render for Navigation {
                     .on_drag_move(cx.listener(Self::drag_sidebar))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|nav, _, _, _| nav.end_sidebar_drag()),
+                        cx.listener(|nav, _, _, _| nav.end_pane_drag()),
                     )
                     .on_mouse_up_out(
                         MouseButton::Left,
-                        cx.listener(|nav, _, _, _| nav.end_sidebar_drag()),
+                        cx.listener(|nav, _, _, _| nav.end_pane_drag()),
                     )
                     .child(self.render_sidebar(cx))
                     .child(

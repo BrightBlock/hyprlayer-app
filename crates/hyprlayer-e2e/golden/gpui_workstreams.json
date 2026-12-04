@@ -98,12 +98,12 @@
           }
         },
         {
-          "guard": "the dragged width is the run's own: the saved state keeps nothing about it",
+          "guard": "the dragged width is written once the drag lets go",
           "ok": true,
           "evidence": {
-            "width": 480.0,
             "savedKeys": [
               "aside_view",
+              "aside_width",
               "board_view",
               "changes_hidden",
               "collapsed_parents",

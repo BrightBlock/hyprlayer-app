@@ -314,7 +314,8 @@ pub fn aside(
     };
     let widen = move |next, _: &mut Window, cx: &mut App| {
         let _ = nav_entity.update(cx, |nav, cx| {
-            nav.aside_width = AsideWidth::new(next);
+            nav.state.aside_width = AsideWidth::new(next);
+            nav.save();
             cx.notify();
         });
     };
@@ -545,7 +546,7 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
     let view = aside_view(nav, cx);
     json!({
         "hidden": nav.state.changes_hidden,
-        "width": nav.aside_width.get(),
+        "width": nav.state.aside_width.get(),
         "view": view.as_str(),
         "segments": segments(nav, cx).iter().map(|v| v.as_str()).collect::<Vec<_>>(),
         "changesLabel": changes_label(nav, cx),
@@ -701,8 +702,8 @@ pub fn resize(
     };
     // The aside's right edge is the window's, so dragging left widens it.
     let next = AsideWidth::new(width + from - css(window, event.event.position.x));
-    if next != nav.aside_width {
-        nav.aside_width = next;
+    if next != nav.state.aside_width {
+        nav.state.aside_width = next;
         cx.notify();
     }
 }

@@ -118,9 +118,13 @@ impl Navigation {
         }
     }
 
-    /// The width is written once, when the drag lets go.
-    pub(crate) fn end_sidebar_drag(&mut self) {
-        if self.sidebar_resize_from.take().is_some() {
+    /// A dragged pane's width is written once, when the drag lets go.
+    pub(crate) fn end_pane_drag(&mut self) {
+        let (sidebar, aside) = (
+            self.sidebar_resize_from.take(),
+            self.aside_resize_from.take(),
+        );
+        if sidebar.or(aside).is_some() {
             self.save();
         }
     }
@@ -205,7 +209,7 @@ impl Navigation {
     /// panes their peek rather than running off the window. A docked page is at least
     /// `NARROW - RAIL - SidebarWidth::MAX` wide, so this never drops below the aside's minimum.
     pub fn docked_aside_width(&self) -> f32 {
-        drawer_width(self.aside_width.get(), self.page_width())
+        drawer_width(self.state.aside_width.get(), self.page_width())
     }
 
     /// The scrim and the open drawer, over the body row; the scrim sits right of the sidebar.
@@ -232,7 +236,7 @@ impl Navigation {
             Drawer::Project => None,
             Drawer::Library => None,
             Drawer::Diff => {
-                let width = drawer_width(self.aside_width.get(), self.page_width());
+                let width = drawer_width(self.state.aside_width.get(), self.page_width());
                 let item = (self.route.item().map(str::to_string))
                     .filter(|_| !crate::features::review::shown(self));
                 (item.and_then(|ws| crate::features::changes::panel(self, &ws, true, cx))).map(

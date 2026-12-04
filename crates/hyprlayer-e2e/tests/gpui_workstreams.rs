@@ -171,13 +171,13 @@ fn gpui_workstreams() {
         shown && hidden && back && wider == 520.0 && floor == 380.0 && offset == 480.0,
         json!({ "wider": wider, "floor": floor, "offGrab": offset }),
     );
-    // `partialize` leaves `diffWidth` out of the webview's stored keys, so the next launch is 420.
-    shell.wait(SETTLE, |_| !saved_host_state(&sandbox).is_empty());
-    let stored = saved_host_state(&sandbox);
+    let (kept, _) = shell.wait(SETTLE, |_| {
+        saved_width(&sandbox, "aside_width") == Some(480.0)
+    });
     j.guard(
-        "the dragged width is the run's own: the saved state keeps nothing about it",
-        !stored.iter().any(|key| key.contains("aside_width")),
-        json!({ "width": width(&shell.dump()), "savedKeys": stored }),
+        "the dragged width is written once the drag lets go",
+        kept,
+        json!({ "savedKeys": saved_host_state(&sandbox) }),
     );
 
     j.step("the projects sidebar's edge drags it within 180 to 360, and the width is saved");
@@ -199,7 +199,9 @@ fn gpui_workstreams() {
     let ceiling = drag_sidebar(400.0);
     let floor = drag_sidebar(-600.0);
     let restored = drag_sidebar(88.0);
-    let (saved, _) = shell.wait(SETTLE, |_| saved_sidebar_width(&sandbox) == Some(268.0));
+    let (saved, _) = shell.wait(SETTLE, |_| {
+        saved_width(&sandbox, "sidebar_width") == Some(268.0)
+    });
     j.guard(
         "dragging 60 right widens 268 to 328, it stops at 360 and 180, and the file keeps the last",
         (wider, ceiling, floor, restored) == (328.0, 360.0, 180.0, 268.0) && saved,
@@ -861,13 +863,13 @@ fn gpui_workstreams() {
 }
 
 /// The keys the one host entry of `native-client-state.json` holds, sorted.
-fn saved_sidebar_width(sandbox: &Sandbox) -> Option<f64> {
+fn saved_width(sandbox: &Sandbox, key: &str) -> Option<f64> {
     let file = sandbox.root.join("desktop/config/native-client-state.json");
     let state: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
     state["hosts"]
         .as_object()?
         .values()
-        .find_map(|host| host["sidebar_width"].as_f64())
+        .find_map(|host| host[key].as_f64())
 }
 
 fn saved_host_state(sandbox: &Sandbox) -> Vec<String> {
