@@ -59,6 +59,7 @@ impl AgentControlService<'_> {
             .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
             .map(|l| l.id.clone());
         let lead = self.runtime.settings.get().await.agent_control.lead();
+        let harness = lead.harness(&project_path);
         let remote_control = lead.remote_control.contains(&project_path);
         let path = project_path.clone();
         let project_rules = blocking(move || {
@@ -88,6 +89,7 @@ impl AgentControlService<'_> {
             .as_deref()
             .and_then(|id| self.runtime.lead_summaries.get(id));
         Ok(LeadView {
+            harness,
             workstream_id: main,
             session_id,
             project_path,
@@ -98,6 +100,34 @@ impl AgentControlService<'_> {
             remote_control_url,
             summary,
         })
+    }
+
+    /// Takes effect on the project's next `message_lead`.
+    pub async fn set_lead_harness(&self, project_path: &str, harness: Harness) -> Result<LeadView> {
+        if harness == Harness::Opencode {
+            return Err(super::denied("the Lead can use Claude or Codex"));
+        }
+        if !self
+            .runtime
+            .projects()
+            .source_of(project_path)
+            .await
+            .is_git()
+        {
+            return Err(CoreError::LeadNeedsGit {
+                path: project_path.to_string(),
+            });
+        }
+        let path = project_path.to_string();
+        self.runtime
+            .settings
+            .update(move |settings| {
+                let mut lead = settings.agent_control.lead();
+                lead.project_harnesses.insert(path, harness);
+                settings.agent_control.lead = Some(lead);
+            })
+            .await?;
+        self.lead_view(project_path.to_string()).await
     }
 
     pub async fn set_lead_remote_control(

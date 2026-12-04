@@ -166,6 +166,8 @@ export const commands = {
 	deleteSession: (sessionId: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_session", { sessionId })),
 	listLeads: () => typedError<LeadView[], AppError>(__TAURI_INVOKE("list_leads")),
 	messageLead: (projectPath: string, text: string) => typedError<string, AppError>(__TAURI_INVOKE("message_lead", { projectPath, text })),
+	/**  The engine of this project's Lead, from its next message on. */
+	setLeadHarness: (projectPath: string, harness: Harness) => typedError<LeadView, AppError>(__TAURI_INVOKE("set_lead_harness", { projectPath, harness })),
 	setLeadRemoteControl: (projectPath: string, enabled: boolean) => typedError<LeadView, AppError>(__TAURI_INVOKE("set_lead_remote_control", { projectPath, enabled })),
 	listLeadQueue: (projectPath: string) => typedError<LeadQueueItem[], AppError>(__TAURI_INVOKE("list_lead_queue", { projectPath })),
 	removeLeadQueueItem: (projectPath: string, id: string) => typedError<null, AppError>(__TAURI_INVOKE("remove_lead_queue_item", { projectPath, id })),
@@ -1402,6 +1404,10 @@ export type LeadRuleScope = "inherit_and_file" | "inherit_only";
 
 export type LeadSettings = {
 	enabled?: boolean,
+	/**  The engine every project's Lead starts on; `None` means claude. */
+	harness?: Harness | null,
+	/**  A project's own choice, which wins over `harness`. */
+	projectHarnesses?: { [key in string]: Harness },
 	model?: string | null,
 	effort?: string | null,
 	maxLiveChildren?: number,
@@ -1413,6 +1419,7 @@ export type LeadSettings = {
 
 export type LeadView = {
 	projectPath: string,
+	harness?: Harness,
 	workstreamId: string | null,
 	sessionId: string | null,
 	driving: string[],

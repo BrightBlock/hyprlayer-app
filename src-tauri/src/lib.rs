@@ -163,6 +163,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::sessions::delete_session,
             commands::sessions::list_leads,
             commands::sessions::message_lead,
+            commands::sessions::set_lead_harness,
             commands::sessions::set_lead_remote_control,
             commands::sessions::list_lead_queue,
             commands::sessions::remove_lead_queue_item,

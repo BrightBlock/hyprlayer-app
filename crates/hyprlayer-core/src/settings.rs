@@ -262,6 +262,10 @@ impl Default for AgentControlSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct LeadSettings {
     pub enabled: bool,
+    /// The engine every project's Lead starts on; `None` means claude.
+    pub harness: Option<Harness>,
+    /// A project's own choice, which wins over `harness`.
+    pub project_harnesses: BTreeMap<String, Harness>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub max_live_children: u32,
@@ -273,6 +277,15 @@ pub struct LeadSettings {
 }
 
 impl LeadSettings {
+    pub fn harness(&self, project_path: &str) -> Harness {
+        self.project_harnesses
+            .get(project_path)
+            .copied()
+            .or(self.harness)
+            .filter(|harness| *harness != Harness::Opencode)
+            .unwrap_or_default()
+    }
+
     pub fn permission_mode(&self) -> PermissionMode {
         self.permission_mode.0.unwrap_or(PermissionMode::Auto)
     }
@@ -299,6 +312,8 @@ impl Default for LeadSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            harness: None,
+            project_harnesses: BTreeMap::new(),
             model: None,
             effort: None,
             max_live_children: 6,
@@ -743,9 +758,10 @@ impl SettingsStore {
     pub async fn set(&self, mut settings: AppSettings) -> Result<()> {
         self.update(|s| {
             let stored = s.agent_control.lead.take();
-            // Only `set_lead_remote_control` writes it, so a desktop's stale copy never turns one off.
+            // Only their own RPCs write these, so a desktop's stale copy never undoes one.
             if let (Some(lead), Some(stored)) = (&mut settings.agent_control.lead, &stored) {
                 lead.remote_control = stored.remote_control.clone();
+                lead.project_harnesses = stored.project_harnesses.clone();
             }
             match &mut settings.agent_control.lead {
                 None => settings.agent_control.lead = stored,
@@ -885,6 +901,46 @@ mod tests {
         let saved = store.get().await.agent_control;
         assert_eq!(saved.level, AgentControlLevel::Full);
         assert!(!saved.lead().enabled);
+    }
+
+    #[tokio::test]
+    async fn a_projects_lead_engine_beats_the_default_and_survives_a_stale_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(dir.path().to_path_buf());
+        assert_eq!(
+            store.get().await.agent_control.lead().harness("/p"),
+            Harness::Claude
+        );
+        let stale = store
+            .update(|s| {
+                s.agent_control.lead = Some(LeadSettings {
+                    harness: Some(Harness::Codex),
+                    ..LeadSettings::default()
+                })
+            })
+            .await
+            .unwrap();
+        store
+            .update(|s| {
+                let mut lead = s.agent_control.lead();
+                lead.project_harnesses.insert("/p".into(), Harness::Claude);
+                s.agent_control.lead = Some(lead);
+            })
+            .await
+            .unwrap();
+        store.set(stale.clone()).await.unwrap();
+
+        let lead = store.get().await.agent_control.lead();
+        assert_eq!(lead.harness("/p"), Harness::Claude);
+        assert_eq!(lead.harness("/other"), Harness::Codex);
+
+        let mut cleared = stale;
+        cleared.agent_control.lead = Some(LeadSettings::default());
+        store.set(cleared).await.unwrap();
+        assert_eq!(
+            store.get().await.agent_control.lead().harness("/other"),
+            Harness::Claude
+        );
     }
 
     #[test]

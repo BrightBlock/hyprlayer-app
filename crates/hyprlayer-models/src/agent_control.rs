@@ -40,6 +40,8 @@ impl AgentControlLevel {
 #[serde(rename_all = "camelCase")]
 pub struct LeadView {
     pub project_path: String,
+    #[serde(default)]
+    pub harness: Harness,
     pub workstream_id: Option<String>,
     pub session_id: Option<String>,
     pub driving: Vec<String>,

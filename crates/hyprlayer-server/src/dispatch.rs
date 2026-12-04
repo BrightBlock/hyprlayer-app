@@ -3189,6 +3189,18 @@ impl Dispatch for Server {
             .wire()
     }
 
+    async fn set_lead_harness(
+        &self,
+        project_path: String,
+        harness: Harness,
+    ) -> Result<LeadView, WireError> {
+        self.runtime
+            .agent_control()
+            .set_lead_harness(&project_path, harness)
+            .await
+            .wire()
+    }
+
     async fn set_lead_remote_control(
         &self,
         project_path: String,
