@@ -2948,7 +2948,7 @@ impl ChangesPanel {
                     true => t.warn_ink,
                     false => t.ink,
                 })
-                .tooltip(tip(base_title))
+                .when(!self.base_menu, |b| b.tooltip(tip(base_title)))
                 .when(setting, |b| b.opacity(0.6).child(spinner(IconSize::Xs, &t)))
                 .when(!setting, |b| {
                     b.cursor_pointer().hover(move |s| {

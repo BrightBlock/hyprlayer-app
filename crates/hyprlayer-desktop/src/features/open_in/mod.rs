@@ -528,7 +528,10 @@ impl OpenIn {
                         .text_color(t.ink_dim)
                         .child(icon(Key::ChevronDown, Size::Xs)),
                 )
-                .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                // A pending tooltip would otherwise open over the menu.
+                .when(!open, |el| {
+                    el.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                })
                 // The title bar would turn a press that moves into a window drag.
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();

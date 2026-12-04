@@ -165,6 +165,12 @@ pub enum Dir {
 /// `SPLIT_PANE_MIN` and the handle's width, in CSS px.
 const PANE_MIN: f32 = 280.;
 const HANDLE: f32 = 8.;
+const PANE_HARD_MIN: f32 = 160.;
+
+/// `canSplitExtent`: whether halving `extent` CSS px leaves each side its hard floor.
+pub fn can_split_extent(extent: f32) -> bool {
+    ((extent - HANDLE) / 2.).floor() >= PANE_HARD_MIN
+}
 
 /// `splitPaneFloor`: one side's floor in a split of `size`, shared out by need when both can't fit.
 pub fn split_floor(size: f32, own: f32, other: f32) -> f32 {
@@ -723,6 +729,12 @@ pub fn drop_retired(tabs: &mut BTreeMap<String, WsTabs>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_splits_only_when_both_halves_keep_their_hard_floor() {
+        assert!(can_split_extent(328.));
+        assert!(!can_split_extent(327.));
+    }
 
     #[test]
     fn a_split_keeps_each_side_its_floor() {

@@ -410,6 +410,16 @@
           }
         },
         {
+          "guard": "the split menu expands a pane over its siblings and restores them",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "focus leaving an expanded pane restores the split for good",
+          "ok": true,
+          "evidence": {}
+        },
+        {
           "guard": "pane.close (no default chord) merges the pane's tabs into its sibling",
           "ok": true,
           "evidence": {

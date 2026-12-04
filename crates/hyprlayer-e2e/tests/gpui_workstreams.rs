@@ -445,6 +445,27 @@ fn gpui_workstreams() {
         h && tab_counts(&d) == [3, 1] && d["shell"]["tabs"]["focused"] == json!(2),
         json!({ "panes": d["shell"]["tabs"]["panes"] }),
     );
+    let zoom = |shell: &mut Shell| shell.click("tab-split:2") && shell.click("menu:split:zoom");
+    let expanded = zoom(&mut shell);
+    let (alone, _) = shell.wait(SETTLE, |d| painted(d, "pane:2") && !painted(d, "pane:1"));
+    let restored = zoom(&mut shell);
+    let (both, _) = shell.wait(SETTLE, |d| painted(d, "pane:1") && painted(d, "pane:2"));
+    j.guard(
+        "the split menu expands a pane over its siblings and restores them",
+        expanded && alone && restored && both,
+        json!({}),
+    );
+    let expanded = zoom(&mut shell);
+    let (alone, _) = shell.wait(SETTLE, |d| !painted(d, "pane:1"));
+    let (left, _) = press(&mut shell, &mut chords, "pane.focusLeft");
+    let (dropped, _) = shell.wait(SETTLE, |d| painted(d, "pane:1") && painted(d, "pane:2"));
+    press(&mut shell, &mut chords, "pane.focusRight");
+    let (kept, d) = shell.wait(SETTLE, |d| painted(d, "pane:1") && painted(d, "pane:2"));
+    j.guard(
+        "focus leaving an expanded pane restores the split for good",
+        expanded && alone && left && dropped && kept && d["shell"]["tabs"]["focused"] == json!(2),
+        json!({}),
+    );
     shell.nav(|_, window, cx| {
         window.dispatch_action(Box::new(hyprlayer_desktop::keymap::PaneClose), cx)
     });

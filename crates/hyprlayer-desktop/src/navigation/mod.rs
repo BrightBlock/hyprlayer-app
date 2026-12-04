@@ -286,6 +286,8 @@ pub struct Navigation {
     pub status_open: bool,
     /// Each pane's tab scroller.
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
+    /// The workstream and pane "Expand pane" shows alone.
+    pub(crate) zoom: Option<(String, u32)>,
     /// Set while an agent split's handle is held.
     pub(crate) split_from: Option<crate::tabs::view::SplitFrom>,
     /// What each open agent tab's pill last painted, so only a change re-renders the shell.
@@ -609,6 +611,7 @@ impl Navigation {
             layer_seq: 0,
             status_open: false,
             tab_scroll: HashMap::new(),
+            zoom: None,
             split_from: None,
             tab_pills: HashMap::new(),
             tab_glides: None,
@@ -1494,7 +1497,11 @@ impl Navigation {
         });
     }
 
-    pub(crate) fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
+    pub(crate) fn on_split(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.current_tabs().map(|(_, t)| t.focused);
+        if !focused.is_some_and(|pane| self.can_split(pane, dir, window, cx)) {
+            return;
+        }
         let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
@@ -1907,10 +1914,10 @@ impl Render for Navigation {
                     this.tab_command(cx, |t| t.reopen().is_some())
                 }))
                 .on_action(
-                    cx.listener(|this, _: &TabToggleSplit, _, cx| this.on_split(Dir::Row, cx)),
+                    cx.listener(|this, _: &TabToggleSplit, w, cx| this.on_split(Dir::Row, w, cx)),
                 )
                 .on_action(
-                    cx.listener(|this, _: &PaneSplitDown, _, cx| this.on_split(Dir::Col, cx)),
+                    cx.listener(|this, _: &PaneSplitDown, w, cx| this.on_split(Dir::Col, w, cx)),
                 )
                 .on_action(cx.listener(|this, _: &PaneClose, _, cx| {
                     this.tab_command(cx, |t| {

@@ -17,16 +17,61 @@ use hyprlayer_ui::icon::{dot, icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis};
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{menu_item, menu_row, sized_menu, tracked};
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::track::{menu_item, menu_row, sized_menu, tracked, Tracker};
+use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
 
 use crate::features::session::composer;
 use crate::features::terminal::{self as terminal, AgentState, TERMINAL};
 use crate::features::{goals, settings, web};
+use crate::keymap;
 use crate::navigation::drawer::css;
 use crate::navigation::Navigation;
 use crate::tabs::seed;
-use crate::tabs::tree::{split_floor, Dir, Layout, Tab, SESSION};
+use crate::tabs::tree::{can_split_extent, split_floor, Dir, Layout, Tab, SESSION};
+
+/// A "Split pane" menu row: `ContextMenuItem` with its icon, chord and hint.
+fn split_row(
+    id: &'static str,
+    label: &'static str,
+    glyph: Key,
+    chord: Option<String>,
+    hint: Option<&'static str>,
+    off: bool,
+) -> PopupMenuItem {
+    menu_row(id, move |cx| {
+        let t = tokens(cx);
+        div()
+            .w_full()
+            .when(off, |el| el.opacity(0.5))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .text_color(t.ink_dim)
+                            .child(icon(glyph, Size::Sm)),
+                    )
+                    .child(div().min_w_0().flex_1().child(label))
+                    .children(
+                        chord
+                            .as_deref()
+                            .map(|c| chord_hint(c).ml(zpx(8.0)).text_color(t.ink_dim)),
+                    ),
+            )
+            .children(hint.map(|h| {
+                div()
+                    .mt(zpx(2.0))
+                    .typed(Type::Ui)
+                    .text_color(t.warn_ink)
+                    .child(h)
+            }))
+            .into_any_element()
+    })
+    .disabled(off)
+}
 
 /// A dot's tone, named for the paint. `Working` is `--color-working` (`--color-research`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -473,6 +518,7 @@ impl Navigation {
         let nav = cx.entity();
         let ws = workstream.to_string();
         let multi = self.tabs(workstream).layout.leaves().len() > 1;
+        let zoomed = self.zoomed(workstream) == Some(pane);
         let id = format!("tab-split:{pane}");
         let button = Button::new(SharedString::from(id.clone()))
             .ghost()
@@ -480,44 +526,99 @@ impl Navigation {
             .rounded(gpui::px(3.0))
             .text_color(t.ink_dim)
             .child(icon(Key::Split, Size::Md))
-            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                let split = |dir: Dir| {
-                    let (nav, ws) = (nav.clone(), ws.clone());
-                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                        nav.update(cx, |n, cx| {
-                            n.tabs(&ws).focus_pane(pane);
-                            n.on_split(dir, cx)
-                        })
-                    }
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, window, cx| {
+                let act =
+                    |run: fn(&mut Navigation, &str, u32, &mut Window, &mut Context<Navigation>)| {
+                        let (nav, ws) = (nav.clone(), ws.clone());
+                        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                            nav.update(cx, |n, cx| {
+                                n.tabs(&ws).focus_pane(pane);
+                                run(n, &ws, pane, window, cx)
+                            })
+                        }
+                    };
+                let split = |id, label, glyph, chord, dir| {
+                    let room = nav.read(cx).can_split(pane, dir, window, cx);
+                    let hint = (!room).then_some("Not enough room");
+                    split_row(
+                        id,
+                        label,
+                        glyph,
+                        keymap::shown_chord(chord, cx),
+                        hint,
+                        !room,
+                    )
                 };
-                let merge = {
-                    let (nav, ws) = (nav.clone(), ws.clone());
-                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                        nav.update(cx, |n, cx| {
-                            n.tabs(&ws).focus_pane(pane);
-                            n.tab_command(cx, |t| t.merge_pane(pane))
-                        })
-                    }
+                let right = split(
+                    "menu:split:right",
+                    "Split right",
+                    Key::Split,
+                    "tab.toggleSplit",
+                    Dir::Row,
+                );
+                let down = split(
+                    "menu:split:down",
+                    "Split down",
+                    Key::SplitDown,
+                    "pane.splitDown",
+                    Dir::Col,
+                );
+                let close = split_row(
+                    "menu:split:close",
+                    "Close pane (keep tabs)",
+                    Key::Close,
+                    keymap::shown_chord("pane.close", cx),
+                    None,
+                    !multi,
+                );
+                let (label, glyph) = match zoomed {
+                    true => ("Restore split view", Key::PaneRestore),
+                    false => ("Expand pane", Key::PaneZoom),
                 };
-                menu.item(
-                    PopupMenuItem::new("Split right")
-                        .icon(icon(Key::Split, Size::Sm))
-                        .on_click(split(Dir::Row)),
-                )
-                .item(
-                    PopupMenuItem::new("Split down")
-                        .icon(icon(Key::SplitDown, Size::Sm))
-                        .on_click(split(Dir::Col)),
-                )
-                .item(PopupMenuItem::separator())
-                .item(
-                    PopupMenuItem::new("Close pane (keep tabs)")
-                        .icon(icon(Key::Close, Size::Sm))
-                        .disabled(!multi)
-                        .on_click(merge),
-                )
+                let zoom =
+                    multi.then(|| split_row("menu:split:zoom", label, glyph, None, None, false));
+                let menu = sized_menu(menu, window)
+                    .item(right.on_click(act(|n, _, _, w, cx| n.on_split(Dir::Row, w, cx))))
+                    .item(down.on_click(act(|n, _, _, w, cx| n.on_split(Dir::Col, w, cx))));
+                let menu = zoom.into_iter().fold(menu, |menu, row| {
+                    menu.item(row.on_click(act(|n, ws, pane, _, cx| n.toggle_zoom(ws, pane, cx))))
+                });
+                menu.item(PopupMenuItem::separator())
+                    .item(close.on_click(act(|n, _, pane, _, cx| {
+                        n.tab_command(cx, |t| t.merge_pane(pane))
+                    })))
             });
         tracked(id, div().relative().child(button)).into_any_element()
+    }
+
+    /// `canSplit`: whether the painted pane has room for another beside it.
+    pub(crate) fn can_split(&self, pane: u32, dir: Dir, window: &Window, cx: &App) -> bool {
+        Tracker::find(cx, &format!("pane:{pane}")).is_some_and(|b| {
+            let extent = match dir {
+                Dir::Row => b.size.width,
+                Dir::Col => b.size.height,
+            };
+            can_split_extent(css(window, extent))
+        })
+    }
+
+    /// `maximized`: the one pane shown, until focus leaves it or its split goes.
+    fn zoomed(&mut self, workstream: &str) -> Option<u32> {
+        let pane = (self.zoom.as_ref().filter(|(ws, _)| ws == workstream))?.1;
+        let tabs = self.tabs(workstream);
+        let held = tabs.focused == pane && tabs.layout.leaves().len() > 1;
+        if !held {
+            self.zoom = None;
+        }
+        held.then_some(pane)
+    }
+
+    fn toggle_zoom(&mut self, workstream: &str, pane: u32, cx: &mut Context<Self>) {
+        self.zoom = match self.zoomed(workstream) == Some(pane) {
+            true => None,
+            false => Some((workstream.to_string(), pane)),
+        };
+        cx.notify();
     }
 
     pub fn render_panes(
@@ -529,7 +630,10 @@ impl Navigation {
         if !self.seeded(workstream, cx) {
             return div().size_full().into_any_element();
         }
-        let layout = self.tabs(workstream).layout.clone();
+        let layout = match self.zoomed(workstream) {
+            Some(pane) => Layout::Leaf(pane),
+            None => self.tabs(workstream).layout.clone(),
+        };
         self.render_layout(workstream, &layout, Vec::new(), window, cx)
     }
 

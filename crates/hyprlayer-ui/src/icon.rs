@@ -150,6 +150,8 @@ pub enum Key {
     Worktree,
     Sessions,
     SplitDown,
+    PaneZoom,
+    PaneRestore,
     Inbox,
     Unread,
     Draft,
@@ -268,6 +270,8 @@ const FILE: &[u8] = include_bytes!("../assets/icons/file.svg");
 const PIN: &[u8] = include_bytes!("../assets/icons/pin.svg");
 const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
 const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
+const MAXIMIZE_2: &[u8] = include_bytes!("../assets/icons/maximize-2.svg");
+const MINIMIZE_2: &[u8] = include_bytes!("../assets/icons/minimize-2.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const SPARKLE: &[u8] = include_bytes!("../assets/icons/sparkle.svg");
 const SHIELD: &[u8] = include_bytes!("../assets/icons/shield.svg");
@@ -405,6 +409,8 @@ impl Key {
             Self::Worktree => return Source::Data(GIT_FORK),
             Self::Sessions => return Source::Data(MESSAGES_SQUARE),
             Self::SplitDown => return Source::Data(ROWS_2),
+            Self::PaneZoom => return Source::Data(MAXIMIZE_2),
+            Self::PaneRestore => return Source::Data(MINIMIZE_2),
             Self::Inbox => return Source::Data(INBOX),
             Self::Unread => return Source::Data(CIRCLE_DOT),
             Self::Draft => return Source::Data(PENCIL),
