@@ -60,7 +60,7 @@ use hyprlayer_core::runtime::reviews::{
 };
 use hyprlayer_core::runtime::scripts::{
     RunLifecycleRequest, RunScriptRequest, ScriptOutputRequest, ScriptRuntimeRequest,
-    ScriptSettingsRequest, StopScriptRequest,
+    ScriptSettingsRequest, StartedBy, StopScriptRequest,
 };
 use hyprlayer_core::runtime::sessions::{ActiveSession, SendContext};
 use hyprlayer_core::runtime::settings_service::{
@@ -203,6 +203,16 @@ impl Server {
             .try_with(|conn| self.clients.agent_token(*conn))
             .ok()
             .flatten()
+    }
+
+    /// Whose action a script this request starts is.
+    fn started_by(&self) -> Result<StartedBy, WireError> {
+        let identity = self
+            .agent_token()
+            .map(|token| self.runtime.agent_control().identify(&token))
+            .transpose()
+            .wire()?;
+        Ok(StartedBy::caller(identity.as_ref()))
     }
 
     fn agent_identity(&self, command: &str) -> Result<AgentIdentity, WireError> {
@@ -388,13 +398,14 @@ where
 
 impl Server {
     /// claude waits on its hook, and a setup script can take minutes.
-    fn setup_detached(&self, workstream: Workstream) {
+    fn setup_detached(&self, workstream: Workstream, by: StartedBy) {
         let runtime = self.runtime.clone();
         tokio::spawn(async move {
             let id = workstream.id.clone();
             let request = RunLifecycleRequest {
                 workstream,
                 kind: ScriptKind::Setup,
+                by,
             };
             if let Err(e) = runtime.scripts().run_lifecycle(request).await {
                 tracing::warn!("setup script for workstream {id} did not run: {e}");
@@ -406,6 +417,7 @@ impl Server {
     fn archive_detached(
         &self,
         found: hyprlayer_core::Result<Option<Workstream>>,
+        by: StartedBy,
     ) -> ClaudeWorktreeAnswer {
         let workstream = match found {
             Ok(Some(workstream)) => workstream,
@@ -422,7 +434,7 @@ impl Server {
                 id: workstream.id.clone(),
                 skip_scripts: false,
             };
-            if let Err(e) = runtime.workstreams().archive(request).await {
+            if let Err(e) = runtime.workstreams().archive_by(request, by).await {
                 tracing::warn!(
                     "archive of claude's workstream {} failed: {e}",
                     workstream.id
@@ -973,7 +985,9 @@ impl Dispatch for Server {
         let runs_setup = !matches!(mode, WorktreeMode::Inplace | WorktreeMode::Attached);
         let identity = self
             .agent_token()
-            .and_then(|token| self.runtime.agent_control().identify(&token).ok());
+            .map(|token| self.runtime.agent_control().identify(&token))
+            .transpose()
+            .wire()?;
         let parent_workstream_id = identity
             .as_ref()
             .map(|identity| identity.workstream_id.clone());
@@ -996,12 +1010,14 @@ impl Dispatch for Server {
             .wire()?;
         // TODO: Gate setup scripts on repository trust.
         if runs_setup {
+            let by = StartedBy::caller(identity.as_ref());
             if let Err(e) = self
                 .runtime
                 .scripts()
                 .run_lifecycle(RunLifecycleRequest {
                     workstream: result.item.clone(),
                     kind: ScriptKind::Setup,
+                    by,
                 })
                 .await
             {
@@ -2445,6 +2461,7 @@ impl Dispatch for Server {
             }
         };
         let workstreams = self.runtime.workstreams();
+        let by = StartedBy::caller(Some(&identity));
         let answer = match event {
             ClaudeWorktreeEvent::Create {
                 name,
@@ -2456,7 +2473,7 @@ impl Dispatch for Server {
             {
                 Ok(created) => {
                     if !created.reused {
-                        self.setup_detached(created.item.clone());
+                        self.setup_detached(created.item.clone(), by);
                     }
                     ClaudeWorktreeAnswer::Path(created.item.worktree_path)
                 }
@@ -2465,13 +2482,15 @@ impl Dispatch for Server {
                     ClaudeWorktreeAnswer::Fallback
                 }
             },
-            ClaudeWorktreeEvent::Remove { worktree_path } => {
-                self.archive_detached(workstreams.claude_removed(&identity, worktree_path).await)
-            }
+            ClaudeWorktreeEvent::Remove { worktree_path } => self.archive_detached(
+                workstreams.claude_removed(&identity, worktree_path).await,
+                by,
+            ),
             ClaudeWorktreeEvent::SubagentStop { agent_id } => self.archive_detached(
                 workstreams
                     .claude_subagent_stopped(&identity, agent_id)
                     .await,
+                by,
             ),
         };
         Ok(answer)
@@ -2799,6 +2818,7 @@ impl Dispatch for Server {
                 kind,
                 cols: 120,
                 rows: 32,
+                by: self.started_by()?,
             })
             .await
             .wire()?;

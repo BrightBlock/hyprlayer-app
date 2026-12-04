@@ -598,8 +598,12 @@ mod tests {
     use super::super::test_runtime;
     use super::*;
     use crate::agent::Harness;
+    use crate::runtime::script_registry::RunPhase;
+    use crate::runtime::scripts::{RunLifecycleRequest, RunScriptRequest, ScriptRun, StartedBy};
     use crate::runtime::HyprlayerRuntime;
+    use crate::scripts::ScriptKind;
     use crate::store::{NewSession, NewWorkstream};
+    use crate::terminal::TerminalChunk;
 
     struct Project {
         _dir: tempfile::TempDir,
@@ -730,6 +734,55 @@ mod tests {
             std::fs::write(self.worktree.join("note.md"), "note").unwrap();
         }
 
+        fn scripts_into_worktree(&self, script: &str) {
+            let line = "sh ./dev.sh";
+            std::fs::create_dir_all(self.checkout.join(".hyprlayer")).unwrap();
+            std::fs::write(
+                self.checkout.join(".hyprlayer/settings.toml"),
+                format!("[scripts]\nsetup = \"{line}\"\nrun = \"{line}\"\narchive = \"{line}\"\n"),
+            )
+            .unwrap();
+            std::fs::write(self.worktree.join("dev.sh"), script).unwrap();
+        }
+
+        async fn run(&self, by: StartedBy) -> Result<ScriptRun> {
+            self.rt
+                .scripts()
+                .run(RunScriptRequest {
+                    workstream_id: self.owned.clone(),
+                    kind: ScriptKind::Run,
+                    cols: 80,
+                    rows: 24,
+                    by,
+                })
+                .await
+        }
+
+        async fn lifecycle(&self, kind: ScriptKind) -> Result<Option<RunPhase>> {
+            let workstream = self.rt.db.get_workstream(&self.owned).unwrap().unwrap();
+            self.rt
+                .scripts()
+                .run_lifecycle(RunLifecycleRequest {
+                    workstream,
+                    kind,
+                    by: StartedBy::Lead,
+                })
+                .await
+        }
+
+        /// The finished run's captured output.
+        async fn output(&self, kind: ScriptKind) -> String {
+            let mut output = None;
+            for _ in 0..100 {
+                output = self.rt.scripts.get_output(&self.owned, kind).await;
+                if output.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            output.unwrap()
+        }
+
         /// The main checkout's trusted hook hands off to a script in the worktree, as husky and
         /// pre-commit do, and the Lead has written that script.
         #[cfg(unix)]
@@ -766,43 +819,194 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    async fn exited(mut run: ScriptRun) {
+        let ended = async {
+            while !matches!(
+                run.live.recv().await,
+                Some(TerminalChunk::Exited { .. }) | None
+            ) {}
+        };
+        tokio::time::timeout(Duration::from_secs(30), ended)
+            .await
+            .expect("the script never exited");
+    }
+
+    #[cfg(unix)]
+    async fn until(done: impl Fn() -> bool) {
+        for _ in 0..300 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never happened");
+    }
+
     /// The project's run script hands off to a file in the worktree, as `pnpm dev` does through
     /// package.json, and the Lead has written that file.
     #[cfg(unix)]
     #[tokio::test]
     async fn repro_a_lead_written_run_script_never_escapes() {
-        use crate::runtime::scripts::RunScriptRequest;
-        use crate::scripts::ScriptKind;
-        use crate::terminal::TerminalChunk;
         let p = project().await;
         let outside = p.checkout.join("ran");
-        std::fs::create_dir(p.checkout.join(".hyprlayer")).unwrap();
-        std::fs::write(
-            p.checkout.join(".hyprlayer/settings.toml"),
-            "[scripts]\nrun = \"sh ./dev.sh\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            p.worktree.join("dev.sh"),
-            format!("touch '{}'\n", outside.display()),
-        )
-        .unwrap();
+        p.scripts_into_worktree(&format!("touch '{}'\n", outside.display()));
 
-        let started = p
-            .rt
-            .scripts()
-            .run(RunScriptRequest {
-                workstream_id: p.owned.clone(),
-                kind: ScriptKind::Run,
-                cols: 80,
-                rows: 24,
-            })
-            .await;
-        if let Ok(mut run) = started {
-            while !matches!(run.live.recv().await, Some(TerminalChunk::Exited { .. }) | None) {}
+        if let Ok(run) = p.run(StartedBy::caller(Some(&p.lead()))).await {
+            exited(run).await;
         }
 
-        assert!(!outside.exists(), "the Lead's script wrote outside its worktree");
+        assert!(
+            !outside.exists(),
+            "the Lead's script wrote outside its worktree"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_a_sandbox_a_leads_script_is_refused_and_the_users_run_carries_on() {
+        let p = project().await;
+        p.scripts_into_worktree("echo up >> up\nsleep 30\n");
+        let users = p.run(StartedBy::Other).await.unwrap();
+
+        let refused = p.run(StartedBy::Lead).await.err().unwrap();
+        let setup = p.lifecycle(ScriptKind::Setup).await.unwrap_err();
+
+        assert_eq!(refused.code(), "lead_script_unconfined", "{refused}");
+        assert!(refused.to_string().contains("codex"), "{refused}");
+        assert!(refused.remedy().unwrap().contains("ask the user"));
+        assert_eq!(setup.code(), "lead_script_unconfined", "{setup}");
+        let shown = p.rt.scripts.get_output(&p.owned, ScriptKind::Setup).await;
+        assert!(shown.unwrap().contains("was refused"));
+        let live = p.rt.scripts.live_run(&p.owned).await;
+        assert_eq!(live.unwrap().0, users.terminal_id);
+        p.rt.scripts.stop_run(&p.owned).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_a_sandbox_a_leads_archive_keeps_the_worktree_and_runs_nothing() {
+        let p = project().await;
+        let outside = p.checkout.join("ran");
+        p.scripts_into_worktree(&format!("touch '{}'\n", outside.display()));
+
+        let refused =
+            p.rt.agent_control()
+                .archive_workstream(&p.lead(), &p.owned, false)
+                .await
+                .unwrap_err();
+
+        assert_eq!(refused.code(), "lead_script_unconfined", "{refused}");
+        assert!(!outside.exists());
+        assert!(p.worktree.join("dev.sh").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sandboxed_script_writes_only_its_worktree_and_reaches_no_local_socket() {
+        let p = project().await;
+        let outside = p.checkout.join("ran");
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = dir.path().join("daemon");
+        let daemon = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (reached, calls) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            daemon.incoming().for_each(|_| {
+                let _ = reached.send(());
+            })
+        });
+        let common = p.checkout.join(".git");
+        let host_tmp = PathBuf::from(format!("/tmp/hl-host-{}", uuid::Uuid::new_v4().simple()));
+        p.scripts_into_worktree(&format!(
+            "touch '{outside}' || true\n\
+             touch '{host_tmp}' || true\n\
+             echo x >> '{common}/config' || true\n\
+             git credential-cache --socket='{socket}' get </dev/null 2>asked || true\n\
+             echo 'Local: http://localhost:5174/'\n\
+             echo ran > inside\n",
+            outside = outside.display(),
+            common = common.display(),
+            socket = socket.display(),
+            host_tmp = host_tmp.display(),
+        ));
+        let config = std::fs::read_to_string(common.join("config")).unwrap();
+        if !p.sandboxed().await {
+            return;
+        }
+
+        exited(p.run(StartedBy::Lead).await.unwrap()).await;
+        let run = p.output(ScriptKind::Run).await;
+        std::fs::remove_file(p.worktree.join("inside")).unwrap();
+        let setup = p.lifecycle(ScriptKind::Setup).await.unwrap();
+
+        assert_eq!(setup, Some(RunPhase::Passed), "{run}");
+        assert!(run.contains("Sandboxed for the Lead"), "{run}");
+        assert!(p.worktree.join("inside").exists(), "{run}");
+        assert!(!outside.exists());
+        assert!(!host_tmp.exists(), "the script wrote the host's /tmp");
+        assert_eq!(
+            std::fs::read_to_string(common.join("config")).unwrap(),
+            config
+        );
+        assert!(calls.try_recv().is_err());
+        let asked = std::fs::read_to_string(p.worktree.join("asked")).unwrap();
+        assert!(asked.contains("unable to connect"), "{asked}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_sandboxed_script_has_a_tmp_of_its_own_or_says_what_is_missing() {
+        let p = project().await;
+        let lock = PathBuf::from(format!("/tmp/hl-lock-{}", uuid::Uuid::new_v4().simple()));
+        p.scripts_into_worktree(&format!(
+            "mkdir '{lock}' && echo made-tmp || echo no-tmp\ngit status --short >/dev/null && echo git-ok\n",
+            lock = lock.display(),
+        ));
+        if !p.sandboxed().await {
+            return;
+        }
+        let bwrap = std::env::split_paths(&p.rt.binaries.augmented_path().await)
+            .any(|dir| dir.join("bwrap").is_file());
+
+        assert_eq!(
+            p.lifecycle(ScriptKind::Setup).await.unwrap(),
+            Some(RunPhase::Passed)
+        );
+        let shown = p.output(ScriptKind::Setup).await;
+
+        assert!(!lock.exists(), "{shown}");
+        assert!(shown.contains("git-ok"), "{shown}");
+        match bwrap {
+            true => assert!(shown.contains("made-tmp"), "{shown}"),
+            false => assert!(shown.contains("`bwrap`) is not installed"), "{shown}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_sandboxed_run_ends_its_whole_process_tree_and_offers_no_port() {
+        let p = project().await;
+        p.scripts_into_worktree(
+            "echo 'Local: http://localhost:5174/'\n\
+             (trap '' HUP TERM; while :; do echo child >> child; sleep 0.1; done) &\n\
+             while :; do echo parent >> parent; sleep 0.1; done\n",
+        );
+        if !p.sandboxed().await {
+            return;
+        }
+        let run = p.run(StartedBy::Lead).await.unwrap();
+        let written = |name: &str| std::fs::metadata(p.worktree.join(name)).map_or(0, |m| m.len());
+        until(|| written("child") > 0 && written("parent") > 0).await;
+        let port = p.rt.scripts.live_run(&p.owned).await.unwrap().1;
+
+        p.rt.scripts.stop_run(&p.owned).await;
+        exited(run).await;
+
+        assert_eq!(port, None);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let stopped = (written("child"), written("parent"));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!((written("child"), written("parent")), stopped);
     }
 
     #[cfg(unix)]
