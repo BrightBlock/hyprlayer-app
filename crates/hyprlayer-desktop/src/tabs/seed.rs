@@ -224,6 +224,10 @@ impl Navigation {
             .collect();
         let specs = first_tabs(running, workstream, child, &dismissed);
         let tabs = self.tabs(workstream);
+        // `blankTabState`: nothing runs in a spawned workstream yet, so no unstarted tab waits.
+        if child && specs.is_empty() {
+            *tabs = WsTabs::blank();
+        }
         tabs.dismissed = dismissed;
         let Some((first, rest)) = specs.split_first() else {
             return self.save();

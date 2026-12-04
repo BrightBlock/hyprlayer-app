@@ -168,7 +168,7 @@
           "ok": true,
           "evidence": {
             "tryIt": "done",
-            "tourWorkstreamId": "$WS"
+            "tourWorkstreamId": "$TASK"
           }
         }
       ]
@@ -177,13 +177,18 @@
       "step": "the agent step opens the task agent's tab",
       "guards": [
         {
+          "guard": "the Lead's child names the Lead's session as its parent, which is how the tour finds it",
+          "ok": true,
+          "evidence": {}
+        },
+        {
           "guard": "it opens the task's workstream with the agent's tab active, and outlines that tab",
           "ok": true,
           "evidence": {
             "route": {
               "page": "workstream",
               "project": "$SANDBOX/home/code/demo",
-              "workstream": "$WS"
+              "workstream": "$TASK"
             },
             "active": {
               "step": "fr.agent",

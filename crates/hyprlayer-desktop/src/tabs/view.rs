@@ -908,7 +908,18 @@ impl Navigation {
                                 .children(close_pane),
                         ),
                 )
-                .child(div().flex_1().min_h_0().children(body)),
+                .child(div().flex_1().min_h_0().map(|el| {
+                    match body {
+                        Some(body) => el.child(body),
+                        None => el
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .typed(Type::Body)
+                            .text_color(t.ink_dim)
+                            .child("No agent in this pane"),
+                    }
+                })),
         )
         .into_any_element()
     }
