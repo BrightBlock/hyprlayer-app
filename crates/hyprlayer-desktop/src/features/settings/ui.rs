@@ -896,7 +896,7 @@ pub fn select_as(
     )
 }
 
-/// A field committed on Enter or blur when its text differs from the saved value.
+/// A field committed on Enter, blur or an arrow step when its text differs from the saved value.
 pub struct Committed(pub String);
 
 pub struct Field {
