@@ -11,10 +11,12 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::claude::ClaudeProbe;
+use hyprlayer_core::codex::{CodexModel, CodexProbe};
 use hyprlayer_core::settings::{
-    AppSettings, GuardrailRule, LeadPermissionMode, LeadRuleScope, LeadSettings,
+    AppSettings, CodexSettings, GuardrailRule, LeadModelSettings, LeadPermissionMode,
+    LeadRuleScope, LeadSettings,
 };
-use hyprlayer_models::{AgentControlLevel, LeadView, PermissionMode};
+use hyprlayer_models::{AgentControlLevel, Harness, LeadView, PermissionMode};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
@@ -27,7 +29,9 @@ use super::ui::{self, click, pick, Choice, Committed, Field, Spin};
 use super::{Ctx, Tab};
 use crate::catalog;
 use crate::error::UiError;
-use crate::features::lead::harness::{effective_harness, parse_lead_harness, LEAD_HARNESSES};
+use crate::features::lead::harness::{
+    effective_harness, parse_lead_harness, LEAD_HARNESSES, SWITCH_NOTE,
+};
 use crate::query::Query;
 
 const LEVELS: [(AgentControlLevel, &str); 3] = [
@@ -127,6 +131,8 @@ pub struct AgentControl {
     ctx: Ctx,
     this: WeakEntity<Self>,
     probe: Entity<Query<(), ClaudeProbe>>,
+    codex: Option<Entity<Query<(), CodexProbe>>>,
+    engine_error: Option<UiError>,
     limits: Vec<(Limit, Entity<Field>)>,
     draft: Option<RuleDraft>,
     /// The new rule's id while its save is in flight; the draft clears once it lands.
@@ -151,6 +157,21 @@ fn basename(path: &str) -> String {
     let path = slashes(path);
     let path = path.trim_end_matches('/');
     path.rsplit('/').next().unwrap_or(path).to_string()
+}
+
+/// The codex Lead's models as `(value, label)`: its default first, then the user's selected
+/// models, else the whole catalog.
+fn codex_choices(codex: &CodexSettings, models: &[CodexModel]) -> Vec<(String, String)> {
+    let default = codex
+        .preferred_model()
+        .map_or_else(|| "Default".to_string(), |id| format!("Default ({id})"));
+    let ids: Vec<&String> = match codex.selected_models.is_empty() {
+        true => models.iter().map(|m| &m.id).collect(),
+        false => codex.selected_models.iter().collect(),
+    };
+    std::iter::once((String::new(), default))
+        .chain(ids.into_iter().map(|id| (id.clone(), id.clone())))
+        .collect()
 }
 
 fn scope_id(scope: LeadRuleScope) -> &'static str {
@@ -195,6 +216,8 @@ impl AgentControl {
             ctx: ctx.clone(),
             this: cx.weak_entity(),
             probe: crate::catalog::claude_probe(&ctx.connection, &ctx.io, cx),
+            codex: None,
+            engine_error: None,
             limits,
             draft: None,
             adding: None,
@@ -385,9 +408,20 @@ impl AgentControl {
         lead: &LeadSettings,
         every_agent: u32,
         lead_error: Option<&UiError>,
+        project: Option<&str>,
+        codex: &CodexSettings,
         cx: &App,
     ) -> gpui::Div {
-        let harness = effective_harness(lead.harness);
+        let harness = project.map_or_else(
+            || effective_harness(lead.harness),
+            |path| lead.harness(path),
+        );
+        let project = project.map(str::to_string);
+        let engine_title = project.as_ref().map_or_else(
+            || "Default engine".into(),
+            |path| format!("Engine for {}", basename(path)),
+        );
+        let nav = self.ctx.nav.clone();
         let engine_options: Vec<(&str, &str)> = LEAD_HARNESSES
             .iter()
             .map(|(h, label)| (h.as_str(), *label))
@@ -397,13 +431,42 @@ impl AgentControl {
             "settings:agent-control:lead:harness",
             &engine_options,
             harness.as_str(),
-            pick(move |v, _, cx| {
+            pick(move |v, window, cx| {
                 let Some(next) = parse_lead_harness(v).filter(|h| *h != harness) else {
                     return;
                 };
-                let _ = this.update(cx, |this, cx| {
-                    this.lead(move |l| l.harness = Some(next), cx)
-                });
+                if let Some(path) = project.clone() {
+                    let control = this.clone();
+                    let _ = nav.update(cx, |nav, cx| {
+                        nav.rpc(
+                            move |client| async move {
+                                if !client.server_features().lead_harness {
+                                    return Err(
+                                        hyprlayer_client::error::AppError::server_unavailable_with(
+                                            "This Hyprlayer server can't change the Lead's engine.",
+                                            "Update it from the Hyprlayer server panel.",
+                                        )
+                                        .into(),
+                                    );
+                                }
+                                // server-compat: gated on lead_harness
+                                client.set_lead_harness(path, next).await
+                            },
+                            move |_, result, _, cx| {
+                                let _ = control.update(cx, |this, cx| {
+                                    this.engine_error = result.err();
+                                    cx.notify();
+                                });
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                } else {
+                    let _ = this.update(cx, |this, cx| {
+                        this.lead(move |l| l.harness = Some(next), cx)
+                    });
+                }
             }),
             cx,
         );
@@ -413,33 +476,56 @@ impl AgentControl {
             div().mb(zpx(12.0)).child(ui::error_note(
                 "settings:agent-control:lead:error",
                 err,
-                Some(click(move |_, cx| {
-                    settings.update(cx, |s, cx| s.clear_error(cx));
+                Some(click({
+                    let this = self.this.clone();
+                    move |_, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.engine_error = None;
+                            cx.notify();
+                        });
+                        settings.update(cx, |s, cx| s.clear_error(cx));
+                    }
                 })),
                 cx,
             ))
         });
 
-        let probe = self.probe.read(cx).last();
-        let catalog = catalog::claude_models(probe.map(|p| p.models.as_slice()));
-        let value = lead.model.clone().unwrap_or_default();
-        let listed = catalog
-            .iter()
-            .filter(|m| !m.disabled)
-            .map(|m| Choice::new(m.flag.clone().unwrap_or_default(), m.display()));
-        let unlisted = (!listed.clone().any(|c| c.value == value))
-            .then(|| Choice::new(value.clone(), value.clone()));
-        let choices: Vec<Choice> = listed.chain(unlisted).collect();
-        let tiers = catalog
-            .iter()
-            .find(|m| m.flag.clone().unwrap_or_default() == value)
-            .map(|m| {
-                catalog::efforts_for(m)
-                    .into_iter()
-                    .map(|t| (t.key, t.label))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let configured = lead.model_settings(harness);
+        let value = configured.model.clone().unwrap_or_default();
+        let (mut choices, tiers) = if harness == Harness::Codex {
+            let models = self
+                .codex
+                .as_ref()
+                .and_then(|q| q.read(cx).last())
+                .map_or(&[][..], |p| p.models.as_slice());
+            let selected = configured.model.clone().or_else(|| codex.preferred_model());
+            let supported = models
+                .iter()
+                .find(|m| Some(&m.id) == selected.as_ref())
+                .map_or(&[][..], |m| m.supported_efforts.as_slice());
+            let choices = codex_choices(codex, models)
+                .into_iter()
+                .map(|(value, label)| Choice::new(value, label))
+                .collect::<Vec<_>>();
+            (choices, catalog::codex_efforts(supported))
+        } else {
+            let probe = self.probe.read(cx).last();
+            let catalog = catalog::claude_models(probe.map(|p| p.models.as_slice()));
+            let choices = catalog
+                .iter()
+                .filter(|m| !m.disabled)
+                .map(|m| Choice::new(m.flag.clone().unwrap_or_default(), m.display()))
+                .collect();
+            let tiers = catalog
+                .iter()
+                .find(|m| m.flag.as_deref().unwrap_or("") == value)
+                .map(catalog::efforts_for)
+                .unwrap_or_default();
+            (choices, tiers)
+        };
+        if !choices.iter().any(|c| c.value == value) {
+            choices.push(Choice::new(value.clone(), value.clone()));
+        }
 
         let (this, current) = (self.this.clone(), value.clone());
         let model = ui::select(
@@ -456,8 +542,11 @@ impl AgentControl {
                 let _ = this.update(cx, |this, cx| {
                     this.lead(
                         move |l| {
-                            l.model = model.clone();
-                            l.effort = None;
+                            let chosen = LeadModelSettings {
+                                model: model.clone(),
+                                effort: None,
+                            };
+                            l.set_model_settings(harness, chosen)
                         },
                         cx,
                     )
@@ -466,9 +555,13 @@ impl AgentControl {
             cx,
         );
         let effort = (!tiers.is_empty()).then(|| {
-            let current = lead.effort.clone().unwrap_or_default();
+            let current = configured.effort.clone().unwrap_or_default();
             let choices = std::iter::once(Choice::new("", "Default"))
-                .chain(tiers.iter().map(|(k, l)| Choice::new(k.clone(), l.clone())))
+                .chain(
+                    tiers
+                        .iter()
+                        .map(|tier| Choice::new(tier.key.clone(), tier.label.clone())),
+                )
                 .collect();
             let (this, shown) = (self.this.clone(), current.clone());
             ui::select(
@@ -483,7 +576,16 @@ impl AgentControl {
                     }
                     let effort = (!v.is_empty()).then(|| v.to_string());
                     let _ = this.update(cx, |this, cx| {
-                        this.lead(move |l| l.effort = effort.clone(), cx)
+                        this.lead(
+                            move |l| {
+                                let chosen = LeadModelSettings {
+                                    effort: effort.clone(),
+                                    ..l.model_settings(harness)
+                                };
+                                l.set_model_settings(harness, chosen)
+                            },
+                            cx,
+                        )
                     });
                 }),
                 cx,
@@ -545,8 +647,8 @@ impl AgentControl {
                     )
                     .into_any_element(),
                     ui::row(
-                        "Engine",
-                        Some("Default engine for each project's Lead. You can switch a project's engine from its Lead composer."),
+                        engine_title,
+                        Some(SWITCH_NOTE),
                         engine,
                         cx,
                     )
@@ -785,7 +887,29 @@ impl Render for AgentControl {
         let limits_error = (!self.error_in_lead)
             .then(|| store.error.as_ref().map(|e| e.message.clone()))
             .flatten();
-        let lead_error = self.error_in_lead.then_some(store.error.as_ref()).flatten();
+        let lead_error = self
+            .engine_error
+            .clone()
+            .or_else(|| self.error_in_lead.then(|| store.error.clone()).flatten());
+        let project = self
+            .ctx
+            .nav
+            .upgrade()
+            .and_then(|nav| nav.read(cx).settings_project().map(str::to_string));
+        let leads = self.leads(cx);
+        let project = project
+            .as_deref()
+            .filter(|path| leads.iter().any(|l| l.project_path == *path));
+        if self.codex.is_none()
+            && a.agent_control.lead.as_ref().is_some_and(|lead| {
+                project.map_or_else(
+                    || effective_harness(lead.harness),
+                    |path| lead.harness(path),
+                ) == Harness::Codex
+            })
+        {
+            self.codex = Some(catalog::codex_probe(&self.ctx.connection, &self.ctx.io, cx));
+        }
         let lead = a.agent_control.lead.as_ref().map(|lead| {
             let this = self.this.clone();
             let header = div()
@@ -807,7 +931,6 @@ impl Render for AgentControl {
                     }),
                     cx,
                 )));
-            let leads = self.leads(cx);
             let rows = lead
                 .rules
                 .iter()
@@ -823,7 +946,7 @@ impl Render for AgentControl {
                 }))
                 .collect::<Vec<_>>();
             (
-                self.render_lead(lead, a.agent_control.max_live_children, lead_error, cx),
+                self.render_lead(lead, a.agent_control.max_live_children, lead_error.as_ref(), project, &a.providers.codex, cx),
                 ui::card(cx).child(header).child(ui::rows(rows, cx)),
             )
         });
@@ -886,5 +1009,45 @@ impl Tab for AgentControl {
             "saving": store.pending() > 0,
             "error": store.error.as_ref().map(|e| &e.message),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_codex_lead_lists_codex_models_and_defaults_to_one() {
+        let catalog = ["gpt-6.1", "gpt-6.2-sol"].map(|id| CodexModel {
+            id: id.into(),
+            display_name: id.into(),
+            supported_efforts: Vec::new(),
+        });
+        let choices = |codex: &CodexSettings| codex_choices(codex, &catalog);
+        let of = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(v, l)| (v.to_string(), l.to_string()))
+                .collect()
+        };
+
+        assert_eq!(
+            choices(&CodexSettings {
+                selected_models: vec!["gpt-6.2-sol".into()],
+                ..CodexSettings::default()
+            }),
+            of(&[
+                ("", "Default (gpt-6.2-sol)"),
+                ("gpt-6.2-sol", "gpt-6.2-sol")
+            ])
+        );
+        assert_eq!(
+            choices(&CodexSettings::default()),
+            of(&[
+                ("", "Default"),
+                ("gpt-6.1", "gpt-6.1"),
+                ("gpt-6.2-sol", "gpt-6.2-sol")
+            ])
+        );
     }
 }

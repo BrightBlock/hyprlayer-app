@@ -53,6 +53,9 @@ pub const PTY_RESTART: &str = "pty_restart";
 /// A hello feature: the server takes `set_lead_harness`, the Lead's engine for one project.
 pub const LEAD_HARNESS: &str = "lead_harness";
 
+/// A send can return the successor that received a Lead chat message.
+pub const LEAD_CHAT_HANDOFF: &str = "lead_chat_handoff";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -68,6 +71,7 @@ pub struct Features {
     pub release_notes: bool,
     pub pty_restart: bool,
     pub lead_harness: bool,
+    pub lead_chat_handoff: bool,
 }
 
 impl Features {
@@ -84,6 +88,7 @@ impl Features {
         release_notes: true,
         pty_restart: true,
         lead_harness: true,
+        lead_chat_handoff: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -102,6 +107,7 @@ impl Features {
             release_notes: has(RELEASE_NOTES),
             pty_restart: has(PTY_RESTART),
             lead_harness: has(LEAD_HARNESS),
+            lead_chat_handoff: has(LEAD_CHAT_HANDOFF),
         }
     }
 
@@ -119,6 +125,7 @@ impl Features {
             (self.release_notes, RELEASE_NOTES),
             (self.pty_restart, PTY_RESTART),
             (self.lead_harness, LEAD_HARNESS),
+            (self.lead_chat_handoff, LEAD_CHAT_HANDOFF),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

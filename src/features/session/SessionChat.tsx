@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import { useProjectLead } from "@/features/lead/lead";
 import { Button, DropOverlay, ErrorNote, MenuItem, Popover, Spinner, useConfirm } from "@/components/ui";
 import { type OptionMenuGroup, type OptionMenuItem } from "@/components/OptionMenuList";
 import { BrandMark } from "@/components/BrandMark";
@@ -79,8 +80,6 @@ import {
   opencodeModelNames,
 } from "@/lib/domain/harnessing";
 import { permissionFlag, permissionModeOption, stagePermissionMode } from "@/lib/domain/permissions";
-import { leadViewHarness } from "@/lib/domain/leadHarness";
-import { useProjectLead } from "@/features/lead/lead";
 import { AgentModePicker } from "./AgentModePicker";
 import { controlsKey, usePublishSessionControls } from "./sessionControls";
 import { formatTokens } from "@/lib/format";
@@ -135,6 +134,7 @@ import {
 } from "./sessionStore";
 import { dismissHeld, noteComposerInput, setDivider, syncOf, useTranscriptSync } from "./syncStore";
 import { canSend } from "./transcriptSync";
+import { ReplacedLeadNotice } from "./ReplacedLeadNotice";
 import { pendingCount, sentenceDevice, SyncComposerNotice, syncNotice } from "./SyncComposerNotice";
 import { BackgroundTasksIndicator } from "./BackgroundTasksIndicator";
 import { retryWrites } from "./retryPick";
@@ -462,7 +462,9 @@ export function SessionChat({
   const codexInstalled = (bootstrap?.binaries ?? []).some(
     (b) => b.kind === "codex" && b.state.state === "ok",
   );
-  const startedHarness = startedRow?.harness;
+  const lead = useProjectLead(view.item.projectPath)?.view;
+  const startedHarness = startedRow?.harness ?? session?.harness ??
+    (lead?.sessionId === shell.sessionId ? lead?.sessionHarness ?? lead?.harness : undefined);
   const harness = harnessOption(
     (neverLaunched ? (shell.harness ?? startedHarness) : (startedHarness ?? shell.harness)) ??
       effectiveHarnessKey(bootstrapSettings?.providers?.defaultHarness),
@@ -1309,18 +1311,12 @@ export function SessionChat({
     [sid, olderTurns, setDraft, resetSession, authOpenId, harness.label, harness.key, retryingAuth, retryAuth],
   );
 
-  const projectLead = useProjectLead(view.item.projectPath);
-  const leadControl =
-    sid && projectLead?.view.sessionId === sid
-      ? { projectPath: projectLead.view.projectPath, harness: leadViewHarness(projectLead.view) }
-      : null;
 
   usePublishSessionControls(
     controlsKey(workstreamId, shell.id),
     {
       harness: harness.key,
       interactive: !terminal || failedStart,
-      lead: leadControl,
       model: {
         // The live catalog labels its default model "Default"; name the model it resolves to.
         label:
@@ -1386,6 +1382,7 @@ export function SessionChat({
   return (
     <div ref={dropRef} className="relative flex min-h-0 flex-1 flex-col">
       {dragOver && <DropOverlay icon="image" label="Drop to attach" />}
+      <ReplacedLeadNotice projectPath={view.item.projectPath} workstreamId={workstreamId} sessionId={shell.sessionId} />
       {!terminal && !pendingQuestion && prompts.length > 0 && (
         <PromptHistoryStack
           prompts={prompts}

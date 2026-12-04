@@ -18,7 +18,6 @@ use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState};
 use hyprlayer_core::{PermissionMode, Stage};
-use hyprlayer_models::LeadView;
 use hyprlayer_ui::brand::{mark, Brand};
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
@@ -39,7 +38,6 @@ use super::Drops;
 use crate::catalog;
 use crate::error::UiError;
 use crate::features::goals::permission_label;
-use crate::features::lead::harness as lead_harness;
 use crate::features::session::composer::{Composer, LaunchFor};
 use crate::features::session::tab::SessionTab;
 use crate::features::session_extras::pty;
@@ -51,7 +49,6 @@ use crate::query::Query;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
     Context,
-    LeadHarness,
     Permission,
     Model,
     Effort,
@@ -78,11 +75,6 @@ pub struct ControlsState {
 impl ControlsState {
     pub fn close(&mut self) {
         self.open = None;
-        self.cursor = None;
-    }
-
-    pub fn open_lead_harness(&mut self) {
-        self.open = Some(Menu::LeadHarness);
         self.cursor = None;
     }
 }
@@ -201,7 +193,7 @@ fn rows(menu: Menu, c: &Controls, expanded: &HashSet<&'static str>) -> Vec<Row> 
                 .chain([Row::Separator("harnesses"), Row::Harnesses])
                 .collect()
         }
-        Menu::Context | Menu::LeadHarness => Vec::new(),
+        Menu::Context => Vec::new(),
     }
 }
 
@@ -585,6 +577,9 @@ impl Navigation {
         let facts = Facts {
             started: id.is_some(),
             row,
+            lead_harness: id
+                .and_then(|id| self.lead_for_session(id, cx))
+                .map(|lead| lead.session_harness.unwrap_or(lead.harness)),
             entry: t.model().and_then(|m| m.read(cx).entry()),
             stage,
         };
@@ -700,7 +695,7 @@ impl Navigation {
         if self.controls.focus.is_none() {
             self.controls.focus = Some(cx.focus_handle());
         }
-        let (goal, lead_view) = match &target {
+        let goal = match &target {
             Target::Chat(tab) => {
                 self.want_catalogs(cx);
                 // A relaunched tab's picks are on its spec; its start reads them through the launch.
@@ -709,23 +704,18 @@ impl Navigation {
                 if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
                     self.wire_launch(tab, &composer, cx);
                 }
-                let lead_view = tab
-                    .read(cx)
-                    .session_id()
-                    .and_then(|sid| self.lead_for_session(sid, cx));
-                (self.goal_chip(tab, cx), lead_view)
+                self.goal_chip(tab, cx)
             }
             Target::Pty => {
                 let reporting = pty::focused(self, cx).and_then(|f| f.reporting());
                 self.want_pty_catalog(reporting, cx);
-                (None, None)
+                None
             }
         };
         let c = self.controls_for(&target, cx)?;
         // `useMenuOpen`: a menu whose button is disabled closes for good.
         let enabled = |m: Menu| match m {
             Menu::Context => true,
-            Menu::LeadHarness => lead_view.is_some() && !self.lead.harness_pending,
             Menu::Permission => c.interactive || c.choices.is_some(),
             Menu::Model | Menu::Effort => c.interactive,
         };
@@ -743,9 +733,6 @@ impl Navigation {
         let context = (c.context)
             .filter(|_| self.bar_shows(Drops::Context))
             .map(|u| self.context_meter(u, cx));
-        let lead_harness = lead_view
-            .as_ref()
-            .map(|lead| self.lead_harness_picker(lead, cx));
         let permission = (c.permission).map(|p| self.permission_pill(p, &c, &target, cx));
         let model = (c.model.as_ref()).map(|m| self.model_picker(m, &c, &target, cx));
         let effort = (c.effort.as_ref())
@@ -762,11 +749,6 @@ impl Navigation {
         Some(
             (context.into_iter())
                 .flat_map(|meter| [meter, divider(t).into_any_element()])
-                .chain(
-                    lead_harness
-                        .into_iter()
-                        .flat_map(|picker| [picker, divider(t).into_any_element()]),
-                )
                 .chain(permission)
                 .chain(paired.into_iter().flatten())
                 .chain(
@@ -1015,64 +997,6 @@ impl Navigation {
                                 .child(line("Used", format!("{:.1}%", used * 100.)))
                                 .child(line("Free space", format!("{:.1}%", (1. - used) * 100.))),
                         ),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn lead_harness_picker(&self, lead: &LeadView, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
-        let current = lead.harness;
-        let pending = self.lead.harness_pending;
-        let label = lead_harness::short_label(current);
-        let title = format!("Lead engine: {label}. {}", lead_harness::SWITCH_NOTE);
-        let trigger = tracked(
-            "status:lead-harness",
-            bar_button("status:lead-harness", !pending, t.panel_2)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.ink)
-                .when(self.controls.open != Some(Menu::LeadHarness), |el| {
-                    el.tooltip(tip(title))
-                })
-                .children(lead_harness::trigger_content(current, pending, cx)),
-        );
-        if pending {
-            return trigger.into_any_element();
-        }
-        let nav = cx.weak_entity();
-        let nav_clear = cx.weak_entity();
-        let project = lead.project_path.clone();
-        let error = self.lead.harness_error.clone();
-        self.menu(Menu::LeadHarness, "status:lead-harness", trigger, None, cx)
-            .content(move |_, _, cx| {
-                let (nav, nav_clear, project) = (nav.clone(), nav_clear.clone(), project.clone());
-                let inline_error = error.as_ref().map(|err| {
-                    let nav = nav_clear.clone();
-                    (
-                        err,
-                        crate::features::settings::ui::click(move |_, cx| {
-                            let _ = nav.update(cx, |this, cx| {
-                                this.lead.harness_error = None;
-                                cx.notify();
-                            });
-                        }),
-                    )
-                });
-                lead_harness::render_menu(
-                    "status:lead-harness",
-                    current,
-                    inline_error,
-                    move |picked, window, cx| {
-                        let _ = nav.update(cx, |this, cx| {
-                            if picked == current {
-                                this.controls.close();
-                                cx.notify();
-                            } else {
-                                this.switch_lead_harness(project.clone(), picked, true, window, cx);
-                            }
-                        });
-                    },
-                    cx,
                 )
             })
             .into_any_element()

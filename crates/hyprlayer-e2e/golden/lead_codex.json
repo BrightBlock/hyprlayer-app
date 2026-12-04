@@ -115,6 +115,22 @@
       "guards": [
         {
           "evidence": {
+            "claudeHolds": false,
+            "claudeStopped": true,
+            "codexHolds": true,
+            "listedReplaced": true,
+            "successor": true
+          },
+          "guard": "codex takes it and names itself, and the resumed claude Lead is stopped",
+          "ok": true
+        }
+      ],
+      "step": "a message still addressed to the replaced claude Lead reaches codex"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "background": true,
             "codexReply": true,
             "codexStopped": true,

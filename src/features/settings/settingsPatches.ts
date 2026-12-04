@@ -3,6 +3,8 @@ import type {
   AppSettings,
   GoalSettings,
   GuardrailRule,
+  Harness,
+  LeadModelSettings,
   LeadSettings,
 } from "@/lib/bindings";
 
@@ -69,6 +71,7 @@ export function leadSettings(s: AppSettings): Lead | null {
     projectHarnesses: l.projectHarnesses ?? {},
     model: l.model ?? null,
     effort: l.effort ?? null,
+    engineModels: l.engineModels ?? {},
     maxLiveChildren: l.maxLiveChildren ?? 6,
     rules: (l.rules ?? []).map((r) => ({
       id: r.id ?? "",
@@ -80,6 +83,19 @@ export function leadSettings(s: AppSettings): Lead | null {
     permissionMode: l.permissionMode ?? null,
     remoteControl: l.remoteControl ?? [],
   };
+}
+
+export function leadModel(lead: Lead, harness: Harness): LeadModelSettings {
+  const legacy = harness === "claude" ? { model: lead.model, effort: lead.effort } : {};
+  return lead.engineModels[harness] ?? legacy;
+}
+
+// A server that predates `engineModels` reads claude's choice from `model` and `effort`.
+export function leadModelPatch(lead: Lead, harness: Harness, chosen: LeadModelSettings): Partial<Lead> {
+  const engineModels = { ...lead.engineModels, [harness]: chosen };
+  return harness === "claude"
+    ? { engineModels, model: chosen.model ?? null, effort: chosen.effort ?? null }
+    : { engineModels };
 }
 
 export function withLead(s: AppSettings, next: Partial<Lead>): AppSettings {

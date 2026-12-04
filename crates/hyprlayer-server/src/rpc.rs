@@ -270,6 +270,7 @@ hyprlayer_proto::commands! {
     MergeWorkstreamPr: merge_workstream_pr(id: String, method: MergeMethod) -> ();
 
     SendUserMessage: send_user_message(session_id: String, text: String, attached_docs: Vec<String>, prompt_name: Option<String>, client_message_id: Option<String>, base_rev: Option<u64>) -> ();
+    SendChatMessage: send_chat_message(session_id: String, text: String, attached_docs: Vec<String>, prompt_name: Option<String>, client_message_id: Option<String>, base_rev: Option<u64>) -> Option<String>;
     RespondPermission: respond_permission(session_id: String, request_id: String, allow: bool, message: Option<String>) -> ();
     AnswerQuestion: answer_question(session_id: String, request_id: String, answers: QuestionAnswers) -> ();
     InterruptSession: interrupt_session(session_id: String) -> ();

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, WorktreeMode};
@@ -13,7 +13,17 @@ use crate::runtime::sessions::{
     lead_summary, LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
+use crate::settings::LeadSettings;
 use crate::store::{LeadHandoff, Session, Workstream};
+
+#[derive(Default)]
+struct LeadMessage<'a> {
+    text: &'a str,
+    docs: &'a [String],
+    prompt: Option<&'a str>,
+    nonce: Option<&'a str>,
+    context: SendContext,
+}
 
 pub(super) const LEAD_TITLE: &str = "Lead Engineer";
 
@@ -56,11 +66,18 @@ impl AgentControlService<'_> {
             .filter(|w| main.as_deref() != Some(w.id.as_str()) && driven.contains(&w.id))
             .map(|w| w.id.clone())
             .collect();
-        let session_id = lead_links
+        let sitting = lead_links
             .iter()
-            .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
-            .map(|l| l.id.clone());
+            .max_by(|a, b| a.started_at.total_cmp(&b.started_at));
+        let session_id = sitting.map(|l| l.id.clone());
         let lead = self.runtime.settings.get().await.agent_control.lead();
+        let replaced = lead_links
+            .iter()
+            .filter(|l| lead.enabled && Some(&l.id) != session_id.as_ref())
+            .map(|l| l.id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let harness = lead.harness(&project_path);
         let remote_control = lead.remote_control.contains(&project_path);
         let path = project_path.clone();
@@ -94,6 +111,8 @@ impl AgentControlService<'_> {
             harness,
             workstream_id: main,
             session_id,
+            session_harness: sitting.map(|l| l.harness),
+            replaced,
             project_path,
             driving,
             live_children,
@@ -104,7 +123,7 @@ impl AgentControlService<'_> {
         })
     }
 
-    /// Takes effect on the project's next `message_lead`.
+    /// Takes effect on the project's next user message.
     pub async fn set_lead_harness(&self, project_path: &str, harness: Harness) -> Result<LeadView> {
         if harness == Harness::Opencode {
             return Err(super::denied("the Lead can use Claude or Codex"));
@@ -170,9 +189,8 @@ impl AgentControlService<'_> {
         text: &str,
         author: Option<ClientRef>,
     ) -> Result<String> {
+        let _one_lead = self.lock_lead(project_path).await;
         let settings = self.runtime.settings.get().await.agent_control.lead();
-        let mode = settings.permission_mode();
-        let harness = settings.harness(project_path);
         if !settings.enabled {
             return Err(CoreError::LeadDisabled);
         }
@@ -187,10 +205,126 @@ impl AgentControlService<'_> {
                 path: project_path.to_string(),
             });
         }
-        let _one_lead = self.lock_lead(project_path).await;
         let main = self.main_workstream(project_path).await?;
+        let previous = newest_lead(&self.runtime.sessions().list(&main.id).await?).cloned();
+        self.deliver_lead(
+            main,
+            previous,
+            settings,
+            LeadMessage {
+                text,
+                context: SendContext {
+                    author,
+                    ..SendContext::default()
+                },
+                ..LeadMessage::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn send_session_message(
+        &self,
+        session_id: &str,
+        text: &str,
+        docs: &[String],
+        prompt: Option<&str>,
+        nonce: Option<&str>,
+        context: SendContext,
+    ) -> Result<Option<String>> {
         let sessions = self.runtime.sessions();
-        let previous = newest_lead(&sessions.list(&main.id).await?).cloned();
+        if let Some(row) = sessions.get(session_id).await?.filter(|row| row.lead) {
+            let main = self.runtime.workstreams().find(&row.workstream_id).await?;
+            let _one_lead = self.lock_lead(&main.project_path).await;
+            let settings = self.runtime.settings.get().await.agent_control.lead();
+            let rows = sessions.list(&main.id).await?;
+            let sitting = newest_lead(&rows).filter(|_| settings.enabled && main.is_inplace());
+            let replaced = sitting.is_some_and(|lead| lead.id != session_id);
+            let switching = sitting.is_some_and(|lead| {
+                lead.id == session_id && lead.harness != settings.harness(&main.project_path)
+            });
+            if replaced || switching {
+                // The reply names the successor only once it has the message, so this session
+                // is held as busy meanwhile. A replaced one takes nothing, so its base is moot.
+                let reservation = switching.then(|| {
+                    nonce.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string)
+                });
+                if let Some(reservation) = &reservation {
+                    self.runtime
+                        .session_actors
+                        .reserve_user_turn(
+                            session_id,
+                            reservation.clone(),
+                            context.base_rev,
+                            context.author.clone(),
+                            false,
+                        )
+                        .await?;
+                }
+                let previous = sitting.cloned();
+                let result = self
+                    .deliver_lead(
+                        main,
+                        previous,
+                        settings,
+                        LeadMessage {
+                            text,
+                            docs,
+                            prompt,
+                            nonce,
+                            context: SendContext {
+                                base_rev: None,
+                                ..context
+                            },
+                        },
+                    )
+                    .await;
+                if let Some(reservation) = reservation {
+                    self.runtime
+                        .session_actors
+                        .release_user_turn(session_id, reservation)
+                        .await;
+                }
+                let took = result?;
+                // A client resumes a session to send into it; a replaced Lead is not left running.
+                if replaced && sessions.is_live(session_id).await {
+                    if let Err(error) = sessions.kill(session_id).await {
+                        tracing::warn!(session = %session_id, %error, "failed to stop a replaced Lead");
+                    }
+                }
+                return Ok(Some(took));
+            }
+            self.note_human_turn(session_id);
+            return sessions
+                .send(session_id, text, docs, prompt, nonce, context)
+                .await
+                .map(|()| None);
+        }
+        self.note_human_turn(session_id);
+        sessions
+            .send(session_id, text, docs, prompt, nonce, context)
+            .await
+            .map(|()| None)
+    }
+
+    async fn deliver_lead(
+        &self,
+        main: Workstream,
+        previous: Option<Session>,
+        settings: LeadSettings,
+        message: LeadMessage<'_>,
+    ) -> Result<String> {
+        let LeadMessage {
+            text,
+            docs,
+            prompt,
+            nonce,
+            context,
+        } = message;
+        let project_path = main.project_path.clone();
+        let mode = settings.permission_mode();
+        let harness = settings.harness(&project_path);
+        let sessions = self.runtime.sessions();
         if let Some(session) = previous.clone().filter(|s| s.harness == harness) {
             let id = session.id.clone();
             {
@@ -220,35 +354,24 @@ impl AgentControlService<'_> {
             }
             self.note_human_turn(&id);
             sessions
-                .send(
-                    &id,
-                    text,
-                    &[],
-                    None,
-                    None,
-                    SendContext {
-                        base_rev: None,
-                        author,
-                        sender: None,
-                    },
-                )
+                .send(&id, text, docs, prompt, nonce, context)
                 .await?;
             return Ok(id);
         }
+        let chosen = settings.launch_model(harness, &self.runtime.settings.get().await.providers);
         let mut started = sessions
             .prepare_start_with(
                 StartStageSessionRequest {
                     workstream: main,
                     stage: Stage::General,
                     input: text.to_string(),
-                    attached_docs: Vec::new(),
+                    attached_docs: docs.to_vec(),
                     harness: Some(harness),
-                    // The Lead's model and effort settings name claude's.
-                    model: settings.model.filter(|_| harness == Harness::Claude),
-                    effort: settings.effort.filter(|_| harness == Harness::Claude),
+                    model: chosen.model,
+                    effort: chosen.effort,
                     permission_mode: Some(mode),
-                    prompt_name: None,
-                    client_message_id: None,
+                    prompt_name: prompt.map(str::to_string),
+                    client_message_id: nonce.map(str::to_string),
                     parent_session_id: None,
                 },
                 SessionLineage::lead(),
@@ -257,7 +380,10 @@ impl AgentControlService<'_> {
         let id = started.session.id.clone();
         // Before the launch, so a codex sandbox opens the worktrees it takes over.
         let handoff = match &previous {
-            Some(previous) => Some(self.hand_over_lead(project_path, &previous.id, &id).await?),
+            Some(previous) => Some(
+                self.hand_over_lead(&project_path, &previous.id, &id)
+                    .await?,
+            ),
             None => None,
         };
         if let Some(previous) = &previous {
@@ -266,7 +392,9 @@ impl AgentControlService<'_> {
                 &self.predecessor_context(previous).await?,
             );
         }
-        let launched = sessions.launch_and_converse(started.launch, author).await;
+        let launched = sessions
+            .launch_and_converse(started.launch, context.author)
+            .await;
         match (&launched, handoff) {
             // So the next message switches again, from the Lead that still works. The row is
             // archived straight in the store: its failed start may not have settled yet.
@@ -280,7 +408,7 @@ impl AgentControlService<'_> {
                     Ok(())
                 })
                 .await?;
-                self.take_back_lead(project_path, handoff).await?;
+                self.take_back_lead(&project_path, handoff).await?;
             }
             (Ok(()), Some(handoff)) if sessions.is_live(&handoff.from).await => {
                 if let Err(error) = sessions.kill(&handoff.from).await {
@@ -470,5 +598,80 @@ mod tests {
         assert_eq!(newest().as_deref(), Some("lead"));
         db.set_session_archived("lead", true).unwrap();
         assert_eq!(newest(), None);
+    }
+
+    /// The fake codex fails at launch, which still shows what the successor was to run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_send_to_the_leads_session_after_a_switch_hands_over_to_the_chosen_codex_model() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let codex = bin.join("codex");
+        std::fs::write(
+            &codex,
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'codex-cli 0.174.0' && exit 0\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let rt = super::super::test_runtime_with_path(root.path(), Some(bin.into())).await;
+        let repo = root.path().join("repo");
+        git2::Repository::init(&repo).unwrap();
+        let project = repo.display().to_string();
+        let main = rt
+            .db
+            .insert_workstream(NewWorkstream {
+                project_path: project.clone(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: project.clone(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Inplace,
+            })
+            .unwrap()
+            .id;
+        rt.db
+            .insert_session(NewSession {
+                id: "lead".into(),
+                workstream_id: main.clone(),
+                stage: Stage::General,
+                harness: Harness::Claude,
+                cwd: project.clone(),
+                first_input: None,
+            })
+            .unwrap();
+        rt.db.mark_session_lead("lead").unwrap();
+        rt.settings
+            .update(|s| {
+                let mut lead = s.agent_control.lead();
+                let chosen = crate::settings::LeadModelSettings {
+                    model: Some("gpt-6.2-sol".into()),
+                    effort: Some("high".into()),
+                };
+                lead.set_model_settings(Harness::Codex, chosen);
+                s.agent_control.lead = Some(lead);
+            })
+            .await
+            .unwrap();
+        let control = rt.agent_control();
+        control
+            .set_lead_harness(&project, Harness::Codex)
+            .await
+            .unwrap();
+
+        let sent = control
+            .send_session_message("lead", "carry on", &[], None, None, SendContext::default())
+            .await;
+
+        assert!(sent.is_err(), "the fake codex cannot converse");
+        let sessions = rt.db.list_sessions(&main).unwrap();
+        let successor = sessions.iter().find(|s| s.id != "lead").unwrap();
+        assert!(successor.lead);
+        assert_eq!(successor.harness, Harness::Codex);
+        assert_eq!(successor.model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(successor.effort.as_deref(), Some("high"));
     }
 }

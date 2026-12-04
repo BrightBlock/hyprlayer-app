@@ -119,6 +119,40 @@ pub struct RpcClient {
 }
 
 impl RpcClient {
+    pub async fn send_desktop_message(
+        &self,
+        session_id: String,
+        text: String,
+        attached_docs: Vec<String>,
+        prompt_name: Option<String>,
+        client_message_id: Option<String>,
+        base_rev: Option<u64>,
+    ) -> Result<Option<String>, WireError> {
+        if self.server_features().lead_chat_handoff {
+            // server-compat: gated on lead_chat_handoff
+            self.send_chat_message(
+                session_id,
+                text,
+                attached_docs,
+                prompt_name,
+                client_message_id,
+                base_rev,
+            )
+            .await
+        } else {
+            self.send_user_message(
+                session_id,
+                text,
+                attached_docs,
+                prompt_name,
+                client_message_id,
+                base_rev,
+            )
+            .await
+            .map(|()| None)
+        }
+    }
+
     /// Performs the hello exchange, then runs a reader and a writer task for
     /// the connection's lifetime.
     pub async fn connect<S>(stream: S) -> Result<Arc<Self>, ConnectError>

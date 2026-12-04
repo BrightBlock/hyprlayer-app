@@ -124,6 +124,7 @@ pub enum SessionNotice {
     NeedsYou,
     /// Messages handed back to the composer; `take_returned` collects them.
     Returned,
+    LeadHandoff(String),
     /// `onRewind`: `text` becomes the draft, and a rewind to the first message starts the tab over.
     Rewind {
         text: String,
@@ -167,7 +168,7 @@ enum Msg {
     /// The stream ended with no `Exited`: the connection dropped.
     Ended(u64),
     Page(Result<SessionTurns, WireError>),
-    Sent(Outgoing, Result<(), WireError>),
+    Sent(Outgoing, Result<Option<String>, WireError>),
     /// The toast title a failed answer shows.
     Answered(Undo, &'static str, Result<(), WireError>),
     Cancelled(String, bool),
@@ -185,6 +186,8 @@ enum Msg {
 
 pub struct SessionModel {
     id: String,
+    /// A Lead's send may go to a successor on another engine.
+    lead: bool,
     meta: Option<Meta>,
     entry: Option<SessionEntry>,
     connection: Entity<Connection>,
@@ -288,6 +291,7 @@ impl SessionModel {
         let kept_key = drafts::key(&connection.read(cx).target().name(), &session.id);
         let mut this = Self {
             id: session.id.clone(),
+            lead: session.lead,
             meta: Some(Meta {
                 id: session.id.clone(),
                 workstream_id: session.workstream_id.clone(),
@@ -726,16 +730,43 @@ impl SessionModel {
         cx.notify();
     }
 
-    fn sent(&mut self, send: Outgoing, result: Result<(), WireError>, cx: &mut Context<Self>) {
+    fn sent(
+        &mut self,
+        send: Outgoing,
+        result: Result<Option<String>, WireError>,
+        cx: &mut Context<Self>,
+    ) {
         let ticket = send.message.ticket;
         if let Some(t) = ticket {
             self.sending.remove(&t);
         }
         let owned = ticket.filter(|t| self.acks.contains_key(t));
+        let handed_back = self
+            .entry
+            .as_mut()
+            .and_then(|entry| entry.send_receipts.remove(&send.client_message_id))
+            .unwrap_or(false);
         let error = match result {
-            Ok(()) => {
-                if let Some(entry) = self.entry.as_mut() {
-                    store::landed(entry, &send.client_message_id);
+            Ok(successor) => {
+                self.step(cx, |entry, ctx| {
+                    if successor.is_some() {
+                        store::forwarded(entry, &send.client_message_id, ctx)
+                    } else {
+                        store::landed(entry, &send.client_message_id);
+                        if handed_back {
+                            store::hand_back(
+                                entry,
+                                &store::HandBack::Declined(send.client_message_id.clone()),
+                                true,
+                            )
+                            .1
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                });
+                if let Some(successor) = successor {
+                    cx.emit(SessionNotice::LeadHandoff(successor));
                 }
                 if let Some(goal) = send.message.resume {
                     self.resume(goal, cx);
@@ -1189,6 +1220,15 @@ impl SessionModel {
                 let message = send.message.clone();
                 let (cmid, base_rev) = (send.client_message_id.clone(), send.base_rev);
                 let refused = refused(base_rev);
+                let may_hand_over = self.lead
+                    && self
+                        .client(cx)
+                        .is_some_and(|client| client.server_features().lead_chat_handoff);
+                if may_hand_over {
+                    if let Some(entry) = self.entry.as_mut() {
+                        entry.send_receipts.insert(cmid.clone(), false);
+                    }
+                }
                 if let Some(t) = send.message.ticket {
                     self.sending.insert(t);
                 }
@@ -1200,7 +1240,7 @@ impl SessionModel {
                         }
                         let docs = message.attachments.into_iter().map(|a| a.path).collect();
                         client
-                            .send_user_message(
+                            .send_desktop_message(
                                 id,
                                 message.text,
                                 docs,

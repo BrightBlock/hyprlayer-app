@@ -282,6 +282,7 @@ const LEAD_ORIGIN: &str = "lead";
 
 pub struct LeadLink {
     pub id: String,
+    pub harness: Harness,
     pub workstream_id: String,
     pub lead: bool,
     pub spawn_parent: Option<String>,
@@ -468,7 +469,7 @@ impl Db {
     pub fn lead_links(&self, project_path: &str) -> Result<Vec<LeadLink>> {
         self.with(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT s.id, s.workstream_id, s.origin, s.parent_session_id, s.started_at
+                "SELECT s.id, s.workstream_id, s.origin, s.parent_session_id, s.started_at, s.harness
                    FROM sessions s JOIN workstreams w ON w.id = s.workstream_id
                   WHERE w.project_path = ?1 AND w.status = 'active' AND s.archived_at IS NULL",
             )?;
@@ -477,6 +478,7 @@ impl Db {
                 let parent: Option<String> = row.get("parent_session_id")?;
                 Ok(LeadLink {
                     id: row.get("id")?,
+                    harness: Harness::parse(&row.get::<_, String>("harness")?),
                     workstream_id: row.get("workstream_id")?,
                     lead: origin == LEAD_ORIGIN,
                     spawn_parent: parent

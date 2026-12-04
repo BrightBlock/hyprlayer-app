@@ -266,8 +266,13 @@ pub struct LeadSettings {
     pub harness: Option<Harness>,
     /// A project's own choice, which wins over `harness`.
     pub project_harnesses: BTreeMap<String, Harness>,
+    /// The one model claude's Lead had before each engine kept its own; claude's entry in
+    /// `engine_models` wins, and a save writes both for a peer that knows only these.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Each engine's Lead model and effort, by `Harness::as_str`, so a peer keeps the entry of
+    /// an engine it doesn't know.
+    pub engine_models: BTreeMap<String, LeadModelSettings>,
     pub max_live_children: u32,
     pub rules: Vec<GuardrailRule>,
     pub projects: BTreeMap<String, LeadRuleScope>,
@@ -276,7 +281,64 @@ pub struct LeadSettings {
     pub remote_control: BTreeSet<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase", default)]
+pub struct LeadModelSettings {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 impl LeadSettings {
+    pub fn model_settings(&self, harness: Harness) -> LeadModelSettings {
+        self.engine_models
+            .get(harness.as_str())
+            .cloned()
+            .unwrap_or_else(|| match harness {
+                Harness::Claude => LeadModelSettings {
+                    model: self.model.clone(),
+                    effort: self.effort.clone(),
+                },
+                Harness::Codex | Harness::Opencode => LeadModelSettings::default(),
+            })
+    }
+
+    pub fn set_model_settings(&mut self, harness: Harness, chosen: LeadModelSettings) {
+        if harness == Harness::Claude {
+            self.model.clone_from(&chosen.model);
+            self.effort.clone_from(&chosen.effort);
+        }
+        self.engine_models.insert(harness.as_str().into(), chosen);
+    }
+
+    /// A desktop that predates `engine_models` sends none: the stored entries stay, except
+    /// claude's, which its `model` and `effort` speak for.
+    fn keep_engine_models(&mut self, stored: &Self) {
+        if self.engine_models.is_empty() {
+            self.engine_models.clone_from(&stored.engine_models);
+            self.engine_models.remove(Harness::Claude.as_str());
+        }
+    }
+
+    /// What a new Lead on `harness` launches with: the Lead's own choice, and for codex the
+    /// user's codex defaults behind it.
+    pub fn launch_model(
+        &self,
+        harness: Harness,
+        providers: &ProviderSettings,
+    ) -> LeadModelSettings {
+        let own = self.model_settings(harness);
+        match harness {
+            Harness::Codex => LeadModelSettings {
+                model: own.model.or_else(|| providers.codex.preferred_model()),
+                effort: own
+                    .effort
+                    .or_else(|| providers.codex.default_effort.clone()),
+            },
+            Harness::Claude | Harness::Opencode => own,
+        }
+    }
+
     pub fn harness(&self, project_path: &str) -> Harness {
         self.project_harnesses
             .get(project_path)
@@ -316,6 +378,7 @@ impl Default for LeadSettings {
             project_harnesses: BTreeMap::new(),
             model: None,
             effort: None,
+            engine_models: BTreeMap::new(),
             max_live_children: 6,
             rules: crate::lead::default_rules(),
             projects: BTreeMap::new(),
@@ -586,6 +649,17 @@ pub struct GitSettings {
     pub prune_ignored_on_archive: bool,
 }
 
+impl CodexSettings {
+    /// The default model, else the first of the selected ones.
+    pub fn preferred_model(&self) -> Option<String> {
+        self.default_model
+            .iter()
+            .chain(&self.selected_models)
+            .find(|model| !model.is_empty())
+            .cloned()
+    }
+}
+
 pub const DEFAULT_BRANCH_PREFIX: &str = "hyprlayer/";
 
 impl Default for GitSettings {
@@ -762,6 +836,7 @@ impl SettingsStore {
             if let (Some(lead), Some(stored)) = (&mut settings.agent_control.lead, &stored) {
                 lead.remote_control = stored.remote_control.clone();
                 lead.project_harnesses = stored.project_harnesses.clone();
+                lead.keep_engine_models(stored);
             }
             match &mut settings.agent_control.lead {
                 None => settings.agent_control.lead = stored,
@@ -1403,5 +1478,58 @@ mod tests {
         let reparsed: AppSettings = serde_json::from_value(once.clone()).unwrap();
         let twice = serde_json::to_value(&reparsed).unwrap();
         assert_eq!(once, twice);
+    }
+}
+
+#[cfg(test)]
+mod lead_model_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn lead(value: serde_json::Value) -> LeadSettings {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn pick(model: &str, effort: &str) -> LeadModelSettings {
+        LeadModelSettings {
+            model: Some(model.into()),
+            effort: Some(effort.into()),
+        }
+    }
+
+    #[test]
+    fn a_single_stored_model_is_claudes_and_each_engine_takes_its_own() {
+        let mut lead = lead(json!({ "model": "sonnet", "effort": "low" }));
+        let providers: ProviderSettings = serde_json::from_value(json!({
+            "codex": { "selectedModels": ["gpt-6.1", "gpt-6.2-sol"], "defaultEffort": "high" }
+        }))
+        .unwrap();
+        let chosen = |lead: &LeadSettings, harness| lead.launch_model(harness, &providers);
+
+        assert_eq!(chosen(&lead, Harness::Claude), pick("sonnet", "low"));
+        assert_eq!(chosen(&lead, Harness::Codex), pick("gpt-6.1", "high"));
+
+        lead.set_model_settings(Harness::Codex, pick("gpt-6.2-sol", "medium"));
+        assert_eq!(chosen(&lead, Harness::Codex), pick("gpt-6.2-sol", "medium"));
+        assert_eq!(chosen(&lead, Harness::Claude), pick("sonnet", "low"));
+    }
+
+    #[test]
+    fn an_older_desktops_save_keeps_other_engines_and_sets_claude() {
+        let mut stored = lead(json!({ "engineModels": { "future": { "model": "next" } } }));
+        stored.set_model_settings(Harness::Claude, pick("sonnet", "low"));
+        stored.set_model_settings(Harness::Codex, pick("gpt-6.1", "high"));
+        assert_eq!(stored.model.as_deref(), Some("sonnet"));
+
+        let mut saved = lead(json!({ "model": "haiku", "effort": "high" }));
+        saved.keep_engine_models(&stored);
+
+        assert_eq!(saved.model_settings(Harness::Claude), pick("haiku", "high"));
+        assert_eq!(
+            saved.model_settings(Harness::Codex),
+            pick("gpt-6.1", "high")
+        );
+        assert!(saved.engine_models.contains_key("future"));
     }
 }

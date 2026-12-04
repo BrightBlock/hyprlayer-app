@@ -76,15 +76,50 @@ async fn lead_codex() {
 
     j.step("the project's Lead moves to codex");
     set_harness(&mut j, &c, &project, Harness::Codex).await;
-    let codex = message_lead(&mut j, &c, &project, "E2E_SWITCH")
+    let mut settings = c.get_app_settings().await.expect("settings");
+    let mut lead = settings.agent_control.lead();
+    lead.set_model_settings(
+        Harness::Codex,
+        hyprlayer_core::settings::LeadModelSettings {
+            model: Some("gpt-6.2-sol".into()),
+            effort: Some("high".into()),
+        },
+    );
+    settings.agent_control.lead = Some(lead);
+    c.set_app_settings(settings)
         .await
-        .expect("a codex Lead");
+        .expect("save Codex Lead model");
+    let codex = c
+        .send_chat_message(
+            claude.clone(),
+            "E2E_SWITCH".into(),
+            vec![],
+            None,
+            Some("lead-chat-handoff".into()),
+            None,
+        )
+        .await
+        .expect("send from the Claude Lead chat")
+        .expect("successor receipt");
+    assert_ne!(codex, claude);
     j.alias(&codex, "$CODEX_LEAD");
     turns_done(&c, &codex, 1).await;
+    for (id, expected) in [(&claude, 0), (&codex, 1)] {
+        let log = c
+            .get_session_log(id.clone())
+            .await
+            .expect("handoff transcript");
+        assert_eq!(log.iter().filter(|item| matches!(&item.event,
+            SessionEvent::UserMessage { client_message_id: Some(id), .. } if id == "lead-chat-handoff"
+        )).count(), expected);
+    }
     let launch = launches(&sandbox, &codex).pop().unwrap_or_default();
     let argv = strings(&launch["argv"]);
     let has = |part: &str| argv.iter().any(|arg| arg.contains(part));
     let thread = request(&sandbox, &codex, "thread/start");
+    assert_eq!(thread["params"]["model"], "gpt-6.2-sol");
+    let first_turn = request(&sandbox, &codex, "turn/start");
+    assert_eq!(first_turn["params"]["effort"], "high");
     let posture = json!({
         "profile": has("default_permissions='hyprlayer-lead'"),
         "rootReadOnly": has("\":root\" = \"read\""),
@@ -238,6 +273,48 @@ async fn lead_codex() {
         reload.clone(),
     );
     drop(mcp);
+
+    j.step("a message still addressed to the replaced claude Lead reaches codex");
+    // A desktop resumes the session it types into before it sends.
+    let resumed_claude = c
+        .resume_session_stream(claude.clone(), None, None, None, None)
+        .await
+        .expect("resume the replaced Lead");
+    let before = turn_count(&c, &codex).await;
+    let took = c
+        .send_chat_message(
+            claude.clone(),
+            "E2E_LATE".into(),
+            vec![],
+            None,
+            Some("lead-chat-late".into()),
+            None,
+        )
+        .await
+        .expect("send to the replaced Lead");
+    turns_done(&c, &codex, before + 1).await;
+    let mut holds = Vec::new();
+    for id in [&claude, &codex] {
+        let log = c.get_session_log(id.clone()).await.expect("transcript");
+        holds.push(log.iter().any(|item| matches!(&item.event,
+            SessionEvent::UserMessage { client_message_id: Some(id), .. } if id == "lead-chat-late"
+        )));
+    }
+    stopped(&c, &claude).await;
+    drop(resumed_claude);
+    let view = lead_view(&mut j, &c).await;
+    let late = json!({
+        "listedReplaced": view["replaced"] == json!([claude]),
+        "successor": took.as_ref() == Some(&codex),
+        "claudeHolds": holds[0],
+        "codexHolds": holds[1],
+        "claudeStopped": !live(&c, &claude).await,
+    });
+    j.guard(
+        "codex takes it and names itself, and the resumed claude Lead is stopped",
+        late == json!({ "listedReplaced": true, "successor": true, "claudeHolds": false, "codexHolds": true, "claudeStopped": true }),
+        late.clone(),
+    );
 
     j.step("the Lead moves back to claude");
     set_harness(&mut j, &c, &project, Harness::Claude).await;
@@ -407,6 +484,13 @@ async fn turn_count(c: &RpcClient, session_id: &str) -> usize {
 async fn turns_done(c: &RpcClient, session_id: &str, turns: usize) {
     let deadline = tokio::time::Instant::now() + IO;
     while turn_count(c, session_id).await < turns && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn stopped(c: &RpcClient, session_id: &str) {
+    let deadline = tokio::time::Instant::now() + IO;
+    while live(c, session_id).await && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

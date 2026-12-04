@@ -678,6 +678,11 @@ export function useLeads(enabled = true) {
   });
 }
 
+export function isLeadSession(sessionId: string): boolean {
+  const leads = queryClient.getQueryData<LeadView[]>(["leads"]);
+  return leads?.some((l) => l.sessionId === sessionId || l.replaced?.includes(sessionId)) ?? false;
+}
+
 export function useMessageLead() {
   return useMutation({
     // The guided tour watches for this key's success.
@@ -751,7 +756,10 @@ export function useSetLeadHarness() {
         prev?.map((l) => (l.projectPath === updated.projectPath ? updated : l)),
       );
     },
-    onSettled: () => invalidateLeads(),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      return invalidateLeads();
+    },
   });
 }
 

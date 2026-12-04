@@ -18,7 +18,6 @@ import { useGoals } from "@/lib/queries";
 import { useTickingNow } from "@/lib/useTickingNow";
 import { goalActiveSince, goalMeterValues, useGoalControl } from "@/features/session/sessionGoal";
 import { useFocusedSessionControls, type SessionControls } from "@/features/session/sessionControls";
-import { LeadHarnessSwitch } from "@/features/lead/LeadHarnessSwitch";
 import { BAR_BUTTON, Divider, Dot, useMenuOpen } from "./parts";
 import { meterClasses, meterPercent, meterState } from "./statusBarState";
 import { UsageMeter } from "./UsageMeter";
@@ -48,16 +47,6 @@ export function SessionControlsCluster({
       {context && percent !== null && (
         <>
           <ContextMeter context={context} percent={percent} />
-          <Divider />
-        </>
-      )}
-      {controls.lead && (
-        <>
-          <LeadHarnessSwitch
-            projectPath={controls.lead.projectPath}
-            harness={controls.lead.harness}
-            variant="bar"
-          />
           <Divider />
         </>
       )}

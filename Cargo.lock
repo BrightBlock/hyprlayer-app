@@ -4251,7 +4251,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-server"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",

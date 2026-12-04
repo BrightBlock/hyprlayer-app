@@ -832,10 +832,18 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 /// A runtime on a scratch profile under `root`.
 #[cfg(test)]
 pub(super) async fn test_runtime(root: &std::path::Path) -> Arc<HyprlayerRuntime> {
+    test_runtime_with_path(root, std::env::var_os("PATH")).await
+}
+
+#[cfg(test)]
+pub(super) async fn test_runtime_with_path(
+    root: &std::path::Path,
+    path: Option<std::ffi::OsString>,
+) -> Arc<HyprlayerRuntime> {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let mut process_env = std::collections::BTreeMap::new();
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = path {
         process_env.insert(std::ffi::OsString::from("PATH"), path);
     }
     let environment = crate::env::RuntimeEnvironment {

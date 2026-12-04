@@ -7,19 +7,22 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window,
+    div, AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Task, WeakEntity, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{PtyAgent, Session, SessionOrigin, SessionState, Stage};
+use hyprlayer_models::{LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{json, Value};
 
-use gpui_component::WindowExt as _;
+use gpui_component::button::Button;
+use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -53,6 +56,7 @@ use crate::tabs::tree::{AttachedDoc, HANDOFF};
 
 type Sessions = Entity<Query<(), Vec<ActiveSession>>>;
 type Workstreams = Entity<Query<(), Vec<WorkstreamView>>>;
+type Leads = Entity<Query<(), Vec<LeadView>>>;
 
 struct Shared {
     connection: Entity<Connection>,
@@ -62,6 +66,7 @@ struct Shared {
     watch: Entity<Watch>,
     drafts: Entity<Drafts>,
     navigation: WeakEntity<Navigation>,
+    leads: Leads,
 }
 
 pub struct SessionTabs(Rc<Shared>);
@@ -76,6 +81,7 @@ impl SessionTabs {
         watch: Entity<Watch>,
         drafts: Entity<Drafts>,
         navigation: WeakEntity<Navigation>,
+        leads: Leads,
     ) -> Self {
         Self(Rc::new(Shared {
             connection,
@@ -85,6 +91,7 @@ impl SessionTabs {
             watch,
             drafts,
             navigation,
+            leads,
         }))
     }
 }
@@ -238,8 +245,11 @@ pub struct SessionTab {
     restoring: Option<Task<()>>,
     /// The handoff this tab last asked to attach, so a re-render doesn't ask again.
     attached: Option<String>,
+    /// The Lead that replaced this tab's, as last shown.
+    successor: Option<String>,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
+    _leads: Subscription,
     _model: Vec<Subscription>,
 }
 
@@ -257,6 +267,13 @@ impl SessionTab {
         let workstreams = cx.observe_in(&shared.workstreams, window, |this, _, window, cx| {
             this.build(this.shown(cx), window, cx)
         });
+        let leads = cx.observe(&shared.leads, |this, _, cx| {
+            let successor = this.successor(cx);
+            if this.successor != successor {
+                this.successor = successor;
+                cx.notify();
+            }
+        });
         let mut this = Self {
             shared,
             place,
@@ -268,10 +285,13 @@ impl SessionTab {
             pending: None,
             restoring: None,
             attached: None,
+            successor: None,
             _composer: Vec::new(),
             _sessions: sessions,
+            _leads: leads,
             _model: vec![workstreams],
         };
+        this.successor = this.successor(cx);
         this.build(true, window, cx);
         this
     }
@@ -286,6 +306,46 @@ impl SessionTab {
 
     pub fn session_id(&self) -> Option<&str> {
         self.place.spec.key.as_deref()
+    }
+
+    fn successor(&self, cx: &App) -> Option<String> {
+        let id = self.session_id()?;
+        let leads = self.shared.leads.read(cx).last()?;
+        let lead = leads.iter().find(|l| l.replaced.iter().any(|r| r == id))?;
+        lead.session_id.clone()
+    }
+
+    fn replaced_notice(&self, successor: String, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let (nav, workstream) = (
+            self.shared.navigation.clone(),
+            self.place.workstream.clone(),
+        );
+        let open = Button::new("lead-replaced:open")
+            .label("Open current Lead")
+            .small()
+            .on_click(move |_, _, cx| {
+                if let Some(nav) = nav.upgrade() {
+                    nav.update(cx, |nav, cx| {
+                        nav.select_agent_tab(&workstream, &successor, "Lead Engineer", cx)
+                    });
+                }
+            });
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(zpx(12.))
+            .px(zpx(16.))
+            .py(zpx(8.))
+            .border_b_1()
+            .border_color(t.edge)
+            .bg(t.panel_2)
+            .typed(Type::Meta)
+            .text_color(t.ink_dim)
+            .child("A newer Lead replaced this one. Messages you send here go to it.")
+            .child(tracked("lead-replaced:open", open))
+            .into_any_element()
     }
 
     pub fn workstream(&self) -> &str {
@@ -771,6 +831,25 @@ impl SessionTab {
                             nav.update(cx, |n, cx| n.show_toast(toast, cx));
                         }
                     }
+                    SessionNotice::LeadHandoff(successor) => {
+                        if let Some(nav) = this.shared.navigation.upgrade() {
+                            let workstream = &this.place.workstream;
+                            let tab = this.place.tab;
+                            nav.update(cx, |nav, cx| {
+                                let focused = nav.current_tabs().is_some_and(|(id, tabs)| {
+                                    id == workstream && tabs.active.get(&tabs.focused) == Some(&tab)
+                                });
+                                if focused {
+                                    nav.select_agent_tab(
+                                        workstream,
+                                        successor,
+                                        "Lead Engineer",
+                                        cx,
+                                    );
+                                }
+                            });
+                        }
+                    }
                     SessionNotice::Returned => {}
                 },
             ),
@@ -888,6 +967,17 @@ impl Render for SessionTab {
             )
             .into_any_element(),
             (None, None) => self.fallback.clone().into_any_element(),
+        };
+        let notice = (self.successor.clone()).map(|s| self.replaced_notice(s, cx));
+        let body = match notice {
+            Some(notice) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(notice)
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element(),
+            None => body,
         };
         div()
             .key_context(When::Session.context())

@@ -438,12 +438,12 @@ impl Navigation {
         let (id, named) = (session.clone(), title.clone());
         self.rpc(
             move |c| async move {
-                c.send_user_message(id, text, Vec::new(), Some(named), None, None)
+                c.send_desktop_message(id, text, Vec::new(), Some(named), None, None)
                     .await
             },
             move |this, result, window, cx| {
                 match result {
-                    Ok(()) => runs(cx).last = Some((title, Outcome::Sent)),
+                    Ok(_) => runs(cx).last = Some((title, Outcome::Sent)),
                     Err(e) => this.prompt_failed(&name, &e, cx),
                 }
                 this.send_prompts(session, queue, window, cx);

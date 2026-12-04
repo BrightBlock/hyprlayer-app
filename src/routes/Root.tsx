@@ -1033,7 +1033,7 @@ export function Root() {
               />
             )}
             {onLibrary && <LibrarySyncButton />}
-            <SettingsButton />
+            <SettingsButton project={currentProject && isGitProject(currentProject) ? currentProject.path : undefined} />
             {currentProject && (
               <>
                 {leadPanelOnBoard && (

@@ -139,7 +139,7 @@ export const commands = {
 	resumeSession: (sessionId: string, model: string | null, effort: string | null, permissionMode: "default" | "acceptEdits" | "plan" | "auto" | "dontAsk" | "bypassPermissions" | null, cursor: { kind: "empty" } | { kind: "after"; seq: number | null; createdAt: number | null } | { kind: "tail" } | { kind: "before"; seq: number | null; createdAt: number | null } | null, onEvent: Channel<SessionStreamItemDto>) => typedError<ResumedSession, AppError>(__TAURI_INVOKE("resume_session", { sessionId, model, effort, permissionMode, cursor, onEvent })),
 	restartSession: (sessionId: string, model: string | null, effort: string | null, permissionMode: "default" | "acceptEdits" | "plan" | "auto" | "dontAsk" | "bypassPermissions" | null, onEvent: Channel<SessionStreamItemDto>) => typedError<Session, AppError>(__TAURI_INVOKE("restart_session", { sessionId, model, effort, permissionMode, onEvent })),
 	rewindSession: (sessionId: string, userTurn: number, permissionMode: "default" | "acceptEdits" | "plan" | "auto" | "dontAsk" | "bypassPermissions" | null, onEvent: Channel<SessionStreamItemDto>) => typedError<RewindResult, AppError>(__TAURI_INVOKE("rewind_session", { sessionId, userTurn, permissionMode, onEvent })),
-	sendUserMessage: (sessionId: string, text: string, attachedDocs: string[], promptName: string | null, clientMessageId: string | null, baseRev: number | null) => typedError<null, AppError>(__TAURI_INVOKE("send_user_message", { sessionId, text, attachedDocs, promptName, clientMessageId, baseRev })),
+	sendUserMessage: (sessionId: string, text: string, attachedDocs: string[], promptName: string | null, clientMessageId: string | null, baseRev: number | null) => typedError<string | null, AppError>(__TAURI_INVOKE("send_user_message", { sessionId, text, attachedDocs, promptName, clientMessageId, baseRev })),
 	respondPermission: (sessionId: string, requestId: string, allow: boolean, message: string | null) => typedError<null, AppError>(__TAURI_INVOKE("respond_permission", { sessionId, requestId, allow, message })),
 	answerQuestion: (sessionId: string, requestId: string, answers: QuestionAnswers) => typedError<null, AppError>(__TAURI_INVOKE("answer_question", { sessionId, requestId, answers })),
 	interruptSession: (sessionId: string) => typedError<null, AppError>(__TAURI_INVOKE("interrupt_session", { sessionId })),
@@ -1381,6 +1381,11 @@ export type KeybindingSettings = {
 	overrides?: { [key in string]: string | null },
 };
 
+export type LeadModelSettings = {
+	model?: string | null,
+	effort?: string | null,
+};
+
 export type LeadPermissionMode = PermissionMode | null;
 
 export type LeadQueueChanged = {
@@ -1408,8 +1413,17 @@ export type LeadSettings = {
 	harness?: Harness | null,
 	/**  A project's own choice, which wins over `harness`. */
 	projectHarnesses?: { [key in string]: Harness },
+	/**
+	 *  The one model claude's Lead had before each engine kept its own; claude's entry in
+	 *  `engine_models` wins, and a save writes both for a peer that knows only these.
+	 */
 	model?: string | null,
 	effort?: string | null,
+	/**
+	 *  Each engine's Lead model and effort, by `Harness::as_str`, so a peer keeps the entry of
+	 *  an engine it doesn't know.
+	 */
+	engineModels?: { [key in string]: LeadModelSettings },
 	maxLiveChildren?: number,
 	rules?: GuardrailRule[],
 	projects?: { [key in string]: LeadRuleScope },
@@ -1422,6 +1436,9 @@ export type LeadView = {
 	harness?: Harness,
 	workstreamId: string | null,
 	sessionId: string | null,
+	sessionHarness?: Harness | null,
+	/**  Earlier Lead sessions whose messages now go to `session_id`. */
+	replaced?: string[],
 	driving: string[],
 	liveChildren: number,
 	projectRules: string | null,

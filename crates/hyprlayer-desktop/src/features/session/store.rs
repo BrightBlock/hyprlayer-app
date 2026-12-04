@@ -202,6 +202,9 @@ pub struct SessionEntry {
     pub planning: bool,
     pub queued: Vec<QueuedMessage>,
     pub unechoed: Vec<QueuedMessage>,
+    pub send_receipts: HashMap<String, bool>,
+    /// A successor Lead has answered for this session: it is sent to without a resume.
+    pub handed_over: bool,
     pub working_since: Option<f64>,
     pub awaiting_since: Option<f64>,
     /// Highest log seq in the view; a rewind's reload lowers it, since the rewind reuses seqs.
@@ -650,6 +653,8 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         planning: false,
         queued: meta.unsent.queued,
         unechoed: meta.unsent.unechoed,
+        send_receipts: HashMap::new(),
+        handed_over: false,
         working_since: None,
         awaiting_since: None,
         applied_seq: folded.applied_seq,
@@ -1070,6 +1075,10 @@ pub fn apply_event(
     }
     if matches!(event, SessionEvent::Exited { .. }) {
         effects.extend(end_stream(entry));
+        // Its successor's reply came first, while a prompt this exit cancels still held the queue.
+        if entry.handed_over {
+            effects.extend(flush_queued_message(entry, ctx));
+        }
     }
     effects
 }
@@ -1112,10 +1121,11 @@ pub fn hand_back(
     which: &HandBack,
     unechoed: bool,
 ) -> (bool, Vec<Effect>) {
+    let receipts = &mut entry.send_receipts;
     let mut back: Vec<bool> = entry
         .queued
         .iter()
-        .map(|m| m.delivered() && which.takes(m))
+        .map(|m| m.delivered() && which.takes(m) && !defer_hand_back(receipts, m))
         .collect();
     for (m, _) in entry.queued.iter_mut().zip(&back).filter(|(_, b)| **b) {
         m.client_message_id = None;
@@ -1139,11 +1149,26 @@ pub fn hand_back(
     (true, vec![Effect::Returned(returned)])
 }
 
+/// A Lead handoff can end the old process before the send's reply names its successor, so what
+/// that send holds waits for the reply.
+fn defer_hand_back(receipts: &mut HashMap<String, bool>, message: &QueuedMessage) -> bool {
+    let Some(deferred) = message
+        .client_message_id
+        .as_ref()
+        .and_then(|id| receipts.get_mut(id))
+    else {
+        return false;
+    };
+    *deferred = true;
+    true
+}
+
 /// `returnUnechoed`: direct sends no echo will settle, their optimistic rows removed.
 fn take_unechoed(entry: &mut SessionEntry, which: &HandBack) -> Vec<QueuedMessage> {
+    let receipts = &mut entry.send_receipts;
     let (back, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.unechoed)
         .into_iter()
-        .partition(|m| which.takes(m));
+        .partition(|m| which.takes(m) && !defer_hand_back(receipts, m));
     entry.unechoed = kept;
     if back.is_empty() {
         return back;
@@ -1165,6 +1190,18 @@ fn take_unechoed(entry: &mut SessionEntry, which: &HandBack) -> Vec<QueuedMessag
             ..m.unsent()
         })
         .collect()
+}
+
+/// A successor Lead took the message: this session never will. No turn end is coming for what
+/// waits behind it, so the queue moves on now.
+pub fn forwarded(entry: &mut SessionEntry, id: &str, ctx: &Ctx) -> Vec<Effect> {
+    entry.handed_over = true;
+    entry.queued.retain(|m| !m.is(id));
+    take_unechoed(entry, &HandBack::Declined(id.to_string()));
+    entry.view.streaming = false;
+    entry.flushing = false;
+    stamp(entry, ctx.now);
+    flush_queued_message(entry, ctx)
 }
 
 /// The log stores no attachments, and a live echo has no createdAt: the chip supplies both.
@@ -1297,7 +1334,7 @@ pub fn deliver_message(
 ) -> Vec<Effect> {
     // Resume before adding the optimistic item: a session another device drove meanwhile replays
     // those turns first, so they land above this prompt.
-    if entry.link != Link::Attached {
+    if entry.link != Link::Attached && !entry.handed_over {
         entry.deferred.push(Deferred {
             message,
             how: Later::Deliver {
@@ -1430,6 +1467,8 @@ pub fn send_failed(
     let id = send.client_message_id;
     let mine = HandBack::Declined(id.clone());
     let not_found = error.code == "session_not_found";
+    // No Lead took it over after all, so the next send resumes first again.
+    entry.handed_over &= !not_found;
     let stale = error.stale_transcript;
     let mut effects = Vec::new();
     match send.how {
@@ -2556,5 +2595,64 @@ impl AuthWatch {
         } else {
             Vec::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sends(effects: &[Effect]) -> Vec<(&str, &str)> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Send(send) => {
+                    Some((send.client_message_id.as_str(), send.message.text.as_str()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_message_queued_while_the_lead_changes_follows_without_resuming_the_old_one() {
+        let minted = std::cell::Cell::new(0);
+        let mint = || {
+            minted.set(minted.get() + 1);
+            format!("send-{}", minted.get())
+        };
+        let ctx = Ctx {
+            now: 0.0,
+            self_id: None,
+            mint: &mint,
+        };
+        let meta = Meta {
+            id: "claude-lead".into(),
+            workstream_id: "main".into(),
+            stage: Stage::General,
+            permission_mode: None,
+            unsent: Unsent::default(),
+        };
+        let read = Read {
+            entries: Vec::new(),
+            cursor: LogCursor::Empty,
+            revs: None,
+            open: None,
+        };
+        let (mut entry, _) = restore(meta, &read, false, &ctx);
+        entry.link = Link::Attached;
+        let message = |text: &str| QueuedMessage::new(text.into(), Vec::new(), None);
+        let first = deliver_message(&mut entry, message("A"), false, false, false, &ctx);
+        assert_eq!(sends(&first), [("send-1", "A")]);
+        assert!(deliver_message(&mut entry, message("B"), false, false, false, &ctx).is_empty());
+
+        // The old process is gone by the time the successor answers.
+        entry.link = Link::Detached;
+        let next = forwarded(&mut entry, "send-1", &ctx);
+
+        assert_eq!(sends(&next), [("send-2", "B")]);
+        assert!(entry.queued.is_empty());
+        assert!(forwarded(&mut entry, "send-2", &ctx).is_empty());
+        assert!(!is_busy(&entry.view));
     }
 }

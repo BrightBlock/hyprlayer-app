@@ -11,6 +11,8 @@ const ipc = vi.hoisted(() => ({
   setAppSettings: vi.fn(),
   listLeads: vi.fn(),
   probeClaude: vi.fn(),
+  codexProbe: vi.fn(),
+  setLeadHarness: vi.fn(),
 }));
 
 vi.mock("@/lib/bindings", async (importOriginal) => {
@@ -44,10 +46,10 @@ function makeSettings(harness?: Harness | null): AppSettings {
   };
 }
 
-function mount(settings: AppSettings) {
+function mount(settings: AppSettings, project?: string) {
   return render(
     <QueryClientProvider client={queryClient}>
-      <AgentControlSettings settings={settings} />
+      <AgentControlSettings settings={settings} project={project} />
     </QueryClientProvider>,
   );
 }
@@ -55,6 +57,7 @@ function mount(settings: AppSettings) {
 beforeEach(() => {
   ipc.setAppSettings.mockImplementation((next: AppSettings) => ok(next));
   ipc.listLeads.mockReturnValue(ok([]));
+  ipc.codexProbe.mockReturnValue(ok({ auth: {}, models: [{ id: "gpt-6.2-sol", supportedEfforts: ["high"] }, { id: "other", supportedEfforts: [] }] }));
   ipc.probeClaude.mockReturnValue(ok({ installed: true, version: "1.0.0", models: [] }));
 });
 
@@ -65,6 +68,43 @@ afterEach(() => {
 });
 
 describe("AgentControlSettings Lead engine picker", () => {
+  it("shows the current project's Codex catalog and default in the Lead model picker", async () => {
+    ipc.listLeads.mockReturnValue(ok([{ projectPath: "/repo-override", harness: "codex" }]));
+    const settings = makeSettings("claude");
+    settings.providers = { codex: { selectedModels: ["gpt-6.2-sol"] } };
+    mount(settings, "/repo-override");
+
+    const model = await screen.findByRole("button", { name: "Lead model" });
+    await waitFor(() => expect(model.textContent).toContain("Default (gpt-6.2-sol)"));
+    fireEvent.click(model);
+    expect(screen.getByRole("option", { name: "gpt-6.2-sol" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "other" })).toBeNull();
+    expect(screen.queryByRole("option", { name: /sonnet/i })).toBeNull();
+  });
+
+  it("saves a Codex pick under codex and leaves Claude's model alone", async () => {
+    ipc.listLeads.mockReturnValue(ok([{ projectPath: "/repo-override", harness: "codex" }]));
+    mount(makeSettings("claude"), "/repo-override");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Lead model" }));
+    fireEvent.click(await screen.findByRole("option", { name: "gpt-6.2-sol" }));
+
+    await waitFor(() => expect(ipc.setAppSettings).toHaveBeenCalledTimes(1));
+    const lead = (ipc.setAppSettings.mock.calls[0][0] as AppSettings).agentControl?.lead;
+    expect(lead?.engineModels).toEqual({ codex: { model: "gpt-6.2-sol", effort: null } });
+    expect(lead?.model).toBe("sonnet");
+  });
+
+  it("saves the engine for the current project through its own RPC", async () => {
+    ipc.setLeadHarness.mockReturnValue(ok({ projectPath: "/repo-override", harness: "claude" }));
+    mount(makeSettings("claude"), "/repo-override");
+    const group = screen.getByRole("radiogroup", { name: "Lead engine" });
+    expect(within(group).getByRole("radio", { name: "Codex" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(within(group).getByRole("radio", { name: "Claude" }));
+    await waitFor(() => expect(ipc.setLeadHarness).toHaveBeenCalledWith("/repo-override", "claude"));
+    expect(ipc.setAppSettings).not.toHaveBeenCalled();
+  });
+
   it("defaults to Claude when harness is omitted or null", () => {
     const { rerender } = mount(makeSettings(undefined));
     const group = screen.getByRole("radiogroup", { name: "Lead engine" });

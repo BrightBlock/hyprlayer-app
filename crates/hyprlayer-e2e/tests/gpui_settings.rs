@@ -842,6 +842,15 @@ fn server_settings_through_the_ui(
         json!({ "stored": seen }),
     );
 
+    let mut configured = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("settings");
+    configured.providers.codex.selected_models = vec!["gpt-6.2-sol".into(), "gpt-6.1".into()];
+    configured.providers.codex.default_model = Some("gpt-6.2-sol".into());
+    io.handle()
+        .block_on(client.set_app_settings(configured))
+        .expect("configure Codex catalog");
     j.step("Agent control: Lead engine picker defaults to Claude and saves Codex");
     let shown = open(
         shell,
@@ -862,6 +871,15 @@ fn server_settings_through_the_ui(
         .agent_control
         .lead()
         .harness;
+    let model_picker = "settings:agent-control:lead:model";
+    shell.click(model_picker);
+    let (codex_models, model_dump) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("{model_picker}:gpt-6.2-sol"))
+            && painted(d, &format!("{model_picker}:gpt-6.1"))
+    });
+    assert!(codex_models);
+    assert!(!painted(&model_dump, &format!("{model_picker}:sonnet")));
+    shell.click(&format!("{model_picker}:"));
     shell.click("settings:agent-control:lead:harness:claude");
     let (back_claude, d_claude) = shell.wait(SETTLE, |d| {
         idle(d) && writes(d) == start + 2 && settings_page(d)["lead"]["harness"] == json!("claude")
