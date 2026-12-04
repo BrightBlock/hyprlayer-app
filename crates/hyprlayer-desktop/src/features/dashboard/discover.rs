@@ -33,7 +33,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::{add_project, model, now_ms, Mode};
-use crate::connection::Connection;
+use crate::connection::{Connection, Focused};
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::query::Query;
@@ -354,7 +354,11 @@ impl Discover {
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter repositories…"));
+        let connection = recents.read(cx).connection.clone();
         let subscriptions = vec![
+            cx.subscribe(&connection, |this: &mut Self, _, _: &Focused, cx| {
+                this.recents.update(cx, |r, cx| r.want(false, cx))
+            }),
             cx.subscribe(&filter, |_, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     cx.notify();
