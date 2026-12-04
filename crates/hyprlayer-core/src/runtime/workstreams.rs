@@ -1484,7 +1484,16 @@ impl WorkstreamService<'_> {
     }
 
     pub async fn create(&self, req: CreateWorkstreamRequest) -> Result<CreateWorkstreamResult> {
-        self.create_logged(req, None).await
+        self.create_by(req, StartedBy::Other).await
+    }
+
+    /// `create`, with the new worktree checked out as whoever asked may.
+    pub async fn create_by(
+        &self,
+        req: CreateWorkstreamRequest,
+        by: StartedBy,
+    ) -> Result<CreateWorkstreamResult> {
+        self.create_logged(req, None, by).await
     }
 
     pub async fn create_for_claude(
@@ -1515,7 +1524,8 @@ impl WorkstreamService<'_> {
             name,
             harness_session_id: session_id,
         };
-        self.create_logged(req, Some(claude)).await
+        let by = StartedBy::caller(Some(identity));
+        self.create_logged(req, Some(claude), by).await
     }
 
     pub async fn claude_removed(
@@ -1549,13 +1559,14 @@ impl WorkstreamService<'_> {
         &self,
         req: CreateWorkstreamRequest,
         claude: Option<ClaudeName>,
+        by: StartedBy,
     ) -> Result<CreateWorkstreamResult> {
         let started = std::time::Instant::now();
         let what = format!(
             "create {:?} in {} ({:?})",
             req.title, req.project_path, req.mode
         );
-        let result = self.create_inner(req, claude).await;
+        let result = self.create_inner(req, claude, by).await;
         match &result {
             Ok(created) if created.reused => tracing::info!(
                 "{what}: claude's worktree {} already exists",
@@ -1586,6 +1597,7 @@ impl WorkstreamService<'_> {
         &self,
         req: CreateWorkstreamRequest,
         claude: Option<ClaudeName>,
+        by: StartedBy,
     ) -> Result<CreateWorkstreamResult> {
         ensure_running(self.runtime)?;
         let CreateWorkstreamRequest {
@@ -1734,6 +1746,10 @@ impl WorkstreamService<'_> {
                     base_override,
                     branch_prefix,
                     mode: create_mode,
+                    hooks: match by {
+                        StartedBy::Lead => worktree::Hooks::Skip,
+                        StartedBy::Other => worktree::Hooks::Run,
+                    },
                 },
                 claude_slug.as_deref(),
             )

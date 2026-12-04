@@ -46,7 +46,8 @@ pub struct ScriptSettingsRequest {
     pub set: Option<ScriptSettings>,
 }
 
-/// Whose action starts a script. What a Lead starts runs in its sandbox or not at all.
+/// Whose action starts a script or checks out a worktree. What a Lead starts runs in its sandbox
+/// or not at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartedBy {
     Lead,

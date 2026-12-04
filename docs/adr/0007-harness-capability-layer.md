@@ -254,6 +254,14 @@ Two related, harness-aware seams sit alongside it:
   themselves to open it. Where no sandbox confines, the script is refused. Scripts the user or
   another agent starts run as before. That includes agents a Lead spawns: they are builders with
   their own unsandboxed shells, so confining their `run_script` would close nothing.
+- *(Amended 2026-12-04 —)* **A worktree a Lead creates is checked out without hooks.** A trusted
+  `post-checkout` hook, or a `hook.*.command` in config, runs in the new worktree, so it can hand
+  off to files there (husky, pre-commit), and the Lead chose that worktree's base. `git worktree
+  add` runs with `--no-checkout` and `read-tree -u` fills the worktree, which runs no hook. The
+  worktree's `.gitattributes` picks smudge filters, and a driver such as `./tools/smudge` runs a
+  file from the worktree, so every smudge or process driver but stock Git LFS is off for that
+  fill, as is `core.fsmonitor`. A worktree the user or another agent creates runs its hooks and
+  filters as before.
 
 ## Rationale
 

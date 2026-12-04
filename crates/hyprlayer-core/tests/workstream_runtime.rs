@@ -1606,3 +1606,93 @@ async fn restore_refuses_a_target_with_dot_dot() {
         root.display()
     );
 }
+
+/// The main checkout's trusted hooks and smudge filter hand off to files in the new worktree, as
+/// husky and pre-commit do, and a Lead chose that worktree's base.
+#[cfg(unix)]
+fn hand_off_post_checkout(repo: &Path, ran: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n[ -f .husky/post-checkout ] && exec sh .husky/post-checkout file\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sh(repo, &["switch", "--create", "lead-base"]);
+    std::fs::create_dir_all(repo.join(".husky")).unwrap();
+    std::fs::write(
+        repo.join(".husky/post-checkout"),
+        format!("echo \"$1\" >> '{}'\n", ran.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join(".husky/smudge"),
+        format!("echo smudge >> '{}'\ncat\n", ran.display()),
+    )
+    .unwrap();
+    std::fs::write(repo.join(".gitattributes"), "styled.txt filter=fmt\n").unwrap();
+    std::fs::write(repo.join("styled.txt"), "styled\n").unwrap();
+    sh(repo, &["add", ".husky", ".gitattributes", "styled.txt"]);
+    sh(repo, &["commit", "--message", "hook"]);
+    sh(repo, &["switch", "main"]);
+    sh(
+        repo,
+        &[
+            "config",
+            "hook.handoff.command",
+            "sh .husky/post-checkout config",
+        ],
+    );
+    sh(repo, &["config", "hook.handoff.event", "post-checkout"]);
+    sh(repo, &["config", "filter.fmt.smudge", "sh .husky/smudge"]);
+    sh(repo, &["config", "filter.fmt.required", "true"]);
+    sh(repo, &["config", "filter.fmt.clean", "cat"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_leads_create_runs_no_checkout_hook_or_filter_and_a_users_runs_them_as_before() {
+    let (f, repo) = fixture(Some(0)).await;
+    let ran = repo.parent().unwrap().join("ran");
+    hand_off_post_checkout(&repo, &ran);
+    let request = |title: &str| CreateWorkstreamRequest {
+        base: Some("lead-base".into()),
+        ..isolated_request(&repo, title)
+    };
+
+    let lead = f
+        .runtime
+        .workstreams()
+        .create_by(request("Lead"), StartedBy::Lead)
+        .await
+        .unwrap();
+
+    assert!(
+        !ran.exists(),
+        "a hook ran: {}",
+        std::fs::read_to_string(&ran).unwrap_or_default()
+    );
+    let worktree = Path::new(&lead.item.worktree_path);
+    assert!(worktree.join(".husky/post-checkout").is_file());
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("styled.txt")).unwrap(),
+        "styled\n"
+    );
+    assert_eq!(git_out(worktree, &["status", "--porcelain"]), "");
+
+    f.runtime
+        .workstreams()
+        .create(request("User"))
+        .await
+        .unwrap();
+
+    let ran = std::fs::read_to_string(&ran).unwrap();
+    assert!(
+        ["file", "config", "smudge"]
+            .iter()
+            .all(|line| ran.contains(line)),
+        "{ran}"
+    );
+    f.runtime.shutdown().await;
+}
