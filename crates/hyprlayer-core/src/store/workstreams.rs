@@ -122,6 +122,46 @@ fn qualified_cols() -> String {
 }
 
 impl Db {
+    pub fn set_lead_worktree_owner(&self, workstream_id: &str, session_id: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO lead_worktree_owners (workstream_id, session_id) VALUES (?1, ?2)",
+                params![workstream_id, session_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn lead_worktree_ids(&self, session_id: &str) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut statement = conn
+                .prepare("SELECT workstream_id FROM lead_worktree_owners WHERE session_id = ?1 AND revoked = 0 ORDER BY workstream_id")?;
+            let rows = statement.query_map([session_id], |row| row.get(0))?;
+            rows.collect()
+        })
+    }
+
+    pub fn revoke_lead_worktree(&self, workstream_id: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE lead_worktree_owners SET revoked = 1 WHERE workstream_id = ?1",
+                [workstream_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// A Lead that hands its project to another engine keeps none of its worktrees.
+    pub fn revoke_lead_worktrees_of(&self, session_id: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE lead_worktree_owners SET revoked = 1 WHERE session_id = ?1",
+                [session_id],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn insert_workstream(&self, new: NewWorkstream) -> Result<Workstream> {
         self.insert_child_workstream(new, None)
     }
@@ -470,6 +510,10 @@ impl Db {
                 "UPDATE workstreams SET status = 'archived', archived_at = ?2, updated_at = ?2
                  WHERE id = ?1",
                 params![id, now],
+            )?;
+            tx.execute(
+                "UPDATE lead_worktree_owners SET revoked = 1 WHERE workstream_id = ?1",
+                [id],
             )?;
             tx.execute(
                 "INSERT INTO workstream_archives (workstream_id, archived_at, purge_after)

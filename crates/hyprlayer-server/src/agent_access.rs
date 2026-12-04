@@ -74,6 +74,10 @@ pub(crate) fn access(request: &Request) -> Access {
             Access::Full(Scope::Project(project_path.clone()))
         }
         Request::HostStats {} => Access::Excluded("host load is the user's view"),
+        Request::LeadWriteScope {} => Access::Read(Scope::Caller),
+        Request::CommitWorkstream { workstream_id, .. } => {
+            Access::Full(Scope::Workstream(workstream_id.clone()))
+        }
         Request::QueryDocs { .. } => Access::Read(Scope::Filtered),
         Request::GetDoc { id, .. } => Access::Read(Scope::Doc(id.clone())),
         Request::SaveDoc { id, .. } => Access::Full(Scope::WritableDoc(id.clone())),

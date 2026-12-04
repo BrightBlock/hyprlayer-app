@@ -328,6 +328,7 @@ impl AgentControlService<'_> {
         let model = self
             .child_model(model, Some(check.harness.unwrap_or_default()))
             .await;
+        self.hand_off_lead_worktree(&check.workstream).await?;
         let label = self.caller_label(identity).await;
         let sessions = self.runtime.sessions();
         let started = sessions
@@ -774,6 +775,7 @@ impl AgentControlService<'_> {
             )
             .await?;
         let mode = check.permission_mode;
+        self.hand_off_lead_worktree(&check.workstream).await?;
         let bypass = mode == PermissionMode::BypassPermissions;
         let label = self.caller_label(identity).await;
         let (stage_prompt, prompt) = match stage {

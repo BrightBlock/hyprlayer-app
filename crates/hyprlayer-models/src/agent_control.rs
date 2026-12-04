@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Harness, PermissionMode, Stage};
@@ -326,6 +328,20 @@ pub struct AgentWhoami {
     pub depth: u32,
     pub parent: Option<AgentCaller>,
     pub report_only: bool,
+    #[serde(default)]
+    pub lead: bool,
+}
+
+/// Where a Lead's tools may write, as its guard reads it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LeadWriteScope {
+    /// Its scratch folder and the worktrees it created and still owns.
+    pub writable: Vec<PathBuf>,
+    /// The project's other worktrees.
+    pub protected: Vec<PathBuf>,
+    pub scratch: PathBuf,
+    /// The project's claude memory folder, which claude's file tools write.
+    pub memory_dir: PathBuf,
 }
 
 /// An agent's ask of every attached desktop.

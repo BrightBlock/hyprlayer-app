@@ -98,8 +98,8 @@ use hyprlayer_core::{
 use hyprlayer_models::{
     AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, HostStats, LeadQueueItem, LeadView,
-    MessageDelivery, PendingPrompt, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget,
-    ScreenPrompt, ScriptRuntime, SessionRev, SessionTurns, SpawnPtyAgentRequest,
+    LeadWriteScope, MessageDelivery, PendingPrompt, PromptAnswer, PtyAgent, PtyControlOutcome,
+    RevealTarget, ScreenPrompt, ScriptRuntime, SessionRev, SessionTurns, SpawnPtyAgentRequest,
     SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
@@ -970,10 +970,12 @@ impl Dispatch for Server {
         branch_prefix: Option<String>,
     ) -> Result<WorkstreamView, WireError> {
         let runs_setup = !matches!(mode, WorktreeMode::Inplace | WorktreeMode::Attached);
-        let parent_workstream_id = self
+        let identity = self
             .agent_token()
-            .and_then(|token| self.runtime.agent_control().identify(&token).ok())
-            .map(|identity| identity.workstream_id);
+            .and_then(|token| self.runtime.agent_control().identify(&token).ok());
+        let parent_workstream_id = identity
+            .as_ref()
+            .map(|identity| identity.workstream_id.clone());
         let result = self
             .runtime
             .workstreams()
@@ -989,6 +991,13 @@ impl Dispatch for Server {
             .await
             .wire()?;
 
+        if let Some(identity) = &identity {
+            self.runtime
+                .agent_control()
+                .record_lead_worktree(identity, &result.item)
+                .await
+                .wire()?;
+        }
         // TODO: Gate setup scripts on repository trust.
         if runs_setup {
             if let Err(e) = self
@@ -3179,6 +3188,29 @@ impl Dispatch for Server {
 
     async fn list_leads(&self) -> Result<Vec<LeadView>, WireError> {
         self.runtime.agent_control().list_leads().await.wire()
+    }
+
+    async fn lead_write_scope(&self) -> Result<LeadWriteScope, WireError> {
+        let identity = self.agent_identity("lead_write_scope")?;
+        self.runtime
+            .agent_control()
+            .lead_write_scope(&identity)
+            .await
+            .wire()
+    }
+
+    async fn commit_workstream(
+        &self,
+        workstream_id: String,
+        message: String,
+        paths: Vec<String>,
+    ) -> Result<String, WireError> {
+        let identity = self.agent_identity("commit_workstream")?;
+        self.runtime
+            .agent_control()
+            .commit_lead_worktree(&identity, &workstream_id, &message, &paths)
+            .await
+            .wire()
     }
 
     async fn message_lead(&self, project_path: String, text: String) -> Result<String, WireError> {
