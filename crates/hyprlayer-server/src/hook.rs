@@ -762,12 +762,15 @@ impl<'g> Walk<'g> {
             .position(|arg| arg == "-t" || arg == "--target-directory")
             .and_then(|index| args.get(index + 1))
             .map(String::as_str)
-            .or_else(|| paths.last().copied())
+            .or_else(|| {
+                args.iter()
+                    .find_map(|arg| arg.strip_prefix("--target-directory="))
+            })
+            .or_else(|| (paths.len() > 1).then(|| paths[paths.len() - 1]))
             .unwrap_or(".");
-        let sources = if args
-            .iter()
-            .any(|arg| arg == "-t" || arg == "--target-directory")
-        {
+        let sources = if args.iter().any(|arg| {
+            arg == "-t" || arg == "--target-directory" || arg.starts_with("--target-directory=")
+        }) {
             paths
                 .iter()
                 .filter(|path| **path != target)
@@ -1826,6 +1829,16 @@ mod tests {
         assert!(p
             .bash(
                 &format!("ln -t {} {}/README.md", p.wt.display(), p.repo.display()),
+                &p.outside
+            )
+            .is_some());
+        assert!(p
+            .bash(
+                &format!(
+                    "ln --target-directory={} {}/README.md",
+                    p.wt.display(),
+                    p.repo.display()
+                ),
                 &p.outside
             )
             .is_some());
