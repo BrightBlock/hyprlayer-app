@@ -1,8 +1,11 @@
 //! Floating panels are a `Popover` (ADR-0006 "Floating panels"): one anchor and one offset.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    anchored, canvas, deferred, div, hsla, point, px, Anchor, AnyElement, App, BoxShadow, Div,
-    Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    anchored, canvas, deferred, div, hsla, point, px, Anchor, AnyElement, App, Bounds, BoxShadow,
+    Div, Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     PathBuilder, Pixels, Rems, RenderOnce, SharedString, Styled, Window,
 };
 use gpui_component::popover::Popover;
@@ -86,7 +89,7 @@ pub fn end_aligned(
             div()
                 .relative()
                 .child(panel)
-                .children(caret.map(|w| notch(w.to_pixels(rem) / 2., t.panel, t.edge))),
+                .children(caret.map(|w| notch_above(w.to_pixels(rem) / 2., t.panel, t.edge))),
         );
     div()
         .absolute()
@@ -97,30 +100,49 @@ pub fn end_aligned(
 
 /// The notch over the panel's top border. Tauri's lands 1px right of the trigger's centre, since
 /// its `left` counts from inside the border.
-fn notch(half_trigger: Pixels, fill: Hsla, edge: Hsla) -> impl IntoElement {
+fn notch_above(half_trigger: Pixels, fill: Hsla, edge: Hsla) -> impl IntoElement {
+    notch(-1., move |bounds| bounds.right() - half_trigger, fill, edge)
+}
+
+/// The notch under the bottom border of a panel that opens above its trigger, whose bounds the
+/// trigger records as it paints. Lay it over the panel, as a sibling of it.
+pub fn caret_below(trigger: Rc<Cell<Bounds<Pixels>>>, fill: Hsla, edge: Hsla) -> impl IntoElement {
+    notch(1., move |_| trigger.get().center().x, fill, edge)
+}
+
+/// `CARET`, its tip towards `way`: -1 up from the top border, 1 down from the bottom one.
+fn notch(
+    way: f32,
+    centre: impl Fn(Bounds<Pixels>) -> Pixels + 'static,
+    fill: Hsla,
+    edge: Hsla,
+) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let scale = window.rem_size() / px(BASE_REM);
             let half = px(CARET_HALF * scale);
-            let (x, y) = (
-                bounds.right() - half_trigger + px(scale),
-                bounds.top() + px(0.5 * scale),
-            );
+            let border = if way < 0. {
+                bounds.top()
+            } else {
+                bounds.bottom()
+            };
+            let (x, y) = (centre(bounds) + px(scale), border - px(way * 0.5 * scale));
+            let tip = half * way;
             let mut body = PathBuilder::fill();
             body.move_to(point(x - half, y));
-            body.line_to(point(x, y - half));
+            body.line_to(point(x, y + tip));
             body.line_to(point(x + half, y));
-            body.line_to(point(x, y + half));
+            body.line_to(point(x, y - tip));
             body.close();
             if let Ok(path) = body.build() {
                 window.paint_path(path, fill);
             }
-            // `border-l border-t` sit inside the square's upper edges.
+            // The square's two outer borders sit inside its edges.
             let inset = px(0.707 * scale);
             let mut line = PathBuilder::stroke(px(scale));
             line.move_to(point(x - half + inset, y));
-            line.line_to(point(x, y - half + inset));
+            line.line_to(point(x, y + tip - inset * way));
             line.line_to(point(x + half - inset, y));
             if let Ok(path) = line.build() {
                 window.paint_path(path, edge);

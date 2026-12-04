@@ -2,14 +2,16 @@
 //! status bar's sessions button for the shown workstream, its current and archived lists, and
 //! `view.toggleArchivedAgents`.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    canvas, div, AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use gpui::{Anchor, Focusable as _};
 use gpui_component::input::MoveDown;
@@ -1162,6 +1164,8 @@ pub fn button(workstream: Option<&str>, cx: &mut Context<Navigation>) -> Option<
         )
     };
     let shown = open && live;
+    let anchor: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+    let measured = anchor.clone();
     let trigger = tracked(
         "status-sessions",
         div()
@@ -1183,7 +1187,12 @@ pub fn button(workstream: Option<&str>, cx: &mut Context<Navigation>) -> Option<
             .child(icon(Key::Sessions, Size::Xs))
             .when(count > 0, |el| {
                 el.child(div().tabular().child(count.to_string()))
-            }),
+            })
+            .child(
+                canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            ),
     );
     let (toggle, content) = (entity.downgrade(), entity.downgrade());
     let menu = popover("agent-sessions")
@@ -1193,11 +1202,18 @@ pub fn button(workstream: Option<&str>, cx: &mut Context<Navigation>) -> Option<
         .on_open_change(move |open, window, cx| {
             let _ = toggle.update(cx, |s, cx| s.set_open(*open, View::Current, window, cx));
         })
-        .p_0()
-        .shadow_lg()
+        .appearance(false)
         .trigger(Trigger(trigger, shown))
         .content(move |_, window, cx| match content.upgrade() {
-            Some(s) => s.update(cx, |s, cx| s.panel(window, cx)),
+            Some(s) => {
+                let body = s.update(cx, |s, cx| s.panel(window, cx));
+                let t = tokens(cx);
+                div()
+                    .relative()
+                    .child(popover::panel(cx).p_0().child(body))
+                    .child(popover::caret_below(anchor.clone(), t.panel, t.edge))
+                    .into_any_element()
+            }
             None => div().into_any_element(),
         });
     Some(menu.into_any_element())
