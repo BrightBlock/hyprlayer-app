@@ -436,6 +436,7 @@ impl LibraryPage {
                 }
             };
             sized(dialog, Size::Md, window)
+                .close_button(false)
                 .on_close(closed)
                 .title(title("Unsaved changes"))
                 .child(tracked(
