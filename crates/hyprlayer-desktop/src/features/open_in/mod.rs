@@ -258,6 +258,11 @@ impl OpenIn {
             .or_else(|| self.apps.iter().find(|a| a.target.id != "files"))
     }
 
+    /// `useDefaultEditor`: what a file's Open button opens it with.
+    pub fn default_editor(&self) -> Option<&EditorTarget> {
+        self.default_app().map(|a| &a.target)
+    }
+
     /// The default app, the rest in detected order, then Copy path.
     fn items(&self) -> Vec<Item<'_>> {
         let first = self.default_app();

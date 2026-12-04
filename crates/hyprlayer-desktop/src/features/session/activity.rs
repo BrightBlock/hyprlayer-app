@@ -346,7 +346,10 @@ pub fn status(entry: Option<&SessionEntry>, clock: &Clock, ctx: Ctx) -> Option<A
         n => format!(" · {} still running", plural(n, "shell", "shells")),
     };
     let verb = DONE_VERBS[(last.ended_at as u64 % DONE_VERBS.len() as u64) as usize];
-    let done = format!("done {}{running}", format::clock_time(last.ended_at));
+    let done = format!(
+        "done {}{running}",
+        format::clock_time(last.ended_at, format::Hour::Numeric)
+    );
     let recap = (clock.recap.as_ref())
         .filter(|(_, at)| *at == last.ended_at)
         .map(|(text, _)| text.clone());

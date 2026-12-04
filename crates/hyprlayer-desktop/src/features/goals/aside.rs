@@ -28,7 +28,7 @@ use super::display::{self, active_since, iteration_spend, status_label, step_lab
 use super::session_goal::SessionGoal;
 use crate::features::review::widgets::{self, Btn};
 use crate::features::session::tools::doc_title;
-use crate::format::{elapsed, now_ms};
+use crate::format::{self, elapsed, now_ms};
 
 const TAIL_LINES: usize = 6;
 
@@ -117,12 +117,9 @@ fn source_line(goal: &Goal) -> String {
     }
 }
 
-/// `startedLine`: `hour: "2-digit", minute: "2-digit"`, as en-US writes it.
+/// `startedLine`.
 fn started_line(goal: &Goal) -> String {
-    let at = chrono::TimeZone::timestamp_millis_opt(&chrono::Local, goal.started_at as i64)
-        .single()
-        .map(|at| at.format("%I:%M %p").to_string())
-        .unwrap_or_default();
+    let at = format::clock_time(goal.started_at, format::Hour::TwoDigit);
     match &goal.author {
         Some(author) => format!("started {at} by {}", author.device),
         None => format!("started {at}"),

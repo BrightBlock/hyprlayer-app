@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, TimeZone as _};
+use chrono::{DateTime, Local, Locale, TimeZone, Utc};
 
 /// `Date.now()`.
 pub fn now_ms() -> f64 {
@@ -52,11 +52,89 @@ pub fn running_elapsed(ms: f64) -> String {
     }
 }
 
-/// `toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })`, as en-US writes it.
-pub fn clock_time(epoch_ms: f64) -> String {
+/// `toLocaleTimeString`'s `hour` option: `numeric` or `2-digit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hour {
+    Numeric,
+    TwoDigit,
+}
+
+/// `toLocaleTimeString([], { hour, minute: "2-digit" })` in the user's locale.
+pub fn clock_time(epoch_ms: f64, hour: Hour) -> String {
     Local
         .timestamp_millis_opt(epoch_ms as i64)
         .single()
-        .map(|at| at.format("%-I:%M %p").to_string())
+        .map(|at| clock(&at, user_locale(), hour))
         .unwrap_or_default()
+}
+
+fn clock<Tz: TimeZone>(at: &DateTime<Tz>, locale: Locale, hour: Hour) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let pattern = match (twelve_hour(locale), hour) {
+        (false, _) => "%H:%M",
+        (true, Hour::Numeric) => "%-I:%M %p",
+        (true, Hour::TwoDigit) => "%I:%M %p",
+    };
+    at.format_localized(pattern, locale).to_string()
+}
+
+fn twelve_hour(locale: Locale) -> bool {
+    Utc.timestamp_opt(13 * 3600, 0)
+        .single()
+        .is_some_and(|one_pm| {
+            !one_pm
+                .format_localized("%X", locale)
+                .to_string()
+                .contains("13")
+        })
+}
+
+/// The environment's time locale, else the system's: a Dock-launched app has no `LANG`.
+fn user_locale() -> Locale {
+    ["LC_ALL", "LC_TIME", "LANG"]
+        .into_iter()
+        .filter_map(|var| std::env::var(var).ok())
+        .find(|tag| !tag.is_empty())
+        .or_else(sys_locale::get_locale)
+        .and_then(|tag| parse_locale(&tag))
+        .unwrap_or(Locale::en_US)
+}
+
+/// `en_GB.UTF-8` and `zh-Hans-CN` alike name a language and, last, a region.
+fn parse_locale(tag: &str) -> Option<Locale> {
+    let base = tag.split(['.', '@']).next()?;
+    let mut parts = base.split(['-', '_']);
+    let language = parts.next()?;
+    let region = parts
+        .rfind(|part| part.len() == 2)
+        .map_or_else(|| language.to_ascii_uppercase(), str::to_ascii_uppercase);
+    Locale::try_from(format!("{language}_{region}").as_str()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at_two_past_two() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 1, 1, 14, 5, 0).unwrap()
+    }
+
+    fn shown(tag: &str, hour: Hour) -> String {
+        clock(
+            &at_two_past_two(),
+            parse_locale(tag).unwrap_or(Locale::en_US),
+            hour,
+        )
+    }
+
+    #[test]
+    fn follows_the_locales_hour_cycle() {
+        assert_eq!(shown("en_US.UTF-8", Hour::TwoDigit), "02:05 PM");
+        assert_eq!(shown("en-US", Hour::Numeric), "2:05 PM");
+        assert_eq!(shown("de-DE", Hour::TwoDigit), "14:05");
+        assert_eq!(shown("en_GB.UTF-8", Hour::Numeric), "14:05");
+        assert_eq!(shown("C", Hour::TwoDigit), "02:05 PM");
+    }
 }

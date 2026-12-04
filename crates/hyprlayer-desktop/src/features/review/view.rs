@@ -1,6 +1,7 @@
 //! The review tab's layout: `ReviewHeader`, `FileTree` and `DiffPane`.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -10,10 +11,12 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::Sizable as _;
 use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::FileChangeKind;
+use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{button, sm, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::Input;
@@ -26,8 +29,11 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::model::{self, basename, dirname, Chip, Group, GroupBy, GroupKind};
 use super::slots::{act, badge, item, tag, Tone};
 use super::{coverage, ReviewTab, Showing};
+use crate::effects::{self, Effect};
 use crate::features::changes::{self, ship};
+use crate::features::plan;
 use crate::features::settings::ui::{segmented, Pick};
+use crate::navigation::Navigation;
 use crate::state::DiffMode;
 
 /// `CHANGE_GLYPH`.
@@ -232,11 +238,11 @@ impl ReviewTab {
                     b.on_click(act(weak, |tab, window, cx| tab.open_submit(window, cx)))
                 }),
         );
-        let ws = self
-            .services
-            .nav
-            .upgrade()
-            .and_then(|n| n.read(cx).workstream(&self.ws, cx));
+        let ws = self.workstream(cx);
+        let plan_doc = self.plan_doc.as_ref().map(|(path, _, _)| {
+            let from = ws.as_ref().map(|w| w.item.project_path.clone());
+            plan_link(path.clone(), from, self.services.nav.clone(), &t)
+        });
         let branch = ws
             .as_ref()
             .map(|w| w.item.branch.clone())
@@ -253,6 +259,7 @@ impl ReviewTab {
             .gap(zpx(8.))
             .typed(Type::Meta)
             .text_color(t.ink_dim)
+            .when_some(plan_doc, |d, link| d.child(link).child(sep()))
             .child(div().truncate().child(format!("{branch} → {base}")))
             .when(review.is_some_and(|r| !r.files.base_resolved), |d| {
                 d.child(sep()).child(tracked(
@@ -334,6 +341,32 @@ impl ReviewTab {
             )
             .child(sub)
             .into_any_element()
+    }
+
+    fn workstream(&self, cx: &App) -> Option<WorkstreamView> {
+        self.services
+            .nav
+            .upgrade()
+            .and_then(|n| n.read(cx).workstream(&self.ws, cx))
+    }
+
+    /// `Open`: the file in the default editor; a deleted file has nothing to open.
+    fn open_button(&self, file: &ReviewFile, cx: &App) -> Option<AnyElement> {
+        let editor = (file.change != FileChangeKind::Deleted)
+            .then(|| self.open_in.read(cx).default_editor())
+            .flatten()?;
+        let effect = Effect::OpenPath {
+            path: Path::new(&self.workstream(cx)?.item.worktree_path).join(&file.path),
+            app: editor.open_with.clone(),
+        };
+        Some(
+            tracked(
+                "review-open-file",
+                sm(button("review-open-file", "Open", Variant::Ghost, cx))
+                    .on_click(move |_, _, cx| effects::run(effect.clone(), cx)),
+            )
+            .into_any_element(),
+        )
     }
 
     fn tree(&self, review: &ReviewView, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
@@ -640,6 +673,7 @@ impl ReviewTab {
             )
             .child(step("review-prev-file", false, Key::ChevronLeft))
             .child(step("review-next-file", true, Key::ChevronRight))
+            .children(self.open_button(file, cx))
             .child(tracked(
                 "review-file-viewed",
                 div()
@@ -977,6 +1011,35 @@ fn strip(
             Showing::Files,
         ))
         .children(plan)
+}
+
+/// The plan doc's name, which opens it in the Library with this project to go back to.
+fn plan_link(
+    path: String,
+    from: Option<String>,
+    nav: WeakEntity<Navigation>,
+    t: &Tokens,
+) -> impl IntoElement {
+    let ink = t.ink;
+    let (title, label) = (path.clone(), plan::stem(&path).to_string());
+    tracked(
+        "review-plan-doc",
+        div()
+            .id("review-plan-doc")
+            .relative()
+            .min_w_0()
+            .truncate()
+            .cursor_pointer()
+            .text_color(t.ink_2)
+            .hover(move |s| s.text_color(ink).underline())
+            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+            .on_click(move |_, window, cx| {
+                let _ = nav.update(cx, |n, cx| {
+                    n.show_doc(path.clone(), from.clone(), window, cx)
+                });
+            })
+            .child(label),
+    )
 }
 
 /// `closeReview`: back to the chat.
