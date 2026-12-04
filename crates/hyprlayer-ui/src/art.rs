@@ -2,7 +2,13 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, SharedString};
+use gpui::{
+    div, linear_color_stop, linear_gradient, relative, svg, AssetSource, Div, Hsla,
+    ParentElement as _, Rgba, SharedString, Styled as _,
+};
+
+use crate::theme::Tokens;
+use crate::track::tracked;
 
 pub const FIRST_RUN: &str = "art/first-run.svg";
 pub const SESSION: &str = "art/session.svg";
@@ -59,4 +65,58 @@ impl AssetSource for Assets {
             .chain(ours)
             .collect())
     }
+}
+
+/// `color-mix(in srgb, a p%, b)`.
+fn mix(a: Hsla, b: Hsla, p: f32) -> Hsla {
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    let m = |x: f32, y: f32| x * p + y * (1.0 - p);
+    Rgba {
+        r: m(a.r, b.r),
+        g: m(a.g, b.g),
+        b: m(a.b, b.b),
+        a: 1.0,
+    }
+    .into()
+}
+
+/// `BlankArt fade="pane"`: the art tinted toward the surface, under a left-to-right fade.
+pub fn blank_art(id: &'static str, path: &'static str, t: Tokens) -> Div {
+    // GPUI gradients take two stops, so the pane fade's three are three bands.
+    let band = |left: f32, width: f32, from: Hsla, to: Hsla| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(relative(left))
+            .w(relative(width))
+            .bg(linear_gradient(
+                90.0,
+                linear_color_stop(from, 0.0),
+                linear_color_stop(to, 1.0),
+            ))
+    };
+    let (solid, faded, clear) = (t.surface, t.surface.opacity(0.72), t.surface.opacity(0.0));
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(tracked(
+            id,
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .w_full()
+                .aspect_ratio(1440.0 / 940.0)
+                .child(
+                    svg()
+                        .size_full()
+                        .path(path)
+                        .text_color(mix(t.ink, t.surface, 0.88)),
+                ),
+        ))
+        .child(band(0.0, 0.12, solid, solid))
+        .child(band(0.12, 0.34, solid, faded))
+        .child(band(0.46, 0.32, faded, clear))
 }

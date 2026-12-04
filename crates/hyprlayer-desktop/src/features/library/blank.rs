@@ -1,10 +1,11 @@
-//! `LibraryBlank` over `BlankState`: the empty shelf. Its art is `art::LIBRARY` from #50 (G11f).
+//! `LibraryBlank` over `BlankState`: the empty shelf.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _,
 };
+use hyprlayer_ui::art::{self, blank_art};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -124,10 +125,12 @@ impl LibraryPage {
                 .gap(zpx(8.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
-                .when_some(chord, |el, chord| {
-                    el.child(kbd(&chord, t)).child("new thought ·")
+                .map(|el| match chord {
+                    Some(chord) => el.child(kbd(&chord, t)).child(
+                        "new thought · files live in thoughts/ and are yours without the app",
+                    ),
+                    None => el.child("files live in thoughts/ and are yours without the app"),
                 })
-                .child("files live in thoughts/ and are yours without the app")
         });
         tracked(
             "library-blank",
@@ -138,8 +141,10 @@ impl LibraryPage {
                 .items_center()
                 .overflow_hidden()
                 .bg(t.surface)
+                .child(blank_art("library-blank-art", art::LIBRARY, t))
                 .child(
                     div()
+                        .relative()
                         .mx_auto()
                         .max_w(zpx(680.0))
                         .px(zpx(40.0))
