@@ -504,12 +504,15 @@ impl<'a> Guard<'a> {
 
     /// The file tools write in the Lead's own worktrees and, unless it's a patch, claude's memory.
     fn may_edit(&self, path: &Path, memory: bool) -> bool {
+        if self.hard_linked_into_shared(path) {
+            return false;
+        }
         let in_memory = || {
             let memory_dir = self.roots.as_ref().and_then(|r| r.memory_dir.as_ref());
             memory && memory_dir.is_some_and(|dir| resolve(path).starts_with(dir))
         };
         match self.place(path) {
-            Place::Owned => true,
+            Place::Owned => !self.hard_linked_into_shared(path),
             Place::Shared => false,
             Place::OwnedGit | Place::Outside => in_memory(),
         }
@@ -521,7 +524,8 @@ impl<'a> Guard<'a> {
         match target.split_once(UNKNOWN) {
             None => {
                 let path = at.join(target);
-                !resolve(&path).starts_with("/dev") && self.place(&path) <= Place::OwnedGit
+                (!resolve(&path).starts_with("/dev") && self.place(&path) <= Place::OwnedGit)
+                    || self.hard_linked_into_shared(&path)
             }
             Some((known, tail)) => known
                 .rfind('/')
@@ -578,6 +582,51 @@ impl<'a> Guard<'a> {
 (`$HYPRLAYER_LEAD_SCRATCH`). Refused {what}."
             )
         })
+    }
+
+    #[cfg(unix)]
+    fn hard_linked_into_shared(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        let path = resolve(path);
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            return false;
+        };
+        if metadata.nlink() <= 1 {
+            return false;
+        }
+        let identity = (metadata.dev(), metadata.ino());
+        self.roots.as_ref().is_some_and(|roots| {
+            roots.shared.iter().any(|root| {
+                let mut pending = vec![root.clone()];
+                while let Some(current) = pending.pop() {
+                    let Ok(entries) = std::fs::read_dir(current) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let candidate = entry.path();
+                        if std::fs::symlink_metadata(&candidate)
+                            .map(|meta| (meta.dev(), meta.ino()) == identity)
+                            .unwrap_or(false)
+                        {
+                            return true;
+                        }
+                        if std::fs::symlink_metadata(&candidate)
+                            .map(|meta| meta.file_type().is_dir())
+                            .unwrap_or(false)
+                        {
+                            pending.push(candidate);
+                        }
+                    }
+                }
+                false
+            })
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn hard_linked_into_shared(&self, _path: &Path) -> bool {
+        false
     }
 }
 
@@ -692,11 +741,60 @@ impl<'g> Walk<'g> {
             sh if SHELLS.contains(&sh) => {
                 shell_command(args).and_then(|command| self.clone().script(&shell::parse(command)))
             }
+            "gh" if gh_checkout(args) && self.guard.place(&self.at) == Place::Shared => {
+                Some("`gh pr checkout`".into())
+            }
+            "ln" if self.link_refused(args) => Some("`ln`".into()),
             _ => shell_writes(program, args)
                 .into_iter()
                 .any(|target| self.guard.write_refused(&self.at, target))
                 .then(|| format!("`{program}`")),
         }
+    }
+
+    fn link_refused(&self, args: &[String]) -> bool {
+        if args.iter().any(|arg| arg == "-s" || arg == "--symbolic") {
+            return false;
+        }
+        let paths = positionals(args, &[]);
+        let target = args
+            .iter()
+            .position(|arg| arg == "-t" || arg == "--target-directory")
+            .and_then(|index| args.get(index + 1))
+            .map(String::as_str)
+            .or_else(|| {
+                args.iter()
+                    .find_map(|arg| arg.strip_prefix("--target-directory="))
+            })
+            .or_else(|| {
+                args.iter()
+                    .find_map(|arg| arg.strip_prefix("-t").filter(|path| !path.is_empty()))
+            })
+            .or_else(|| (paths.len() > 1).then(|| paths[paths.len() - 1]))
+            .unwrap_or(".");
+        let sources = if args.iter().any(|arg| {
+            arg == "-t"
+                || arg == "--target-directory"
+                || arg.starts_with("--target-directory=")
+                || (arg.starts_with("-t") && arg.len() > 2)
+        }) {
+            paths
+                .iter()
+                .filter(|path| **path != target)
+                .copied()
+                .collect()
+        } else if paths.len() > 1 {
+            paths[..paths.len() - 1].to_vec()
+        } else {
+            paths.clone()
+        };
+        if sources.is_empty() {
+            return false;
+        }
+        sources
+            .iter()
+            .any(|source| self.guard.place(&self.at.join(source)) == Place::Shared)
+            && self.guard.place(&self.at.join(target)) == Place::Owned
     }
 
     fn cd(&mut self, program: &str, args: &[String]) {
@@ -950,24 +1048,59 @@ fn changes_shared_git(sub: &str, rest: &[String]) -> bool {
         "worktree" => rest.first().is_some_and(|w| w != "list"),
         "update-ref" => true,
         "symbolic-ref" => symbolic_ref_writes(rest),
-        "branch" => rest
-            .iter()
-            .any(|w| SHARED_BRANCH_WRITES.contains(&w.as_str())),
+        "branch" => branch_writes(rest, true),
         "config" => config_writes(rest),
         "remote" => positionals(rest, &[])
             .first()
             .is_some_and(|verb| REMOTE_WRITES.contains(verb)),
+        "tag" => tag_writes(rest),
+        "stash" => true,
+        "notes" | "replace" => true,
         _ => false,
     }
+}
+
+fn tag_writes(rest: &[String]) -> bool {
+    rest.iter().any(|arg| BRANCH_WRITES.contains(&arg.as_str()))
+        || positionals(rest, &["-m", "--message", "-F", "--file"])
+            .first()
+            .is_some_and(|_| !rest.iter().any(|arg| arg == "--list" || arg == "-l"))
+}
+
+fn gh_checkout(args: &[String]) -> bool {
+    args.windows(2).any(|pair| pair == ["pr", "checkout"])
 }
 
 /// Changes a checkout or the refs and config it shares.
 fn changes_checkout(sub: &str, rest: &[String]) -> bool {
     changes_shared_git(sub, rest)
         || match sub {
-            "branch" => rest.iter().any(|w| BRANCH_WRITES.contains(&w.as_str())),
+            "branch" => branch_writes(rest, false),
             _ => MUTATING_GIT.contains(&sub),
         }
+}
+
+fn branch_writes(rest: &[String], shared: bool) -> bool {
+    rest.iter().any(|arg| {
+        (shared && SHARED_BRANCH_WRITES.contains(&arg.as_str()))
+            || (!shared && BRANCH_WRITES.contains(&arg.as_str()))
+    }) || positionals(
+        rest,
+        &[
+            "-u",
+            "--set-upstream-to",
+            "--format",
+            "-f",
+            "--contains",
+            "--no-contains",
+            "--merged",
+            "--no-merged",
+            "--sort",
+            "--points-at",
+        ],
+    )
+    .first()
+    .is_some_and(|_| !rest.iter().any(|arg| arg == "--list" || arg == "-l"))
 }
 
 fn symbolic_ref_writes(rest: &[String]) -> bool {
@@ -1256,7 +1389,6 @@ mod tests {
             "git branch",
             "git branch --list 'feat/*'",
             "git worktree list",
-            "git fetch origin",
             "rg -n foo src 2>&1",
             "cat README.md 2>/dev/null",
             "ls -la >/dev/null 2>&1",
@@ -1617,6 +1749,8 @@ mod tests {
                 "{command}"
             );
         }
+        assert_eq!(p.bash("git fetch origin", &p.wt), None);
+        assert!(p.bash("git tag release", &p.wt).is_some());
         for command in [
             "git worktree add ../x",
             "git worktree remove ../other",
@@ -1625,6 +1759,7 @@ mod tests {
             "git branch -D main",
             "git branch -f main HEAD",
             "git branch -m main old",
+            "git stash push -m save",
             "git config user.email x@y",
             "git config --unset core.hooksPath",
             "git config set core.hooksPath /tmp",
@@ -1654,6 +1789,9 @@ mod tests {
                 "git config --replace-all user.name x",
                 "echo hi > notes.md",
                 "touch a",
+                "git tag release",
+                "git branch new-branch",
+                "gh pr checkout 1",
             ] {
                 assert!(
                     p.bash(command, cwd).is_some(),
@@ -1662,6 +1800,8 @@ mod tests {
                 );
             }
         }
+        assert_eq!(p.bash("git fetch origin", &p.repo), None);
+        assert_eq!(p.bash("git fetch origin", &p.other), None);
         let other = p.other.display();
         assert!(p
             .bash(&format!("git -C {other} switch main"), &p.wt)
@@ -1675,6 +1815,60 @@ mod tests {
         ] {
             assert_eq!(p.bash(command, &p.outside), None, "{command}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_links_to_shared_files_are_not_editable() {
+        let p = Project::new();
+        std::fs::hard_link(p.repo.join("README.md"), p.wt.join("README.md")).unwrap();
+        assert!(p.edit(&p.wt.join("README.md")).is_some());
+        assert!(p.bash("echo changed > README.md", &p.wt).is_some());
+        assert!(p
+            .bash(
+                &format!("ln {}/README.md {}/copy", p.repo.display(), p.wt.display()),
+                &p.outside
+            )
+            .is_some());
+        assert!(p
+            .bash(&format!("ln {}/README.md", p.repo.display()), &p.wt)
+            .is_some());
+        assert!(p
+            .bash(
+                &format!("ln -t {} {}/README.md", p.wt.display(), p.repo.display()),
+                &p.outside
+            )
+            .is_some());
+        assert!(p
+            .bash(
+                &format!("ln -t{} {}/README.md", p.wt.display(), p.repo.display()),
+                &p.outside
+            )
+            .is_some());
+        assert!(p
+            .bash(
+                &format!(
+                    "ln --target-directory={} {}/README.md",
+                    p.wt.display(),
+                    p.repo.display()
+                ),
+                &p.outside
+            )
+            .is_some());
+        assert!(p
+            .bash(
+                &format!(
+                    "ln {}/other {}/README.md {}/multi",
+                    p.outside.display(),
+                    p.repo.display(),
+                    p.wt.display()
+                ),
+                &p.outside
+            )
+            .is_some());
+        std::fs::hard_link(p.repo.join("README.md"), p.memory.join("README.md")).unwrap();
+        assert!(p.edit(&p.memory.join("README.md")).is_some());
+        assert_eq!(p.bash("ln -s ../repo/README.md link", &p.wt), None);
     }
 
     #[test]

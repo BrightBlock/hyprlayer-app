@@ -2312,6 +2312,21 @@ impl SessionService<'_> {
             }
             Harness::Claude => {
                 let claude = self.runtime.binaries.require(BinaryKind::Claude).await?;
+                let claude_version = self.claude_version().await;
+                if session.lead
+                    && !claude_version
+                        .is_some_and(|version| version >= inject::CLAUDE_HOOK_FAILURE_MIN)
+                {
+                    return Err(CoreError::BinaryTooOld {
+                        name: "claude".into(),
+                        found: claude_version
+                            .map(|version| version.map(|part| part.to_string()).join("."))
+                            .unwrap_or_else(|| "unknown".into()),
+                        min: inject::CLAUDE_HOOK_FAILURE_MIN
+                            .map(|part| part.to_string())
+                            .join("."),
+                    });
+                }
                 let mut add_dirs = self.thoughts_add_dirs(project_path).await?;
                 let LaunchPolicy::Claude {
                     permission_mode,
@@ -2409,7 +2424,7 @@ impl SessionService<'_> {
                     mcp_config,
                     plugin_dir: endpoint.and_then(|endpoint| endpoint.plugin_dir.clone()),
                     launch_dir: self.runtime.pty_agents.chat_launch_dir(),
-                    claude_version: self.claude_version().await,
+                    claude_version,
                 })?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode)))
