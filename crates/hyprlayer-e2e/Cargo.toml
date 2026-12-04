@@ -17,6 +17,7 @@ base64 = "0.22"
 dunce = "1"
 sha2 = "0.10"
 tempfile = "3"
+toml = "0.8"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 # The gh stub reads HEAD in-process.
 git2 = { version = "0.19", default-features = false }

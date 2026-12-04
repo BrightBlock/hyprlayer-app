@@ -1,0 +1,515 @@
+//! The Lead on codex: it launches under a guarded read-only sandbox, takes over the claude Lead's
+//! agents, worktrees and conversation, edits and commits only where it owns, shares claude's
+//! project memory, and hands everything back. A hook codex won't trust refuses the launch.
+//!
+//! claude is `goal_stub`'s stand-in, codex `codex_lead_stub`'s.
+#![cfg(unix)] // windows: not yet ported: it runs the injected guard through `sh`
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use hyprlayer_core::models::AgentControlLevel;
+use hyprlayer_core::{Harness, SessionEvent};
+use hyprlayer_e2e::agent_stub::{
+    agent_env, env_var, lines, set_level, tool_failed, tool_text, McpDriver,
+};
+use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::{codex_lead_stub, eventually, goal_stub, json, text};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+use tokio::io::AsyncWriteExt;
+
+const IO: Duration = Duration::from_secs(30);
+
+const MEMORY: &str =
+    "---\nname: Release\ndescription: how releases ship\nmetadata:\n  type: project\n---\nTag it.\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lead_codex() {
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    let codex_home = sandbox.home.join(".codex");
+    std::fs::create_dir_all(codex_home.join("rules")).expect("the user's codex home");
+    std::fs::write(codex_home.join("auth.json"), "{}").expect("auth.json");
+    std::fs::write(codex_home.join("rules/default.rules"), "").expect("a user rule");
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("lead_codex", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    let main_head = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+
+    j.step("the claude Lead saves a memory, starts an agent and keeps a worktree");
+    let claude = message_lead(&mut j, &c, &project, "E2E_LEAD")
+        .await
+        .expect("a claude Lead");
+    j.alias(&claude, "$CLAUDE_LEAD");
+    turns_done(&c, &claude, 1).await;
+    let mut mcp = lead_mcp(&mut j, &sandbox, &claude, "$CLAUDE_TOKEN").await;
+    let saved = outcome(
+        &mcp.call(
+            "lead_memory",
+            json!({ "operation": "write", "name": "release.md", "content": MEMORY }),
+        )
+        .await,
+    );
+    let delegated = create(&mut mcp, "delegated").await;
+    let spawned = mcp
+        .call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_CHILD", "title": "child", "harness": "claude", "workstream_id": delegated.0 }),
+        )
+        .await;
+    let child = text(&parsed(&spawned), "/sessionId");
+    j.alias(&child, "$CHILD");
+    turns_done(&c, &child, 1).await;
+    let owned = create(&mut mcp, "owned").await;
+    j.guard(
+        "its memory is saved, its agent starts and it keeps a worktree",
+        saved == "ok" && outcome(&spawned) == "ok" && owned.1.is_dir(),
+        json!({ "memory": saved, "spawn": outcome(&spawned) }),
+    );
+    drop(mcp);
+
+    j.step("the project's Lead moves to codex");
+    set_harness(&mut j, &c, &project, Harness::Codex).await;
+    let codex = message_lead(&mut j, &c, &project, "E2E_SWITCH")
+        .await
+        .expect("a codex Lead");
+    j.alias(&codex, "$CODEX_LEAD");
+    turns_done(&c, &codex, 1).await;
+    let launch = launches(&sandbox, &codex).pop().unwrap_or_default();
+    let argv = strings(&launch["argv"]);
+    let has = |part: &str| argv.iter().any(|arg| arg.contains(part));
+    let thread = request(&sandbox, &codex, "thread/start");
+    let posture = json!({
+        "profile": has("default_permissions='hyprlayer-lead'"),
+        "rootReadOnly": has("\":root\" = \"read\""),
+        "network": has("permissions.hyprlayer-lead.network.enabled=true"),
+        "projectUntrusted": has("trust_level='untrusted'"),
+        "approvalPolicy": thread["params"]["approvalPolicy"],
+        "sandboxParam": thread["params"].get("sandbox").is_some(),
+        "hookTrust": thread["params"]["config"]["hooks.state"],
+        "ownHome": launch["codexHome"] != json!(codex_home.display().to_string()),
+        "home": launch["home"],
+        "opensOwned": has(&owned.1.display().to_string()),
+        "opensDelegated": has(&delegated.1.display().to_string()),
+    });
+    j.guard(
+        "codex starts read-only with network and no approvals, trusting only the guard's hash, on its own home holding just the sign-in, writing the owned worktree and not the delegated one",
+        posture["profile"] == json!(true)
+            && posture["rootReadOnly"] == json!(true)
+            && posture["network"] == json!(true)
+            && posture["projectUntrusted"] == json!(true)
+            && posture["approvalPolicy"] == json!("never")
+            && posture["sandboxParam"] == json!(false)
+            && posture["home"] == json!([{ "name": "auth.json", "link": true }])
+            && posture["ownHome"] == json!(true)
+            && posture["opensOwned"] == json!(true)
+            && posture["opensDelegated"] == json!(false),
+        posture.clone(),
+    );
+    let instructions = text(&thread, "/params/developerInstructions");
+    let opening = first_message(&c, &codex).await;
+    let handed = json!({
+        "prompt": instructions.contains("You are the Lead Engineer"),
+        "memoryIndex": instructions.contains("(release.md) — how releases ship"),
+        "background": opening.contains("Background from the claude Lead"),
+        "askedBefore": opening.contains("Asked: E2E_LEAD"),
+        "claudeStopped": !live(&c, &claude).await,
+    });
+    j.guard(
+        "it carries the Lead's prompt and claude's memory index, opens on its predecessor's conversation, and the claude Lead is stopped",
+        all_true(&handed),
+        handed.clone(),
+    );
+
+    j.step("the codex Lead's guard refuses the main checkout");
+    let guard = guard_command(&argv);
+    let env = agent_env(&sandbox, &codex);
+    let readme = repo.join("README.md");
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@\n-# demo\n+# no\n*** End Patch\n",
+        readme.display()
+    );
+    let mine = format!(
+        "*** Begin Patch\n*** Add File: {}\n+mine\n*** End Patch\n",
+        owned.1.join("mine.txt").display()
+    );
+    let verdicts = json!({
+        "shellWrite": hook(&guard, &env, &repo, "Bash", &format!("echo no > {}", readme.display())).await,
+        "patch": hook(&guard, &env, &repo, "apply_patch", &patch).await,
+        "commit": hook(&guard, &env, &repo, "Bash", "git commit -am no").await,
+        "ownPatch": hook(&guard, &env, &repo, "apply_patch", &mine).await,
+        "read": hook(&guard, &env, &repo, "Bash", "git log --oneline | head -3").await,
+    });
+    j.guard(
+        "a shell write, a patch and a commit there are denied; a patch in its own worktree and a read pass",
+        verdicts
+            == json!({ "shellWrite": "deny", "patch": "deny", "commit": "deny", "ownPatch": "allow", "read": "allow" }),
+        verdicts.clone(),
+    );
+
+    j.step("it commits in the worktree it took over, and manages the agent it inherited");
+    let mut mcp = lead_mcp(&mut j, &sandbox, &codex, "$CODEX_TOKEN").await;
+    std::fs::write(owned.1.join("mine.txt"), "mine\n").expect("the Lead's edit");
+    let committed = mcp
+        .call(
+            "commit_workstream",
+            json!({ "workstream_id": owned.0, "message": "docs: mine\n\nCo-Authored-By: Codex <codex@openai.com>", "paths": ["mine.txt"] }),
+        )
+        .await;
+    let commit = json!({
+        "outcome": outcome(&committed),
+        "message": sandbox.git(&owned.1, &["log", "-1", "--format=%B"]).trim(),
+        "mainMoved": sandbox.git(&repo, &["rev-parse", "HEAD"]) != main_head,
+    });
+    j.guard(
+        "the server commits there without the attribution trailer, and main does not move",
+        commit == json!({ "outcome": "ok", "message": "docs: mine", "mainMoved": false }),
+        commit.clone(),
+    );
+    let memory = parsed(
+        &mcp.call(
+            "lead_memory",
+            json!({ "operation": "read", "name": "release.md" }),
+        )
+        .await,
+    );
+    let messaged = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": child, "message": "E2E_AGAIN" }),
+        )
+        .await;
+    let reported = eventually_true(|| {
+        requests(&sandbox, &codex)
+            .iter()
+            .any(|r| r["method"] == "turn/start" && r.to_string().contains(&child))
+    })
+    .await;
+    let inherited = json!({
+        "memory": memory["content"] == json!(MEMORY),
+        "message": outcome(&messaged) == "ok",
+        "reportReachesCodex": reported,
+        "claudeStillStopped": !live(&c, &claude).await,
+    });
+    j.guard(
+        "it reads claude's memory, messages the inherited agent, and that agent's report reaches it without reviving the claude Lead",
+        all_true(&inherited),
+        inherited.clone(),
+    );
+
+    j.step("a worktree it creates opens on its next turn, and cannot be given away while open");
+    let fresh = create(&mut mcp, "fresh").await;
+    let before = turn_count(&c, &codex).await;
+    message_lead(&mut j, &c, &project, "E2E_NEXT")
+        .await
+        .expect("the next turn");
+    turns_done(&c, &codex, before + 1).await;
+    let relaunched = launches(&sandbox, &codex).pop().unwrap_or_default();
+    let mut mcp = lead_mcp(&mut j, &sandbox, &codex, "$CODEX_TOKEN_2").await;
+    let spawn = outcome(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_FRESH", "harness": "claude", "workstream_id": fresh.0 }),
+        )
+        .await,
+    );
+    let elsewhere = create(&mut mcp, "elsewhere").await;
+    let working = outcome(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_ELSEWHERE", "harness": "claude", "workstream_id": elsewhere.0 }),
+        )
+        .await,
+    );
+    let reload = json!({
+        "opensFresh": strings(&relaunched["argv"]).iter().any(|a| a.contains(&fresh.1.display().to_string())),
+        "spawnWhileOpen": spawn.contains("until its next turn"),
+        "spawnElsewhere": working,
+    });
+    j.guard(
+        "the next turn's sandbox writes the new worktree, a spawn into it waits for another turn, and a spawn elsewhere works",
+        reload == json!({ "opensFresh": true, "spawnWhileOpen": true, "spawnElsewhere": "ok" }),
+        reload.clone(),
+    );
+    drop(mcp);
+
+    j.step("the Lead moves back to claude");
+    set_harness(&mut j, &c, &project, Harness::Claude).await;
+    let back = message_lead(&mut j, &c, &project, "E2E_BACK")
+        .await
+        .expect("a claude Lead again");
+    j.alias(&back, "$CLAUDE_AGAIN");
+    turns_done(&c, &back, 1).await;
+    let opening = first_message(&c, &back).await;
+    let mut mcp = lead_mcp(&mut j, &sandbox, &back, "$CLAUDE_TOKEN_2").await;
+    let messaged = outcome(
+        &mcp.call(
+            "message_agent",
+            json!({ "session_id": child, "message": "E2E_THIRD" }),
+        )
+        .await,
+    );
+    drop(mcp);
+    let returned = json!({
+        "newSession": back != claude && back != codex,
+        "background": opening.contains("Background from the codex Lead"),
+        "codexReply": opening.contains("Lead: codex lead heard turn"),
+        "message": messaged,
+        "codexStopped": !live(&c, &codex).await,
+    });
+    j.guard(
+        "a new claude Lead opens on codex's conversation and manages the same agent",
+        returned
+            == json!({ "newSession": true, "background": true, "codexReply": true, "message": "ok", "codexStopped": true }),
+        returned.clone(),
+    );
+
+    j.step("codex will not trust the guard's hook");
+    codex_lead_stub::distrust_hooks(&sandbox);
+    set_harness(&mut j, &c, &project, Harness::Codex).await;
+    let refused = message_lead(&mut j, &c, &project, "E2E_REFUSED").await;
+    let view = lead_view(&mut j, &c).await;
+    set_harness(&mut j, &c, &project, Harness::Claude).await;
+    let resumed = message_lead(&mut j, &c, &project, "E2E_STILL_HERE").await;
+    turns_done(&c, &back, 2).await;
+    std::fs::write(owned.1.join("again.txt"), "again\n").expect("another edit");
+    let mut mcp = lead_mcp(&mut j, &sandbox, &back, "$CLAUDE_TOKEN_3").await;
+    let commit = outcome(
+        &mcp.call(
+            "commit_workstream",
+            json!({ "workstream_id": owned.0, "message": "docs: again", "paths": ["again.txt"] }),
+        )
+        .await,
+    );
+    let refusal = json!({
+        "code": refused.as_ref().err().map(|code| code.as_str()),
+        "leadStays": view["sessionId"] == json!(back) && resumed.as_ref() == Ok(&back),
+        "stillOwns": commit,
+    });
+    j.guard(
+        "the launch is refused with a remedy, and the claude Lead stays, still owning its worktrees",
+        refusal == json!({ "code": "lead_codex_guard", "leadStays": true, "stillOwns": "ok" }),
+        refusal.clone(),
+    );
+
+    drop(mcp);
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+/// The session the message reached, or the refusal's code.
+async fn message_lead(
+    j: &mut Journey,
+    c: &RpcClient,
+    project: &str,
+    message: &str,
+) -> Result<String, String> {
+    j.call(
+        c,
+        Request::MessageLead {
+            project_path: project.to_string(),
+            text: message.into(),
+        },
+    )
+    .await
+    .map(|id| text(&id, ""))
+    .map_err(|e| e.code.to_string())
+}
+
+async fn set_harness(j: &mut Journey, c: &RpcClient, project: &str, harness: Harness) {
+    j.call(
+        c,
+        Request::SetLeadHarness {
+            project_path: project.to_string(),
+            harness,
+        },
+    )
+    .await
+    .expect("set_lead_harness");
+}
+
+async fn lead_view(j: &mut Journey, c: &RpcClient) -> Value {
+    j.call(c, Request::ListLeads {}).await.expect("list_leads")[0].clone()
+}
+
+/// An MCP client under a Lead's current identity.
+async fn lead_mcp(j: &mut Journey, sandbox: &Sandbox, id: &str, alias: &str) -> McpDriver {
+    eventually(IO, || {
+        !env_var(&agent_env(sandbox, id), "HYPRLAYER_AGENT_TOKEN").is_empty()
+    })
+    .await;
+    let env = agent_env(sandbox, id);
+    j.alias(env_var(&env, "HYPRLAYER_AGENT_TOKEN"), alias);
+    let mut mcp = McpDriver::start(&env, false);
+    mcp.initialize("2025-06-18").await;
+    mcp
+}
+
+/// A workstream's id and worktree, as the Lead created it.
+async fn create(mcp: &mut McpDriver, title: &str) -> (String, PathBuf) {
+    let made = parsed(
+        &mcp.call("create_workstream", json!({ "title": title }))
+            .await,
+    );
+    let path = PathBuf::from(text(&made, "/worktreePath"));
+    (text(&made, "/id"), path.canonicalize().unwrap_or(path))
+}
+
+async fn turn_count(c: &RpcClient, session_id: &str) -> usize {
+    c.get_session_log(session_id.to_string())
+        .await
+        .expect("get_session_log")
+        .iter()
+        .filter(|e| matches!(e.event, SessionEvent::TurnDone { .. }))
+        .count()
+}
+
+async fn turns_done(c: &RpcClient, session_id: &str, turns: usize) {
+    let deadline = tokio::time::Instant::now() + IO;
+    while turn_count(c, session_id).await < turns && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn first_message(c: &RpcClient, session_id: &str) -> String {
+    c.get_session_log(session_id.to_string())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .find_map(|e| match e.event {
+            SessionEvent::UserMessage { text, .. } => Some(text),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+async fn live(c: &RpcClient, session_id: &str) -> bool {
+    c.list_active_sessions()
+        .await
+        .expect("list_active_sessions")
+        .iter()
+        .any(|active| active.session.id == session_id)
+}
+
+fn json_lines(path: &Path) -> Vec<Value> {
+    lines(path)
+        .iter()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn launches(sandbox: &Sandbox, id: &str) -> Vec<Value> {
+    json_lines(
+        &sandbox
+            .root
+            .join("agent-control")
+            .join(id)
+            .join("launches.jsonl"),
+    )
+}
+
+fn requests(sandbox: &Sandbox, id: &str) -> Vec<Value> {
+    json_lines(
+        &sandbox
+            .root
+            .join("agent-control")
+            .join(id)
+            .join("requests.log"),
+    )
+}
+
+fn request(sandbox: &Sandbox, id: &str, method: &str) -> Value {
+    requests(sandbox, id)
+        .into_iter()
+        .find(|r| r["method"] == method)
+        .unwrap_or_default()
+}
+
+async fn eventually_true(check: impl Fn() -> bool) -> bool {
+    eventually(IO, &check).await;
+    check()
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The command of the PreToolUse hook the launch injected.
+fn guard_command(argv: &[String]) -> String {
+    argv.iter()
+        .find_map(|arg| {
+            let table: toml::Table = toml::from_str(arg).ok()?;
+            let hook = table.get("hooks")?.get("PreToolUse")?.get(0)?;
+            Some(
+                hook.get("hooks")?
+                    .get(0)?
+                    .get("command")?
+                    .as_str()?
+                    .to_string(),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// Runs the injected hook as codex would; `deny`, `allow`, or what else it did.
+async fn hook(
+    command: &str,
+    env: &[(String, String)],
+    cwd: &Path,
+    tool: &str,
+    input: &str,
+) -> String {
+    let payload = json!({ "tool_name": tool, "cwd": cwd, "tool_input": { "command": input } });
+    let mut child = tokio::process::Command::new("sh")
+        .args(["-c", command])
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("run the guard");
+    let mut stdin = child.stdin.take().expect("stdin piped");
+    let _ = stdin.write_all(payload.to_string().as_bytes()).await;
+    drop(stdin);
+    let output = tokio::time::timeout(IO, child.wait_with_output())
+        .await
+        .expect("the guard exits")
+        .expect("wait for the guard");
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    match answer["hookSpecificOutput"]["permissionDecision"].as_str() {
+        Some(decision) => decision.to_string(),
+        None if output.status.success() && answer == json!({}) => "allow".into(),
+        None => format!("unexpected: {}", String::from_utf8_lossy(&output.stdout)),
+    }
+}
+
+fn all_true(object: &Value) -> bool {
+    object
+        .as_object()
+        .is_some_and(|o| o.values().all(|v| v == &json!(true)))
+}
+
+fn parsed(result: &Value) -> Value {
+    serde_json::from_str(&tool_text(result)).unwrap_or(Value::Null)
+}
+
+/// `ok`, or a refused tool's text.
+fn outcome(result: &Value) -> String {
+    match tool_failed(result) || result.is_null() {
+        false => "ok".into(),
+        true => tool_text(result),
+    }
+}
