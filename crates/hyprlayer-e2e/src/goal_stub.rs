@@ -17,7 +17,7 @@ use crate::Sandbox;
 /// `queue`, then `exit 1`) and `queue-drop` (as `queue`, then cancel that message and end the turn).
 /// `slow-exit` (a SIGTERM exits 143 after 2 s; Unix only) is read at launch, and so is `noinit`, under which the launch reports no init and
 /// answers nothing; `script` holds stream-json lines each turn emits before its reply (`{sid}` is
-/// the session id, `{cwd}` its dir); `version` is what `--version` prints; `cost` holds cents per turn (40); `usage` holds
+/// the session id, `{cwd}` its dir); `version` is what `--version` prints (by default the Lead floor, `CLAUDE_HOOK_FAILURE_MIN`); `cost` holds cents per turn (40); `usage` holds
 /// "<context tokens> <window>" for each turn to report; `models` holds the JSON array `list_models`
 /// answers (empty: none, so the app keeps its fallback catalog); `tick-plan` holds a plan's path
 /// and, on an optional second line, the turn that ticks every box in it. Launches log to `argv.log`, and the file `--agents` names to `agents.log`
