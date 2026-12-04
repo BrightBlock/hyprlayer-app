@@ -150,8 +150,14 @@ fn index_entry(name: &str, content: &str) -> Result<String> {
 fn update_index(dir: &Path, name: &str, entry: Option<&str>) -> Result<()> {
     let path = dir.join(INDEX_FILE);
     let old = read_file(&path)?.unwrap_or_default();
-    let link = format!("]({name})");
-    let is_entry = |line: &&str| line.trim_start().starts_with("- [") && line.contains(&link);
+    // The line's first link is its own; a description may name another memory.
+    let is_entry = |line: &&str| {
+        line.trim_start()
+            .strip_prefix("- [")
+            .and_then(|rest| rest.split_once("]("))
+            .and_then(|(_, target)| target.strip_prefix(name))
+            .is_some_and(|after| after.starts_with(')'))
+    };
     let at = old.lines().position(|line| is_entry(&line));
     let mut lines: Vec<&str> = old.lines().filter(|line| !is_entry(line)).collect();
     if let Some(entry) = entry {
@@ -234,6 +240,22 @@ mod tests {
         .unwrap();
         assert_eq!(index(&dir), "- [Kept](kept.md) — by hand\n");
         assert_eq!(apply(&dir, List).unwrap()["files"], json!([]));
+    }
+
+    #[test]
+    fn a_description_naming_another_memory_keeps_its_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let line = "- [Kept](kept.md) — see [gone](gone.md)\n";
+        std::fs::write(temp.path().join(INDEX_FILE), line).unwrap();
+        std::fs::write(temp.path().join("gone.md"), NOTE).unwrap();
+        apply(
+            temp.path(),
+            Delete {
+                name: "gone.md".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(index(temp.path()), line);
     }
 
     #[test]
