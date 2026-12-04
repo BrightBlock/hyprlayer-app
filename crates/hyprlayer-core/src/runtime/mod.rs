@@ -7,6 +7,7 @@ pub mod avatars;
 pub mod builder;
 mod doc_status;
 pub mod goals;
+pub(crate) mod lead_dirs;
 pub mod library;
 pub mod migrations;
 mod operation_locks;
@@ -203,6 +204,7 @@ impl HyprlayerRuntime {
 
         let db_path = paths.app_data_dir.join("hyprlayer.db");
         let db = Arc::new(Db::open(&db_path)?);
+        lead_dirs::prune(&paths.app_data_dir, &db);
 
         let mut cut_off = HashSet::new();
         if let Ok(queued) = db.pending_wakes() {

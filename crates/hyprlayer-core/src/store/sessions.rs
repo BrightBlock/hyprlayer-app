@@ -367,6 +367,18 @@ fn preview_of(text: &str) -> Option<String> {
 }
 
 impl Db {
+    /// Leads that are archived, or that ended with no conversation to resume.
+    pub fn finished_lead_session_ids(&self) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id FROM sessions WHERE origin = 'lead' AND (archived_at IS NOT NULL
+                     OR (ended_at IS NOT NULL AND claude_session_id IS NULL))",
+            )?;
+            let ids = statement.query_map([], |row| row.get(0))?.collect();
+            ids
+        })
+    }
+
     pub fn insert_session(&self, new: NewSession) -> Result<Session> {
         let session = Session {
             id: new.id,

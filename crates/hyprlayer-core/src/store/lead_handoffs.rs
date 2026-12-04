@@ -59,6 +59,14 @@ impl Db {
         })
     }
 
+    /// Who has taken over from a retired Lead. One a person has since resumed leads again.
+    pub fn lead_replacement(&self, session_id: &str) -> Result<Option<String>> {
+        match self.session_person_stopped(session_id)? {
+            true => self.lead_successor(session_id),
+            false => Ok(None),
+        }
+    }
+
     /// The Lead now holding what `session_id` led, following later handoffs.
     pub fn lead_successor(&self, session_id: &str) -> Result<Option<String>> {
         self.with(|conn| {

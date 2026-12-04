@@ -2,11 +2,13 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, WorktreeMode};
+use tokio::sync::OwnedMutexGuard;
 
 use super::{blocking, AgentControlService};
 use crate::error::{CoreError, Result};
 use crate::gitops;
 use crate::pipeline::Stage;
+use crate::runtime::lead_dirs;
 use crate::runtime::sessions::{
     lead_summary, LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
 };
@@ -185,11 +187,7 @@ impl AgentControlService<'_> {
                 path: project_path.to_string(),
             });
         }
-        let _one_lead = self
-            .runtime
-            .agent_spawn_locks
-            .acquire(&format!("lead:{project_path}"))
-            .await;
+        let _one_lead = self.lock_lead(project_path).await;
         let main = self.main_workstream(project_path).await?;
         let sessions = self.runtime.sessions();
         let previous = newest_lead(&sessions.list(&main.id).await?).cloned();
@@ -275,15 +273,55 @@ impl AgentControlService<'_> {
             (Err(_), Some(handoff)) => {
                 let db = self.runtime.db.clone();
                 let failed = id.clone();
-                blocking(move || db.set_session_archived(&failed, true)).await?;
+                let data = self.runtime.paths.app_data_dir.clone();
+                blocking(move || {
+                    db.set_session_archived(&failed, true)?;
+                    lead_dirs::remove(&data, &failed);
+                    Ok(())
+                })
+                .await?;
                 self.take_back_lead(project_path, handoff).await?;
             }
             (Ok(()), Some(handoff)) if sessions.is_live(&handoff.from).await => {
-                sessions.kill(&handoff.from).await?;
+                if let Err(error) = sessions.kill(&handoff.from).await {
+                    tracing::warn!(session = %handoff.from, %error, "failed to stop previous Lead after handoff");
+                }
             }
             _ => {}
         }
         launched.map(|()| id)
+    }
+
+    /// Held while a project's Lead changes hands, and by whatever a change must not split.
+    pub(super) async fn lock_lead(&self, project_path: &str) -> OwnedMutexGuard<()> {
+        self.runtime
+            .agent_spawn_locks
+            .acquire(&format!("lead:{project_path}"))
+            .await
+    }
+
+    /// For a Lead about to start something it will own: the handoff lock, so a switch comes
+    /// wholly before or after, and a refusal once another Lead has taken over.
+    pub(super) async fn hold_lead_seat(
+        &self,
+        caller: &AgentCaller,
+    ) -> Result<Option<OwnedMutexGuard<()>>> {
+        let AgentCaller::Session { session_id } = caller else {
+            return Ok(None);
+        };
+        let session = self.runtime.sessions().get(session_id).await?;
+        let Some(lead) = session.filter(|s| s.lead) else {
+            return Ok(None);
+        };
+        let workstream = self.runtime.workstreams().find(&lead.workstream_id).await?;
+        let held = self.lock_lead(&workstream.project_path).await;
+        let db = self.runtime.db.clone();
+        match blocking(move || db.lead_replacement(&lead.id)).await? {
+            Some(_) => Err(super::denied(
+                "another Lead has taken over this project, so this one can start nothing new",
+            )),
+            None => Ok(Some(held)),
+        }
     }
 
     /// What the previous Lead last summed up and said, for a successor that shares no transcript.
@@ -391,4 +429,46 @@ fn newest_lead(sessions: &[Session]) -> Option<&Session> {
         .iter()
         .filter(|s| s.lead && s.archived_at.is_none())
         .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{Db, NewSession, NewWorkstream};
+
+    #[test]
+    fn an_exited_lead_is_still_the_projects_lead_until_archived() {
+        let db = Db::open_in_memory().unwrap();
+        let workstream = db
+            .insert_workstream(NewWorkstream {
+                project_path: "/repo".into(),
+                title: "t".into(),
+                slug: "t-1".into(),
+                branch: "b".into(),
+                worktree_path: "/repo".into(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Inplace,
+            })
+            .unwrap()
+            .id;
+        db.insert_session(NewSession {
+            id: "lead".into(),
+            workstream_id: workstream.clone(),
+            stage: Stage::General,
+            harness: Harness::Claude,
+            cwd: "/repo".into(),
+            first_input: None,
+        })
+        .unwrap();
+        db.mark_session_lead("lead").unwrap();
+        db.settle_session("lead").unwrap();
+        let newest = || {
+            let sessions = db.list_sessions(&workstream).unwrap();
+            newest_lead(&sessions).map(|lead| lead.id.clone())
+        };
+
+        assert_eq!(newest().as_deref(), Some("lead"));
+        db.set_session_archived("lead", true).unwrap();
+        assert_eq!(newest(), None);
+    }
 }

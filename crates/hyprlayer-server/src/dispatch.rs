@@ -979,26 +979,21 @@ impl Dispatch for Server {
             .map(|identity| identity.workstream_id.clone());
         let result = self
             .runtime
-            .workstreams()
-            .create(CreateWorkstreamRequest {
-                project_path,
-                title,
-                base,
-                mode,
-                branch,
-                branch_prefix,
-                parent_workstream_id,
-            })
+            .agent_control()
+            .create_workstream(
+                identity.as_ref(),
+                CreateWorkstreamRequest {
+                    project_path,
+                    title,
+                    base,
+                    mode,
+                    branch,
+                    branch_prefix,
+                    parent_workstream_id,
+                },
+            )
             .await
             .wire()?;
-
-        if let Some(identity) = &identity {
-            self.runtime
-                .agent_control()
-                .record_lead_worktree(identity, &result.item)
-                .await
-                .wire()?;
-        }
         // TODO: Gate setup scripts on repository trust.
         if runs_setup {
             if let Err(e) = self
