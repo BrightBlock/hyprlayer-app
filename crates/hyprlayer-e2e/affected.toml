@@ -137,6 +137,7 @@
 "crates/hyprlayer-e2e/src/fake_gh.rs" = ["archive_retention", "doc_status_lifecycle", "gpui_add_project", "gpui_attach_pr", "gpui_pr_status", "gpui_pr_checks", "gpui_validate_flow", "pr_branch_drift", "gpui_dashboard", "gpui_discover", "gpui_sign_in_focus"]
 "crates/hyprlayer-e2e/src/bin/fake_gh.rs" = ["archive_retention", "doc_status_lifecycle", "gpui_add_project", "gpui_attach_pr", "gpui_pr_status", "gpui_pr_checks", "gpui_validate_flow", "pr_branch_drift", "gpui_dashboard", "gpui_discover", "gpui_sign_in_focus"]
 "crates/hyprlayer-e2e/src/goal_stub.rs" = ["@goal_stub"]
+"crates/hyprlayer-e2e/src/bin/cli_bundle_status.rs" = ["gpui_onboarding", "gpui_onboarding_resume", "gpui_setup_offline", "gpui_workshop"]
 "crates/hyprlayer-e2e/src/bin/pty_hook_claude.rs" = ["gpui_board_lead", "gpui_lead_ask", "gpui_worktree"]
 "crates/hyprlayer-e2e/src/bin/goal_claude.rs" = ["@goal_stub"]
 "crates/hyprlayer-e2e/src/codex_lead_stub.rs" = ["lead_codex"]
