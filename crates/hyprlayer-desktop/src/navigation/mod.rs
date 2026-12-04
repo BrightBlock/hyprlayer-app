@@ -1621,7 +1621,7 @@ impl Navigation {
                 .map(|pane| {
                     json!({
                         "id": pane,
-                        "active": t.active.get(&pane),
+                        "active": t.active_in(pane).map(|tab| tab.id),
                         "tabs": t.in_pane(pane).iter().map(|tab| json!({
                             "id": tab.id,
                             "title": tab.spec.title,
@@ -1641,7 +1641,7 @@ impl Navigation {
             let strips: Vec<Value> = (t.layout.leaves().into_iter())
                 .map(|pane| {
                     let h = self.tab_scroll.get(&(ws.to_string(), pane)).map(|s| &s.handle);
-                    let active = t.active.get(&pane).copied();
+                    let active = t.active_in(pane).map(|tab| tab.id);
                     let at = t.in_pane(pane).iter().position(|tab| Some(tab.id) == active);
                     // Whether the active pill lies wholly inside the strip's viewport.
                     let shown = h.zip(at).and_then(|(h, at)| {

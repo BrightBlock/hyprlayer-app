@@ -348,9 +348,17 @@ impl WsTabs {
         self.tabs.iter().filter(|t| t.pane == pane).collect()
     }
 
+    /// `activeShellIn`: the pane's chosen tab, else its first, so one adopted into a blank pane shows.
+    pub fn active_in(&self, pane: u32) -> Option<&Tab> {
+        let members = self.in_pane(pane);
+        let chosen = self.active.get(&pane);
+        (members.iter().find(|t| Some(&t.id) == chosen))
+            .or_else(|| members.first())
+            .copied()
+    }
+
     pub fn active_tab(&self) -> Option<&Tab> {
-        let id = self.active.get(&self.focused)?;
-        self.tabs.iter().find(|t| t.id == *id)
+        self.active_in(self.focused)
     }
 
     pub fn new_agent_title(&self) -> String {
@@ -701,5 +709,12 @@ mod tests {
 
         assert_eq!(kinds(&tabs["beside"]), [SESSION]);
         assert_eq!(kinds(&tabs["alone"]), [SESSION]);
+    }
+
+    #[test]
+    fn a_tab_adopted_into_a_blank_pane_is_the_one_shown() {
+        let mut tabs = WsTabs::blank();
+        let id = tabs.append_background(TabSpec::agent("Spawned"));
+        assert_eq!(tabs.active_tab().map(|t| t.id), Some(id));
     }
 }

@@ -572,8 +572,8 @@ impl Navigation {
         let tabs = self.tabs(workstream).clone();
         let focused = tabs.focused == pane && tabs.layout.leaves().len() > 1;
         let pane_focused = tabs.focused == pane || tabs.layout.leaves().len() <= 1;
-        let active = tabs.active.get(&pane).copied();
-        let tab = tabs.tabs.iter().find(|tab| Some(tab.id) == active).cloned();
+        let tab = tabs.active_in(pane).cloned();
+        let active = tab.as_ref().map(|tab| tab.id);
         let body = tab
             .as_ref()
             .map(|tab| self.tab_view(workstream, tab, window, cx));
