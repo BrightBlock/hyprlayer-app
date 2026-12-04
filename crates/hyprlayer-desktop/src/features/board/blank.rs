@@ -2,11 +2,12 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, linear_color_stop, linear_gradient, relative, svg, AnyElement, App, Context, Div,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use hyprlayer_models::ProjectSource;
+use hyprlayer_ui::art::{self, blank_art};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -17,7 +18,6 @@ use serde_json::{json, Value};
 use crate::keymap::{self, COMMANDS};
 use crate::navigation::Navigation;
 
-const SESSION_ART: &[u8] = include_bytes!("../../../../../src/assets/art/session.svg");
 const MAC: bool = cfg!(target_os = "macos");
 
 /// What the blank state says, by project kind and archive count.
@@ -61,60 +61,6 @@ impl Blank {
             format!("{} archived worktree{s} can be restored", self.archived)
         })
     }
-}
-
-/// `color-mix(in srgb, a p%, b)`.
-fn mix(a: Hsla, b: Hsla, p: f32) -> Hsla {
-    let (a, b) = (Rgba::from(a), Rgba::from(b));
-    let m = |x: f32, y: f32| x * p + y * (1.0 - p);
-    Rgba {
-        r: m(a.r, b.r),
-        g: m(a.g, b.g),
-        b: m(a.b, b.b),
-        a: 1.0,
-    }
-    .into()
-}
-
-/// `BlankArt fade="pane"`: the art tinted toward the surface, under a left-to-right fade.
-fn art(t: Tokens) -> Div {
-    // GPUI gradients take two stops, so the pane fade's three are three bands.
-    let band = |left: f32, width: f32, from: Hsla, to: Hsla| {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(relative(left))
-            .w(relative(width))
-            .bg(linear_gradient(
-                90.0,
-                linear_color_stop(from, 0.0),
-                linear_color_stop(to, 1.0),
-            ))
-    };
-    let (solid, faded, clear) = (t.surface, t.surface.opacity(0.72), t.surface.opacity(0.0));
-    div()
-        .absolute()
-        .inset_0()
-        .overflow_hidden()
-        .child(tracked(
-            "board-blank-art",
-            div()
-                .absolute()
-                .left_0()
-                .bottom_0()
-                .w_full()
-                .aspect_ratio(1440.0 / 940.0)
-                .child(
-                    svg()
-                        .size_full()
-                        .data(SESSION_ART)
-                        .text_color(mix(t.ink, t.surface, 0.88)),
-                ),
-        ))
-        .child(band(0.0, 0.12, solid, solid))
-        .child(band(0.12, 0.34, solid, faded))
-        .child(band(0.46, 0.32, faded, clear))
 }
 
 /// `Button` at `BLANK_CTA`'s 38px, semibold, led by an optional glyph.
@@ -270,7 +216,7 @@ impl Navigation {
                     .flex()
                     .items_center()
                     .overflow_hidden()
-                    .child(art(t))
+                    .child(blank_art("board-blank-art", art::SESSION, t))
                     .child(
                         div()
                             .relative()
