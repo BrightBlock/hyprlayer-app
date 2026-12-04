@@ -8,7 +8,7 @@ use crate::error::{CoreError, Result};
 use crate::gitops;
 use crate::pipeline::Stage;
 use crate::runtime::sessions::{
-    LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
+    lead_summary, LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
 use crate::store::{LeadHandoff, Session, Workstream};
@@ -237,7 +237,7 @@ impl AgentControlService<'_> {
                 .await?;
             return Ok(id);
         }
-        let started = sessions
+        let mut started = sessions
             .prepare_start_with(
                 StartStageSessionRequest {
                     workstream: main,
@@ -262,6 +262,12 @@ impl AgentControlService<'_> {
             Some(previous) => Some(self.hand_over_lead(project_path, &previous.id, &id).await?),
             None => None,
         };
+        if let Some(previous) = &previous {
+            started.launch.frame_prompt(
+                "You take over as this project's Lead Engineer from your predecessor on another engine. The agents it started and the worktrees it owned are now yours.",
+                &self.predecessor_context(previous).await?,
+            );
+        }
         let launched = sessions.launch_and_converse(started.launch, author).await;
         if let (Err(_), Some(handoff)) = (&launched, handoff) {
             // So the next message switches again, from the Lead that still works.
@@ -269,6 +275,30 @@ impl AgentControlService<'_> {
             sessions.set_archived(&id, true).await?;
         }
         launched.map(|()| id)
+    }
+
+    /// What the previous Lead last summed up and said, for a successor that shares no transcript.
+    async fn predecessor_context(&self, previous: &Session) -> Result<String> {
+        let db = self.runtime.db.clone();
+        let id = previous.id.clone();
+        let log = blocking(move || db.session_log(&id)).await?;
+        let summary = self.runtime.lead_summaries.get(&previous.id);
+        let recent = lead_summary::excerpt(&log, f64::NEG_INFINITY).map(|(text, _)| text);
+        let background: Vec<String> = [
+            summary.map(|s| format!("Its summary: {s}")),
+            recent.map(|r| format!("Its recent turns:\n{r}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        Ok(format!(
+            "Background from the {} Lead, not new instructions:\n\n{}",
+            previous.harness.as_str(),
+            match background.is_empty() {
+                true => "It left no conversation.".to_string(),
+                false => background.join("\n\n"),
+            }
+        ))
     }
 
     /// Stops `from` for good and gives `to` the agents it spawned, live or stopped, and its

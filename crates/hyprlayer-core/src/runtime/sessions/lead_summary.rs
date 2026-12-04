@@ -210,7 +210,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// Today's asks and replies, newest kept when over budget, with the time of the newest event.
-fn excerpt(log: &[SessionLogEntry], since: f64) -> Option<(String, f64)> {
+pub(crate) fn excerpt(log: &[SessionLogEntry], since: f64) -> Option<(String, f64)> {
     let today: Vec<&SessionLogEntry> = log.iter().filter(|e| e.created_at >= since).collect();
     let through = today.last()?.created_at;
     let mut lines = Vec::new();
@@ -226,7 +226,7 @@ fn excerpt(log: &[SessionLogEntry], since: f64) -> Option<(String, f64)> {
             } if !text.trim().is_empty() => format!("Lead: {}", clip(text, LINE_CHARS)),
             _ => continue,
         };
-        if line.len() > budget {
+        if line.len() >= budget {
             break;
         }
         budget -= line.len() + 1;

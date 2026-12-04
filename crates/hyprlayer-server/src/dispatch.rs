@@ -97,10 +97,11 @@ use hyprlayer_core::{
 };
 use hyprlayer_models::{
     AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
-    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, HostStats, LeadQueueItem, LeadView,
-    LeadWriteScope, MessageDelivery, PendingPrompt, PromptAnswer, PtyAgent, PtyControlOutcome,
-    RevealTarget, ScreenPrompt, ScriptRuntime, SessionRev, SessionTurns, SpawnPtyAgentRequest,
-    SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, HostStats, LeadMemoryRequest,
+    LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PromptAnswer,
+    PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionRev,
+    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
+    WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
@@ -3188,6 +3189,18 @@ impl Dispatch for Server {
 
     async fn list_leads(&self) -> Result<Vec<LeadView>, WireError> {
         self.runtime.agent_control().list_leads().await.wire()
+    }
+
+    async fn lead_memory(
+        &self,
+        request: LeadMemoryRequest,
+    ) -> Result<serde_json::Value, WireError> {
+        let identity = self.agent_identity("lead_memory")?;
+        self.runtime
+            .agent_control()
+            .lead_memory(&identity, request)
+            .await
+            .wire()
     }
 
     async fn lead_write_scope(&self) -> Result<LeadWriteScope, WireError> {
