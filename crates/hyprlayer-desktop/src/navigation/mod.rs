@@ -300,6 +300,7 @@ pub struct Navigation {
     route_read: u64,
     /// Workstreams some client is archiving, from `WorkstreamArchiving`.
     pub archiving: std::collections::BTreeSet<String>,
+    pub cards: crate::features::board::Cards,
     pub stage_write: Option<Task<()>>,
     pub create_form: Option<WeakEntity<crate::features::workstreams::create::CreateWorkstream>>,
     /// The create dialog's reads by project, kept across opens.
@@ -615,6 +616,7 @@ impl Navigation {
             pending_stage: None,
             route_read: 0,
             archiving: Default::default(),
+            cards: Default::default(),
             stage_write: None,
             create_form: None,
             create_reads: HashMap::new(),

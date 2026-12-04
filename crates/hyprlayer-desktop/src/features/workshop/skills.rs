@@ -47,6 +47,7 @@ use super::toast::Toast;
 use super::{AgentSkills, Scope, SkillFiles, WorkshopRequest};
 use crate::error::UiError;
 use crate::features::agents::{is_system, AgentTab};
+use crate::format::compact_count;
 use crate::query::{fetch, Query};
 use crate::services::Services;
 
@@ -370,27 +371,6 @@ pub fn format_bytes(bytes: f64) -> String {
         at
     };
     format!("{} {}", rounded(unit), UNITS[unit].1)
-}
-
-/// `formatCompactCount`: floors at every step, so a count never reads larger than it is.
-pub fn compact_count(n: f64) -> String {
-    if !n.is_finite() || n < 0.0 {
-        return "0".into();
-    }
-    let whole = n.floor() as u64;
-    let unit = [(1_000_000u64, "M"), (1_000, "k")]
-        .into_iter()
-        .find(|(size, _)| whole >= *size);
-    let Some((size, suffix)) = unit else {
-        return whole.to_string();
-    };
-    let tenths = whole / (size / 10);
-    let (units, tenth) = (tenths / 10, tenths % 10);
-    if units >= 10 || tenth == 0 {
-        format!("{units}{suffix}")
-    } else {
-        format!("{units}.{tenth}{suffix}")
-    }
 }
 
 /// `n.toLocaleString()` in en-US.
