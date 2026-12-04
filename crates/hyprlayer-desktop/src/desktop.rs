@@ -7,7 +7,6 @@ use gpui::{
     div, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
 };
-use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::OmarchyStatus;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
@@ -533,7 +532,7 @@ impl Render for Desktop {
         if self.specimen {
             return root(t)
                 .child(
-                    TitleBar::new()
+                    gpui_component::TitleBar::new()
                         .on_close_window(|_, _, cx| crate::features::system::request_quit(cx)),
                 )
                 .child(
