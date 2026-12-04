@@ -441,12 +441,22 @@ impl Navigation {
             let menu = pr_items(sized_menu(menu, window), &nav, &id, pr, true);
             match nav.read(cx).carried_plan(&id) {
                 Some(path) => {
+                    let target = plan_goal_target(nav.read(cx), &id, &path, cx);
                     let (nav, id) = (nav.clone(), id.clone());
                     menu.item(menu_item("menu:run-until-met", "Run until met…").on_click(
                         move |_, _, cx| {
                             nav.update(cx, |n, cx| {
-                                let target = plan_goal_target(n, &id, &path, cx);
-                                n.open_tab(&id, run_until_met(&path, target), cx);
+                                if let Target::Session { id: session } = &target {
+                                    let tabs = n.tabs(&id);
+                                    if let Some(pane) = tabs.tabs.iter().find_map(|tab| {
+                                        (tab.spec.kind == SESSION
+                                            && tab.spec.key.as_deref() == Some(session.as_str()))
+                                        .then_some(tab.pane)
+                                    }) {
+                                        tabs.focus_pane(pane);
+                                    }
+                                }
+                                n.open_tab(&id, run_until_met(&path, target.clone()), cx);
                             })
                         },
                     ))
