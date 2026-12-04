@@ -466,6 +466,21 @@
         }
       ],
       "step": "scrolling back down pages through the held turns in a bounded window, then re-tails at the bottom"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "away": true,
+            "focused": true,
+            "narrow": true,
+            "wide": true
+          },
+          "guard": "the row at the top of the view stays there through a narrow window, a composer click and back",
+          "ok": true
+        }
+      ],
+      "step": "a narrower window reflows what a reader is on without taking their place, and focusing the composer leaves it"
     }
   ]
 }
