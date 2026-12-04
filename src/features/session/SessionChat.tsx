@@ -79,6 +79,8 @@ import {
   opencodeModelNames,
 } from "@/lib/domain/harnessing";
 import { permissionFlag, permissionModeOption, stagePermissionMode } from "@/lib/domain/permissions";
+import { leadViewHarness } from "@/lib/domain/leadHarness";
+import { useProjectLead } from "@/features/lead/lead";
 import { AgentModePicker } from "./AgentModePicker";
 import { controlsKey, usePublishSessionControls } from "./sessionControls";
 import { formatTokens } from "@/lib/format";
@@ -1307,11 +1309,18 @@ export function SessionChat({
     [sid, olderTurns, setDraft, resetSession, authOpenId, harness.label, harness.key, retryingAuth, retryAuth],
   );
 
+  const projectLead = useProjectLead(view.item.projectPath);
+  const leadControl =
+    sid && projectLead?.view.sessionId === sid
+      ? { projectPath: projectLead.view.projectPath, harness: leadViewHarness(projectLead.view) }
+      : null;
+
   usePublishSessionControls(
     controlsKey(workstreamId, shell.id),
     {
       harness: harness.key,
       interactive: !terminal || failedStart,
+      lead: leadControl,
       model: {
         // The live catalog labels its default model "Default"; name the model it resolves to.
         label:

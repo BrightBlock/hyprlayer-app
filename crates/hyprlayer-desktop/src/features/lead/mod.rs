@@ -2,6 +2,7 @@
 //! Lead panel (`LeadPanel`) beside the expanded dock's chat.
 
 pub mod dock;
+pub mod harness;
 pub mod meters;
 pub mod panel;
 pub mod phase;
@@ -105,7 +106,7 @@ impl gpui::Render for LeadAsk {
             .gap(zpx(10.0))
             .py(zpx(6.0))
             .pr(zpx(10.0))
-            .pl(zpx(14.0))
+            .pl(zpx(4.0))
             .child(
                 div()
                     .flex_1()
@@ -323,6 +324,9 @@ impl Navigation {
             "host": self.host_dump(cx),
             "remoteControl": lead.remote_control,
             "remoteUrl": lead.remote_control_url,
+            "harness": lead.harness.as_str(),
+            "harnessOpen": self.lead.harness_open,
+            "harnessError": self.lead.harness_error.as_ref().map(|e| &e.message),
         })
     }
 }

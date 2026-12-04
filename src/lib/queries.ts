@@ -16,9 +16,11 @@ import {
   type DocContent,
   type FrontmatterEditDto,
   type GoalPatch,
+  type Harness,
   type Host,
   type HostsFile,
   type LeadQueueItem,
+  type LeadView,
   type MergeMethod,
   type Project,
   type ScriptKind,
@@ -736,6 +738,19 @@ export function useSetLeadRemoteControl() {
   return useMutation({
     mutationFn: ({ projectPath, enabled }: { projectPath: string; enabled: boolean }) =>
       unwrap(commands.setLeadRemoteControl(projectPath, enabled)),
+    onSettled: () => invalidateLeads(),
+  });
+}
+
+export function useSetLeadHarness() {
+  return useMutation({
+    mutationFn: ({ projectPath, harness }: { projectPath: string; harness: Harness }) =>
+      unwrap(commands.setLeadHarness(projectPath, harness)),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<LeadView[]>(["leads"], (prev) =>
+        prev?.map((l) => (l.projectPath === updated.projectPath ? updated : l)),
+      );
+    },
     onSettled: () => invalidateLeads(),
   });
 }

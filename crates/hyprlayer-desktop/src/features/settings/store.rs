@@ -126,6 +126,12 @@ impl Settings {
         self.queue.len()
     }
 
+    pub fn clear_error(&mut self, cx: &mut Context<Self>) {
+        if self.error.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub fn save(&mut self, patch: impl Fn(&mut AppSettings) + 'static, cx: &mut Context<Self>) {
         self.enqueue(Rc::new(patch), None, cx);
     }

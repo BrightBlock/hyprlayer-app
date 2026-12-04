@@ -26,6 +26,8 @@ use serde_json::{json, Value};
 use super::ui::{self, click, pick, Choice, Committed, Field, Spin};
 use super::{Ctx, Tab};
 use crate::catalog;
+use crate::error::UiError;
+use crate::features::lead::harness::{effective_harness, parse_lead_harness, LEAD_HARNESSES};
 use crate::query::Query;
 
 const LEVELS: [(AgentControlLevel, &str); 3] = [
@@ -129,6 +131,8 @@ pub struct AgentControl {
     draft: Option<RuleDraft>,
     /// The new rule's id while its save is in flight; the draft clears once it lands.
     adding: Option<String>,
+    /// Tracks whether the latest save originated in the Lead Engineer card so inline errors stay local.
+    error_in_lead: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -194,6 +198,7 @@ impl AgentControl {
             limits,
             draft: None,
             adding: None,
+            error_in_lead: false,
             _subscriptions: subscriptions,
         }
     }
@@ -234,19 +239,23 @@ impl AgentControl {
         }
     }
 
-    fn save(&self, patch: impl Fn(&mut AppSettings) + 'static, cx: &mut App) {
+    fn save(&mut self, patch: impl Fn(&mut AppSettings) + 'static, cx: &mut App) {
+        self.error_in_lead = false;
         self.ctx.settings.update(cx, |s, cx| s.save(patch, cx));
     }
 
-    fn lead(&self, patch: impl Fn(&mut LeadSettings) + 'static, cx: &mut App) {
-        self.save(
-            move |a| {
-                if let Some(lead) = a.agent_control.lead.as_mut() {
-                    patch(lead);
-                }
-            },
-            cx,
-        );
+    fn lead(&mut self, patch: impl Fn(&mut LeadSettings) + 'static, cx: &mut App) {
+        self.error_in_lead = true;
+        self.ctx.settings.update(cx, |s, cx| {
+            s.save(
+                move |a| {
+                    if let Some(lead) = a.agent_control.lead.as_mut() {
+                        patch(lead);
+                    }
+                },
+                cx,
+            )
+        });
     }
 
     fn commit_limit(
@@ -371,7 +380,46 @@ impl AgentControl {
             ))
     }
 
-    fn render_lead(&self, lead: &LeadSettings, every_agent: u32, cx: &App) -> gpui::Div {
+    fn render_lead(
+        &self,
+        lead: &LeadSettings,
+        every_agent: u32,
+        lead_error: Option<&UiError>,
+        cx: &App,
+    ) -> gpui::Div {
+        let harness = effective_harness(lead.harness);
+        let engine_options: Vec<(&str, &str)> = LEAD_HARNESSES
+            .iter()
+            .map(|(h, label)| (h.as_str(), *label))
+            .collect();
+        let this = self.this.clone();
+        let engine = ui::segmented(
+            "settings:agent-control:lead:harness",
+            &engine_options,
+            harness.as_str(),
+            pick(move |v, _, cx| {
+                let Some(next) = parse_lead_harness(v).filter(|h| *h != harness) else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.lead(move |l| l.harness = Some(next), cx)
+                });
+            }),
+            cx,
+        );
+        let settings = self.ctx.settings.clone();
+        let error_banner = lead_error.map(|err| {
+            let settings = settings.clone();
+            div().mb(zpx(12.0)).child(ui::error_note(
+                "settings:agent-control:lead:error",
+                err,
+                Some(click(move |_, cx| {
+                    settings.update(cx, |s, cx| s.clear_error(cx));
+                })),
+                cx,
+            ))
+        });
+
         let probe = self.probe.read(cx).last();
         let catalog = catalog::claude_models(probe.map(|p| p.models.as_slice()));
         let value = lead.model.clone().unwrap_or_default();
@@ -477,6 +525,7 @@ impl AgentControl {
                 Some("One per project, on its main checkout. It starts, checks and lands work in the project's workstreams, inside the guardrails below."),
                 cx,
             ))
+            .children(error_banner)
             .child(ui::rows(
                 [
                     ui::row(
@@ -492,6 +541,13 @@ impl AgentControl {
                             }),
                             cx,
                         ),
+                        cx,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "Engine",
+                        Some("Default engine for each project's Lead. You can switch a project's engine from its Lead composer."),
+                        engine,
                         cx,
                     )
                     .into_any_element(),
@@ -726,7 +782,10 @@ impl Render for AgentControl {
         let Some(a) = store.view() else {
             return div();
         };
-        let error = store.error.as_ref().map(|e| e.message.clone());
+        let limits_error = (!self.error_in_lead)
+            .then(|| store.error.as_ref().map(|e| e.message.clone()))
+            .flatten();
+        let lead_error = self.error_in_lead.then_some(store.error.as_ref()).flatten();
         let lead = a.agent_control.lead.as_ref().map(|lead| {
             let this = self.this.clone();
             let header = div()
@@ -764,7 +823,7 @@ impl Render for AgentControl {
                 }))
                 .collect::<Vec<_>>();
             (
-                self.render_lead(lead, a.agent_control.max_live_children, cx),
+                self.render_lead(lead, a.agent_control.max_live_children, lead_error, cx),
                 ui::card(cx).child(header).child(ui::rows(rows, cx)),
             )
         });
@@ -772,7 +831,7 @@ impl Render for AgentControl {
             .flex()
             .flex_col()
             .gap(zpx(14.0))
-            .child(self.render_limits(&a, error, cx))
+            .child(self.render_limits(&a, limits_error, cx))
             .when_some(lead, |page, (lead, guardrails)| {
                 page.child(lead).child(guardrails)
             })
@@ -794,6 +853,7 @@ impl Tab for AgentControl {
         let lead = c.lead.as_ref().map(|l| {
             json!({
                 "enabled": l.enabled,
+                "harness": effective_harness(l.harness).as_str(),
                 "model": l.model,
                 "effort": l.effort,
                 "permissionMode": l.permission_mode().as_str(),
