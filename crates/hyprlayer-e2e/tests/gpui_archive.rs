@@ -14,8 +14,21 @@ use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 const SETTLE: Duration = Duration::from_secs(30);
 
 /// With `$HOME/archive-hold` present, holds an archive until `$HOME/archive-gate` names its exit code.
+#[cfg(unix)]
 const SETTINGS: &str = r#"[scripts]
 archive = '[ -f "$HOME/archive-hold" ] || exit 0; while [ ! -f "$HOME/archive-gate" ]; do sleep 0.1; done; code=$(cat "$HOME/archive-gate"); rm -f "$HOME/archive-gate"; exit $code'
+"#;
+
+#[cfg(windows)]
+const SETTINGS: &str = r#"[scripts]
+archive = """
+if (!(Test-Path "$env:USERPROFILE/archive-hold")) { exit 0 }
+$gate = "$env:USERPROFILE/archive-gate"
+while (!(Test-Path $gate)) { Start-Sleep -Milliseconds 100 }
+$code = [int](Get-Content $gate)
+Remove-Item $gate
+exit $code
+"""
 "#;
 
 fn rows(dump: &Value) -> Vec<String> {
