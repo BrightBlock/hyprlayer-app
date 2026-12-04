@@ -1,0 +1,59 @@
+{
+  "scenario": "opencode_key_edited_outside",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "held": [
+              "sk-first"
+            ]
+          },
+          "guard": "a first key is held",
+          "ok": true
+        }
+      ],
+      "step": "a first key is held"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "held": [
+              "sk-second"
+            ]
+          },
+          "guard": "a replaced key reaches OpenCode",
+          "ok": true
+        }
+      ],
+      "step": "a replaced key reaches OpenCode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "held": []
+          },
+          "guard": "a removed key leaves OpenCode",
+          "ok": true
+        }
+      ],
+      "step": "a removed key leaves OpenCode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "held": [
+              "sk-third"
+            ]
+          },
+          "guard": "signing back in is seen",
+          "ok": true
+        }
+      ],
+      "step": "signing back in is seen"
+    }
+  ]
+}

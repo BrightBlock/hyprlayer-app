@@ -1,7 +1,7 @@
 //! The shared `opencode serve` (OpenCode 2, `@opencode/cli` 2.4+) each profile runs, and the
 //! HTTP and event-stream plumbing its sessions use.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -103,7 +103,13 @@ impl OpenCodeManager {
         let mut guard = self.inner.lock().await;
         if let Some(s) = guard.as_ref() {
             if s.is_ready().await {
-                return Ok(s.clone());
+                if !s.keys_changed(&config.auth_file) {
+                    return Ok(s.clone());
+                }
+                tracing::info!("opencode API keys changed on disk; starting a new server");
+                if let Some(stale) = guard.take() {
+                    self.retire(&stale);
+                }
             }
         }
         if let Some(dead) = guard.take() {
@@ -124,13 +130,16 @@ impl OpenCodeManager {
 
     /// Sessions keep a retired server until their next idle turn moves them to a new one.
     pub async fn invalidate(&self) {
-        let Some(server) = self.inner.lock().await.take() else {
-            return;
-        };
+        if let Some(server) = self.inner.lock().await.take() {
+            self.retire(&server);
+        }
+    }
+
+    fn retire(&self, server: &Arc<OpenCodeServer>) {
         server.retired.store(true, Ordering::SeqCst);
         let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
         retired.retain(|kept| kept.strong_count() > 0);
-        retired.push(Arc::downgrade(&server));
+        retired.push(Arc::downgrade(server));
     }
 }
 
@@ -151,6 +160,7 @@ impl OpenCodeManager {
             pid_file: PathBuf::new(),
             child: StdMutex::new(child),
             retired: AtomicBool::default(),
+            spawned_with: None,
             stops: StdMutex::default(),
         });
         server.watch_exit(Arc::default());
@@ -174,8 +184,16 @@ pub struct OpenCodeServer {
     pid_file: PathBuf,
     child: StdMutex<crate::process::SupervisedChild>,
     retired: AtomicBool,
+    /// The `auth.json` API keys this server was started with; `None` when unreadable then.
+    spawned_with: Option<BTreeMap<String, String>>,
     /// Per session, the stop an ended driver still has in flight; the next driver waits on it.
     stops: StdMutex<HashMap<String, watch::Receiver<bool>>>,
+}
+
+fn file_keys(auth_file: &Path) -> Option<BTreeMap<String, String>> {
+    crate::opencode::config::api_keys(auth_file)
+        .ok()
+        .map(|found| found.keys)
 }
 
 /// `kill_on_drop` signals only the server; its process group also holds whatever it spawned.
@@ -288,6 +306,7 @@ impl OpenCodeServer {
             pid_file,
             child: StdMutex::new(child),
             retired: AtomicBool::default(),
+            spawned_with: None,
             stops: StdMutex::default(),
         };
 
@@ -324,6 +343,7 @@ impl OpenCodeServer {
             return Err("`opencode serve` did not become ready in time".into());
         }
 
+        server.spawned_with = file_keys(&auth_file);
         server.sync_credentials(&auth_file, &sign_ins).await;
         server.model_context = server.fetch_model_context().await;
         if server.model_context.is_empty() {
@@ -393,6 +413,12 @@ impl OpenCodeServer {
         } else {
             Err(format!("answered {}", resp.status()))
         }
+    }
+
+    /// Whether `auth.json` has since gained, lost or replaced a key, as an edit outside the app
+    /// does. A file that can't be read says nothing.
+    fn keys_changed(&self, auth_file: &Path) -> bool {
+        file_keys(auth_file).is_some_and(|now| self.spawned_with.as_ref() != Some(&now))
     }
 
     async fn is_ready(&self) -> bool {
@@ -1158,6 +1184,7 @@ mod tests {
             pid_file: PathBuf::new(),
             child: StdMutex::new(crate::process::spawn_supervised(&mut placeholder).unwrap()),
             retired: AtomicBool::default(),
+            spawned_with: None,
             stops: StdMutex::default(),
         })
     }
