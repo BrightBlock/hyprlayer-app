@@ -15,9 +15,9 @@ pub fn checkbox(on: bool, size: f32, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(zpx(3.0))
+        .rounded(zpx(4.0))
         .border_1()
-        .border_color(if on { t.accent } else { t.ink_4 })
+        .border_color(if on { t.accent } else { t.ink_dim })
         .text_color(t.accent_ink)
         .when(on, |d| d.bg(t.accent).child(icon(Key::Check, Size::Xs)))
 }
