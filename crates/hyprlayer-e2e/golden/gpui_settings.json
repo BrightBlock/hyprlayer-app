@@ -493,6 +493,120 @@
       ]
     },
     {
+      "step": "Number fields: arrows and Up/Down step, save, and stop at the bounds",
+      "guards": [
+        {
+          "guard": "max-depth: arrows and keys step by one, stop at 1 and 50, and save",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              3.0,
+              2.0,
+              50.0,
+              50.0,
+              49.0,
+              1.0,
+              1.0,
+              2.0,
+              3.0,
+              2.0,
+              2.0,
+              8.0,
+              7.0
+            ]
+          }
+        },
+        {
+          "guard": "max-live-children: arrows and keys step by one, stop at 1 and 50, and save",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              5.0,
+              4.0,
+              50.0,
+              50.0,
+              49.0,
+              1.0,
+              1.0,
+              2.0,
+              3.0,
+              2.0,
+              2.0,
+              8.0,
+              7.0
+            ]
+          }
+        },
+        {
+          "guard": "max-agent-hops: arrows and keys step by one, stop at 1 and 50, and save",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              7.0,
+              6.0,
+              50.0,
+              50.0,
+              49.0,
+              1.0,
+              1.0,
+              2.0,
+              3.0,
+              2.0,
+              2.0,
+              8.0,
+              7.0
+            ]
+          }
+        },
+        {
+          "guard": "lead:max-live-children: arrows and keys step by one, stop at 1 and 50, and save",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              7.0,
+              6.0,
+              50.0,
+              50.0,
+              49.0,
+              1.0,
+              1.0,
+              2.0,
+              3.0,
+              2.0,
+              2.0,
+              8.0,
+              7.0
+            ]
+          }
+        },
+        {
+          "guard": "Goals iterations: the arrows step and stop at 200",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              26.0,
+              200.0,
+              200.0,
+              199.0
+            ]
+          }
+        },
+        {
+          "guard": "Goals budget: the arrows step by a cent and stop at one",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              0.02,
+              0.01,
+              0.01,
+              0.02,
+              0.03
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "Agent control, Notifications and Advanced",
       "guards": [
         {

@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::input::{Input, InputEvent, InputState};
+use hyprlayer_ui::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, Tracker};
@@ -896,7 +896,7 @@ pub fn select_as(
     )
 }
 
-/// A field committed on Enter or blur when its text differs from the saved value.
+/// A field committed on Enter, blur or an arrow step when its text differs from the saved value.
 pub struct Committed(pub String);
 
 pub struct Field {
@@ -921,12 +921,9 @@ impl Field {
                 .masked(masked)
                 .default_value(saved.to_string())
         });
-        let events = cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
-            let committed = matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                .then(|| input.read(cx).value().to_string())
-                .filter(|text| text.trim() != this.saved.trim());
-            if let Some(text) = committed {
-                cx.emit(Committed(text));
+        let events = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit(cx);
             }
         });
         Self {
@@ -938,6 +935,26 @@ impl Field {
 
     pub fn text(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
+    }
+
+    fn commit(&self, cx: &mut Context<Self>) {
+        if self.dirty(cx) {
+            cx.emit(Committed(self.text(cx)));
+        }
+    }
+
+    /// One arrow press from the draft, else the saved value, committed at once.
+    fn step(&mut self, spin: Spin, way: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.focus_handle(cx).focus(window, cx);
+        let number = |text: &str| text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+        let next = number(&self.text(cx))
+            .or_else(|| number(&self.saved))
+            .and_then(|from| spin.stepped(from, way));
+        if let Some(next) = next {
+            self.input
+                .update(cx, |i, cx| i.set_value(next.to_string(), window, cx));
+            self.commit(cx);
+        }
     }
 
     /// The draft differs from the saved value.
@@ -1009,18 +1026,95 @@ pub fn field(id: impl Into<SharedString>, field: &Entity<Field>, width: f32) -> 
     tracked(id, div().relative().w(zpx(width)).child(field.clone()))
 }
 
-/// `NumberField`: 96px, or 140 when `wide`, with WebKit's spinner glyph (decorative; typing commits).
-pub fn number(id: impl Into<SharedString>, field: &Entity<Field>, wide: bool, cx: &App) -> Div {
+/// A number field's bounds and arrow step, in the units its text shows.
+#[derive(Clone, Copy)]
+pub struct Spin {
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    /// Only whole numbers are stored, so a fractional draft steps to its neighbour.
+    pub whole: bool,
+}
+
+impl Spin {
+    pub fn holds(self, n: f64) -> bool {
+        (self.min..=self.max).contains(&n)
+    }
+
+    /// `from` moved one step `way` (1 or -1) and stopped at the bounds; `None` unless that
+    /// moves it that way, as HTML's `stepUp` and `stepDown` do.
+    fn stepped(self, from: f64, way: f64) -> Option<f64> {
+        let to = match self.whole && from.fract() != 0.0 {
+            true if way > 0.0 => from.ceil(),
+            true => from.floor(),
+            false => from + way * self.step,
+        };
+        // Rounded to millionths so repeated cents don't drift.
+        let next = ((to * 1e6).round() / 1e6).clamp(self.min, self.max);
+        ((next - from) * way > 0.0).then_some(next)
+    }
+}
+
+/// `NumberField`: 96px, or 140 when `wide`. The halves of the spinner glyph and the Up/Down keys
+/// step the value.
+pub fn number(
+    id: impl Into<SharedString>,
+    field: &Entity<Field>,
+    spin: Spin,
+    wide: bool,
+    cx: &App,
+) -> Div {
+    let id = id.into();
+    let t = tokens(cx);
     let width = if wide { 140.0 } else { 96.0 };
-    self::field(id, field, width).child(
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right(zpx(8.0))
-            .flex()
-            .items_center()
-            .text_color(tokens(cx).ink_dim)
-            .child(icon(Key::Stepper, Size::Xs)),
-    )
+    let step = |way: f64| {
+        let field = field.clone();
+        move |window: &mut Window, cx: &mut App| {
+            field.update(cx, |f, cx| f.step(spin, way, window, cx))
+        }
+    };
+    let arrow = |name: &str, way: f64| {
+        let id = SharedString::from(format!("{id}:{name}"));
+        let press = step(way);
+        tracked(
+            id.clone(),
+            div()
+                .id(id)
+                .relative()
+                .flex_1()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| press(window, cx)),
+        )
+    };
+    let arrows = div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .flex_col()
+        .child(arrow("up", 1.0))
+        .child(arrow("down", -1.0));
+    let (up, down) = (step(1.0), step(-1.0));
+    self::field(id.clone(), field, width)
+        .capture_action(move |_: &MoveUp, window, cx| {
+            cx.stop_propagation();
+            up(window, cx)
+        })
+        .capture_action(move |_: &MoveDown, window, cx| {
+            cx.stop_propagation();
+            down(window, cx)
+        })
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .px(zpx(8.0))
+                .flex()
+                .items_center()
+                .text_color(t.ink_dim)
+                .child(icon(Key::Stepper, Size::Xs))
+                .child(arrows),
+        )
 }
