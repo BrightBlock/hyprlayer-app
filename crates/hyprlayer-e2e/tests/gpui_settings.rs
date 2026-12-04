@@ -175,6 +175,62 @@ async fn server_settings(j: &mut Journey, client: &RpcClient) -> AppSettings {
     serde_json::from_value(raw).expect("decode the settings")
 }
 
+/// How a number field is driven: an arrow click, an Up/Down key, or typing then Enter.
+enum Act {
+    Arrow(&'static str),
+    Key(&'static str),
+    Type(&'static str),
+}
+
+impl Act {
+    fn run(&self, shell: &mut Shell, id: &str) -> bool {
+        match self {
+            Self::Arrow(way) => shell.click(&format!("{id}:{way}")),
+            Self::Key(key) => {
+                let focused = shell.click(id);
+                shell.key(key);
+                focused
+            }
+            Self::Type(text) => {
+                let focused = shell.click(id);
+                shell.key(select_all());
+                shell.type_text(text);
+                shell.key("enter");
+                focused
+            }
+        }
+    }
+}
+
+/// Runs each act until the field and the server both show its value; stops at the first that doesn't.
+fn drive_number(
+    io: &Io,
+    j: &mut Journey,
+    shell: &mut Shell,
+    client: &RpcClient,
+    (id, name): (&str, &str),
+    stored: fn(&AppSettings) -> f64,
+    acts: &[(Act, f64)],
+) -> (bool, Vec<f64>) {
+    let mut seen = Vec::new();
+    for (act, want) in acts {
+        let acted = act.run(shell, id);
+        let text = json!(want.to_string());
+        let (settled, _) = shell.wait(SETTLE, |d| {
+            let field = &d["shell"]["settings"]["page"]["fields"][name];
+            d["shell"]["settings"]["store"]["pending"] == json!(0)
+                && field["text"] == text
+                && field["saved"] == text
+        });
+        let read = stored(&io.handle().block_on(server_settings(j, client)));
+        seen.push(read);
+        if !(acted && settled && read == *want) {
+            return (false, seen);
+        }
+    }
+    (true, seen)
+}
+
 #[test]
 fn gpui_settings() {
     let io = Io::start();
@@ -694,6 +750,83 @@ fn server_settings_through_the_ui(
         "25 is stored; 999 is out of range, snaps back, and sends nothing",
         shown && saved && reverted && writes(&d) == after_valid && read.goals.max_iterations == 25,
         json!({ "field": field(&d), "maxIterations": read.goals.max_iterations }),
+    );
+
+    j.step("Number fields: arrows and Up/Down step, save, and stop at the bounds");
+    let shown = open(shell, "agentControl", "settings:agent-control:access");
+    type Stored = fn(&AppSettings) -> f64;
+    let limits: [(&str, Stored); 4] = [
+        ("max-depth", |s| s.agent_control.max_depth.into()),
+        ("max-live-children", |s| {
+            s.agent_control.max_live_children.into()
+        }),
+        ("max-agent-hops", |s| s.agent_control.max_agent_hops.into()),
+        ("lead:max-live-children", |s| {
+            s.agent_control.lead().max_live_children.into()
+        }),
+    ];
+    for (name, stored) in limits {
+        let start = stored(&io.handle().block_on(server_settings(j, client)));
+        let acts = [
+            (Act::Arrow("up"), start + 1.0),
+            (Act::Arrow("down"), start),
+            (Act::Type("50"), 50.0),
+            (Act::Arrow("up"), 50.0),
+            (Act::Arrow("down"), 49.0),
+            (Act::Type("1"), 1.0),
+            (Act::Arrow("down"), 1.0),
+            (Act::Arrow("up"), 2.0),
+            (Act::Key("up"), 3.0),
+            (Act::Key("down"), 2.0),
+            (Act::Type("999"), 2.0),
+        ];
+        let id = format!("settings:agent-control:{name}");
+        let (ok, seen) = drive_number(io, j, shell, client, (&id, name), stored, &acts);
+        j.guard(
+            &format!("{name}: arrows and keys step by one, stop at 1 and 50, and save"),
+            shown && ok,
+            json!({ "stored": seen }),
+        );
+    }
+    let shown = open(shell, "goals", "settings:goals:iterations");
+    let (ok, seen) = drive_number(
+        io,
+        j,
+        shell,
+        client,
+        ("settings:goals:iterations", "iterations"),
+        |s| s.goals.max_iterations.into(),
+        &[
+            (Act::Arrow("up"), 26.0),
+            (Act::Type("200"), 200.0),
+            (Act::Arrow("up"), 200.0),
+            (Act::Arrow("down"), 199.0),
+        ],
+    );
+    j.guard(
+        "Goals iterations: the arrows step and stop at 200",
+        shown && ok,
+        json!({ "stored": seen }),
+    );
+    let (ok, seen) = drive_number(
+        io,
+        j,
+        shell,
+        client,
+        ("settings:goals:budget", "budget"),
+        |s| s.goals.max_cost_usd,
+        &[
+            (Act::Type("0.02"), 0.02),
+            (Act::Arrow("down"), 0.01),
+            (Act::Arrow("down"), 0.01),
+            (Act::Arrow("up"), 0.02),
+            (Act::Arrow("up"), 0.03),
+        ],
+    );
+    j.guard(
+        "Goals budget: the arrows step by a cent and stop at one",
+        ok,
+        json!({ "stored": seen }),
     );
 
     j.step("Agent control, Notifications and Advanced");
