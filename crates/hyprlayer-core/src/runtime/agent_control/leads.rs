@@ -270,9 +270,12 @@ impl AgentControlService<'_> {
         }
         let launched = sessions.launch_and_converse(started.launch, author).await;
         if let (Err(_), Some(handoff)) = (&launched, handoff) {
-            // So the next message switches again, from the Lead that still works.
+            // So the next message switches again, from the Lead that still works. The row is
+            // archived straight in the store: its failed start may not have settled yet.
+            let db = self.runtime.db.clone();
+            let failed = id.clone();
+            blocking(move || db.set_session_archived(&failed, true)).await?;
             self.take_back_lead(project_path, handoff).await?;
-            sessions.set_archived(&id, true).await?;
         }
         launched.map(|()| id)
     }
