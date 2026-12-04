@@ -1198,11 +1198,32 @@ impl SessionService<'_> {
         .flatten()
     }
 
+    async fn lead_memory_index(&self, project_path: &str) -> Option<String> {
+        let paths = &self.runtime.paths;
+        let managed = paths.claude_managed_settings_files.clone();
+        let config = paths.claude_config_dir.clone();
+        let home = self.runtime.environment.home_dir.clone();
+        let project = PathBuf::from(project_path);
+        blocking(move || {
+            let (dir, _) = memory::resolve(&managed, &config, &home, &project, None);
+            Ok(memory::read_index(&dir))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     async fn codex_lead_instructions(&self, project_path: &str) -> String {
         let settings = self.runtime.settings.get().await.agent_control.lead();
         let rules = lead::rules_in_effect(&settings, project_path);
         let prompt = lead::agent(&settings, rules.as_deref()).prompt;
-        format!("{prompt}\n{}", lead::CODEX_NOTES)
+        let memory = self
+            .lead_memory_index(project_path)
+            .await
+            .map_or_else(String::new, |index| {
+                format!("\n## Project memory\n\nThe index of what is saved:\n\n{index}\n")
+            });
+        format!("{prompt}\n{}{memory}", lead::CODEX_NOTES)
     }
 
     /// Everything a codex Lead launches with, refused unless its guarantees can hold.

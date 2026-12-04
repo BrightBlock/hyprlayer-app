@@ -2,6 +2,7 @@
 
 pub(crate) mod codex_remote;
 pub mod inject;
+mod lead_memory;
 mod lead_worktrees;
 mod leads;
 pub(crate) mod links;

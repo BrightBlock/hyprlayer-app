@@ -156,9 +156,9 @@ fn with_props(mut base: Value, extra: Value) -> Value {
 }
 
 /// Listed only to a project's Lead.
-const LEAD_TOOLS: [&str; 1] = ["commit_workstream"];
+const LEAD_TOOLS: [&str; 2] = ["commit_workstream", "lead_memory"];
 
-const TOOLS: [Tool; 41] = [
+const TOOLS: [Tool; 42] = [
     Tool {
         name: READ_TOOLS[0],
         description: "Who this agent is to hyprlayer: its session or terminal, workstream, project and control level.",
@@ -399,6 +399,17 @@ const TOOLS: [Tool; 41] = [
                 "terminal_id": { "type": "string", "description": "A running PTY agent; or give session_id." },
             } })
         },
+    },
+    Tool {
+        name: "lead_memory",
+        description: "Reads and changes the project memory the Lead shares across engines: claude's memory folder, with its MEMORY.md index kept in step. `list` before you `read`. `write` takes the whole file: frontmatter with name, description and metadata.type (user, feedback, project or reference), then the fact.",
+        read_only: false,
+        schema: || json!({ "type": "object", "required": ["operation"], "properties": {
+            "operation": { "type": "string", "enum": ["list", "read", "write", "rename", "delete"] },
+            "name": { "type": "string", "description": "The memory's file name, such as release-process.md" },
+            "new_name": { "type": "string" },
+            "content": { "type": "string" },
+        } }),
     },
     Tool {
         name: "commit_workstream",
@@ -1031,6 +1042,14 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
                 Target::Terminal(id) => client.set_pty_agent_title(id.into(), title).await?,
             }
             Ok(json!("renamed"))
+        }
+        "lead_memory" => {
+            client
+                .lead_memory(
+                    serde_json::from_value(args.clone())
+                        .map_err(|e| bad_args(format!("lead_memory: {e}")))?,
+                )
+                .await
         }
         "commit_workstream" => encode(
             client

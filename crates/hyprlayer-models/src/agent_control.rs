@@ -344,6 +344,17 @@ pub struct LeadWriteScope {
     pub memory_dir: PathBuf,
 }
 
+/// One operation on the project memory a Lead shares across engines.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase")]
+pub enum LeadMemoryRequest {
+    List,
+    Read { name: String },
+    Write { name: String, content: String },
+    Rename { name: String, new_name: String },
+    Delete { name: String },
+}
+
 /// An agent's ask of every attached desktop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
