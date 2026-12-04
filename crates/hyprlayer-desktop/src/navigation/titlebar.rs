@@ -332,6 +332,8 @@ impl Navigation {
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink_dim)
             .hover(move |s| s.text_color(t.ink))
+            .tab_index(0)
+            .focus_visible(move |s| s.text_color(t.ink).bg(t.panel_2))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(Section::General, None, cx)))
             .child(icon(Key::ChevronLeft, Size::Sm))

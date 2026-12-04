@@ -239,16 +239,36 @@ impl Op {
 
 /// Writes a `providers` patch unless it changes nothing that is shown, queued writes included.
 fn patch(ctx: &Ctx, cx: &mut App, f: impl Fn(&mut ProviderSettings) + 'static) {
-    let Some(view) = ctx.settings.read(cx).view() else {
-        return;
-    };
-    let mut next = view.providers.clone();
-    f(&mut next);
-    if serde_json::to_value(&next).ok() == serde_json::to_value(&view.providers).ok() {
-        return;
+    if changes(ctx, cx, &f) {
+        ctx.settings
+            .update(cx, |s, cx| s.save(move |a| f(&mut a.providers), cx));
     }
-    ctx.settings
-        .update(cx, |s, cx| s.save(move |a| f(&mut a.providers), cx));
+}
+
+/// A `patch` that signs `harness` in: once stored, the agent that asked retries.
+fn patch_sign_in(
+    ctx: &Ctx,
+    harness: HarnessTab,
+    cx: &mut App,
+    f: impl Fn(&mut ProviderSettings) + 'static,
+) {
+    // Written even when a queued write already shows it, or the agent never hears of it.
+    let signed = ctx.clone();
+    ctx.settings.update(cx, |s, cx| {
+        s.save_then(
+            move |a| f(&mut a.providers),
+            move |cx| reauth::succeeded(&signed, harness, cx),
+            cx,
+        )
+    });
+}
+
+fn changes(ctx: &Ctx, cx: &App, f: &impl Fn(&mut ProviderSettings)) -> bool {
+    ctx.settings.read(cx).view().is_some_and(|view| {
+        let mut next = view.providers.clone();
+        f(&mut next);
+        serde_json::to_value(&next).ok() != serde_json::to_value(&view.providers).ok()
+    })
 }
 
 fn providers(ctx: &Ctx, cx: &App) -> ProviderSettings {

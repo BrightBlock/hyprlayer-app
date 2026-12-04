@@ -162,6 +162,21 @@ pub enum Dir {
     Col,
 }
 
+/// `SPLIT_PANE_MIN` and the handle's width, in CSS px.
+const PANE_MIN: f32 = 280.;
+const HANDLE: f32 = 8.;
+const PANE_HARD_MIN: f32 = 160.;
+
+/// `canSplitExtent`: whether halving `extent` CSS px leaves each side its hard floor.
+pub fn can_split_extent(extent: f32) -> bool {
+    ((extent - HANDLE) / 2.).floor() >= PANE_HARD_MIN
+}
+
+/// `splitPaneFloor`: one side's floor in a split of `size`, shared out by need when both can't fit.
+pub fn split_floor(size: f32, own: f32, other: f32) -> f32 {
+    own.min(((size - HANDLE) * own / (own + other)).floor())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Layout {
     Leaf(u32),
@@ -189,6 +204,15 @@ struct Rect {
     h: f32,
 }
 
+impl Rect {
+    const UNIT: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+}
+
 impl Layout {
     pub fn leaves(&self) -> Vec<u32> {
         match self {
@@ -201,6 +225,29 @@ impl Layout {
         match self {
             Self::Leaf(id) => *id == pane,
             Self::Split { a, b, .. } => a.holds(pane) || b.holds(pane),
+        }
+    }
+
+    /// The node `path` leads to: `false` takes `a`, `true` takes `b`.
+    pub fn node(&self, path: &[bool]) -> Option<&Layout> {
+        path.iter().try_fold(self, |node, &right| match node {
+            Self::Split { a, b, .. } => Some(if right { b.as_ref() } else { a.as_ref() }),
+            Self::Leaf(_) => None,
+        })
+    }
+
+    /// `minExtent`: what this subtree needs along a split running `along`.
+    pub fn min_extent(&self, along: Dir) -> f32 {
+        match self {
+            Self::Leaf(_) => PANE_MIN,
+            Self::Split { dir, a, b, .. } => {
+                let (a, b) = (a.min_extent(along), b.min_extent(along));
+                if *dir == along {
+                    a + b
+                } else {
+                    a.max(b)
+                }
+            }
         }
     }
 
@@ -246,6 +293,13 @@ impl Layout {
             return Some(heir);
         }
         a.remove(target).or_else(|| b.remove(target))
+    }
+
+    /// The fraction of the pane area's width and height that `pane` lays out in.
+    pub fn share(&self, pane: u32) -> Option<(f32, f32)> {
+        let mut rects = BTreeMap::new();
+        self.rects(Rect::UNIT, &mut rects);
+        rects.get(&pane).map(|r| (r.w, r.h))
     }
 
     fn rects(&self, r: Rect, out: &mut BTreeMap<u32, Rect>) {
@@ -569,15 +623,7 @@ impl WsTabs {
     /// `focusPaneInDirection` over the panes laid out in a unit square.
     pub fn focus_side(&mut self, side: Side) -> bool {
         let mut rects = BTreeMap::new();
-        self.layout.rects(
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            },
-            &mut rects,
-        );
+        self.layout.rects(Rect::UNIT, &mut rects);
         let Some(cur) = rects.get(&self.focused).copied() else {
             return false;
         };
@@ -691,6 +737,40 @@ pub fn drop_retired(tabs: &mut BTreeMap<String, WsTabs>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_splits_only_when_both_halves_keep_their_hard_floor() {
+        assert!(can_split_extent(328.));
+        assert!(!can_split_extent(327.));
+    }
+
+    #[test]
+    fn a_panes_share_is_its_place_in_the_layout() {
+        let layout = Layout::Split {
+            dir: Dir::Row,
+            ratio: 0.25,
+            a: Box::new(Layout::Leaf(1)),
+            b: Box::new(Layout::Leaf(2)),
+        };
+        assert_eq!(layout.share(1), Some((0.25, 1.0)));
+        assert_eq!(layout.share(2), Some((0.75, 1.0)));
+        assert_eq!(layout.share(3), None);
+    }
+
+    #[test]
+    fn a_split_keeps_each_side_its_floor() {
+        let pair = |dir| Layout::Split {
+            dir,
+            ratio: 0.5,
+            a: Box::new(Layout::Leaf(1)),
+            b: Box::new(Layout::Leaf(2)),
+        };
+        assert_eq!(pair(Dir::Row).min_extent(Dir::Row), 560.);
+        assert_eq!(pair(Dir::Col).min_extent(Dir::Row), 280.);
+        assert_eq!(pair(Dir::Row).node(&[true]), Some(&Layout::Leaf(2)));
+        assert_eq!(split_floor(1000., 280., 280.), 280.);
+        assert_eq!(split_floor(408., 280., 280.), 200.);
+    }
 
     fn kinds(ws: &WsTabs) -> Vec<&str> {
         ws.tabs.iter().map(|t| t.spec.kind.as_str()).collect()

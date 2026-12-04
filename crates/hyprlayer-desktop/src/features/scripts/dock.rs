@@ -17,12 +17,14 @@ use hyprlayer_models::{RunPhase, ScriptKind, ScriptRuntime, ScriptStatus};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::{zpx, BASE_REM};
+use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::state::{Dock, DockTab, Position, Shown, WsDock};
+use super::state::{HEIGHT_MAX, HEIGHT_MIN};
 use super::Scripts;
 use crate::connection::Connection;
 use crate::events::Topic;
@@ -1491,18 +1493,29 @@ impl Render for DockView {
         let header_height = if right { 36.0 } else { 42.0 };
         let header = self.render_header(&shared, &ws, right, t, cx);
         let resize = (!folded).then(|| {
+            let extent = Extent {
+                size: height,
+                min: HEIGHT_MIN,
+                max: HEIGHT_MAX,
+                grows: -1.0,
+            };
+            let this = cx.weak_entity();
+            let keyed = move |next, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    let _ = this.scripts.update(cx, |s, cx| {
+                        s.dock.set_height(next);
+                        cx.notify();
+                    });
+                });
+            };
             tracked(
                 "scripts-dock:resize",
-                div()
-                    .id("scripts-dock:resize")
+                splitter::keyed("scripts-dock:resize", Axis::Y, extent, keyed, cx)
                     .absolute()
                     .top(zpx(-3.0))
                     .left_0()
                     .right_0()
-                    .h(zpx(8.0))
                     .occlude()
-                    .cursor_row_resize()
-                    .hover(move |s| s.bg(t.panel_2))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {

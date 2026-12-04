@@ -9,12 +9,12 @@ pub mod state;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
-use hyprlayer_ui::button::faded_primary;
+use hyprlayer_ui::button::{web_button_state, Look, Scale};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
@@ -86,32 +86,19 @@ impl LeadAsk {
 
 impl gpui::Render for LeadAsk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let ready = !self.sending && !self.draft(cx).is_empty();
-        let send = div()
-            .id("lead-ask-send")
-            .relative()
-            .h(zpx(24.0))
-            .px(zpx(8.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(zpx(6.0))
-            .rounded(zpx(3.0))
-            .border_1()
-            .text_color(t.accent_ink)
-            .typed(Type::Ui)
-            .font_weight(FontWeight::MEDIUM)
-            .map(|el| match ready {
-                true => el.border_color(t.accent).bg(t.accent),
-                false => faded_primary(el, cx),
-            })
-            .when(ready, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(t.accent_hover))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-            })
-            .child("Send");
+        let (sending, empty) = (self.sending, self.draft(cx).is_empty());
+        let send = web_button_state(
+            "lead-ask-send",
+            "Send",
+            Look::Primary,
+            Scale::Sm,
+            sending,
+            empty,
+            cx,
+        )
+        .when(!sending && !empty, |el| {
+            el.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+        });
         div()
             .flex()
             .items_center()

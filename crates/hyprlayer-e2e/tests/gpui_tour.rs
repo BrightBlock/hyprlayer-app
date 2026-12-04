@@ -244,7 +244,6 @@ fn gpui_tour() {
         d["shell"]["lead"]["dock"] == json!("closed") && outlines(&mut shell, "lead-dock"),
         json!({ "dock": d["shell"]["lead"]["dock"] }),
     );
-    let lead_session = d["shell"]["lead"]["session"].as_str().map(str::to_string);
 
     j.step("the expand step points at the dock's arrow and completes when the dock opens");
     shell.click("tour-next");
@@ -280,7 +279,8 @@ fn gpui_tour() {
             && tour(&d)["active"]["tryIt"] == json!("waiting"),
         json!({ "active": active(&d), "side": tour(&d)["view"]["side"], "tryIt": tour(&d)["active"]["tryIt"] }),
     );
-    let lead = lead_session.clone().expect("the Lead has a session");
+    let (_, d) = shell.wait(SETTLE, |d| d["shell"]["lead"]["session"].is_string());
+    let lead = text(&d, "/shell/lead/session");
     io.handle()
         .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
     let env = agent_env(&sandbox, &lead);

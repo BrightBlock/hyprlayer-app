@@ -455,8 +455,9 @@ fn gpui_dashboard() {
     });
     let free = free.cloned().unwrap_or_default();
     let page_box = shell.bounds_of("dashboard").expect("the page is painted");
-    // Outside the stage's nodes, whichever way the page's shape leaves its margin.
-    let corner = page_box.origin + gpui::point(gpui::px(2.0), gpui::px(2.0));
+    // Outside the stage's nodes, whichever way the page's shape leaves its margin, and clear of the
+    // sidebar handle's 4px over the page.
+    let corner = page_box.origin + gpui::point(gpui::px(8.0), gpui::px(2.0));
     shell.move_to(corner);
     let cleared = graph(&shell.dump())["hovered"].is_null();
     j.guard(

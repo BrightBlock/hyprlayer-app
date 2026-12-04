@@ -171,13 +171,41 @@ fn gpui_workstreams() {
         shown && hidden && back && wider == 520.0 && floor == 380.0 && offset == 480.0,
         json!({ "wider": wider, "floor": floor, "offGrab": offset }),
     );
-    // `partialize` leaves `diffWidth` out of the webview's stored keys, so the next launch is 420.
-    shell.wait(SETTLE, |_| !saved_host_state(&sandbox).is_empty());
-    let stored = saved_host_state(&sandbox);
+    let (kept, _) = shell.wait(SETTLE, |_| {
+        saved_width(&sandbox, "aside_width") == Some(480.0)
+    });
     j.guard(
-        "the dragged width is the run's own: the saved state keeps nothing about it",
-        !stored.iter().any(|key| key.contains("width")),
-        json!({ "width": width(&shell.dump()), "savedKeys": stored }),
+        "the dragged width is written once the drag lets go",
+        kept,
+        json!({ "savedKeys": saved_host_state(&sandbox) }),
+    );
+
+    j.step("the projects sidebar's edge drags it within 180 to 360, and the width is saved");
+    let mut drag_sidebar = |dx: f32| {
+        let edge = shell
+            .bounds_of("sidebar-resize")
+            .expect("the sidebar handle");
+        let (x, y) = (f32::from(edge.center().x), f32::from(edge.center().y));
+        shell.ask(
+            json!({ "op": "drag", "from": { "x": x, "y": y }, "to": { "x": x + dx, "y": y } }),
+        );
+        let edge = shell
+            .bounds_of("sidebar-resize")
+            .expect("the sidebar handle");
+        // The handle is centred on the sidebar's edge, right of the 48px rail.
+        f32::from(edge.center().x) - 48.0
+    };
+    let wider = drag_sidebar(60.0);
+    let ceiling = drag_sidebar(400.0);
+    let floor = drag_sidebar(-600.0);
+    let restored = drag_sidebar(88.0);
+    let (saved, _) = shell.wait(SETTLE, |_| {
+        saved_width(&sandbox, "sidebar_width") == Some(268.0)
+    });
+    j.guard(
+        "dragging 60 right widens 268 to 328, it stops at 360 and 180, and the file keeps the last",
+        (wider, ceiling, floor, restored) == (328.0, 360.0, 180.0, 268.0) && saved,
+        json!({ "wider": wider, "ceiling": ceiling, "floor": floor, "restored": restored }),
     );
 
     j.step(
@@ -416,6 +444,34 @@ fn gpui_workstreams() {
         "tab.close drops the pane's only tab and its pane",
         h && tab_counts(&d) == [3, 1] && d["shell"]["tabs"]["focused"] == json!(2),
         json!({ "panes": d["shell"]["tabs"]["panes"] }),
+    );
+    let zoom = |shell: &mut Shell| shell.click("tab-split:2") && shell.click("menu:split:zoom");
+    let expanded = zoom(&mut shell);
+    let (alone, _) = shell.wait(SETTLE, |d| painted(d, "pane:2") && !painted(d, "pane:1"));
+    let restored = zoom(&mut shell);
+    let (both, _) = shell.wait(SETTLE, |d| painted(d, "pane:1") && painted(d, "pane:2"));
+    j.guard(
+        "the split menu expands a pane over its siblings and restores them",
+        expanded && alone && restored && both,
+        json!({}),
+    );
+    let expanded = zoom(&mut shell);
+    let (alone, _) = shell.wait(SETTLE, |d| !painted(d, "pane:1"));
+    let (_, d) = press(&mut shell, &mut chords, "pane.focusLeft");
+    let stayed = d["shell"]["tabs"]["focused"] == json!(2) && !painted(&d, "pane:1");
+    let restored = zoom(&mut shell);
+    j.guard(
+        "directional focus is off while a pane is expanded",
+        expanded && alone && stayed && restored,
+        json!({}),
+    );
+    let split = shell.click("tab-split:2") && shell.click("menu:split:down");
+    let (three, _) = shell.wait(SETTLE, |d| tab_counts(d) == [3, 1, 1]);
+    let (closed, _) = press(&mut shell, &mut chords, "tab.close");
+    j.guard(
+        "the split menu splits a pane that has room",
+        split && three && closed && shell.wait(SETTLE, |d| tab_counts(d) == [3, 1]).0,
+        json!({}),
     );
     shell.nav(|_, window, cx| {
         window.dispatch_action(Box::new(hyprlayer_desktop::keymap::PaneClose), cx)
@@ -835,6 +891,15 @@ fn gpui_workstreams() {
 }
 
 /// The keys the one host entry of `native-client-state.json` holds, sorted.
+fn saved_width(sandbox: &Sandbox, key: &str) -> Option<f64> {
+    let file = sandbox.root.join("desktop/config/native-client-state.json");
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    state["hosts"]
+        .as_object()?
+        .values()
+        .find_map(|host| host[key].as_f64())
+}
+
 fn saved_host_state(sandbox: &Sandbox) -> Vec<String> {
     let file = sandbox.root.join("desktop/config/native-client-state.json");
     let raw = std::fs::read_to_string(file).unwrap_or_default();

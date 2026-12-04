@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { openExternalUrl } from "@/lib/browser";
-import { Kbd, Popover } from "@/components/ui";
+import { Kbd, Popover, PaneSeparator } from "@/components/ui";
 import { Icon } from "@/components/Icon";
 import { commands, type ScriptKind, type ScriptStatus } from "@/lib/bindings";
 import {
@@ -33,7 +33,6 @@ import {
   toggleDockPosition,
   useScriptsStore,
 } from "./scriptsStore";
-import { startEdgeDrag } from "@/lib/resize";
 import { ScrollableTabStrip } from "@/components/ScrollableTabs";
 
 const cx = (...parts: Array<string | false | null | undefined>): string =>
@@ -140,21 +139,15 @@ export function ScriptDock({
       style={{ height: collapsed ? undefined : bodyHeight }}
     >
       {!collapsed && (
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="Resize scripts dock"
-          onPointerDown={(e) =>
-            startEdgeDrag(e, {
-              startWidth: bodyHeight,
-              min: DOCK_HEIGHT_MIN,
-              max: DOCK_HEIGHT_MAX,
-              direction: -1,
-              axis: "y",
-              onResize: setDockHeight,
-            })
-          }
-          className="absolute -top-1 left-0 right-0 z-10 h-2 cursor-row-resize bg-transparent hover:bg-panel-2"
+        <PaneSeparator
+          label="Resize scripts dock"
+          axis="y"
+          direction={-1}
+          size={bodyHeight}
+          min={DOCK_HEIGHT_MIN}
+          max={DOCK_HEIGHT_MAX}
+          onResize={setDockHeight}
+          className="!absolute -top-1 left-0 right-0 !my-0"
         />
       )}
       <div

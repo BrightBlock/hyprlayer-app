@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::connection::Connection;
+use crate::features::hosts::domain::server_rows;
 use crate::features::hosts::Hosts;
 use crate::features::hosts::ServersPage;
 use crate::features::workshop::Section as WorkshopSection;
@@ -368,9 +369,9 @@ impl SettingsPage {
             }))
     }
 
-    /// This machine and every listed host.
     fn server_count(&self, cx: &App) -> usize {
-        1 + self.hosts.read(cx).file.hosts.len()
+        let hosts = self.hosts.read(cx);
+        server_rows(&hosts.file, hosts.link(cx).as_ref(), &hosts.checks).len()
     }
 
     fn pick(&mut self, entry: NavEntry, cx: &mut Context<Self>) {

@@ -2,7 +2,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Div, FontWeight, InteractiveElement as _, SharedString, Stateful, Styled as _,
+    div, App, Div, FontWeight, InteractiveElement as _, MouseButton, SharedString, Stateful,
+    Styled as _,
 };
 
 use crate::scale::zpx;
@@ -25,6 +26,9 @@ pub fn segment(id: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div>
         .border_color(gpui::transparent_black())
         .typed(Type::Ui)
         .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .map(|el| match on {
             true => el
                 .bg(t.accent_soft)

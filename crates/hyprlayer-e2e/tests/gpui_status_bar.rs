@@ -174,7 +174,7 @@ fn gpui_status_bar() {
         shell.resize(case.window, 860.0);
         // Set, not chorded: the session's composer holds the keyboard.
         shell.nav(|n, _, cx| {
-            n.aside_width = AsideWidth::new(case.aside);
+            n.state.aside_width = AsideWidth::new(case.aside);
             n.set_appearance(|a| a.zoom = case.zoom, cx);
             cx.notify();
         });
