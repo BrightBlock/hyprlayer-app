@@ -23,7 +23,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::ui::{self, click, pick, Choice, Committed, Field};
+use super::ui::{self, click, pick, Choice, Committed, Field, Spin};
 use super::{Ctx, Tab};
 use crate::catalog;
 use crate::query::Query;
@@ -52,7 +52,14 @@ const SCOPES: [(LeadRuleScope, &str, &str); 2] = [
     (LeadRuleScope::InheritOnly, "inherit_only", "Inherit only"),
 ];
 
-/// The integer fields, each 1–50.
+/// Every limit here is a whole number from 1 to 50.
+const RANGE: Spin = Spin {
+    min: 1.0,
+    max: 50.0,
+    step: 1.0,
+};
+
+/// The integer fields.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Limit {
     Depth,
@@ -125,7 +132,10 @@ pub struct AgentControl {
 }
 
 fn limit(text: &str) -> Option<u32> {
-    text.trim().parse().ok().filter(|n| (1..=50).contains(n))
+    text.trim()
+        .parse()
+        .ok()
+        .filter(|n: &u32| RANGE.holds(f64::from(*n)))
 }
 
 fn slashes(path: &str) -> String {
@@ -332,6 +342,7 @@ impl AgentControl {
                 ui::number(
                     format!("settings:agent-control:{}", which.id()),
                     self.field(which),
+                    RANGE,
                     false,
                     cx,
                 ),
@@ -508,6 +519,7 @@ impl AgentControl {
                         ui::number(
                             "settings:agent-control:lead:max-live-children",
                             self.field(Limit::LeadLive),
+                            RANGE,
                             false,
                             cx,
                         ),

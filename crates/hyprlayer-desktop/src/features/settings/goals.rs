@@ -12,7 +12,7 @@ use hyprlayer_ui::scale::zpx;
 use serde_json::{json, Map, Value};
 
 use super::models;
-use super::ui::{self, pick, Committed, Field};
+use super::ui::{self, pick, Committed, Field, Spin};
 use super::{Ctx, Tab};
 use crate::query::Query;
 
@@ -62,15 +62,25 @@ impl Limit {
         }
     }
 
+    fn spin(self) -> Spin {
+        let (min, max, step) = match self {
+            Self::Iterations => (1.0, 200.0, 1.0),
+            Self::Budget => (0.01, f64::INFINITY, 0.01),
+            Self::Tokens => (1.0, u32::MAX.into(), 1.0),
+            Self::Minutes => (1.0, 2880.0, 1.0),
+        };
+        Spin { min, max, step }
+    }
+
     /// The stored value `text` asks for, or `None` when it's out of range.
     fn parse(self, text: &str) -> Option<f64> {
         let n = text.trim().parse::<f64>().ok().filter(|n| n.is_finite())?;
-        let whole = n.fract() == 0.0;
+        let whole = n.fract() == 0.0 && self.spin().holds(n);
         match self {
-            Self::Iterations => (whole && (1.0..=200.0).contains(&n)).then_some(n),
+            Self::Iterations | Self::Tokens => whole.then_some(n),
+            // Any positive amount may be typed; only the arrows stop at a cent.
             Self::Budget => (n > 0.0).then_some(n),
-            Self::Tokens => (whole && n >= 1.0 && n <= f64::from(u32::MAX)).then_some(n),
-            Self::Minutes => (1.0..=2880.0).contains(&n).then(|| (n * 60.0).round()),
+            Self::Minutes => self.spin().holds(n).then(|| (n * 60.0).round()),
         }
     }
 
@@ -208,7 +218,13 @@ impl Render for Goals {
             ui::row(
                 limit.title(),
                 detail,
-                ui::number(format!("settings:goals:{}", limit.id()), field, wide, cx),
+                ui::number(
+                    format!("settings:goals:{}", limit.id()),
+                    field,
+                    limit.spin(),
+                    wide,
+                    cx,
+                ),
                 cx,
             )
             .into_any_element()
