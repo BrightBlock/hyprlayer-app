@@ -195,6 +195,19 @@
       "guards": [
         {
           "evidence": {
+            "followed": true,
+            "turns": 1
+          },
+          "guard": "the successor opens in the same workstream and gets one message",
+          "ok": true
+        }
+      ],
+      "step": "sending in the Lead's workstream tab follows the new engine"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "leadCard": {
               "answer": "answer below ↓",
               "line": "Ship it?"
