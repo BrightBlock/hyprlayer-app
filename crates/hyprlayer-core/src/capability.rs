@@ -74,6 +74,15 @@ pub fn launch_policy(
     }
 }
 
+/// Whether a codex Lead may write its owned worktrees. It never asks, so a mode in which claude
+/// would ask before an edit leaves it only its scratch folder.
+pub fn codex_lead_edits(mode: PermissionMode) -> bool {
+    !matches!(
+        mode,
+        PermissionMode::Plan | PermissionMode::DontAsk | PermissionMode::Default
+    )
+}
+
 /// Lower a stage's intent onto codex's sandbox + approval posture.
 ///
 /// The base posture comes from the permission mode, but some stages carry an
@@ -116,6 +125,17 @@ pub fn codex_posture(stage: Stage, mode: PermissionMode) -> CodexPosture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_codex_lead_edits_only_where_claude_would_not_ask() {
+        use PermissionMode::*;
+        for mode in [AcceptEdits, Auto, BypassPermissions] {
+            assert!(codex_lead_edits(mode), "{mode:?}");
+        }
+        for mode in [Default, Plan, DontAsk] {
+            assert!(!codex_lead_edits(mode), "{mode:?}");
+        }
+    }
 
     #[test]
     fn claude_policy_matches_the_stage_tool_lists() {

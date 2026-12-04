@@ -1,4 +1,4 @@
-use rusqlite::{params, Row};
+use rusqlite::{params, OptionalExtension, Row};
 
 use super::{now_ms, Db};
 use crate::error::Result;
@@ -141,24 +141,16 @@ impl Db {
         })
     }
 
-    pub fn revoke_lead_worktree(&self, workstream_id: &str) -> Result<()> {
+    /// Ends the Lead's ownership, naming the Lead that held it.
+    pub fn revoke_lead_worktree(&self, workstream_id: &str) -> Result<Option<String>> {
         self.with(|conn| {
-            conn.execute(
-                "UPDATE lead_worktree_owners SET revoked = 1 WHERE workstream_id = ?1",
+            conn.query_row(
+                "UPDATE lead_worktree_owners SET revoked = 1 WHERE workstream_id = ?1
+                 RETURNING session_id",
                 [workstream_id],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// A Lead that hands its project to another engine keeps none of its worktrees.
-    pub fn revoke_lead_worktrees_of(&self, session_id: &str) -> Result<()> {
-        self.with(|conn| {
-            conn.execute(
-                "UPDATE lead_worktree_owners SET revoked = 1 WHERE session_id = ?1",
-                [session_id],
-            )?;
-            Ok(())
+                |row| row.get(0),
+            )
+            .optional()
         })
     }
 

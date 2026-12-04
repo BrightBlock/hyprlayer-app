@@ -1,0 +1,219 @@
+//! The record of one Lead taking over from another: what moved, and from whom.
+
+use hyprlayer_models::AgentCaller;
+use rusqlite::{params, Connection, OptionalExtension};
+
+use super::{now_ms, Db};
+use crate::error::Result;
+
+/// Longer than any chain of engine switches a project sees; ends a walk over corrupt rows.
+const MAX_SUCCESSORS: usize = 1_000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeadHandoff {
+    pub seq: i64,
+    pub from: String,
+    pub to: String,
+    pub sessions: Vec<String>,
+    pub terminals: Vec<String>,
+    pub worktrees: Vec<String>,
+}
+
+impl Db {
+    /// Moves the agents `from` spawned and the worktrees it owns to `to`, and records the move.
+    pub fn hand_over_lead(&self, from: &str, to: &str) -> Result<LeadHandoff> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let moved = move_holdings(&tx, from, to)?;
+            let json = |ids: &[String]| serde_json::json!(ids).to_string();
+            tx.execute(
+                "INSERT INTO lead_handoffs (from_session, to_session, at, sessions, terminals, worktrees)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    from,
+                    to,
+                    now_ms(),
+                    json(&moved.sessions),
+                    json(&moved.terminals),
+                    json(&moved.worktrees)
+                ],
+            )?;
+            let seq = tx.last_insert_rowid();
+            tx.commit()?;
+            Ok(LeadHandoff { seq, ..moved })
+        })
+    }
+
+    /// Gives a handoff's source back everything its successor holds; the record stays, marked.
+    pub fn revert_lead_handoff(&self, seq: i64) -> Result<()> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let (from, to): (String, String) = tx.query_row(
+                "UPDATE lead_handoffs SET reverted = 1 WHERE seq = ?1
+                 RETURNING from_session, to_session",
+                [seq],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            move_holdings(&tx, &to, &from)?;
+            tx.commit()
+        })
+    }
+
+    /// The Lead now holding what `session_id` led, following later handoffs.
+    pub fn lead_successor(&self, session_id: &str) -> Result<Option<String>> {
+        self.with(|conn| {
+            let mut next = conn.prepare(
+                "SELECT to_session FROM lead_handoffs WHERE from_session = ?1 AND reverted = 0
+                 ORDER BY seq DESC LIMIT 1",
+            )?;
+            let mut found: Option<String> = None;
+            for _ in 0..MAX_SUCCESSORS {
+                let from = found.as_deref().unwrap_or(session_id);
+                match next.query_row([from], |row| row.get(0)).optional()? {
+                    Some(to) => found = Some(to),
+                    None => break,
+                }
+            }
+            Ok(found)
+        })
+    }
+}
+
+fn move_holdings(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<LeadHandoff> {
+    let ids = |sql: &str, old: &str, new: &str| -> rusqlite::Result<Vec<String>> {
+        let mut statement = conn.prepare(sql)?;
+        let rows = statement.query_map([old, new], |row| row.get(0))?;
+        rows.collect()
+    };
+    let spawner = |id: &str| {
+        serde_json::to_string(&AgentCaller::Session {
+            session_id: id.to_string(),
+        })
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
+    };
+    Ok(LeadHandoff {
+        seq: 0,
+        from: from.to_string(),
+        to: to.to_string(),
+        sessions: ids(
+            "UPDATE sessions SET parent_session_id = ?2
+             WHERE parent_session_id = ?1 AND origin = 'agent' RETURNING id",
+            from,
+            to,
+        )?,
+        terminals: ids(
+            "UPDATE pty_agents SET spawned_by = ?2 WHERE spawned_by = ?1 RETURNING terminal_id",
+            &spawner(from)?,
+            &spawner(to)?,
+        )?,
+        worktrees: ids(
+            "UPDATE lead_worktree_owners SET session_id = ?2
+             WHERE session_id = ?1 AND revoked = 0 RETURNING workstream_id",
+            from,
+            to,
+        )?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::Harness;
+    use crate::pipeline::Stage;
+    use crate::store::{NewSession, NewWorkstream, PtyAgentRow, WorktreeMode};
+    use hyprlayer_models::{PtyLaunchSession, SessionOrigin};
+
+    fn db_with_leads(ids: &[&str]) -> (Db, String) {
+        let db = Db::open_in_memory().unwrap();
+        let workstream = db
+            .insert_workstream(NewWorkstream {
+                project_path: "/repo".into(),
+                title: "t".into(),
+                slug: "t-1".into(),
+                branch: "b".into(),
+                worktree_path: "/wt".into(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Isolated,
+            })
+            .unwrap()
+            .id;
+        for id in ids {
+            db.insert_session(NewSession {
+                id: (*id).into(),
+                workstream_id: workstream.clone(),
+                stage: Stage::General,
+                harness: Harness::Claude,
+                cwd: "/wt".into(),
+                first_input: None,
+            })
+            .unwrap();
+        }
+        (db, workstream)
+    }
+
+    fn session(id: &str) -> AgentCaller {
+        AgentCaller::Session {
+            session_id: id.into(),
+        }
+    }
+
+    fn parent(db: &Db, id: &str) -> Option<String> {
+        db.get_session(id).unwrap().unwrap().parent_session_id
+    }
+
+    #[test]
+    fn a_handoff_moves_agents_and_worktrees_and_can_be_taken_back() {
+        let (db, workstream) = db_with_leads(&["old", "new", "child", "followup"]);
+        db.set_session_lineage("child", SessionOrigin::Agent, Some("old"))
+            .unwrap();
+        db.set_session_lineage("followup", SessionOrigin::User, Some("old"))
+            .unwrap();
+        db.upsert_pty_agent(&PtyAgentRow {
+            terminal_id: "term".into(),
+            workstream_id: workstream.clone(),
+            engine_id: "claude".into(),
+            launch: PtyLaunchSession::default(),
+            spawned_by: Some(session("old")),
+            depth: 1,
+            mode: None,
+            provider_session_id: None,
+            title: None,
+            working: false,
+            resumes: 0,
+        })
+        .unwrap();
+        db.set_lead_worktree_owner(&workstream, "old").unwrap();
+
+        let handoff = db.hand_over_lead("old", "new").unwrap();
+
+        assert_eq!(handoff.sessions, ["child"]);
+        assert_eq!(handoff.terminals, ["term"]);
+        assert_eq!(handoff.worktrees, std::slice::from_ref(&workstream));
+        assert_eq!(parent(&db, "child").as_deref(), Some("new"));
+        assert_eq!(parent(&db, "followup").as_deref(), Some("old"));
+        assert_eq!(
+            db.pty_agent("term").unwrap().unwrap().spawned_by,
+            Some(session("new"))
+        );
+        assert_eq!(
+            db.lead_worktree_ids("new").unwrap(),
+            std::slice::from_ref(&workstream)
+        );
+        assert_eq!(db.lead_successor("old").unwrap().as_deref(), Some("new"));
+
+        db.revert_lead_handoff(handoff.seq).unwrap();
+
+        assert_eq!(parent(&db, "child").as_deref(), Some("old"));
+        assert_eq!(db.lead_worktree_ids("old").unwrap(), [workstream]);
+        assert_eq!(db.lead_successor("old").unwrap(), None);
+    }
+
+    #[test]
+    fn a_successor_is_the_end_of_the_chain() {
+        let (db, _) = db_with_leads(&["a", "b", "c"]);
+        db.hand_over_lead("a", "b").unwrap();
+        db.hand_over_lead("b", "c").unwrap();
+        assert_eq!(db.lead_successor("a").unwrap().as_deref(), Some("c"));
+        assert_eq!(db.lead_successor("c").unwrap(), None);
+    }
+}

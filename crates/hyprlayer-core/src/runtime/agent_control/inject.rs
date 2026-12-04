@@ -38,6 +38,7 @@ pub const CODEX_HOOK_EVENTS: [&str; 8] = [
 
 /// The oldest codex every injected flag was probed on.
 pub const CODEX_HOOKS_MIN: [u64; 3] = [0, 164, 0];
+pub const CODEX_LEAD_MIN: [u64; 3] = [0, 174, 0];
 
 const HOOK_TIMEOUT_SECS: u32 = 5;
 /// Above the face's 90 s budget for the server's create plus its local fallback.
@@ -157,6 +158,22 @@ pub fn lead_guard_hooks(ctl: &Path, checkout: &str) -> serde_json::Value {
         "matcher": "Bash|Edit|Write|NotebookEdit",
         "hooks": [{ "type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECS }],
     }] })
+}
+
+pub fn codex_lead_guard_command(ctl: &Path, checkout: &str) -> String {
+    #[cfg(windows)]
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    #[cfg(not(windows))]
+    let quote = sh_quote;
+    #[cfg(windows)]
+    let invoke = "& ";
+    #[cfg(not(windows))]
+    let invoke = "";
+    format!(
+        "{invoke}{} lead-guard {} --codex",
+        quote(&ctl.to_string_lossy()),
+        quote(checkout)
+    )
 }
 
 /// claude runs hooks and the statusLine through Git Bash on Windows, and `sh` elsewhere.

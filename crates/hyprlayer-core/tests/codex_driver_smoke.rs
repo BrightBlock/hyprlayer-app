@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use hyprlayer_core::claude::{ExitOutcome, PermissionMode, SessionEvent};
-use hyprlayer_core::codex::{CodexDriver, CodexPosture, CollabMode, SpawnConfig};
+use hyprlayer_core::codex::{CodexDriver, CodexPosture, CollabMode, LeadSandbox, SpawnConfig};
 use hyprlayer_models::session::QuestionAnswers;
 
 /// `HYPRLAYER_CODEX_MODEL`, else the account's first listed model, else `gpt-5.4`.
@@ -45,6 +45,7 @@ async fn persisted_config(bin: std::path::PathBuf, permission_mode: PermissionMo
         ephemeral: false,
         env: std::env::vars().collect(),
         developer_instructions: None,
+        lead: None,
         extra_args: Vec::new(),
     }
 }
@@ -1208,4 +1209,44 @@ async fn goal_turns_report_thread_token_totals() {
         third > restored,
         "the next turn adds to the restored total: {restored:?}, then {third:?}"
     );
+}
+
+/// No turn, so no sign-in and no quota: codex reports the sandbox and the hook's trust at launch.
+#[tokio::test]
+#[ignore = "requires codex 0.174.0 or later on PATH; makes no API call"]
+async fn a_lead_launches_with_its_sandbox_and_trusted_guard() {
+    let codex = which::which("codex").expect("codex on PATH");
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().canonicalize().expect("canonical temp dir");
+    let [home, checkout, worktree] = ["home", "checkout", "worktree"].map(|name| root.join(name));
+    for dir in [&home, &checkout, &worktree] {
+        std::fs::create_dir_all(dir).expect("dir");
+    }
+    std::fs::write(worktree.join(".git"), "gitdir: elsewhere\n").expect("gitfile");
+    let env = std::env::vars()
+        .filter(|(key, _)| key != "CODEX_HOME")
+        .chain([("CODEX_HOME".to_string(), home.display().to_string())])
+        .collect();
+    let (driver, _events) = CodexDriver::spawn(SpawnConfig {
+        codex_bin: codex,
+        model: None,
+        cwd: checkout,
+        posture: CodexPosture::from_permission_mode(PermissionMode::Auto),
+        prior_user_turns: 0,
+        add_dirs: vec![],
+        skill_roots: vec![],
+        resume: None,
+        effort: None,
+        ephemeral: true,
+        env,
+        developer_instructions: None,
+        lead: Some(LeadSandbox {
+            guard: "'/bin/false' lead-guard '/nowhere' --codex".into(),
+            writable: vec![worktree],
+        }),
+        extra_args: Vec::new(),
+    })
+    .await
+    .expect("codex accepts the Lead's posture");
+    driver.kill();
 }

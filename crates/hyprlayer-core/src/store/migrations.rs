@@ -374,6 +374,19 @@ const MIGRATIONS: &[&str] = &[
         revoked INTEGER NOT NULL DEFAULT 0
     );
     ",
+    "
+    CREATE TABLE lead_handoffs (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        from_session TEXT NOT NULL,
+        to_session TEXT NOT NULL,
+        at REAL NOT NULL,
+        sessions TEXT NOT NULL,
+        terminals TEXT NOT NULL,
+        worktrees TEXT NOT NULL,
+        reverted INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_lead_handoffs_from ON lead_handoffs(from_session);
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
