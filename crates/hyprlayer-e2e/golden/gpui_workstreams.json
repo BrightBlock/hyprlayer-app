@@ -415,7 +415,7 @@
           "evidence": {}
         },
         {
-          "guard": "focus leaving an expanded pane restores the split for good",
+          "guard": "directional focus is off while a pane is expanded",
           "ok": true,
           "evidence": {}
         },

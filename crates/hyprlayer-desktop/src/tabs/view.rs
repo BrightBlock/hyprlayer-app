@@ -599,17 +599,22 @@ impl Navigation {
 
     /// `canSplit`: whether the painted pane has room for another beside it.
     pub(crate) fn can_split(&self, pane: u32, dir: Dir, window: &Window) -> bool {
+        // An expanded pane paints over the whole area; its room is still its place in the layout.
+        let (w, h) = (self.zoom.as_ref())
+            .filter(|(_, zoomed)| *zoomed == pane)
+            .and_then(|(ws, _)| self.state.tabs.get(ws)?.layout.share(pane))
+            .unwrap_or((1.0, 1.0));
         self.pane_sizes.borrow().get(&pane).is_some_and(|size| {
             let extent = match dir {
-                Dir::Row => size.width,
-                Dir::Col => size.height,
+                Dir::Row => size.width * w,
+                Dir::Col => size.height * h,
             };
             can_split_extent(css(window, extent))
         })
     }
 
     /// `maximized`: the one pane shown, until focus leaves it or its split goes.
-    fn zoomed(&mut self, workstream: &str) -> Option<u32> {
+    pub(crate) fn zoomed(&mut self, workstream: &str) -> Option<u32> {
         let pane = (self.zoom.as_ref().filter(|(ws, _)| ws == workstream))?.1;
         let tabs = self.tabs(workstream);
         let held = tabs.focused == pane && tabs.layout.leaves().len() > 1;

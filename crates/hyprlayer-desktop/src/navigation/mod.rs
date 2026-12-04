@@ -1514,6 +1514,10 @@ impl Navigation {
     }
 
     fn on_focus_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        let shown = self.current_tabs().map(|(ws, _)| ws.to_string());
+        if shown.is_some_and(|ws| self.zoomed(&ws).is_some()) {
+            return;
+        }
         self.tab_command(cx, |t| t.focus_side(side));
     }
 

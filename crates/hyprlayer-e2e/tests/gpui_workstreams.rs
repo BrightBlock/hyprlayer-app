@@ -457,13 +457,12 @@ fn gpui_workstreams() {
     );
     let expanded = zoom(&mut shell);
     let (alone, _) = shell.wait(SETTLE, |d| !painted(d, "pane:1"));
-    let (left, _) = press(&mut shell, &mut chords, "pane.focusLeft");
-    let (dropped, _) = shell.wait(SETTLE, |d| painted(d, "pane:1") && painted(d, "pane:2"));
-    press(&mut shell, &mut chords, "pane.focusRight");
-    let (kept, d) = shell.wait(SETTLE, |d| painted(d, "pane:1") && painted(d, "pane:2"));
+    let (_, d) = press(&mut shell, &mut chords, "pane.focusLeft");
+    let stayed = d["shell"]["tabs"]["focused"] == json!(2) && !painted(&d, "pane:1");
+    let restored = zoom(&mut shell);
     j.guard(
-        "focus leaving an expanded pane restores the split for good",
-        expanded && alone && left && dropped && kept && d["shell"]["tabs"]["focused"] == json!(2),
+        "directional focus is off while a pane is expanded",
+        expanded && alone && stayed && restored,
         json!({}),
     );
     let split = shell.click("tab-split:2") && shell.click("menu:split:down");

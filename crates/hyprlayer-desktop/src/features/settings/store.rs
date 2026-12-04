@@ -130,7 +130,6 @@ impl Settings {
         self.enqueue(Rc::new(patch), None, cx);
     }
 
-    /// `save`, running `saved` once the server has stored the patch.
     pub fn save_then(
         &mut self,
         patch: impl Fn(&mut AppSettings) + 'static,

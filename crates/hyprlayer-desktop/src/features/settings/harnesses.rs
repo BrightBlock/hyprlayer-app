@@ -252,16 +252,15 @@ fn patch_sign_in(
     cx: &mut App,
     f: impl Fn(&mut ProviderSettings) + 'static,
 ) {
-    if changes(ctx, cx, &f) {
-        let signed = ctx.clone();
-        ctx.settings.update(cx, |s, cx| {
-            s.save_then(
-                move |a| f(&mut a.providers),
-                move |cx| reauth::succeeded(&signed, harness, cx),
-                cx,
-            )
-        });
-    }
+    // Written even when a queued write already shows it, or the agent never hears of it.
+    let signed = ctx.clone();
+    ctx.settings.update(cx, |s, cx| {
+        s.save_then(
+            move |a| f(&mut a.providers),
+            move |cx| reauth::succeeded(&signed, harness, cx),
+            cx,
+        )
+    });
 }
 
 fn changes(ctx: &Ctx, cx: &App, f: &impl Fn(&mut ProviderSettings)) -> bool {

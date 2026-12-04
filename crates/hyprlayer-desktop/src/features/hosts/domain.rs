@@ -253,7 +253,6 @@ pub fn active(file: &HostsFile) -> Option<&str> {
         .then_some(active)
 }
 
-/// `serversHeadline`.
 pub fn servers_headline(rows: &[ServerRow]) -> String {
     let total = rows.len();
     let s = if total == 1 { "" } else { "s" };

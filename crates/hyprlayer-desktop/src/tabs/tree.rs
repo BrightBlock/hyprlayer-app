@@ -204,6 +204,15 @@ struct Rect {
     h: f32,
 }
 
+impl Rect {
+    const UNIT: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+}
+
 impl Layout {
     pub fn leaves(&self) -> Vec<u32> {
         match self {
@@ -284,6 +293,13 @@ impl Layout {
             return Some(heir);
         }
         a.remove(target).or_else(|| b.remove(target))
+    }
+
+    /// The fraction of the pane area's width and height that `pane` lays out in.
+    pub fn share(&self, pane: u32) -> Option<(f32, f32)> {
+        let mut rects = BTreeMap::new();
+        self.rects(Rect::UNIT, &mut rects);
+        rects.get(&pane).map(|r| (r.w, r.h))
     }
 
     fn rects(&self, r: Rect, out: &mut BTreeMap<u32, Rect>) {
@@ -607,15 +623,7 @@ impl WsTabs {
     /// `focusPaneInDirection` over the panes laid out in a unit square.
     pub fn focus_side(&mut self, side: Side) -> bool {
         let mut rects = BTreeMap::new();
-        self.layout.rects(
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            },
-            &mut rects,
-        );
+        self.layout.rects(Rect::UNIT, &mut rects);
         let Some(cur) = rects.get(&self.focused).copied() else {
             return false;
         };
@@ -734,6 +742,19 @@ mod tests {
     fn a_pane_splits_only_when_both_halves_keep_their_hard_floor() {
         assert!(can_split_extent(328.));
         assert!(!can_split_extent(327.));
+    }
+
+    #[test]
+    fn a_panes_share_is_its_place_in_the_layout() {
+        let layout = Layout::Split {
+            dir: Dir::Row,
+            ratio: 0.25,
+            a: Box::new(Layout::Leaf(1)),
+            b: Box::new(Layout::Leaf(2)),
+        };
+        assert_eq!(layout.share(1), Some((0.25, 1.0)));
+        assert_eq!(layout.share(2), Some((0.75, 1.0)));
+        assert_eq!(layout.share(3), None);
     }
 
     #[test]

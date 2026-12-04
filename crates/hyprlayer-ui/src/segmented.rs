@@ -27,7 +27,7 @@ pub fn segment(id: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div>
         .typed(Type::Ui)
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(t.accent))
+        .focus_visible(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .map(|el| match on {
             true => el
