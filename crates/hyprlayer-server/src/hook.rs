@@ -504,6 +504,9 @@ impl<'a> Guard<'a> {
 
     /// The file tools write in the Lead's own worktrees and, unless it's a patch, claude's memory.
     fn may_edit(&self, path: &Path, memory: bool) -> bool {
+        if self.hard_linked_into_shared(path) {
+            return false;
+        }
         let in_memory = || {
             let memory_dir = self.roots.as_ref().and_then(|r| r.memory_dir.as_ref());
             memory && memory_dir.is_some_and(|dir| resolve(path).starts_with(dir))
@@ -602,13 +605,16 @@ impl<'a> Guard<'a> {
                     };
                     for entry in entries.flatten() {
                         let candidate = entry.path();
-                        if std::fs::metadata(&candidate)
+                        if std::fs::symlink_metadata(&candidate)
                             .map(|meta| (meta.dev(), meta.ino()) == identity)
                             .unwrap_or(false)
                         {
                             return true;
                         }
-                        if candidate.is_dir() {
+                        if std::fs::symlink_metadata(&candidate)
+                            .map(|meta| meta.file_type().is_dir())
+                            .unwrap_or(false)
+                        {
                             pending.push(candidate);
                         }
                     }
@@ -751,14 +757,16 @@ impl<'g> Walk<'g> {
             return false;
         }
         let paths = positionals(args, &[]);
-        let Some((source, target)) = paths
+        let Some((_, target)) = paths
             .first()
             .zip(paths.last())
             .filter(|(source, target)| source != target)
         else {
             return false;
         };
-        self.guard.place(&self.at.join(source)) == Place::Shared
+        paths[..paths.len() - 1]
+            .iter()
+            .any(|source| self.guard.place(&self.at.join(source)) == Place::Shared)
             && self.guard.place(&self.at.join(target)) == Place::Owned
     }
 
@@ -1019,6 +1027,7 @@ fn changes_shared_git(sub: &str, rest: &[String]) -> bool {
             .first()
             .is_some_and(|verb| REMOTE_WRITES.contains(verb)),
         "tag" => tag_writes(rest),
+        "stash" => true,
         _ => false,
     }
 }
@@ -1722,6 +1731,7 @@ mod tests {
             "git branch -D main",
             "git branch -f main HEAD",
             "git branch -m main old",
+            "git stash push -m save",
             "git config user.email x@y",
             "git config --unset core.hooksPath",
             "git config set core.hooksPath /tmp",
@@ -1792,6 +1802,19 @@ mod tests {
                 &p.outside
             )
             .is_some());
+        assert!(p
+            .bash(
+                &format!(
+                    "ln {}/other {}/README.md {}/multi",
+                    p.outside.display(),
+                    p.repo.display(),
+                    p.wt.display()
+                ),
+                &p.outside
+            )
+            .is_some());
+        std::fs::hard_link(p.repo.join("README.md"), p.memory.join("README.md")).unwrap();
+        assert!(p.edit(&p.memory.join("README.md")).is_some());
         assert_eq!(p.bash("ln -s ../repo/README.md link", &p.wt), None);
     }
 

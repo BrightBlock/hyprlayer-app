@@ -194,6 +194,8 @@ fn msys_program(path: &str) -> String {
 /// Runs `-c` hooks without codex's trust review; the TUI's flag, wherever the hooks are set.
 pub const CODEX_HOOK_TRUST: &str = "--dangerously-bypass-hook-trust";
 
+pub const CLAUDE_HOOK_FAILURE_MIN: [u64; 3] = [2, 1, 295];
+
 /// hyprlayer's bar replaces codex's footer; only `N% context left` remains, which no key hides.
 /// TUI-side only: on an embedded launch any `-c` adds a startup warning to the footer instead.
 pub const CODEX_REMOTE_FOOTER: [&str; 4] = [
