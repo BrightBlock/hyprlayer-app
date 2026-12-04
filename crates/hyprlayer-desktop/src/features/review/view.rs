@@ -1013,7 +1013,6 @@ fn strip(
         .children(plan)
 }
 
-/// `closeReview`: back to the chat.
 /// The plan doc's name, which opens it in the Library with this project to go back to.
 fn plan_link(
     path: String,
@@ -1043,6 +1042,7 @@ fn plan_link(
     )
 }
 
+/// `closeReview`: back to the chat.
 fn back(nav: gpui::WeakEntity<crate::navigation::Navigation>, t: &Tokens) -> impl IntoElement {
     let (ink, ink_dim) = (t.ink, t.ink_dim);
     tracked(
