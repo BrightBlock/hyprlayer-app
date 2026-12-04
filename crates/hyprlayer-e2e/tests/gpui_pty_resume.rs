@@ -179,10 +179,10 @@ fn gpui_pty_resume() {
             .await;
         !tool_failed(&result)
     });
-    let relaunched = io
-        .handle()
-        .block_on(eventually(RESUME_WAIT, || log.join("argv").is_file()));
-    let resumed = flag(&lines(&log.join("argv")), "--resume") == Some(session.clone());
+    let resumed = io.handle().block_on(eventually(RESUME_WAIT, || {
+        flag(&lines(&log.join("argv")), "--resume").as_ref() == Some(&session)
+    }));
+    let relaunched = log.join("argv").is_file();
     let back = io
         .handle()
         .block_on(until_within(RESUME_WAIT, || live(&client, &term)));
@@ -191,9 +191,16 @@ fn gpui_pty_resume() {
         sent && relaunched && resumed && back,
         json!({ "sent": sent, "relaunched": relaunched, "resumed": resumed, "back": back }),
     );
-    io.handle().block_on(type_line(&client, &term, "stream"));
+    let (ready, _) = shell.wait(SETTLE, |d| {
+        screen_has(d, &key, "Try \"work\"")
+            && !screen_has(d, &key, "line 29")
+            && tab(d, &key).is_some_and(|t| t["view"]["exited"].is_null())
+    });
+    if ready {
+        io.handle().block_on(type_line(&client, &term, "stream"));
+    }
     let (follows, d) = shell.wait(SETTLE, |d| {
-        screen_has(d, &key, "line 29") && !screen_has(d, &key, EXITED)
+        ready && screen_has(d, &key, "line 29") && !screen_has(d, &key, EXITED)
     });
     j.guard(
         "the tab shows the resumed process's output, not the old one's exit",
@@ -206,10 +213,10 @@ fn gpui_pty_resume() {
     let pressed = select(&mut shell, &key)
         && shell.wait(SETTLE, |d| painted(d, "status:restart")).0
         && shell.click("status:restart");
-    let relaunched = io
-        .handle()
-        .block_on(eventually(RESUME_WAIT, || log.join("argv").is_file()));
-    let resumed = flag(&lines(&log.join("argv")), "--resume") == Some(session.clone());
+    let resumed = io.handle().block_on(eventually(RESUME_WAIT, || {
+        flag(&lines(&log.join("argv")), "--resume").as_ref() == Some(&session)
+    }));
+    let relaunched = log.join("argv").is_file();
     let kept = io.handle().block_on(until(|| async {
         agent(&client, &term).await.is_some_and(|a| {
             !matches!(a.state, PtyAgentState::Exited | PtyAgentState::Starting)
@@ -231,9 +238,17 @@ fn gpui_pty_resume() {
             "toast": toast["message"],
         }),
     );
-    io.handle().block_on(type_line(&client, &term, "stream"));
+    // The server can list the process before the tab has attached to its new stream.
+    let (ready, _) = shell.wait(SETTLE, |d| {
+        screen_has(d, &key, "Try \"work\"")
+            && !screen_has(d, &key, "line 29")
+            && tab(d, &key).is_some_and(|t| t["view"]["exited"].is_null())
+    });
+    if ready {
+        io.handle().block_on(type_line(&client, &term, "stream"));
+    }
     let (follows, d) = shell.wait(SETTLE, |d| {
-        screen_has(d, &key, "line 29") && !screen_has(d, &key, EXITED)
+        ready && screen_has(d, &key, "line 29") && !screen_has(d, &key, EXITED)
     });
     j.guard(
         "the tab shows the relaunched process",

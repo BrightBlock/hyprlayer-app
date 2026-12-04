@@ -627,16 +627,26 @@ impl PtyControls {
             );
             return;
         }
+        let shown = f
+            .shown
+            .as_ref()
+            .map(|view| (view.downgrade(), view.read(cx).stream_generation()));
         let done = io.spawn(async move {
             // server-compat: gated on pty_restart
             client.restart_pty_agent(terminal).await
         });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Err(e)) = done.await {
+        cx.spawn(async move |this, cx| match done.await {
+            Ok(Ok(())) => {
+                if let Some((view, generation)) = shown {
+                    let _ = view.update(cx, |v, cx| v.follow_restart(generation, cx));
+                }
+            }
+            Ok(Err(e)) => {
                 let _ = this.update(cx, |this, cx| {
                     this.toast(&format!("Agent not restarted: {}", e.message), cx)
                 });
             }
+            Err(_) => {}
         })
         .detach();
     }
