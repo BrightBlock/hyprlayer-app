@@ -51,6 +51,15 @@ pub fn bare(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Di
     frame(id, variant, cx)
 }
 
+/// The webview's `disabled:opacity-50` on an accent fill. GPUI fades each primitive on its own, so
+/// element opacity would leave the label lighter than the group fade does.
+pub fn faded_primary<E: Styled>(el: E, cx: &App) -> E {
+    let t = tokens(cx);
+    el.bg(t.accent.opacity(0.5))
+        .border_color(gpui::transparent_black())
+        .text_color(t.panel.blend(t.accent_ink.opacity(0.5)))
+}
+
 fn frame(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
     let base = div()
@@ -155,7 +164,7 @@ pub fn web_button_state(
         .border_1()
         .font_weight(FontWeight::MEDIUM)
         .when(!inert, |b| b.cursor_pointer())
-        .when(inert, |b| b.opacity(0.5));
+        .when(inert && look != Look::Primary, |b| b.opacity(0.5));
     let (border, bg, ink, hover) = match look {
         Look::Primary => (t.accent, Some(t.accent), t.accent_ink, t.accent_hover),
         Look::Ghost => (t.edge, Some(t.panel_2), t.ink, t.edge.opacity(0.6)),
@@ -165,6 +174,7 @@ pub fn web_button_state(
         .when_some(bg, |b, bg| b.bg(bg))
         .text_color(ink)
         .when(!inert, |b| b.hover(move |s| s.bg(hover)))
+        .when(inert && look == Look::Primary, |b| faded_primary(b, cx))
         .when(busy, |b| b.child(spinner(spin, ink)))
         .child(label.into())
 }
@@ -209,6 +219,5 @@ pub fn primary(button: Button, disabled: bool, cx: &App) -> Button {
     if !disabled {
         return button;
     }
-    let t = tokens(cx);
-    button.bg(t.accent).text_color(t.accent_ink).opacity(0.5)
+    faded_primary(button, cx)
 }
