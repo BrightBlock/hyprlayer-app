@@ -269,10 +269,19 @@ impl AgentControlService<'_> {
             );
         }
         let launched = sessions.launch_and_converse(started.launch, author).await;
-        if let (Err(_), Some(handoff)) = (&launched, handoff) {
-            // So the next message switches again, from the Lead that still works.
-            self.take_back_lead(project_path, handoff).await?;
-            sessions.set_archived(&id, true).await?;
+        match (&launched, handoff) {
+            // So the next message switches again, from the Lead that still works. The row is
+            // archived straight in the store: its failed start may not have settled yet.
+            (Err(_), Some(handoff)) => {
+                let db = self.runtime.db.clone();
+                let failed = id.clone();
+                blocking(move || db.set_session_archived(&failed, true)).await?;
+                self.take_back_lead(project_path, handoff).await?;
+            }
+            (Ok(()), Some(handoff)) if sessions.is_live(&handoff.from).await => {
+                sessions.kill(&handoff.from).await?;
+            }
+            _ => {}
         }
         launched.map(|()| id)
     }
@@ -301,16 +310,13 @@ impl AgentControlService<'_> {
         ))
     }
 
-    /// Stops `from` for good and gives `to` the agents it spawned, live or stopped, and its
-    /// worktrees. The caller holds the project's Lead lock, which delivery of reports waits on.
+    /// Keeps reports from reviving `from` and gives `to` the agents it spawned, live or stopped,
+    /// and its worktrees. `from` keeps running until `to` has launched. The caller holds the
+    /// project's Lead lock, which delivery of reports waits on.
     async fn hand_over_lead(&self, project: &str, from: &str, to: &str) -> Result<LeadHandoff> {
-        let sessions = self.runtime.sessions();
         let db = self.runtime.db.clone();
         let stopped = from.to_string();
         blocking(move || db.set_session_person_stopped(&stopped, true)).await?;
-        if sessions.is_live(from).await {
-            sessions.kill(from).await?;
-        }
         let db = self.runtime.db.clone();
         let (old, new) = (from.to_string(), to.to_string());
         let handoff = blocking(move || db.hand_over_lead(&old, &new)).await?;

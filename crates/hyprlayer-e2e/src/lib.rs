@@ -5,6 +5,7 @@ pub mod agent_stub;
 pub mod claude_stubs;
 mod cli_assets;
 pub mod cloud;
+pub mod codex_lead_stub;
 pub mod containers;
 #[cfg(feature = "gpui")]
 pub mod desktop;

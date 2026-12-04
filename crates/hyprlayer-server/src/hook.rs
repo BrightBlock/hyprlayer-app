@@ -396,9 +396,8 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
             let scope = tokio::time::timeout(SCOPE_BUDGET, crate::mcp::lead_write_scope())
                 .await
                 .ok()
-                .flatten()
-                .unwrap_or_default();
-            Guard::new(checkout, Some(&scope), &env).refusal(&raw, codex)
+                .flatten();
+            Guard::new(checkout, scope.as_ref(), &env).refusal(&raw, codex)
         }
     };
     let answer = match reason {
