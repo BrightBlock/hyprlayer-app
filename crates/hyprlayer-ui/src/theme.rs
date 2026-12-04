@@ -126,6 +126,13 @@ pub struct Stages {
 }
 
 impl Stages {
+    pub fn of(mode: Mode) -> Self {
+        match mode {
+            Mode::Dark => Self::dark(),
+            Mode::Light => Self::light(),
+        }
+    }
+
     pub fn dark() -> Self {
         Self {
             research: c(0x38bdf8),
@@ -189,7 +196,7 @@ impl Tokens {
             attention: c(0xd4a056),
             handoff: c(0xfb923c),
             ship: c(0x34d399),
-            commit: c(0x2dd4bf),
+            commit: Stages::dark().commit,
             stages: Stages::dark(),
             nebula: Nebula::of(hex7(NEBULA_DARK)),
             tints: Tints {
@@ -235,7 +242,7 @@ impl Tokens {
             attention: c(0xb45309),
             handoff: c(0xc2410c),
             ship: c(0x047857),
-            commit: c(0x0f766e),
+            commit: Stages::light().commit,
             stages: Stages::light(),
             nebula: Nebula::of(hex7(NEBULA_LIGHT)),
             tints: Tints::light(),
@@ -411,6 +418,7 @@ impl Tokens {
                 hex3(0xd4a056),
             ]
         };
+        let stages = Stages::of(if light { Mode::Light } else { Mode::Dark });
         Self {
             surface: rgb3(p.surface),
             panel: rgb3(p.panel),
@@ -436,15 +444,11 @@ impl Tokens {
             diff_del: rgb3(bad),
             brand: rgb3(p.brand),
             brand_soft: rgb3(p.brand_soft),
-            commit: c(if light { 0x0f766e } else { 0x2dd4bf }),
+            // A palette sets neither `--color-ship` nor `--color-commit`.
+            commit: stages.commit,
             attention: rgb3(attention),
             handoff: rgb3(hex3(if light { 0xc2410c } else { 0xfb923c })),
-            // A palette sets neither `--color-ship` nor `--color-commit`.
-            stages: if light {
-                Stages::light()
-            } else {
-                Stages::dark()
-            },
+            stages,
             nebula: Nebula::of(p.nebula),
             tints: if light {
                 Tints::light()
