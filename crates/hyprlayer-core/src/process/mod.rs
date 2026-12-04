@@ -559,10 +559,21 @@ impl SupervisedChild {
 /// kill-on-close job — OpenSSH makes one per session — takes the "orphan" down
 /// with its parent. `CREATE_BREAKAWAY_FROM_JOB` leaves the job too, and a job
 /// that forbids breakaway fails the spawn outright, hence the retry.
+///
+/// On Unix the child gets its own session, not just a process group: a group
+/// left in a terminal's session is a background job there, and the server's
+/// `bash -lic` PATH probe answers that with `SIGTTIN` to the whole group,
+/// freezing the server when the app was started from a terminal.
 pub fn spawn_orphan(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
     #[cfg(unix)]
     {
-        cmd.process_group(0);
+        // SAFETY: setsid is async-signal-safe and touches no parent state.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
         cmd.spawn()
     }
 
@@ -688,5 +699,17 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(gone, "backgrounded child {pid} survived the timeout");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn orphan_leads_its_own_session() {
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 5"]).kill_on_drop(true);
+        let child = spawn_orphan(&mut cmd).unwrap();
+        let pid = child.id().unwrap() as libc::pid_t;
+
+        assert_eq!(unsafe { libc::getsid(pid) }, pid);
+        assert_ne!(unsafe { libc::getsid(0) }, pid);
     }
 }
