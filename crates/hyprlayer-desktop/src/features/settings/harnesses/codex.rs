@@ -22,12 +22,14 @@ use super::super::binaries::BinaryCard;
 use super::super::store;
 use super::super::ui::{self, Choice, Pick};
 use super::super::Ctx;
+use super::super::HarnessTab;
 use super::models::codex_efforts;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     auth_card, binary, binary_card, call_in, counted_title, detail_rows, disclosure, docs,
-    error_note, install_badge, installed, intro, item_row, link, loading, on, patch, primary,
-    providers, query, query_dump, refresh_settings, reveal_binary, run_in_terminal, spinning, Op,
+    error_note, install_badge, installed, intro, item_row, link, loading, login, login_button, on,
+    patch, primary, providers, query, query_dump, reauth, refresh_settings, reveal_binary,
+    spinning, Op,
 };
 use crate::catalog::{codex_stale, unique};
 use crate::query::Query;
@@ -140,6 +142,7 @@ impl CodexTab {
                 if this.login.land(result).is_some() {
                     this.key.update(cx, |i, cx| i.set_value("", window, cx));
                     this.reprobe(cx);
+                    reauth::succeeded(&this.ctx, HarnessTab::Codex, cx);
                 }
                 cx.notify();
             },
@@ -147,6 +150,20 @@ impl CodexTab {
             cx,
         );
         cx.notify();
+    }
+
+    fn run_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (ctx, this) = (self.ctx.clone(), cx.weak_entity());
+        let spec = login::Spec {
+            title: "Sign in to Codex",
+            command: "codex login",
+            tail: "in a terminal; it opens a browser to finish signing in.",
+        };
+        let signed_in = move |cx: &mut App| {
+            let _ = this.update(cx, |t, cx| t.reprobe(cx));
+            reauth::succeeded(&ctx, HarnessTab::Codex, cx);
+        };
+        login::open(&self.ctx, spec, signed_in, window, cx);
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
@@ -293,8 +310,12 @@ impl CodexTab {
                         cx,
                     ))
                 })
-                // G5: "Run codex login" opens `codex login` in an embedded terminal.
-                .child(run_in_terminal("codex login", cx)),
+                .child(login_button(
+                    "settings:harness:codex:login",
+                    "Run codex login",
+                    on(&this, |t, window, cx| t.run_login(window, cx)),
+                    cx,
+                )),
             Mode::ApiKey => {
                 let blank = self.key.read(cx).value().trim().is_empty();
                 div()

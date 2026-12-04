@@ -542,6 +542,19 @@
       ]
     },
     {
+      "step": "Harnesses: Run claude login opens a sign-in terminal, and Escape closes it",
+      "guards": [
+        {
+          "guard": "the sign-in dialog opens its terminal, then closes",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "closed": true
+          }
+        }
+      ]
+    },
+    {
       "step": "a settings RPC between two patches lands in order",
       "guards": [
         {

@@ -35,7 +35,7 @@ use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
-use crate::features::settings::{HarnessTab, Section};
+use crate::features::settings::HarnessTab;
 use crate::features::statusbar::controls::Picks;
 use crate::features::system::notifications;
 use crate::features::terminal::TERMINAL;
@@ -725,22 +725,31 @@ impl SessionTab {
         let composer = view.read(cx).composer.clone();
         self.follow(&composer, window, cx);
         let transcript = view.read(cx).transcript.clone();
+        let session = model.read(cx).id().to_string();
         self._model = vec![
-            cx.observe(&model, |this, _, cx| {
+            cx.observe(&model, |this, model, cx| {
+                if let (true, Some(nav)) = (
+                    model.read(cx).sign_in_card_closed(),
+                    this.shared.navigation.upgrade(),
+                ) {
+                    let id = model.read(cx).id().to_string();
+                    nav.update(cx, |n, cx| n.forget_reauth(&id, cx));
+                }
                 this.attach_handoff(cx);
                 cx.notify()
             }),
             // The index can prove a shell write after the model last changed.
             cx.observe_global::<super::written::Written>(|this, cx| this.attach_handoff(cx)),
-            cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
+            cx.subscribe(&transcript, move |this, _, event: &TranscriptEvent, cx| {
                 let Some(nav) = this.shared.navigation.upgrade() else {
                     return;
                 };
                 match event {
                     TranscriptEvent::OpenSettings(harness) => {
                         let harness = harness.map(HarnessTab::from);
+                        let session = session.clone();
                         cx.defer(move |cx| {
-                            nav.update(cx, |n, cx| n.open_settings(Section::Harnesses, harness, cx))
+                            nav.update(cx, |n, cx| n.begin_reauth(session, harness, cx))
                         });
                     }
                     TranscriptEvent::OpenSender(id) => {
