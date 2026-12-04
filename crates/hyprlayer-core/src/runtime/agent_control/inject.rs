@@ -156,7 +156,7 @@ pub fn lead_guard_hooks(ctl: &Path, checkout: &str) -> serde_json::Value {
     let command = format!("{} lead-guard {}", quoted_ctl(ctl), sh_quote(checkout));
     serde_json::json!({ "PreToolUse": [{
         "matcher": "Bash|Edit|Write|NotebookEdit",
-        "hooks": [{ "type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECS }],
+        "hooks": [{ "type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECS, "onFailure": "block" }],
     }] })
 }
 
