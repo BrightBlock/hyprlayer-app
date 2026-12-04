@@ -102,10 +102,17 @@ pub struct BinaryFingerprint {
     modified: Option<std::time::SystemTime>,
 }
 
+/// A probe's answer and the file it was asked of.
+#[derive(Clone)]
+struct Probed {
+    status: BinaryStatus,
+    file: Option<BinaryFingerprint>,
+}
+
 pub struct BinaryResolver {
     augmented_path: RwLock<OsString>,
     overrides: RwLock<HashMap<BinaryKind, PathBuf>>,
-    cache: RwLock<HashMap<BinaryKind, BinaryStatus>>,
+    cache: RwLock<HashMap<BinaryKind, Probed>>,
     generation: AtomicU64,
     cwd: PathBuf,
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -214,18 +221,30 @@ impl BinaryResolver {
     }
 
     pub async fn status(&self, kind: BinaryKind) -> BinaryStatus {
-        // A missing optional tool is looked for again, since the rescan loop covers only
-        // required ones. Finding nothing runs no process.
         let cached = self.cache.read().await.get(&kind).cloned();
-        if let Some(found) = cached.filter(|s| !(s.optional && s.state == BinaryState::Missing)) {
-            return found;
+        if let Some(hit) = cached {
+            if self.still_holds(kind, &hit).await {
+                return hit.status;
+            }
         }
         let generation = self.generation.load(Ordering::SeqCst);
+        let file = self.fingerprint(kind).await;
         let status = self.probe(kind).await;
         if generation == self.generation.load(Ordering::SeqCst) {
-            self.cache.write().await.insert(kind, status.clone());
+            let probed = Probed {
+                status: status.clone(),
+                file,
+            };
+            self.cache.write().await.insert(kind, probed);
         }
         status
+    }
+
+    /// The rescan loop watches only required tools, so an optional one's answer holds only
+    /// while the file it came from is unchanged, and a missing one is always looked for
+    /// again. Neither look runs a process.
+    async fn still_holds(&self, kind: BinaryKind, hit: &Probed) -> bool {
+        !kind.optional() || (hit.file.is_some() && hit.file == self.fingerprint(kind).await)
     }
 
     pub async fn status_all(&self) -> Vec<BinaryStatus> {
@@ -693,6 +712,31 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&not_executable);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_optional_tool_upgraded_or_removed_outside_is_seen() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("codex");
+        let install = |version: &str| {
+            std::fs::write(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let resolver = BinaryResolver::initialize(&real_environment(), HashMap::new());
+        resolver
+            .set_override(BinaryKind::Codex, Some(bin.clone()))
+            .await;
+        let state = || async { resolver.status(BinaryKind::Codex).await.state };
+
+        assert_eq!(state().await, BinaryState::Missing);
+        install("0.1.0");
+        assert!(matches!(state().await, BinaryState::TooOld { .. }));
+        install("999.0.0");
+        assert_eq!(state().await, BinaryState::Ok);
+        std::fs::remove_file(&bin).unwrap();
+        assert_eq!(state().await, BinaryState::Missing);
     }
 
     #[tokio::test]
