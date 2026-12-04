@@ -230,8 +230,19 @@ impl CodexDriver {
         Ok(json!({ "hooks.state": { (key): { "trusted_hash": hash, "enabled": true } } }))
     }
 
-    async fn verify_lead(&self, lead: &LeadSandbox, thread: &Value, thread_id: &str) -> Result<()> {
-        if !lead_sandbox_matches(&thread["sandbox"], &lead.writable)
+    async fn verify_lead(
+        &self,
+        lead: &LeadSandbox,
+        env: &[(String, String)],
+        thread: &Value,
+        thread_id: &str,
+    ) -> Result<()> {
+        let tmpdir = env
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "TMPDIR")
+            .map(|(_, dir)| Path::new(dir));
+        if !lead_sandbox_matches(&thread["sandbox"], &lead.writable, tmpdir)
             || thread["activePermissionProfile"]["id"] != LEAD_PROFILE
             || thread["approvalPolicy"] != "never"
         {
@@ -289,7 +300,8 @@ impl CodexDriver {
             })?
             .to_string();
         if let Some(lead) = &config.lead {
-            self.verify_lead(lead, &result, &thread_id).await?;
+            self.verify_lead(lead, &config.env, &result, &thread_id)
+                .await?;
         }
         let model = result
             .get("model")
@@ -843,12 +855,15 @@ impl LeadSandbox {
     }
 }
 
-/// The posture codex reports for the thread: writes in exactly `roots`, the temp folders excluded.
-fn lead_sandbox_matches(sandbox: &Value, roots: &[PathBuf]) -> bool {
+/// The posture codex reports for the thread: writes in exactly `roots`, no other temp folder.
+fn lead_sandbox_matches(sandbox: &Value, roots: &[PathBuf], tmpdir: Option<&Path>) -> bool {
+    // codex stops reporting `$TMPDIR` as excluded once the profile writes it, as it does a scratch.
+    let tmpdir_confined = sandbox["excludeTmpdirEnvVar"] == true
+        || tmpdir.is_some_and(|dir| roots.iter().any(|root| root == dir));
     let reported = sandbox["writableRoots"].as_array();
     sandbox["type"] == "workspaceWrite"
         && sandbox["networkAccess"] == true
-        && sandbox["excludeTmpdirEnvVar"] == true
+        && tmpdir_confined
         && sandbox["excludeSlashTmp"] == true
         && reported.is_some_and(|reported| {
             reported.len() == roots.len()
@@ -1188,7 +1203,16 @@ mod tests {
             "excludeTmpdirEnvVar": true,
             "excludeSlashTmp": true,
         });
-        assert!(lead_sandbox_matches(&applied, &roots));
+        assert!(lead_sandbox_matches(&applied, &roots, None));
+        let mut scratch_as_tmpdir = applied.clone();
+        scratch_as_tmpdir["excludeTmpdirEnvVar"] = json!(false);
+        for (tmpdir, accepted) in [("/scratch", true), ("/elsewhere", false)] {
+            let tmpdir = Some(Path::new(tmpdir));
+            assert_eq!(
+                lead_sandbox_matches(&scratch_as_tmpdir, &roots, tmpdir),
+                accepted
+            );
+        }
         for (key, loosened) in [
             ("type", json!("dangerFullAccess")),
             ("writableRoots", json!(["/wt", "/scratch", "/main"])),
@@ -1199,7 +1223,7 @@ mod tests {
         ] {
             let mut sandbox = applied.clone();
             sandbox[key] = loosened;
-            assert!(!lead_sandbox_matches(&sandbox, &roots), "{key}");
+            assert!(!lead_sandbox_matches(&sandbox, &roots, None), "{key}");
         }
     }
 

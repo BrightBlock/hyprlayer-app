@@ -66,6 +66,8 @@ fn app_server(args: &[String]) {
         .filter(|(_, access)| access.as_str() == Some("write"))
         .map(|(path, _)| path)
         .collect();
+    // As codex does, `$TMPDIR` counts as excluded only while the profile does not write it.
+    let tmpdir_excluded = std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
     let mut trusted = false;
     let mut turns = 0;
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -100,7 +102,7 @@ fn app_server(args: &[String]) {
                         "type": "workspaceWrite",
                         "writableRoots": roots,
                         "networkAccess": true,
-                        "excludeTmpdirEnvVar": true,
+                        "excludeTmpdirEnvVar": tmpdir_excluded,
                         "excludeSlashTmp": true,
                     },
                 })
