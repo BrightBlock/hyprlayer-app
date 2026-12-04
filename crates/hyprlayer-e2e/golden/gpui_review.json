@@ -329,6 +329,19 @@
           "evidence": {}
         }
       ]
+    },
+    {
+      "step": "a review asked for another workstream goes to it, then to the file asked for",
+      "guards": [
+        {
+          "guard": "the app moves to the asked workstream and opens its review on the asked file",
+          "ok": true,
+          "evidence": {
+            "arrived": true,
+            "selected": "src/calc.rs"
+          }
+        }
+      ]
     }
   ]
 }

@@ -12,6 +12,7 @@ use std::time::Duration;
 use gpui::AppContext as _;
 use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewVerdict};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewView};
+use hyprlayer_desktop::features::review::{request_open_at, Goto};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -703,6 +704,36 @@ fn gpui_review() {
         "with no harness to launch (unix), the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
         relaunched,
         json!({}),
+    );
+
+    j.step("a review asked for another workstream goes to it, then to the file asked for");
+    let other = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Elsewhere"));
+    let elsewhere = PathBuf::from(text(&other, "/item/worktreePath"));
+    write(&elsewhere, README, README_EDIT);
+    write(&elsewhere, CALC, CALC_EDIT);
+    let other = text(&other, "/item/id");
+    j.alias(&other, "$OTHER");
+    let listed = format!("workstreams:{other}");
+    let (known, before) = shell.wait(SETTLE, |d| painted(d, &listed));
+    let target = other.clone();
+    shell.nav(move |n, _, cx| {
+        if let Some(w) = n.workstream(&target, cx) {
+            let goto = Goto {
+                file: Some(CALC.into()),
+                ..Goto::default()
+            };
+            request_open_at(&w.item, goto, cx);
+        }
+    });
+    let (arrived, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(other) && review(d)["selected"] == json!(CALC)
+    });
+    j.guard(
+        "the app moves to the asked workstream and opens its review on the asked file",
+        known && before["shell"]["route"]["workstream"] != json!(other) && arrived,
+        json!({ "arrived": arrived, "selected": review(&d)["selected"] }),
     );
 
     shell.quit();
