@@ -55,8 +55,9 @@ usage() {
     '  --ref <ref>           track something else (a branch, tag, SHA)' \
     '  --no-fetch            use what is already fetched (offline)' \
     '  --no-version-suffix   build a bare x.y.z' \
-    '  --remote <ssh-host>   also install this commit on a Linux host and share its' \
-    '                        server (repeatable; the host must pin this profile)' \
+    '  --remote <ssh-host>   also build this commit'"'"'s server (only the server) on a' \
+    '                        Linux host and share it (repeatable; the host must pin' \
+    '                        this profile)' \
     '  --restart-when-idle   stop the running server once nothing runs on it, so the' \
     '                        app reconnects to the new one (waits in the background)' \
     '  --uninstall           remove the install (keeps its data dir)'

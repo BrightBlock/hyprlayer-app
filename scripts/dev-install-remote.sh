@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# dev-install-*.sh --remote: installs the same commit on a Linux host and makes
+# dev-install-*.sh --remote: builds the same commit's server on a Linux host (only the
+# server: the host is usually headless, and an app there would start its own) and makes
 # its server that host's version-keyed slot and this app's cached copy, so both
 # apps share one daemon. The host alias must pin this app's profile (forced
 # command), or stopping its server would end the release profile's sessions.
@@ -39,10 +40,10 @@ UNAME="$(sed -n 2p <<<"$PROBE")"
   || die "$HOST runs commands in the '${PROFILE:-default}' profile, not $APP_ID — give it a key whose forced command exports HYPRLAYER_APP_{CONFIG,DATA,LOG}_DIR for $APP_ID"
 [[ "$UNAME" == "Linux x86_64" ]] || die "$HOST is '$UNAME'; only $TRIPLE hosts are supported"
 
-step "Running dev-install-linux.sh on $HOST at ${REF:0:7}"
+step "Running dev-install-linux.sh --server-only on $HOST at ${REF:0:7}"
 ssh "$HOST" 'mkdir -p ~/.cache && cat > ~/.cache/dev-install-linux.sh' < "$SCRIPT"
 # shellcheck disable=SC2029  # the arguments are meant to expand on this side.
-ssh "$HOST" "bash -lc 'bash ~/.cache/dev-install-linux.sh --ref $REF ${PASS[*]:-} </dev/null'" \
+ssh "$HOST" "bash -lc 'bash ~/.cache/dev-install-linux.sh --server-only --ref $REF ${PASS[*]:-} </dev/null'" \
   || die "dev-install-linux.sh failed on $HOST (is ${REF:0:7} pushed?)"
 
 step "Installing its server as $HOST's $VERSION slot"

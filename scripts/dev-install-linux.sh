@@ -43,9 +43,12 @@ done
 GPUI_LIB="$PREFIX/lib/hyprlayer-dev-gpui"
 GPUI_STAMP="$CACHE_DIR/installed-gpui"
 GPUI_MANIFEST="$CACHE_DIR/installed-gpui.paths"
+# --server-only: what --remote runs on its hosts. Its own stamp, so it never vouches for an app install.
+SERVER_STAMP="$CACHE_DIR/installed-server"
 
 REF="origin/main"
 GPUI=0
+SERVER_ONLY=0
 FORCE=0
 FETCH=1
 UNINSTALL=0
@@ -63,12 +66,15 @@ usage() {
     '' \
     '  --gpui                the GPUI desktop ("Hyprlayer Dev GPUI") instead of the Tauri' \
     '                        app, on the same profile; with --uninstall, remove that one' \
+    '  --server-only         build and install only hyprlayer-server, no app (what' \
+    '                        --remote runs on its hosts; needs git, cargo and Zig)' \
     '  --force               rebuild even if the ref has not moved' \
     '  --ref <ref>           track something else (a branch, tag, SHA)' \
     '  --no-fetch            use what is already fetched (offline)' \
     '  --no-version-suffix   build a bare x.y.z' \
-    '  --remote <ssh-host>   also install this commit on a Linux host and share its' \
-    '                        server (repeatable; the host must pin this profile)' \
+    '  --remote <ssh-host>   also build this commit'"'"'s server (only the server) on a' \
+    '                        Linux host and share it (repeatable; the host must pin' \
+    '                        this profile)' \
     '  --restart-when-idle   stop the running server once nothing runs on it, so the' \
     '                        app reconnects to the new one (waits in the background)' \
     '  --uninstall           remove the install (keeps its data dir)'
@@ -84,6 +90,7 @@ refresh_caches() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --gpui)      GPUI=1; shift ;;
+    --server-only) SERVER_ONLY=1; shift ;;
     --force)     FORCE=1; shift ;;
     --no-fetch)  FETCH=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
@@ -95,6 +102,14 @@ while [[ $# -gt 0 ]]; do
     *)           die "unknown argument: $1" ;;
   esac
 done
+
+[[ $SERVER_ONLY -eq 0 || ( $GPUI -eq 0 && $UNINSTALL -eq 0 && ${#REMOTES[@]} -eq 0 ) ]] \
+  || die "--server-only does not combine with --gpui, --uninstall or --remote"
+
+if [[ $SERVER_ONLY -eq 1 ]]; then
+  STAMP="$SERVER_STAMP"
+  INSTALLED_BIN="$INSTALLED_SERVER"
+fi
 
 if [[ $GPUI -eq 1 ]]; then
   STAMP="$GPUI_STAMP"
@@ -130,6 +145,7 @@ fi
 
 TOOLS=(git cargo pnpm node install)
 [[ $GPUI -eq 0 ]] || TOOLS=(git cargo rustc install)
+[[ $SERVER_ONLY -eq 0 ]] || TOOLS=(git cargo install)
 for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || die "missing required tool: $tool"
 done
@@ -176,10 +192,39 @@ restart_when_idle() {
   info "waits for 2 minutes with no working agent or script; log in $log"
 }
 
+server_version() {
+  sed -n 's/^version = "\(.*\)"$/\1/p' "$SRC_DIR/crates/hyprlayer-server/Cargo.toml" | head -n1
+}
+
+# Exactly one: sed would also rewrite a second `version = "..."` at column 0, a
+# future dependency block say.
+set_version() {
+  [[ "$(grep -c '^version = ".*"$' "$1")" -eq 1 ]] || die "expected exactly one version line in $1"
+  sed -i "s/^version = \".*\"$/version = \"$2\"/" "$1"
+}
+
+install_server_only() {
+  step "Building hyprlayer-server $(server_version) (release profile)"
+  info "target dir: $TARGET_DIR — first run is a cold build, later runs are incremental"
+  export CARGO_TARGET_DIR="$TARGET_DIR"
+  cargo build --release -p hyprlayer-server
+
+  step "Installing to $PREFIX"
+  mkdir -p "$PREFIX/bin"
+  # Renamed over, not written into: the server is usually running from here.
+  install -m 755 "$TARGET_DIR/release/hyprlayer-server" "$INSTALLED_SERVER.new"
+  mv -f "$INSTALLED_SERVER.new" "$INSTALLED_SERVER"
+  printf '%s\n' "$SHA" >"$STAMP"
+
+  step "Installed hyprlayer-server $(server_version)"
+  info "commit    $SHORT — $SUBJECT"
+  info "path      $INSTALLED_SERVER"
+}
+
 install_remotes() {
   [[ ${#REMOTES[@]} -gt 0 ]] || return 0
   local server_version flags=() host
-  server_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$SRC_DIR/crates/hyprlayer-server/Cargo.toml" | head -n1)"
+  server_version="$(server_version)"
   [[ $FORCE -eq 1 ]] && flags+=(--force)
   [[ $VERSION_SUFFIX -eq 0 ]] && flags+=(--no-version-suffix)
   for host in "${REMOTES[@]}"; do
@@ -273,7 +318,8 @@ fi
 # already contains. Take the newest tag instead, and keep the sha as build metadata
 # (`+`, not `-`) so semver reads it as equal to that release rather than older. The
 # commit count before the sha is what lets the app order two dev builds.
-VERSION="$(node -p 'require("./package.json").version')"
+VERSION="$(sed -nE 's/^  "version": "(.*)",$/\1/p' package.json)"
+[[ -n "$VERSION" ]] || die "no top-level version in package.json"
 LATEST_TAG="$(git -C "$SRC_DIR" tag --list 'v[0-9]*' --sort=-v:refname | head -1)"
 if [[ -n "$LATEST_TAG" ]]; then
   VERSION="$(printf '%s\n%s\n' "$VERSION" "${LATEST_TAG#v}" | sort -V | tail -1)"
@@ -282,6 +328,19 @@ if [[ $VERSION_SUFFIX -eq 1 ]]; then
   BUILD_VERSION="$VERSION+dev.$COMMITS.$SHORT"
 else
   BUILD_VERSION="$VERSION"
+fi
+
+# The app and the server's core crates report the workspace version; without this a
+# dev build claims to be the release it descends from. The server is versioned apart
+# from the app, and its version keys the remote install directory: without the same
+# +dev suffix it collides with the release.
+set_version Cargo.toml "$BUILD_VERSION"
+set_version crates/hyprlayer-server/Cargo.toml "$(server_version)${BUILD_VERSION#"$VERSION"}"
+
+if [[ $SERVER_ONLY -eq 1 ]]; then
+  install_server_only
+  restart_when_idle
+  exit 0
 fi
 
 OVERLAY="src-tauri/tauri.devinstall.conf.json"
@@ -305,38 +364,6 @@ APP_NAME="$APP_NAME" APP_ID="$APP_ID" BUILD_VERSION="$BUILD_VERSION" \
       app: { windows: [{ ...w, title: process.env.APP_NAME }, ...windows.slice(1)] },
       bundle: { createUpdaterArtifacts: false },
     }, null, 2) + "\n");
-
-    // The app reports the workspace version; without this a dev build claims to
-    // be the release it descends from.
-    const manifest = fs.readFileSync("Cargo.toml", "utf8");
-    // Exactly one, not at least one: `replace` without /g rewrites the *first*
-    // match, so a second `version = "..."` at column 0 — a future dependency
-    // block, say — would silently send this to the wrong line.
-    const hits = manifest.match(/^version = ".*"$/gm) ?? [];
-    if (hits.length !== 1) {
-      throw new Error(
-        `expected exactly one workspace version line in Cargo.toml, found ${hits.length}`,
-      );
-    }
-    fs.writeFileSync(
-      "Cargo.toml",
-      manifest.replace(/^version = ".*"$/m, `version = "${process.env.BUILD_VERSION}"`),
-    );
-
-    // The server is versioned apart from the app, and its version keys the remote
-    // install directory: without the same +dev suffix it collides with the release.
-    const serverToml = "crates/hyprlayer-server/Cargo.toml";
-    const server = fs.readFileSync(serverToml, "utf8");
-    const serverHits = server.match(/^version = ".*"$/gm) ?? [];
-    if (serverHits.length !== 1) {
-      throw new Error("expected exactly one version line in " + serverToml + ", found " + serverHits.length);
-    }
-    const plus = process.env.BUILD_VERSION.indexOf("+");
-    const suffix = plus === -1 ? "" : process.env.BUILD_VERSION.slice(plus);
-    fs.writeFileSync(
-      serverToml,
-      server.replace(/^version = "([^"+]*)[^"]*"$/m, (_, base) => "version = \"" + base + suffix + "\""),
-    );
   '
 
 step "pnpm install (frozen lockfile)"
