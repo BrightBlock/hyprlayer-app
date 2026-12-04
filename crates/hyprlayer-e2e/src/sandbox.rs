@@ -253,6 +253,7 @@ impl Sandbox {
                 self.bin.clone(),
                 self.git.parent().expect("git's dir").to_path_buf(),
                 system_root.join("System32"),
+                system_root.join("System32/WindowsPowerShell/v1.0"),
                 system_root,
             ]
         };

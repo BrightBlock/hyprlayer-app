@@ -375,7 +375,7 @@ fn gpui_workstream_dialogs() {
 
     j.step("searching ranks prefix matches first, and says when nothing matches");
     shell.chord("ws.new");
-    shell.wait(SETTLE, |d| ready(d) && rows(d).len() > 3);
+    shell.wait(SETTLE, |d| ready(d) && rows(d).contains(&login_branch));
     shell.click("create-branch");
     shell.type_text("o");
     let d = shell.dump();
@@ -495,8 +495,10 @@ fn gpui_workstream_dialogs() {
     );
 
     j.step("a repository the server cannot read shows why");
-    let away = repo.join(".git-away");
-    std::fs::rename(repo.join(".git"), &away).expect("hide .git");
+    // The checkout watcher can hold the .git directory open on Windows.
+    let head = repo.join(".git/HEAD");
+    let away = repo.join(".git/HEAD-away");
+    std::fs::rename(&head, &away).expect("hide HEAD");
     shell.chord("ws.new");
     let (failed, d) = shell.wait(SETTLE, |d| form(d)["bases"] == json!("failed"));
     j.guard(
@@ -509,7 +511,7 @@ fn gpui_workstream_dialogs() {
     );
     shell.click("create-cancel");
     closed(&mut shell, |d| form(d).is_null());
-    std::fs::rename(&away, repo.join(".git")).expect("restore .git");
+    std::fs::rename(&away, &head).expect("restore HEAD");
 
     j.step("a dirty checkout stops a switch; Discard clears it and creates");
     std::fs::write(repo.join("README.md"), "# demo, edited\n").expect("edit a tracked file");
@@ -800,7 +802,10 @@ fn gpui_workstream_dialogs() {
         .map(|w| Path::new(&w.item.worktree_path).to_path_buf())
         .unwrap_or_default();
     let shared = worktree.join("thoughts").join("shared");
+    #[cfg(unix)]
     std::fs::remove_file(&shared).expect("remove the shared link");
+    #[cfg(windows)]
+    std::fs::remove_dir(&shared).expect("remove the shared link");
     reread(&mut shell);
     let shown = menu_shows(&mut shell, &login_row, "menu:repair-thoughts", true);
     let hinted = painted(&shell.dump(), "menu:repair-thoughts:hint");
