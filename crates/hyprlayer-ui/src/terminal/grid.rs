@@ -214,10 +214,8 @@ fn paint(
             colors.selection,
         ));
     }
-    let mut painted = Vec::with_capacity(s.lines.len());
     for (y, runs) in s.lines.iter().enumerate() {
         let y = y as u16;
-        let mut drawn: Vec<Run> = Vec::with_capacity(runs.len());
         for run in runs {
             let cell = cell_bounds(m, origin, run.col, y, run.cells);
             if run.boxed {
@@ -244,10 +242,9 @@ fn paint(
                     cx,
                 );
             }
-            drawn.push(run.clone());
         }
-        painted.push(line_text(&drawn));
     }
+    let painted: Vec<String> = s.lines.iter().map(|runs| line_text(runs)).collect();
     if let Some(link) = s.link {
         let cells = link.end.saturating_sub(link.start) + 1;
         let cell = cell_bounds(m, origin, link.start, link.row, cells);

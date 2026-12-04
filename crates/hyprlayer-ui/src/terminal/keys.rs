@@ -62,18 +62,15 @@ fn key_code(key: &str) -> Option<GhosttyKey> {
 }
 
 fn mods(m: &Modifiers) -> u16 {
-    let mut out = 0;
-    for (on, bit) in [
+    [
         (m.shift, ffi::GHOSTTY_MODS_SHIFT),
         (m.control, ffi::GHOSTTY_MODS_CTRL),
         (m.alt, ffi::GHOSTTY_MODS_ALT),
         (m.platform, ffi::GHOSTTY_MODS_SUPER),
-    ] {
-        if on {
-            out |= bit as u16;
-        }
-    }
-    out
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .fold(0, |out, (_, bit)| out | bit as u16)
 }
 
 /// Whether the platform's text input should deliver this key instead: plain typing, so IME
