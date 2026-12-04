@@ -274,6 +274,9 @@ impl SessionService<'_> {
         held: &OpGuard<'_>,
     ) -> Result<Arc<dyn AgentDriver>> {
         let driver = self.require_live(session_id).await?;
+        self.runtime
+            .opencode
+            .retire_server_with_old_keys(&self.runtime.paths.opencode_auth_file);
         if !driver.provider_settings_outdated()
             || !is_idle(&self.runtime.session_actors, session_id).await
         {
