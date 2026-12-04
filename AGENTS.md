@@ -170,13 +170,17 @@ plus only what `main` gained from outside the stack:
 
 ```sh
 below=<validated head SHA of the PR below> validated=<this PR's validated head SHA>
+git merge-base --is-ancestor $below $validated
 git rev-parse <headRefOid>^{tree}
 git merge-tree --write-tree --merge-base=$below origin/main $validated
 ```
 
-If the two trees match, use the new head as `sha` and show the comparison in a PR
-comment. If they differ, or `merge-tree` reports a conflict, stop and have it validated
-again. `--merge-base` is needed because the PR below landed as a squash: without it git
+If `$below` is an ancestor and the two trees match, use the new head as `sha` and show the
+comparison in a PR comment. If not, or `merge-tree` reports a conflict, stop and have it
+validated again: a lower PR fixed after this one was validated would otherwise be undone
+in the expected tree. A match says nothing about how outside code changes work with the
+stack, so if `main` gained more than docs from outside it, run the compile gate on the new
+head before merging. `--merge-base` is needed because the PR below landed as a squash: without it git
 falls back to the commit under the whole stack, finds the lower PR's changes on both
 sides, and can report a conflict that is not there. The bottom PR has no PR below, so
 leave `--merge-base` out for it.
