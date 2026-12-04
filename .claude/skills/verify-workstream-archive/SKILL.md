@@ -57,6 +57,9 @@ one goes in the spec and in this table, with how archive confirms it is gone.
 
 ## What it leaves out
 
+- A Lead's `commit_workstream` runs git and its hooks in the worktree only while it
+  holds the workstream's lock (`commit_lead_worktree`, `hold_unarchived`), which
+  `archive_inner` takes too, so no commit is running at the move.
 - Waits are bounded (5 s per terminal set and per harness tree). A process that
   outlives its bound reaches the move, which then retries and may roll back.
 - A process a terminal started with `CREATE_BREAKAWAY_FROM_JOB` leaves the job on
