@@ -2,171 +2,171 @@
   "scenario": "remote_gpui_hosts",
   "steps": [
     {
-      "step": "adding a host asks to trust its key; declining stops there",
       "guards": [
         {
-          "guard": "the window asks to trust the key the host presents, naming it",
-          "ok": true,
           "evidence": {
             "prompt": {
-              "kind": "hostKey",
-              "host": "e2e-pw",
-              "retry": false,
               "fingerprint": "$FINGERPRINT",
-              "keyType": "ED25519"
+              "host": "e2e-pw",
+              "keyType": "ED25519",
+              "kind": "hostKey",
+              "retry": false
             }
-          }
+          },
+          "guard": "the window asks to trust the key the host presents, naming it",
+          "ok": true
         },
         {
-          "guard": "declining fails the test as a cancelled sign-in, trusts nothing, and offers Sign in",
-          "ok": true,
           "evidence": {
-            "check": {
-              "ok": false,
-              "code": "remote_sign_in_cancelled",
-              "short": "Sign-in cancelled",
-              "release": null
-            },
             "actions": [
               "Sign in",
               "edit",
               "remove"
-            ]
-          }
+            ],
+            "check": {
+              "code": "remote_sign_in_cancelled",
+              "ok": false,
+              "release": null,
+              "short": "Sign-in cancelled"
+            }
+          },
+          "guard": "declining fails the test as a cancelled sign-in, trusts nothing, and offers Sign in",
+          "ok": true
         }
-      ]
+      ],
+      "step": "adding a host asks to trust its key; declining stops there"
     },
     {
-      "step": "Sign in: trust the key, mistype the password, then type it",
       "guards": [
         {
-          "guard": "a refused password asks again and says so; the typed text never reaches the dump",
-          "ok": true,
           "evidence": {
             "prompt": {
-              "kind": "secret",
-              "host": "e2e-pw",
-              "retry": true,
               "fingerprint": null,
-              "keyType": null
+              "host": "e2e-pw",
+              "keyType": null,
+              "kind": "secret",
+              "retry": true
             }
-          }
+          },
+          "guard": "a refused password asks again and says so; the typed text never reaches the dump",
+          "ok": true
         },
         {
-          "guard": "signed in, the test finds no server and the row offers Install",
-          "ok": true,
           "evidence": {
-            "check": {
-              "ok": false,
-              "code": "remote_cli_missing",
-              "short": "No server",
-              "release": null
-            },
             "actions": [
               "install",
               "retry",
               "edit",
               "remove"
-            ]
-          }
+            ],
+            "check": {
+              "code": "remote_cli_missing",
+              "ok": false,
+              "release": null,
+              "short": "No server"
+            }
+          },
+          "guard": "signed in, the test finds no server and the row offers Install",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Sign in: trust the key, mistype the password, then type it"
     },
     {
-      "step": "install the server from the row",
       "guards": [
         {
-          "guard": "it lands at the version-keyed path, and the row's test answers with that version",
-          "ok": true,
           "evidence": {
             "check": {
-              "ok": true,
               "code": null,
-              "short": "",
-              "release": "$SERVER_VERSION"
+              "ok": true,
+              "release": "$SERVER_VERSION",
+              "short": ""
             },
             "row": {
-              "key": "e2e-pw",
-              "name": "Password host",
-              "default": false,
-              "connected": false,
-              "state": "ok",
-              "detail": "e2e-pw · v$SERVER_VERSION",
               "actions": [
                 "default",
                 "edit",
                 "remove"
-              ]
+              ],
+              "connected": false,
+              "default": false,
+              "detail": "e2e-pw · v$SERVER_VERSION",
+              "key": "e2e-pw",
+              "name": "Password host",
+              "state": "ok"
             }
-          }
+          },
+          "guard": "it lands at the version-keyed path, and the row's test answers with that version",
+          "ok": true
         }
-      ]
+      ],
+      "step": "install the server from the row"
     },
     {
-      "step": "make it the default",
       "guards": [
         {
-          "guard": "the switch writes it active and relaunches",
-          "ok": true,
           "evidence": {
             "active": "e2e-pw"
-          }
+          },
+          "guard": "the switch writes it active and relaunches",
+          "ok": true
         }
-      ]
+      ],
+      "step": "make it the default"
     },
     {
-      "step": "a server below the minimum blocks the launch until Update",
       "guards": [
         {
-          "guard": "the dialog names both versions and offers Update server, not Install",
-          "ok": true,
           "evidence": {
             "link": {
-              "state": "failed",
+              "code": "remote_server_outdated",
               "host": "e2e-pw",
               "outdated": false,
-              "code": "remote_server_outdated"
+              "state": "failed"
             },
             "namesVersions": true
-          }
+          },
+          "guard": "the dialog names both versions and offers Update server, not Install",
+          "ok": true
         },
         {
-          "guard": "confirming installs this version, connects to it, and says so",
-          "ok": true,
           "evidence": {
             "release": "$SERVER_VERSION",
             "toast": {
-              "message": "Server updated. Updated the server on Password host.",
-              "bad": false
+              "bad": false,
+              "message": "Server updated. Updated the server on Password host."
             }
-          }
+          },
+          "guard": "confirming installs this version, connects to it, and says so",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a server below the minimum blocks the launch until Update"
     },
     {
-      "step": "a cancelled launch sign-in stops the retries until Sign in",
       "guards": [
         {
-          "guard": "the launch asks once it could not; Escape cancels, which halts with Sign in offered",
-          "ok": true,
           "evidence": {
+            "halted": "signIn",
             "link": {
-              "state": "failed",
+              "code": "remote_sign_in_cancelled",
               "host": "e2e-pw",
               "outdated": false,
-              "code": "remote_sign_in_cancelled"
-            },
-            "halted": "signIn"
-          }
+              "state": "failed"
+            }
+          },
+          "guard": "the launch asks once it could not; Escape cancels, which halts with Sign in offered",
+          "ok": true
         },
         {
-          "guard": "Sign in asks again and connects",
-          "ok": true,
           "evidence": {
             "state": "connected"
-          }
+          },
+          "guard": "Sign in asks again and connects",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a cancelled launch sign-in stops the retries until Sign in"
     }
   ]
 }

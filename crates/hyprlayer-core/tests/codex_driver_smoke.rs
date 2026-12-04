@@ -1218,14 +1218,18 @@ async fn a_lead_launches_with_its_sandbox_and_trusted_guard() {
     let codex = which::which("codex").expect("codex on PATH");
     let temp = tempfile::tempdir().expect("temp dir");
     let root = temp.path().canonicalize().expect("canonical temp dir");
-    let [home, checkout, worktree] = ["home", "checkout", "worktree"].map(|name| root.join(name));
-    for dir in [&home, &checkout, &worktree] {
+    let [home, checkout, worktree, scratch] =
+        ["home", "checkout", "worktree", "scratch"].map(|name| root.join(name));
+    for dir in [&home, &checkout, &worktree, &scratch] {
         std::fs::create_dir_all(dir).expect("dir");
     }
     std::fs::write(worktree.join(".git"), "gitdir: elsewhere\n").expect("gitfile");
     let env = std::env::vars()
-        .filter(|(key, _)| key != "CODEX_HOME")
-        .chain([("CODEX_HOME".to_string(), home.display().to_string())])
+        .filter(|(key, _)| key != "CODEX_HOME" && key != "TMPDIR")
+        .chain([
+            ("CODEX_HOME".to_string(), home.display().to_string()),
+            ("TMPDIR".to_string(), scratch.display().to_string()),
+        ])
         .collect();
     let (driver, _events) = CodexDriver::spawn(SpawnConfig {
         codex_bin: codex,
@@ -1242,7 +1246,7 @@ async fn a_lead_launches_with_its_sandbox_and_trusted_guard() {
         developer_instructions: None,
         lead: Some(LeadSandbox {
             guard: "'/bin/false' lead-guard '/nowhere' --codex".into(),
-            writable: vec![worktree],
+            writable: vec![scratch, worktree],
         }),
         extra_args: Vec::new(),
     })

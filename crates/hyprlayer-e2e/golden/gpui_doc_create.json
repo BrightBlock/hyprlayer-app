@@ -2,100 +2,100 @@
   "scenario": "gpui_doc_create",
   "steps": [
     {
-      "step": "doc.new opens the create dialog on the Library, with Tauri's defaults",
       "guards": [
         {
-          "guard": "the chord opens New thought: a note, user scope, the only git project",
-          "ok": true,
           "evidence": {
             "docType": "note",
-            "scope": "user",
-            "project": "$PROJECT"
-          }
+            "project": "$PROJECT",
+            "scope": "user"
+          },
+          "guard": "the chord opens New thought: a note, user scope, the only git project",
+          "ok": true
         },
         {
-          "guard": "a blank title can't create, and every field paints",
-          "ok": true,
           "evidence": {
             "invalid": "title"
-          }
+          },
+          "guard": "a blank title can't create, and every field paints",
+          "ok": true
         }
-      ]
+      ],
+      "step": "doc.new opens the create dialog on the Library, with Tauri's defaults"
     },
     {
-      "step": "the global scope drops the project field, and Cancel closes the dialog",
       "guards": [
         {
-          "guard": "global hides Project",
-          "ok": true,
           "evidence": {
             "scope": "global"
-          }
+          },
+          "guard": "global hides Project",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "Cancel closes it",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "the global scope drops the project field, and Cancel closes the dialog"
     },
     {
-      "step": "New thought opens the dialog, and Create writes the doc and opens it",
       "guards": [
         {
-          "guard": "the nav's New thought opens a fresh form",
-          "ok": true,
           "evidence": {
             "scope": "user"
-          }
+          },
+          "guard": "the nav's New thought opens a fresh form",
+          "ok": true
         },
         {
-          "guard": "the filled form is valid",
-          "ok": true,
           "evidence": {
-            "invalid": null,
-            "docType": "plan"
-          }
+            "docType": "plan",
+            "invalid": null
+          },
+          "guard": "the filled form is valid",
+          "ok": true
         },
         {
-          "guard": "the dialog closes and the Library lists and opens the new doc",
-          "ok": true,
           "evidence": {
             "selected": "$CREATED"
-          }
+          },
+          "guard": "the dialog closes and the Library lists and opens the new doc",
+          "ok": true
         },
         {
-          "guard": "the file on disk carries the form's title, type, ticket and tags",
-          "ok": true,
           "evidence": {
             "written": true
-          }
+          },
+          "guard": "the file on disk carries the form's title, type, ticket and tags",
+          "ok": true
         }
-      ]
+      ],
+      "step": "New thought opens the dialog, and Create writes the doc and opens it"
     },
     {
-      "step": "the same title on the same day is refused with the server's error",
       "guards": [
         {
-          "guard": "the dialog stays open with an ErrorNote naming the remedy",
-          "ok": true,
           "evidence": {
             "code": "doc_exists"
-          }
+          },
+          "guard": "the dialog stays open with an ErrorNote naming the remedy",
+          "ok": true
         },
         {
-          "guard": "dismissing the note clears it and keeps the form",
-          "ok": true,
           "evidence": {
             "error": null
-          }
+          },
+          "guard": "dismissing the note clears it and keeps the form",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "Escape closes the dialog",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "the same title on the same day is refused with the server's error"
     }
   ]
 }

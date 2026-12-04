@@ -2,24 +2,22 @@
   "scenario": "gpui_tour",
   "steps": [
     {
-      "step": "Help › Take the tour starts first run at its intro",
       "guards": [
         {
-          "guard": "the intro shows unanchored over the scrim, with no card open",
-          "ok": true,
           "evidence": {
             "active": {
-              "step": "fr.intro",
               "index": 0,
+              "step": "fr.intro",
               "total": 9
             },
             "anchored": null
-          }
+          },
+          "guard": "the intro shows unanchored over the scrim, with no card open",
+          "ok": true
         },
         {
-          "guard": "first run is Tauri's nine steps, with none skipped",
-          "ok": true,
           "evidence": {
+            "skipped": [],
             "stepIds": [
               "fr.intro",
               "fr.how",
@@ -30,247 +28,246 @@
               "fr.agent",
               "fr.stats",
               "fr.report"
-            ],
-            "skipped": []
-          }
+            ]
+          },
+          "guard": "first run is Tauri's nine steps, with none skipped",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Help › Take the tour starts first run at its intro"
     },
     {
-      "step": "Next and Back move between steps",
       "guards": [
         {
+          "evidence": {},
           "guard": "Next goes to the Lead's jobs and Back returns to the intro, which has no Back",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "Next and Back move between steps"
     },
     {
-      "step": "the project step points at the project's row and waits for a click on it",
       "guards": [
         {
-          "guard": "it is anchored at the project's sidebar row, outlined 2px out, with the coach mark to its right",
-          "ok": true,
           "evidence": {
             "active": {
-              "step": "fr.open",
               "index": 2,
+              "step": "fr.open",
               "total": 9
             },
             "side": "right"
-          }
+          },
+          "guard": "it is anchored at the project's sidebar row, outlined 2px out, with the coach mark to its right",
+          "ok": true
         },
         {
-          "guard": "Next does nothing until the try-it is done",
-          "ok": true,
           "evidence": {
             "tryIt": "waiting"
-          }
+          },
+          "guard": "Next does nothing until the try-it is done",
+          "ok": true
         },
         {
-          "guard": "a click on the row opens its board and completes the step",
-          "ok": true,
           "evidence": {
             "page": "board"
-          }
+          },
+          "guard": "a click on the row opens its board and completes the step",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the project step points at the project's row and waits for a click on it"
     },
     {
-      "step": "the Lead step points at the dock, fills its box, and completes on a sent message",
       "guards": [
         {
-          "guard": "it is anchored at the Lead's dock, with the coach mark above it",
-          "ok": true,
           "evidence": {
             "active": {
-              "step": "fr.prompt",
               "index": 3,
+              "step": "fr.prompt",
               "total": 9
             },
             "side": "top"
-          }
+          },
+          "guard": "it is anchored at the Lead's dock, with the coach mark above it",
+          "ok": true
         },
         {
-          "guard": "its also chip outlines the dock's title line, which expands it",
-          "ok": true,
           "evidence": {
             "also": true
-          }
+          },
+          "guard": "its also chip outlines the dock's title line, which expands it",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "Put it in the Lead's box puts the safe first task in the dock",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "sending it completes the step, and Next is enabled",
-          "ok": true,
           "evidence": {
-            "tryIt": "done",
-            "toast": null
-          }
+            "toast": null,
+            "tryIt": "done"
+          },
+          "guard": "sending it completes the step, and Next is enabled",
+          "ok": true
         },
         {
-          "guard": "the dock stays shut under the coach mark, rather than expanding on the send",
-          "ok": true,
           "evidence": {
             "dock": "closed"
-          }
+          },
+          "guard": "the dock stays shut under the coach mark, rather than expanding on the send",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the Lead step points at the dock, fills its box, and completes on a sent message"
     },
     {
-      "step": "the expand step points at the dock's arrow and completes when the dock opens",
       "guards": [
         {
-          "guard": "it is anchored at the expand arrow, with the coach mark above it, waiting for a click",
-          "ok": true,
           "evidence": {
             "active": {
-              "step": "fr.expand",
               "index": 4,
+              "step": "fr.expand",
               "total": 9
             },
             "side": "top",
             "tryIt": "waiting"
-          }
+          },
+          "guard": "it is anchored at the expand arrow, with the coach mark above it, waiting for a click",
+          "ok": true
         },
         {
-          "guard": "a click on the arrow opens the dock and completes the step",
-          "ok": true,
           "evidence": {
             "dock": "open",
             "tryIt": "done"
-          }
+          },
+          "guard": "a click on the arrow opens the dock and completes the step",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the expand step points at the dock's arrow and completes when the dock opens"
     },
     {
-      "step": "the handoff step points at the Running list and completes when the task's workstream appears",
       "guards": [
         {
-          "guard": "it is anchored at the Lead's Running list, with the coach mark to its left",
-          "ok": true,
           "evidence": {
             "active": {
-              "step": "fr.handoff",
               "index": 5,
+              "step": "fr.handoff",
               "total": 9
             },
             "side": "left",
             "tryIt": "waiting"
-          }
+          },
+          "guard": "it is anchored at the Lead's Running list, with the coach mark to its left",
+          "ok": true
         },
         {
-          "guard": "the new workstream completes the step and becomes the tour's task",
-          "ok": true,
           "evidence": {
-            "tryIt": "done",
-            "tourWorkstreamId": "$TASK"
-          }
+            "tourWorkstreamId": "$TASK",
+            "tryIt": "done"
+          },
+          "guard": "the new workstream completes the step and becomes the tour's task",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the handoff step points at the Running list and completes when the task's workstream appears"
     },
     {
-      "step": "the agent step opens the task agent's tab",
       "guards": [
         {
+          "evidence": {},
           "guard": "the Lead's child names the Lead's session as its parent, which is how the tour finds it",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "it opens the task's workstream with the agent's tab active, and outlines that tab",
-          "ok": true,
           "evidence": {
+            "active": {
+              "index": 6,
+              "step": "fr.agent",
+              "total": 9
+            },
             "route": {
               "page": "workstream",
               "project": "$SANDBOX/home/code/demo",
               "workstream": "$TASK"
             },
-            "active": {
-              "step": "fr.agent",
-              "index": 6,
-              "total": 9
-            },
             "tab": "$AGENT"
-          }
+          },
+          "guard": "it opens the task's workstream with the agent's tab active, and outlines that tab",
+          "ok": true
         },
         {
-          "guard": "the agent's tab takes the title the server gave its session, as Tauri's does",
-          "ok": true,
           "evidence": {
             "title": "Goal E2E"
-          }
+          },
+          "guard": "the agent's tab takes the title the server gave its session, as Tauri's does",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the agent step opens the task agent's tab"
     },
     {
-      "step": "the stats step goes back to the board's open dock and points at the host's stats",
       "guards": [
         {
-          "guard": "it is anchored at the Lead's host stats, to their left, on the board with the dock open",
-          "ok": true,
           "evidence": {
-            "page": "board",
-            "dock": "open",
             "active": {
-              "step": "fr.stats",
               "index": 7,
+              "step": "fr.stats",
               "total": 9
             },
+            "dock": "open",
+            "page": "board",
             "side": "left"
-          }
+          },
+          "guard": "it is anchored at the Lead's host stats, to their left, on the board with the dock open",
+          "ok": true
         },
         {
-          "guard": "its also chip outlines the status bar's Server button",
-          "ok": true,
           "evidence": {
             "also": true
-          }
+          },
+          "guard": "its also chip outlines the status bar's Server button",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the stats step goes back to the board's open dock and points at the host's stats"
     },
     {
-      "step": "the report step completes once the task's workstream is archived",
       "guards": [
         {
-          "guard": "it is anchored at the Running list and waits for the Lead's report",
-          "ok": true,
           "evidence": {
             "active": {
-              "step": "fr.report",
               "index": 8,
+              "step": "fr.report",
               "total": 9
             },
             "tryIt": "waiting"
-          }
+          },
+          "guard": "it is anchored at the Running list and waits for the Lead's report",
+          "ok": true
         },
         {
-          "guard": "archiving the task's workstream completes the step, and Finish is enabled",
-          "ok": true,
           "evidence": {
             "tryIt": "done"
-          }
+          },
+          "guard": "archiving the task's workstream completes the step, and Finish is enabled",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the report step completes once the task's workstream is archived"
     },
     {
-      "step": "back on the agent step, an archived task says its agent already finished",
       "guards": [
         {
-          "guard": "the step says the agent finished and its tab is closed, and points at nothing",
-          "ok": true,
           "evidence": {
-            "notice": "The agent has already finished, and the Lead archived its workstream, so its tab is closed.",
-            "highlight": false
-          }
+            "highlight": false,
+            "notice": "The agent has already finished, and the Lead archived its workstream, so its tab is closed."
+          },
+          "guard": "the step says the agent finished and its tab is closed, and points at nothing",
+          "ok": true
         },
         {
-          "guard": "Finish ends first run with each step's feature seen",
-          "ok": true,
           "evidence": {
             "firstRun": "done",
             "seen": [
@@ -284,60 +281,63 @@
               "lead.panel.host",
               "lead.report"
             ]
-          }
+          },
+          "guard": "Finish ends first run with each step's feature seen",
+          "ok": true
         }
-      ]
+      ],
+      "step": "back on the agent step, an archived task says its agent already finished"
     },
     {
-      "step": "Esc pauses, and Resume in the status bar returns to the same step",
       "guards": [
         {
-          "guard": "the tour pauses where it was, and the status bar offers Resume",
-          "ok": true,
           "evidence": {
             "paused": {
+              "index": 1,
               "path": "firstRun",
               "step": "fr.how",
-              "index": 1,
               "total": 9
             }
-          }
+          },
+          "guard": "the tour pauses where it was, and the status bar offers Resume",
+          "ok": true
         },
         {
-          "guard": "Resume picks up at the same step, and the button goes",
-          "ok": true,
           "evidence": {
             "active": {
-              "step": "fr.how",
               "index": 1,
+              "step": "fr.how",
               "total": 9
             }
-          }
+          },
+          "guard": "Resume picks up at the same step, and the button goes",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Esc pauses, and Resume in the status bar returns to the same step"
     },
     {
-      "step": "Start over and Skip tour",
       "guards": [
         {
-          "guard": "Start over runs first run again from its intro",
-          "ok": true,
           "evidence": {
             "active": {
-              "step": "fr.intro",
               "index": 0,
+              "step": "fr.intro",
               "total": 9
             }
-          }
+          },
+          "guard": "Start over runs first run again from its intro",
+          "ok": true
         },
         {
-          "guard": "Skip tour ends it, with nothing left to resume",
-          "ok": true,
           "evidence": {
             "firstRun": "skipped"
-          }
+          },
+          "guard": "Skip tour ends it, with nothing left to resume",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Start over and Skip tour"
     }
   ]
 }

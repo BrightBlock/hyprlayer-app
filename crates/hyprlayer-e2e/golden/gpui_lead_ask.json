@@ -2,88 +2,85 @@
   "scenario": "gpui_lead_ask",
   "steps": [
     {
-      "step": "the board's ask bar sends to the Lead and clears when the send lands",
       "guards": [
         {
+          "evidence": {},
           "guard": "the board shows the Lead's dock",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "while the send is in flight the draft stays and the bar reports it",
-          "ok": true,
           "evidence": {
             "ask": "E2E_LEAD",
             "sending": true
-          }
+          },
+          "guard": "while the send is in flight the draft stays and the bar reports it",
+          "ok": true
         },
         {
-          "guard": "the field clears once the send lands, with no error",
-          "ok": true,
           "evidence": {
             "ask": "",
             "toast": null
-          }
+          },
+          "guard": "the field clears once the send lands, with no error",
+          "ok": true
         },
         {
-          "guard": "the Lead's session starts",
-          "ok": true,
           "evidence": {
             "session": true
-          }
+          },
+          "guard": "the Lead's session starts",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the board's ask bar sends to the Lead and clears when the send lands"
     },
     {
-      "step": "the send expands the dock onto the Lead's chat, and a minimized dock stays down as the Lead replies",
       "guards": [
         {
-          "guard": "the send opens the dock on the Lead's chat with the sent message in it",
-          "ok": true,
           "evidence": {
-            "phase": "open",
-            "asked": true
-          }
+            "asked": true,
+            "phase": "open"
+          },
+          "guard": "the send opens the dock on the Lead's chat with the sent message in it",
+          "ok": true
         },
         {
-          "guard": "the collapsed header shows the Lead's latest reply",
-          "ok": true,
           "evidence": {
             "phase": "closed",
             "reply": "counter is 1"
-          }
+          },
+          "guard": "the collapsed header shows the Lead's latest reply",
+          "ok": true
         },
         {
-          "guard": "the ask bar keeps what's typed while the dock is down",
-          "ok": true,
           "evidence": {
             "ask": "E2E_NEXT"
-          }
+          },
+          "guard": "the ask bar keeps what's typed while the dock is down",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the send expands the dock onto the Lead's chat, and a minimized dock stays down as the Lead replies"
     },
     {
-      "step": "the collapsed dock expands onto the Lead's transcript beside its panel",
       "guards": [
         {
-          "guard": "expand grows the dock open on the Lead's own transcript",
-          "ok": true,
           "evidence": {
-            "phase": "open",
+            "answered": true,
             "asked": true,
-            "answered": true
-          }
+            "phase": "open"
+          },
+          "guard": "expand grows the dock open on the Lead's own transcript",
+          "ok": true
         },
         {
-          "guard": "the panel shows Running and the host's stats",
-          "ok": true,
           "evidence": {
             "host": true
-          }
+          },
+          "guard": "the panel shows Running and the host's stats",
+          "ok": true
         },
         {
-          "guard": "the tour's six anchors paint while their surface shows",
-          "ok": true,
           "evidence": [
             {
               "id": "lead-dock-header",
@@ -109,159 +106,159 @@
               "id": "lead-panel-edge",
               "painted": true
             }
-          ]
+          ],
+          "guard": "the tour's six anchors paint while their surface shows",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the collapsed dock expands onto the Lead's transcript beside its panel"
     },
     {
-      "step": "the splitter widens the Lead panel",
       "guards": [
         {
-          "guard": "dragging the edge left by 80 widens the panel by 80",
-          "ok": true,
           "evidence": {
-            "before": 300.0,
-            "after": 380.0
-          }
+            "after": 380.0,
+            "before": 300.0
+          },
+          "guard": "dragging the edge left by 80 widens the panel by 80",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the splitter widens the Lead panel"
     },
     {
-      "step": "Running lists the workstream the Lead drives",
       "guards": [
         {
-          "guard": "the driven workstream shows under Running",
-          "ok": true,
           "evidence": {
             "running": [
               "$WS"
             ],
             "spawned": true
-          }
+          },
+          "guard": "the driven workstream shows under Running",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Running lists the workstream the Lead drives"
     },
     {
-      "step": "Remote Control turns on and Copy link records its link",
       "guards": [
         {
-          "guard": "Copy link records the Remote Control link through the seam",
-          "ok": true,
           "evidence": {
-            "url": "https://claude.ai/code/session_e2e_lead",
             "clipboard": [
               "https://claude.ai/code/session_e2e_lead"
             ],
-            "toast": "Remote Control link copied"
-          }
+            "toast": "Remote Control link copied",
+            "url": "https://claude.ai/code/session_e2e_lead"
+          },
+          "guard": "Copy link records the Remote Control link through the seam",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Remote Control turns on and Copy link records its link"
     },
     {
-      "step": "minimize returns to the collapsed dock",
       "guards": [
         {
-          "guard": "the dock shrinks back to its header and ask bar",
-          "ok": true,
           "evidence": {
             "phase": "closed"
-          }
+          },
+          "guard": "the dock shrinks back to its header and ask bar",
+          "ok": true
         }
-      ]
+      ],
+      "step": "minimize returns to the collapsed dock"
     },
     {
-      "step": "Esc in the Lead's composer interrupts a running turn, and with none running minimizes the dock",
       "guards": [
         {
-          "guard": "with a turn running, Esc interrupts it and the dock stays open",
-          "ok": true,
           "evidence": {
             "busy": true,
-            "stopped": true,
             "interrupts": 1,
-            "phase": "open"
-          }
+            "phase": "open",
+            "stopped": true
+          },
+          "guard": "with a turn running, Esc interrupts it and the dock stays open",
+          "ok": true
         },
         {
-          "guard": "with none running, Esc minimizes the dock",
-          "ok": true,
           "evidence": {
             "phase": "closed"
-          }
+          },
+          "guard": "with none running, Esc minimizes the dock",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Esc in the Lead's composer interrupts a running turn, and with none running minimizes the dock"
     },
     {
-      "step": "on the Lead's own tab the aside is the Lead's: the third segment reads Lead",
       "guards": [
         {
-          "guard": "the Lead's tab labels the segment Lead and shows the Lead panel; another tab shows changes",
-          "ok": true,
           "evidence": {
+            "offLead": "Changes",
             "onLead": "Lead",
             "running": [
               "$WS"
-            ],
-            "offLead": "Changes"
-          }
+            ]
+          },
+          "guard": "the Lead's tab labels the segment Lead and shows the Lead panel; another tab shows changes",
+          "ok": true
         }
-      ]
+      ],
+      "step": "on the Lead's own tab the aside is the Lead's: the third segment reads Lead"
     },
     {
-      "step": "an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect",
       "guards": [
         {
-          "guard": "the spawned PTY agent's tab opens behind the shown one",
-          "ok": true,
           "evidence": {
-            "terminal": true,
-            "hasSessionId": false,
             "adopted": true,
-            "focusKept": true
-          }
+            "focusKept": true,
+            "hasSessionId": false,
+            "terminal": true
+          },
+          "guard": "the spawned PTY agent's tab opens behind the shown one",
+          "ok": true
         },
         {
-          "guard": "the background tab takes the title its spawn gave the PTY, not its engine's id",
-          "ok": true,
           "evidence": {
             "title": "E2E_PTY_ONE"
-          }
+          },
+          "guard": "the background tab takes the title its spawn gave the PTY, not its engine's id",
+          "ok": true
         },
         {
-          "guard": "closed here, it detaches and the sessions button lists it as a running agent",
-          "ok": true,
           "evidence": {
-            "primed": true,
             "closed": true,
-            "listed": true
-          }
+            "listed": true,
+            "primed": true
+          },
+          "guard": "closed here, it detaches and the sessions button lists it as a running agent",
+          "ok": true
         },
         {
+          "evidence": {
+            "adopted": true,
+            "closedStaysClosed": true,
+            "lost": true
+          },
           "guard": "a reconnect adopts the one spawned while the link was down, and not the one closed here",
-          "ok": true,
-          "evidence": {
-            "lost": true,
-            "adopted": true,
-            "closedStaysClosed": true
-          }
+          "ok": true
         },
         {
-          "guard": "it adopts the one that exited meanwhile too, without relaunching it",
-          "ok": true,
           "evidence": {
-            "exited": true,
             "adopted": true,
+            "exited": true,
             "relaunched": false
-          }
+          },
+          "guard": "it adopts the one that exited meanwhile too, without relaunching it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect"
     },
     {
-      "step": "an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip",
       "guards": [
         {
-          "guard": "notify_user and request_attention each post once, titled with the workstream",
-          "ok": true,
           "evidence": {
             "posted": [
               [
@@ -273,11 +270,11 @@
                 "pick a database"
               ]
             ]
-          }
+          },
+          "guard": "notify_user and request_attention each post once, titled with the workstream",
+          "ok": true
         },
         {
-          "guard": "an ask from a session no tab streams posts its workstream's needs-you with its stage",
-          "ok": true,
           "evidence": {
             "posted": [
               [
@@ -285,22 +282,22 @@
                 "Agent paused in general . Waiting for your input."
               ]
             ]
-          }
+          },
+          "guard": "an ask from a session no tab streams posts its workstream's needs-you with its stage",
+          "ok": true
         },
         {
-          "guard": "an ask from the session the shown tab streams posts nothing",
-          "ok": true,
           "evidence": {
             "posted": []
-          }
+          },
+          "guard": "an ask from the session the shown tab streams posts nothing",
+          "ok": true
         },
         {
-          "guard": "the Lead's own notify_user reaches the dock's strip and posts once",
-          "ok": true,
           "evidence": {
             "note": {
-              "title": "Lead says",
-              "body": "look here"
+              "body": "look here",
+              "title": "Lead says"
             },
             "posted": [
               [
@@ -308,32 +305,35 @@
                 "look here"
               ]
             ]
-          }
+          },
+          "guard": "the Lead's own notify_user reaches the dock's strip and posts once",
+          "ok": true
         },
         {
-          "guard": "killed, the shown session's tab ends and drops its ask",
-          "ok": true,
           "evidence": {
-            "state": "killed",
-            "ask": null
-          }
+            "ask": null,
+            "state": "killed"
+          },
+          "guard": "killed, the shown session's tab ends and drops its ask",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip"
     },
     {
-      "step": "a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar",
       "guards": [
         {
-          "guard": "the expanded dock shows the ended Lead's transcript, not a spinner, and typing stayed in the ask bar",
-          "ok": true,
           "evidence": {
-            "ended": true,
             "ask": "E2E_AFTER",
+            "ended": true,
             "restored": true,
             "rows": 17
-          }
+          },
+          "guard": "the expanded dock shows the ended Lead's transcript, not a spinner, and typing stayed in the ask bar",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar"
     }
   ]
 }

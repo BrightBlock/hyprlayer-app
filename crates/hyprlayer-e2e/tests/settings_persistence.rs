@@ -2,6 +2,7 @@
 //! not repeat. ADR-0008 narrows runtime migrations to run exactly once, so the
 //! ledger entry standing still across a restart is the property, not a detail.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use hyprlayer_core::branch_prefix::BranchPrefix;
@@ -9,7 +10,7 @@ use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{
-    events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    events_until, json, sorted_keys, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -261,13 +262,12 @@ fn prefixes_of(resolved: &Value) -> Vec<String> {
 fn completed(ledger: &Value) -> Vec<String> {
     ledger
         .pointer("/completed")
-        .and_then(Value::as_object)
-        .map(|m| m.keys().cloned().collect())
+        .map(sorted_keys)
         .unwrap_or_default()
 }
 
 /// Each migration's completion timestamp, which a rerun would move.
-fn stamps(ledger: &Value) -> Vec<(String, String)> {
+fn stamps(ledger: &Value) -> BTreeMap<String, String> {
     ledger
         .pointer("/completed")
         .and_then(Value::as_object)

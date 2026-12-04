@@ -2,206 +2,200 @@
   "scenario": "gpui_plan",
   "steps": [
     {
-      "step": "a tab's composer shows the docs that tab carries, not the workstream's",
       "guards": [
         {
-          "guard": "the workstream's attached plan is no chip until a tab carries it",
-          "ok": true,
           "evidence": {
-            "page": "workstream",
-            "chip": false
-          }
+            "chip": false,
+            "page": "workstream"
+          },
+          "guard": "the workstream's attached plan is no chip until a tab carries it",
+          "ok": true
         },
         {
-          "guard": "a tab seeded with a plan, as approving one seeds its stage tab, shows that plan alone",
-          "ok": true,
           "evidence": {
-            "seeded": true,
-            "other": false
-          }
+            "other": false,
+            "seeded": true
+          },
+          "guard": "a tab seeded with a plan, as approving one seeds its stage tab, shows that plan alone",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a tab's composer shows the docs that tab carries, not the workstream's"
     },
     {
-      "step": "the chip's ✕ detaches it from one tab, and only that tab",
       "guards": [
         {
-          "guard": "the chip goes from the tab that detached it and stays, while the other keeps its own",
-          "ok": true,
           "evidence": {
             "chip": false
-          }
+          },
+          "guard": "the chip goes from the tab that detached it and stays, while the other keeps its own",
+          "ok": true
         },
         {
-          "guard": "closing the detached tab leaves the other with its chip",
-          "ok": true,
           "evidence": {
             "chip": true
-          }
+          },
+          "guard": "closing the detached tab leaves the other with its chip",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the chip's ✕ detaches it from one tab, and only that tab"
     },
     {
-      "step": "the plan opens in draft, and opening it writes nothing",
       "guards": [
         {
-          "guard": "the aside shows its Plan panel over the plan's file",
-          "ok": true,
           "evidence": {
             "aside": "plan",
             "file": "counter.md"
-          }
+          },
+          "guard": "the aside shows its Plan panel over the plan's file",
+          "ok": true
         },
         {
-          "guard": "draft shows every phase with its checks, and Approve & build is ready",
-          "ok": true,
           "evidence": {
+            "approve": {
+              "blocked": null,
+              "shown": true
+            },
+            "buildMode": "once",
             "file": "counter.md",
-            "status": "draft",
             "phases": [
               {
+                "collapsed": false,
                 "label": "1",
                 "name": "Count",
-                "state": "pending",
-                "collapsed": false,
                 "rows": [
                   {
-                    "outcome": null,
+                    "check": "automated",
                     "key": "P1.1",
-                    "title": "Counter reaches 3: test \"$(cat counter.txt)\" -ge 3",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "automated"
+                    "title": "Counter reaches 3: test \"$(cat counter.txt)\" -ge 3"
                   },
                   {
-                    "outcome": null,
+                    "check": "manual",
                     "key": "P1.2",
-                    "title": "The counter reads well",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "manual"
+                    "title": "The counter reads well"
                   }
-                ]
+                ],
+                "state": "pending"
               },
               {
+                "collapsed": false,
                 "label": "2",
                 "name": "Keep",
-                "state": "pending",
-                "collapsed": false,
                 "rows": [
                   {
-                    "outcome": null,
+                    "check": "automated",
                     "key": "P2.1",
-                    "title": "Counter file exists",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "automated"
+                    "title": "Counter file exists"
                   },
                   {
-                    "outcome": null,
+                    "check": "automated",
                     "key": "P2.2",
-                    "title": "The root is a directory: test -d .",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "automated"
+                    "title": "The root is a directory: test -d ."
                   },
                   {
-                    "outcome": null,
+                    "check": "manual",
                     "key": "P2.3",
-                    "title": "Nobody minds the file",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "manual"
+                    "title": "Nobody minds the file"
                   }
-                ]
+                ],
+                "state": "pending"
               },
               {
+                "collapsed": false,
                 "label": "3",
                 "name": "App",
-                "state": "pending",
-                "collapsed": false,
                 "rows": [
                   {
-                    "outcome": null,
+                    "check": "automated",
                     "key": "P3.1",
-                    "title": "Marker is in the app dir: test -f marker.txt",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "automated"
+                    "title": "Marker is in the app dir: test -f marker.txt"
                   },
                   {
-                    "outcome": null,
+                    "check": "automated",
                     "key": "P3.2",
-                    "title": "The app is a directory: test -d .",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "automated"
+                    "title": "The app is a directory: test -d ."
                   },
                   {
-                    "outcome": null,
+                    "check": "automated",
                     "key": "P3.3",
-                    "title": "The app sits in the repo (gh alone would pass):",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "automated"
+                    "title": "The app sits in the repo (gh alone would pass):"
                   },
                   {
-                    "outcome": null,
+                    "check": "manual",
                     "key": "P3.4",
-                    "title": "The app dir looks right",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "manual"
+                    "title": "The app dir looks right"
                   }
-                ]
+                ],
+                "state": "pending"
               },
               {
+                "collapsed": false,
                 "label": "4",
                 "name": "Again",
-                "state": "pending",
-                "collapsed": false,
                 "rows": [
                   {
-                    "outcome": null,
+                    "check": "automated",
                     "key": "P4.1",
-                    "title": "Marker still there: test -f marker.txt",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "automated"
+                    "title": "Marker still there: test -f marker.txt"
                   },
                   {
-                    "outcome": null,
+                    "check": "automated",
                     "key": "P4.2",
-                    "title": "A sample payload:",
+                    "outcome": null,
                     "state": "pending",
-                    "check": "automated"
+                    "title": "A sample payload:"
                   }
-                ]
+                ],
+                "state": "pending"
               }
             ],
             "progressLabel": "0 of 8 automated · 0 of 3 manual",
-            "approve": {
-              "shown": true,
-              "blocked": null
-            },
-            "buildMode": "once"
-          }
+            "status": "draft"
+          },
+          "guard": "draft shows every phase with its checks, and Approve & build is ready",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "the fenced box is no row",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "opening the plan left its bytes and mtime alone",
-          "ok": true,
           "evidence": {
             "same": true
-          }
+          },
+          "guard": "opening the plan left its bytes and mtime alone",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the plan opens in draft, and opening it writes nothing"
     },
     {
-      "step": "Build until met derives the plan's commands, and a scope change re-derives",
       "guards": [
         {
-          "guard": "every phase's command, Settings' limits for Claude",
-          "ok": true,
           "evidence": {
             "until": {
-              "scope": "all",
-              "phases": [],
-              "derived": true,
               "commands": [
                 "test \"$(cat counter.txt)\" -ge 3",
                 "test -d .",
@@ -209,151 +203,154 @@
                 "test -d .",
                 "test -f ../README.md &&\n  test -f marker.txt"
               ],
+              "derived": true,
+              "error": null,
               "limits": {
-                "iterations": 10,
+                "activeSecs": 3600,
                 "costUsd": 10.0,
-                "tokens": null,
-                "activeSecs": 3600
+                "iterations": 10,
+                "tokens": null
               },
-              "error": null
+              "phases": [],
+              "scope": "all"
             }
-          }
+          },
+          "guard": "every phase's command, Settings' limits for Claude",
+          "ok": true
         },
         {
-          "guard": "one phase scopes to the first unfinished one",
-          "ok": true,
           "evidence": {
             "until": {
-              "scope": "one",
-              "phases": [
-                "1"
-              ],
-              "derived": true,
               "commands": [
                 "test \"$(cat counter.txt)\" -ge 3"
               ],
+              "derived": true,
+              "error": null,
               "limits": {
-                "iterations": 10,
+                "activeSecs": 3600,
                 "costUsd": 10.0,
-                "tokens": null,
-                "activeSecs": 3600
+                "iterations": 10,
+                "tokens": null
               },
-              "error": null
+              "phases": [
+                "1"
+              ],
+              "scope": "one"
             }
-          }
+          },
+          "guard": "one phase scopes to the first unfinished one",
+          "ok": true
         },
         {
-          "guard": "picking phase 2 re-derives its command alone",
-          "ok": true,
           "evidence": {
             "until": {
-              "scope": "one",
-              "phases": [
-                "2"
-              ],
-              "derived": true,
               "commands": [
                 "test -d ."
               ],
+              "derived": true,
+              "error": null,
               "limits": {
-                "iterations": 10,
+                "activeSecs": 3600,
                 "costUsd": 10.0,
-                "tokens": null,
-                "activeSecs": 3600
+                "iterations": 10,
+                "tokens": null
               },
-              "error": null
+              "phases": [
+                "2"
+              ],
+              "scope": "one"
             }
-          }
+          },
+          "guard": "picking phase 2 re-derives its command alone",
+          "ok": true
         },
         {
-          "guard": "deriving wrote nothing",
-          "ok": true,
           "evidence": {
             "same": true
-          }
+          },
+          "guard": "deriving wrote nothing",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Build until met derives the plan's commands, and a scope change re-derives"
     },
     {
-      "step": "with the server gone, a goal sheet's start and both builds fail and keep their state",
       "guards": [
         {
-          "guard": "the goal tab stays open with its condition and work prompt, and says why",
-          "ok": true,
           "evidence": {
-            "error": "Not connected to the Hyprlayer server.",
             "busy": false,
             "condition": "Phase 2 stays put",
+            "error": "Not connected to the Hyprlayer server.",
             "workPromptKept": true
-          }
+          },
+          "guard": "the goal tab stays open with its condition and work prompt, and says why",
+          "ok": true
         },
         {
+          "evidence": {
+            "approve": {
+              "blocked": null,
+              "shown": true
+            },
+            "busy": {
+              "approving": false,
+              "checking": [],
+              "starting": false
+            },
+            "error": "Not connected to the Hyprlayer server."
+          },
           "guard": "Build until met writes nothing, says why, and stays offered",
-          "ok": true,
-          "evidence": {
-            "error": "Not connected to the Hyprlayer server.",
-            "busy": {
-              "approving": false,
-              "starting": false,
-              "checking": []
-            },
-            "approve": {
-              "shown": true,
-              "blocked": null
-            }
-          }
+          "ok": true
         },
         {
+          "evidence": {
+            "approve": {
+              "blocked": null,
+              "shown": true
+            },
+            "busy": {
+              "approving": false,
+              "checking": [],
+              "starting": false
+            },
+            "error": "Not connected to the Hyprlayer server."
+          },
           "guard": "Approve & build writes nothing, says why, and stays offered",
-          "ok": true,
-          "evidence": {
-            "error": "Not connected to the Hyprlayer server.",
-            "busy": {
-              "approving": false,
-              "starting": false,
-              "checking": []
-            },
-            "approve": {
-              "shown": true,
-              "blocked": null
-            }
-          }
+          "ok": true
         },
         {
-          "guard": "back on a server, no goal was started",
-          "ok": true,
           "evidence": {
             "goals": 0,
             "mode": "draft"
-          }
+          },
+          "guard": "back on a server, no goal was started",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with the server gone, a goal sheet's start and both builds fail and keep their state"
     },
     {
-      "step": "an active plan tracks its boxes and offers its goals",
       "guards": [
         {
-          "guard": "the stage badge, the phase line, the progress and the open manual checks",
-          "ok": true,
           "evidence": {
+            "approve": null,
             "badge": "Build",
-            "phaseLine": "Phase 1 of 4",
-            "progress": [
-              0,
-              22
-            ],
-            "progressLabel": "0 of 8 automated · 0 of 3 manual",
             "openManual": [
               "P1.2",
               "P2.3",
               "P3.4"
             ],
-            "approve": null
-          }
+            "phaseLine": "Phase 1 of 4",
+            "progress": [
+              0,
+              22
+            ],
+            "progressLabel": "0 of 8 automated · 0 of 3 manual"
+          },
+          "guard": "the stage badge, the phase line, the progress and the open manual checks",
+          "ok": true
         },
         {
-          "guard": "no goal builds it, so the plan and each phase can run until met",
-          "ok": true,
           "evidence": {
             "goalAction": "Run plan until met",
             "phaseActions": [
@@ -362,11 +359,11 @@
               "3",
               "4"
             ]
-          }
+          },
+          "guard": "no goal builds it, so the plan and each phase can run until met",
+          "ok": true
         },
         {
-          "guard": "the current phase is open and the rest are collapsed",
-          "ok": true,
           "evidence": {
             "collapsed": [
               false,
@@ -374,16 +371,16 @@
               true,
               true
             ]
-          }
+          },
+          "guard": "the current phase is open and the rest are collapsed",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an active plan tracks its boxes and offers its goals"
     },
     {
-      "step": "checking a manual box off writes [x] and moves the progress",
       "guards": [
         {
-          "guard": "exactly the clicked box is ticked on disk",
-          "ok": true,
           "evidence": {
             "changed": [
               [
@@ -391,34 +388,44 @@
                 "- [x] The counter reads well"
               ]
             ]
-          }
+          },
+          "guard": "exactly the clicked box is ticked on disk",
+          "ok": true
         },
         {
-          "guard": "the progress and the open manual checks follow the disk",
-          "ok": true,
           "evidence": {
+            "openManual": [
+              "P2.3",
+              "P3.4"
+            ],
             "progress": [
               2,
               22
             ],
-            "progressLabel": "0 of 8 automated · 1 of 3 manual",
-            "openManual": [
-              "P2.3",
-              "P3.4"
-            ]
-          }
+            "progressLabel": "0 of 8 automated · 1 of 3 manual"
+          },
+          "guard": "the progress and the open manual checks follow the disk",
+          "ok": true
         }
-      ]
+      ],
+      "step": "checking a manual box off writes [x] and moves the progress"
     },
     {
-      "step": "Run phase until met opens the goal sheet, which validates and cancels",
       "guards": [
         {
-          "guard": "a goal tab opens on phase 2 with its checks, the whole plan's and its manual one",
-          "ok": true,
           "evidence": {
-            "title": "Start a goal · Counter plan",
-            "page": "phase:2",
+            "checksOn": 3,
+            "condition": "Phase 2 of Counter plan is implemented and its automated criteria pass. Prose criteria: Counter file exists",
+            "file": "counter.md",
+            "limits": [
+              "10",
+              "10",
+              "60",
+              "usd"
+            ],
+            "manual": [
+              "Nobody minds the file"
+            ],
             "nav": [
               [
                 "goal",
@@ -437,44 +444,35 @@
                 "1"
               ]
             ],
-            "manual": [
-              "Nobody minds the file"
-            ],
-            "checksOn": 3,
-            "file": "counter.md",
-            "condition": "Phase 2 of Counter plan is implemented and its automated criteria pass. Prose criteria: Counter file exists",
-            "limits": [
-              "10",
-              "10",
-              "60",
-              "usd"
-            ],
+            "page": "phase:2",
             "runIn": {
-              "mode": "new",
               "harness": "claude",
+              "mode": "new",
               "model": null,
               "permission": null
-            }
-          }
+            },
+            "title": "Start a goal · Counter plan"
+          },
+          "guard": "a goal tab opens on phase 2 with its checks, the whole plan's and its manual one",
+          "ok": true
         },
         {
-          "guard": "a cleared condition blocks the submit",
-          "ok": true,
           "evidence": {
             "blocked": "A goal needs a condition."
-          }
+          },
+          "guard": "a cleared condition blocks the submit",
+          "ok": true
         },
         {
-          "guard": "a typed condition lifts it",
-          "ok": true,
           "evidence": {
             "condition": "Phase 2 keeps the counter"
-          }
+          },
+          "guard": "a typed condition lifts it",
+          "ok": true
         },
         {
-          "guard": "phase 2 switched off drops its command and boxes, leaving the evaluator",
-          "ok": true,
           "evidence": {
+            "blocked": null,
             "checks": [
               {
                 "kind": "evaluator",
@@ -482,63 +480,62 @@
               }
             ],
             "nav": {
-              "id": "phase:2",
-              "label": "Phase 2",
               "count": "0/2",
               "done": false,
+              "id": "phase:2",
+              "label": "Phase 2",
               "off": true
-            },
-            "blocked": null
-          }
+            }
+          },
+          "guard": "phase 2 switched off drops its command and boxes, leaving the evaluator",
+          "ok": true
         },
         {
-          "guard": "an added command runs from its `.\\app\\` dir, normalised to `app`",
-          "ok": true,
           "evidence": {
+            "blocked": null,
             "checks": [
               {
                 "kind": "evaluator",
                 "model": null
               },
               {
-                "kind": "command",
                 "command": "test -f marker.txt",
-                "label": null,
                 "cwd": "app",
+                "kind": "command",
+                "label": null,
                 "phases": [],
                 "timeoutSecs": 600
               }
-            ],
-            "blocked": null
-          }
+            ]
+          },
+          "guard": "an added command runs from its `.\\app\\` dir, normalised to `app`",
+          "ok": true
         },
         {
-          "guard": "Cancel closes the goal tab, back on the plan, and starts nothing",
-          "ok": true,
           "evidence": {
+            "active": "session",
             "titles": [
               "Agent",
               "Agent",
               "Plan session"
-            ],
-            "active": "session"
-          }
+            ]
+          },
+          "guard": "Cancel closes the goal tab, back on the plan, and starts nothing",
+          "ok": true
         },
         {
-          "guard": "no goal was started",
-          "ok": true,
           "evidence": {
             "goals": 0
-          }
+          },
+          "guard": "no goal was started",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Run phase until met opens the goal sheet, which validates and cancels"
     },
     {
-      "step": "Cancel on the workstream's only tab, a goal sheet, leaves a fresh agent tab",
       "guards": [
         {
-          "guard": "the goal tab closes into one unstarted agent tab",
-          "ok": true,
           "evidence": {
             "tabs": [
               [
@@ -547,16 +544,16 @@
                 "Agent 5"
               ]
             ]
-          }
+          },
+          "guard": "the goal tab closes into one unstarted agent tab",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Cancel on the workstream's only tab, a goal sheet, leaves a fresh agent tab"
     },
     {
-      "step": "a chip reads its own label and role, whatever its doc is titled",
       "guards": [
         {
-          "guard": "the plan's chip says `counter`, not the plan's title, and research gets a chip",
-          "ok": true,
           "evidence": {
             "chips": [
               "counter:plan",
@@ -568,38 +565,41 @@
               "Plan session",
               "Agent"
             ]
-          }
+          },
+          "guard": "the plan's chip says `counter`, not the plan's title, and research gets a chip",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a chip reads its own label and role, whatever its doc is titled"
     },
     {
-      "step": "a second plan with the same file name gets its own chip and opens its own doc",
       "guards": [
         {
-          "guard": "two chips, and the second opens the Library at its own path, not the first's",
-          "ok": true,
           "evidence": {
             "page": "library",
             "selected": "$OTHER_PLAN"
-          }
+          },
+          "guard": "two chips, and the second opens the Library at its own path, not the first's",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a second plan with the same file name gets its own chip and opens its own doc"
     },
     {
-      "step": "with the server gone, a check-off writes nothing and says why",
       "guards": [
         {
-          "guard": "the plan stays shown, the error is inline, and the disk is untouched",
-          "ok": true,
           "evidence": {
             "error": "Not connected to the Hyprlayer server.",
             "openManual": [
               "P2.3",
               "P3.4"
             ]
-          }
+          },
+          "guard": "the plan stays shown, the error is inline, and the disk is untouched",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with the server gone, a check-off writes nothing and says why"
     }
   ]
 }

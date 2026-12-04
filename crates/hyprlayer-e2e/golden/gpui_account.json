@@ -2,121 +2,122 @@
   "scenario": "gpui_account",
   "steps": [
     {
-      "step": "signed out, the button opens and closes the popover",
       "guards": [
         {
-          "guard": "signed out, it shows the Hyprlayer mark labelled Sign in",
-          "ok": true,
           "evidence": {
-            "status": "signedOut",
             "face": {
-              "letters": null,
               "label": "Sign in",
+              "letters": null,
               "title": "Sign in with GitHub"
-            }
-          }
+            },
+            "status": "signedOut"
+          },
+          "guard": "signed out, it shows the Hyprlayer mark labelled Sign in",
+          "ok": true
         },
         {
-          "guard": "a click opens it on Sign in with GitHub, the button marked open",
-          "ok": true,
           "evidence": {
+            "error": null,
             "expanded": true,
             "heading": true,
-            "signIn": true,
-            "error": null
-          }
+            "signIn": true
+          },
+          "guard": "a click opens it on Sign in with GitHub, the button marked open",
+          "ok": true
         },
         {
-          "guard": "Escape, the button and a press outside each close it",
-          "ok": true,
           "evidence": {
-            "escape": true,
             "button": true,
+            "escape": true,
             "outside": true
-          }
+          },
+          "guard": "Escape, the button and a press outside each close it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "signed out, the button opens and closes the popover"
     },
     {
-      "step": "app chords run while the popover holds focus, as Tauri's window listener does",
       "guards": [
         {
-          "guard": "the sidebar, Library and Dashboard chords each run with the popover open, and Escape still closes it",
-          "ok": true,
           "evidence": {
-            "sidebar": true,
+            "dashboard": true,
             "library": true,
-            "dashboard": true
-          }
+            "sidebar": true
+          },
+          "guard": "the sidebar, Library and Dashboard chords each run with the popover open, and Escape still closes it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "app chords run while the popover holds focus, as Tauri's window listener does"
     },
     {
-      "step": "Sign in opens the browser once and waits for GitHub",
       "guards": [
         {
-          "guard": "the recorder holds one URL, the stub's logout page returning to the desktop's loopback",
-          "ok": true,
           "evidence": {
             "at": "$CLOUD/logout",
+            "otherEffects": 0,
             "params": {
               "client_id": "e2e-client",
               "logout_uri": "$LOOPBACK/auth/loggedout"
-            },
-            "otherEffects": 0
-          }
+            }
+          },
+          "guard": "the recorder holds one URL, the stub's logout page returning to the desktop's loopback",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Sign in opens the browser once and waits for GitHub"
     },
     {
-      "step": "Cancel ends the attempt with no note",
       "guards": [
         {
-          "guard": "it returns to Sign in with no error, the loopback is let go, and the server reads signed out",
-          "ok": true,
           "evidence": {
-            "heldWhileWaiting": true,
             "error": null,
+            "heldWhileWaiting": true,
             "released": true,
             "status": {
               "state": "signedOut"
             }
-          }
+          },
+          "guard": "it returns to Sign in with no error, the loopback is let go, and the server reads signed out",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Cancel ends the attempt with no note"
     },
     {
-      "step": "a declined sign-in shows its note until dismissed",
       "guards": [
         {
-          "guard": "GitHub's refusal shows the note under Sign in, and the browser gets the local page",
-          "ok": true,
           "evidence": {
             "error": {
               "code": "account_sign_in_failed",
               "message": "GitHub sign-in didn't finish."
             },
             "localPage": true
-          }
+          },
+          "guard": "GitHub's refusal shows the note under Sign in, and the browser gets the local page",
+          "ok": true
         },
         {
-          "guard": "Dismiss clears it and the popover stays open",
-          "ok": true,
           "evidence": {
             "error": null,
             "open": true
-          }
+          },
+          "guard": "Dismiss clears it and the popover stays open",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a declined sign-in shows its note until dismissed"
     },
     {
-      "step": "the sign-in outlives the popover and the stub's exchange signs in",
       "guards": [
         {
-          "guard": "closed, it keeps waiting, and the browser's return turns the button into initials",
-          "ok": true,
           "evidence": {
-            "waitedClosed": true,
+            "face": {
+              "label": "Account: Octo Cat",
+              "letters": "OC",
+              "title": "Octo Cat"
+            },
             "hops": [
               "$CLOUD/logout",
               "$LOOPBACK/auth/loggedout",
@@ -124,123 +125,122 @@
               "$LOOPBACK/auth/callback",
               "https://hyprlayer.dev/signin/success"
             ],
-            "face": {
-              "letters": "OC",
-              "label": "Account: Octo Cat",
-              "title": "Octo Cat"
-            }
-          }
+            "waitedClosed": true
+          },
+          "guard": "closed, it keeps waiting, and the browser's return turns the button into initials",
+          "ok": true
         },
         {
-          "guard": "an independent client reads Octo Cat, and the popover shows the name, email and Sign out",
-          "ok": true,
           "evidence": {
-            "status": {
-              "state": "signedIn",
-              "name": "Octo Cat",
-              "email": "octo@hyprlayer.invalid"
-            },
-            "name": "Octo Cat",
             "email": "octo@hyprlayer.invalid",
-            "signOut": true
-          }
+            "name": "Octo Cat",
+            "signOut": true,
+            "status": {
+              "email": "octo@hyprlayer.invalid",
+              "name": "Octo Cat",
+              "state": "signedIn"
+            }
+          },
+          "guard": "an independent client reads Octo Cat, and the popover shows the name, email and Sign out",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the sign-in outlives the popover and the stub's exchange signs in"
     },
     {
-      "step": "a failed sign-out shows its note until dismissed",
       "guards": [
         {
-          "guard": "the note shows and the account stays signed in",
-          "ok": true,
           "evidence": {
             "error": "io",
             "status": "signedIn"
-          }
+          },
+          "guard": "the note shows and the account stays signed in",
+          "ok": true
         },
         {
-          "guard": "Dismiss clears it and the popover stays open",
-          "ok": true,
           "evidence": {
             "open": true,
             "status": "signedIn"
-          }
+          },
+          "guard": "Dismiss clears it and the popover stays open",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a failed sign-out shows its note until dismissed"
     },
     {
-      "step": "Sign out returns the button to the mark",
       "guards": [
         {
-          "guard": "it revokes the session, shows Sign in with GitHub, and an independent client reads signed out",
-          "ok": true,
           "evidence": {
             "face": {
-              "letters": null,
               "label": "Sign in",
+              "letters": null,
               "title": "Sign in with GitHub"
             },
+            "revokes": 1,
             "status": {
               "state": "signedOut"
-            },
-            "revokes": 1
-          }
+            }
+          },
+          "guard": "it revokes the session, shows Sign in with GitHub, and an independent client reads signed out",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Sign out returns the button to the mark"
     },
     {
-      "step": "another client's sign-in and sign-out reach the button",
       "guards": [
         {
-          "guard": "AccountChanged re-reads the status, and the initials appear without a click",
-          "ok": true,
           "evidence": {
-            "signedInElsewhere": true,
             "face": {
-              "letters": "OC",
               "label": "Account: Octo Cat",
+              "letters": "OC",
               "title": "Octo Cat"
             },
-            "reread": true
-          }
+            "reread": true,
+            "signedInElsewhere": true
+          },
+          "guard": "AccountChanged re-reads the status, and the initials appear without a click",
+          "ok": true
         },
         {
-          "guard": "and its sign-out brings the mark back",
-          "ok": true,
           "evidence": {
             "face": {
-              "letters": null,
               "label": "Sign in",
+              "letters": null,
               "title": "Sign in with GitHub"
             }
-          }
+          },
+          "guard": "and its sign-out brings the mark back",
+          "ok": true
         }
-      ]
+      ],
+      "step": "another client's sign-in and sign-out reach the button"
     },
     {
-      "step": "a failed browser open during sign-in shows Couldn't open the browser",
       "guards": [
         {
-          "guard": "sign-in surfaces Couldn't open the browser and does not stay waiting",
-          "ok": true,
           "evidence": {
             "message": "Couldn't open the browser: the recorder failed this link"
-          }
+          },
+          "guard": "sign-in surfaces Couldn't open the browser and does not stay waiting",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a failed browser open during sign-in shows Couldn't open the browser"
     },
     {
-      "step": "a dropped server closes it and keeps it shut",
       "guards": [
         {
-          "guard": "the popover closes on the drop, and a click doesn't open it",
-          "ok": true,
           "evidence": {
-            "closedOnDrop": true,
-            "afterClick": true
-          }
+            "afterClick": true,
+            "closedOnDrop": true
+          },
+          "guard": "the popover closes on the drop, and a click doesn't open it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a dropped server closes it and keeps it shut"
     }
   ]
 }

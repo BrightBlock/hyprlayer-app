@@ -2,93 +2,93 @@
   "scenario": "gpui_placeholders",
   "steps": [
     {
-      "step": "the Lead's ask bar paints its placeholder in full ink-dim, as LeadDock's does",
       "guards": [
         {
-          "guard": "ink-dim at full",
-          "ok": true,
           "evidence": {
             "alpha": 1.0
-          }
+          },
+          "guard": "ink-dim at full",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the Lead's ask bar paints its placeholder in full ink-dim, as LeadDock's does"
     },
     {
-      "step": "the archive filter's is full ink-dim, as ArchivedWorktreesPopover's is",
       "guards": [
         {
-          "guard": "ink-dim at full",
-          "ok": true,
           "evidence": {
             "alpha": 1.0
-          }
-        }
-      ]
-    },
-    {
-      "step": "the search palette's is ink-dim/50, as SearchPalette's is",
-      "guards": [
-        {
-          "guard": "ink-dim at half",
-          "ok": true,
-          "evidence": {
-            "alpha": 0.5
-          }
-        }
-      ]
-    },
-    {
-      "step": "the prompt palette's is ink-dim/50, as PromptPalette's is",
-      "guards": [
-        {
-          "guard": "ink-dim at half",
-          "ok": true,
-          "evidence": {
-            "alpha": 0.5
-          }
-        }
-      ]
-    },
-    {
-      "step": "the script editor's is ink-dim/50, as ScriptEditor's is",
-      "guards": [
-        {
-          "guard": "ink-dim at half",
-          "ok": true,
-          "evidence": {
-            "alpha": 0.5
-          }
-        }
-      ]
-    },
-    {
-      "step": "a question's own answer is full ink-dim, as QuestionPrompt's is",
-      "guards": [
-        {
+          },
           "guard": "ink-dim at full",
-          "ok": true,
+          "ok": true
+        }
+      ],
+      "step": "the archive filter's is full ink-dim, as ArchivedWorktreesPopover's is"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alpha": 0.5
+          },
+          "guard": "ink-dim at half",
+          "ok": true
+        }
+      ],
+      "step": "the search palette's is ink-dim/50, as SearchPalette's is"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alpha": 0.5
+          },
+          "guard": "ink-dim at half",
+          "ok": true
+        }
+      ],
+      "step": "the prompt palette's is ink-dim/50, as PromptPalette's is"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alpha": 0.5
+          },
+          "guard": "ink-dim at half",
+          "ok": true
+        }
+      ],
+      "step": "the script editor's is ink-dim/50, as ScriptEditor's is"
+    },
+    {
+      "guards": [
+        {
           "evidence": {
             "alpha": 1.0
-          }
+          },
+          "guard": "ink-dim at full",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a question's own answer is full ink-dim, as QuestionPrompt's is"
     },
     {
-      "step": "the sessions popover's filters are full ink-dim, as AgentSessionsPopover's and ArchivedSessionsList's are",
       "guards": [
         {
-          "guard": "ink-dim at full in both views",
-          "ok": true,
           "evidence": {
-            "current": {
-              "alpha": 1.0
-            },
             "archived": {
               "alpha": 1.0
+            },
+            "current": {
+              "alpha": 1.0
             }
-          }
+          },
+          "guard": "ink-dim at full in both views",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the sessions popover's filters are full ink-dim, as AgentSessionsPopover's and ArchivedSessionsList's are"
     }
   ]
 }

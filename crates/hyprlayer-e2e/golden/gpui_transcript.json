@@ -2,12 +2,10 @@
   "scenario": "gpui_transcript",
   "steps": [
     {
-      "step": "a short transcript sits in Tauri's column: 90% of the pane less its 20px padding, centred, 20px under the tab strip",
       "guards": [
         {
-          "guard": "the column's width and inset match, the first row is 20px down, and no header strip sits above",
-          "ok": true,
           "evidence": {
+            "inset": 51.20001220703125,
             "opened": true,
             "pane": [
               316.0,
@@ -15,274 +13,273 @@
               664.0,
               786.0
             ],
-            "top": 80.0,
             "row": [
               367.0,
               100.0,
               562.0,
               68.0
             ],
-            "width": 561.5999755859375,
-            "inset": 51.20001220703125
-          }
+            "top": 80.0,
+            "width": 561.5999755859375
+          },
+          "guard": "the column's width and inset match, the first row is 20px down, and no header strip sits above",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a short transcript sits in Tauri's column: 90% of the pane less its 20px padding, centred, 20px under the tab strip"
     },
     {
-      "step": "a user message has Tauri's toolbar: copy, rewind and its time",
       "guards": [
         {
-          "guard": "its copy, rewind and time are painted, and copy records the prompt through the effects seam",
-          "ok": true,
           "evidence": {
-            "toolbar": true,
-            "copied": true
-          }
+            "copied": true,
+            "toolbar": true
+          },
+          "guard": "its copy, rewind and time are painted, and copy records the prompt through the effects seam",
+          "ok": true
         },
         {
-          "guard": "the copy button says Copied, then goes back after 1.2s",
-          "ok": true,
           "evidence": {
             "feedback": true,
             "reverted": true
-          }
+          },
+          "guard": "the copy button says Copied, then goes back after 1.2s",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a user message has Tauri's toolbar: copy, rewind and its time"
     },
     {
-      "step": "a turn of every kind: the subagent runs in the background until its task ends",
       "guards": [
         {
-          "guard": "while Explore runs, the activity bar waits for 1 background agent and the composer's chip counts 1 task",
-          "ok": true,
           "evidence": {
             "activity": "Waiting for 1 background agent to finish",
             "background": [
               "Explore: Survey callers"
             ]
-          }
+          },
+          "guard": "while Explore runs, the activity bar waits for 1 background agent and the composer's chip counts 1 task",
+          "ok": true
         },
         {
+          "evidence": {
+            "redraws": 0,
+            "settling": 3
+          },
           "guard": "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
-          "ok": true,
-          "evidence": {
-            "settling": 3,
-            "redraws": 0
-          }
+          "ok": true
         },
         {
-          "guard": "with Explore scrolled out of view, its row in the composer's background list closes the list and brings Explore into view",
-          "ok": true,
           "evidence": {
+            "following": true,
             "hidden": true,
-            "listed": true,
-            "shown": true,
             "listOpen": false,
-            "following": true
-          }
+            "listed": true,
+            "shown": true
+          },
+          "guard": "with Explore scrolled out of view, its row in the composer's background list closes the list and brings Explore into view",
+          "ok": true
         },
         {
+          "evidence": {
+            "after": false,
+            "before": true
+          },
           "guard": "the Explore subagent shows running after its launch ack, and stops once its task ends",
-          "ok": true,
-          "evidence": {
-            "before": true,
-            "after": false
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "a turn of every kind: the subagent runs in the background until its task ends"
     },
     {
-      "step": "an assistant reply's markdown keeps Tauri's .md metrics",
       "guards": [
         {
+          "evidence": {
+            "expected": 287.0,
+            "height": 287.0
+          },
           "guard": "a row of h1-h4, each over a one-line paragraph, is as tall as Tauri lays it out",
-          "ok": true,
-          "evidence": {
-            "height": 287.0,
-            "expected": 287.0
-          }
+          "ok": true
         },
         {
+          "evidence": {
+            "markdown": {
+              "streamFade": false,
+              "tableRowHover": false
+            }
+          },
           "guard": "hovering a table's body row lights nothing: Tauri's table has no row hover",
-          "ok": true,
-          "evidence": {
-            "markdown": {
-              "streamFade": false,
-              "tableRowHover": false
-            }
-          }
+          "ok": true
         },
         {
-          "guard": "streamed prose shows whole, without Claude's word fade",
-          "ok": true,
           "evidence": {
             "markdown": {
               "streamFade": false,
               "tableRowHover": false
             }
-          }
+          },
+          "guard": "streamed prose shows whole, without Claude's word fade",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an assistant reply's markdown keeps Tauri's .md metrics"
     },
     {
-      "step": "an Edit's file card shows its diff on hover",
       "guards": [
         {
+          "evidence": {
+            "diff": true,
+            "hovered": true
+          },
           "guard": "hovering the card opens the diff popover",
-          "ok": true,
-          "evidence": {
-            "hovered": true,
-            "diff": true
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "an Edit's file card shows its diff on hover"
     },
     {
-      "step": "Rewind to here: the transcript ends before that message, its prompt is the draft again, and the next turn runs",
       "guards": [
         {
-          "guard": "rewinding to the next-to-last message cuts the transcript before it, makes its prompt the draft and warns the agent kept its memory; sending the draft runs the turn again",
-          "ok": true,
           "evidence": {
+            "after": [
+              "E2E_SHOWCASE",
+              "E2E_NEXT",
+              "E2E_REWIND_A"
+            ],
             "before": [
               "E2E_SHOWCASE",
               "E2E_NEXT",
               "E2E_REWIND_A",
               "E2E_REWIND_B"
             ],
+            "draft": "E2E_REWIND_A",
+            "rewindControl": false,
             "rewound": [
               "E2E_SHOWCASE",
               "E2E_NEXT"
             ],
-            "draft": "E2E_REWIND_A",
-            "toast": "Rewound the transcript only",
-            "rewindControl": false,
-            "after": [
-              "E2E_SHOWCASE",
-              "E2E_NEXT",
-              "E2E_REWIND_A"
-            ]
-          }
+            "toast": "Rewound the transcript only"
+          },
+          "guard": "rewinding to the next-to-last message cuts the transcript before it, makes its prompt the draft and warns the agent kept its memory; sending the draft runs the turn again",
+          "ok": true
         },
         {
-          "guard": "the rewind's warning is a warn toast with Tauri's title and body",
-          "ok": true,
           "evidence": {
+            "body": "The agent still remembers the removed turns. Its memory couldn't be truncated in place.",
             "message": "Rewound the transcript only",
-            "tone": "warn",
-            "body": "The agent still remembers the removed turns. Its memory couldn't be truncated in place."
-          }
+            "tone": "warn"
+          },
+          "guard": "the rewind's warning is a warn toast with Tauri's title and body",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Rewind to here: the transcript ends before that message, its prompt is the draft again, and the next turn runs"
     },
     {
-      "step": "a send a rewind cuts before its echo arrived is not kept for the next launch",
       "guards": [
         {
-          "guard": "the saved copy held the unechoed send, the rewind cuts it, and the copy drops it without sending it again",
-          "ok": true,
           "evidence": {
+            "dropped": true,
             "kept": true,
-            "settled": true,
+            "reads": 1,
             "rewound": [
               "E2E_SHOWCASE",
               "E2E_NEXT"
             ],
-            "dropped": true,
-            "reads": 1
-          }
+            "settled": true
+          },
+          "guard": "the saved copy held the unechoed send, the rewind cuts it, and the copy drops it without sending it again",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a send a rewind cuts before its echo arrived is not kept for the next launch"
     },
     {
-      "step": "a plan card names its phases, and a second click closes the preview it opened",
       "guards": [
         {
-          "guard": "the card's meta reads Plan · 2 phases; a click opens its preview and marks it active, another closes both",
-          "ok": true,
           "evidence": {
+            "closed": {
+              "active": null,
+              "preview": null
+            },
             "meta": "Plan · 2 phases",
             "opened": {
-              "preview": "t-plan",
-              "active": true
-            },
-            "closed": {
-              "preview": null,
-              "active": null
+              "active": true,
+              "preview": "t-plan"
             }
-          }
+          },
+          "guard": "the card's meta reads Plan · 2 phases; a click opens its preview and marks it active, another closes both",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a plan card names its phases, and a second click closes the preview it opened"
     },
     {
-      "step": "a skill chip's hover says what a click shows",
       "guards": [
         {
-          "guard": "hovering the chip shows its tooltip",
-          "ok": true,
           "evidence": {
-            "listed": true,
             "hovered": true,
+            "listed": true,
             "tooltip": true
-          }
+          },
+          "guard": "hovering the chip shows its tooltip",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a skill chip's hover says what a click shows"
     },
     {
-      "step": "a written plan doc's card takes the doc's heading and the doc-with-lines icon",
       "guards": [
         {
-          "guard": "the card reads Saturating counter, not the file name, beside the docText icon",
-          "ok": true,
           "evidence": {
+            "icon": "DocText",
             "read": true,
-            "title": "Saturating counter",
-            "icon": "DocText"
-          }
+            "title": "Saturating counter"
+          },
+          "guard": "the card reads Saturating counter, not the file name, beside the docText icon",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a written plan doc's card takes the doc's heading and the doc-with-lines icon"
     },
     {
-      "step": "a plan card's click to preview hint needs 340px of content, as Tauri's @container measures it",
       "guards": [
         {
-          "guard": "the hint shows on the wide card and hides on the narrow one, each by its content width",
-          "ok": true,
           "evidence": {
-            "wide": {
-              "card": 418.0,
-              "hint": true
-            },
             "narrow": {
               "card": 354.0,
               "hint": false
+            },
+            "wide": {
+              "card": 418.0,
+              "hint": true
             }
-          }
+          },
+          "guard": "the hint shows on the wide card and hides on the narrow one, each by its content width",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a plan card's click to preview hint needs 340px of content, as Tauri's @container measures it"
     },
     {
-      "step": "a final assistant message leaves Tauri's 12px more under it than a final user message",
       "guards": [
         {
-          "guard": "under the final reply sits 12px more than under the final user message",
-          "ok": true,
           "evidence": {
-            "held": true,
-            "userLast": true,
-            "replied": true,
             "assistant": 32.0,
-            "user": 20.0
-          }
+            "held": true,
+            "replied": true,
+            "user": 20.0,
+            "userLast": true
+          },
+          "guard": "under the final reply sits 12px more than under the final user message",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a final assistant message leaves Tauri's 12px more under it than a final user message"
     },
     {
-      "step": "a message from another agent shows its kind, and Open agent opens that agent's tab, titled as its row is",
       "guards": [
         {
-          "guard": "the row carries the agent kind and its Open agent link, which shows the sender's workstream and tab",
-          "ok": true,
           "evidence": {
             "incoming": {
               "kind": "agent",
@@ -293,11 +290,11 @@
             "linked": true,
             "reached": true,
             "route": "$WS"
-          }
+          },
+          "guard": "the row carries the agent kind and its Open agent link, which shows the sender's workstream and tab",
+          "ok": true
         },
         {
-          "guard": "the sender's workstream, never opened here, holds only its tab, titled by the server",
-          "ok": true,
           "evidence": {
             "tabs": [
               [
@@ -305,61 +302,60 @@
                 "Scout title"
               ]
             ]
-          }
+          },
+          "guard": "the sender's workstream, never opened here, holds only its tab, titled by the server",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a message from another agent shows its kind, and Open agent opens that agent's tab, titled as its row is"
     },
     {
-      "step": "Open agent on a sender that has ended opens its tab from its workstream's sessions, titled as its row is, not a not-found toast",
       "guards": [
         {
-          "guard": "the ended sender's tab opens in its workstream",
-          "ok": true,
           "evidence": {
-            "ended": true,
+            "active": "$GONE_SESSION",
             "arrived": true,
+            "ended": true,
             "linked": true,
-            "route": "$WS",
-            "active": "$GONE_SESSION"
-          }
+            "route": "$WS"
+          },
+          "guard": "the ended sender's tab opens in its workstream",
+          "ok": true
         },
         {
-          "guard": "its tab reads the server's title",
-          "ok": true,
           "evidence": {
             "title": "Ghost title"
-          }
+          },
+          "guard": "its tab reads the server's title",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Open agent on a sender that has ended opens its tab from its workstream's sessions, titled as its row is, not a not-found toast"
     },
     {
-      "step": "a turn that ends with the window in the background gets a recap line; one that ends in view doesn't",
       "guards": [
         {
-          "guard": "the turn that ended while the window was inactive shows the recap",
-          "ok": true,
           "evidence": {
             "recap": "You asked for a count, and the counter is now 2."
-          }
+          },
+          "guard": "the turn that ended while the window was inactive shows the recap",
+          "ok": true
         },
         {
-          "guard": "the next turn, which ends in view, clears it and asks for none",
-          "ok": true,
           "evidence": {
             "done": true,
             "recap": null
-          }
+          },
+          "guard": "the next turn, which ends in view, clears it and asks for none",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a turn that ends with the window in the background gets a recap line; one that ends in view doesn't"
     },
     {
-      "step": "another device's turn: a skeleton holds its place until it's pulled",
       "guards": [
         {
-          "guard": "while behind, the skeleton shows two rows, each a 22px avatar beside its bars, static",
-          "ok": true,
           "evidence": {
-            "behind": true,
             "avatars": [
               [
                 22.0,
@@ -370,102 +366,106 @@
                 22.0
               ]
             ],
-            "rowsApart": 48.0,
+            "behind": true,
             "held": {
               "shimmer": false
-            }
-          }
+            },
+            "rowsApart": 48.0
+          },
+          "guard": "while behind, the skeleton shows two rows, each a 22px avatar beside its bars, static",
+          "ok": true
         }
-      ]
+      ],
+      "step": "another device's turn: a skeleton holds its place until it's pulled"
     },
     {
-      "step": "the New from line stays until it's read past through the top of the transcript",
       "guards": [
         {
-          "guard": "carried off by the pin it stays, seen it stays, and scrolled past the top it goes",
-          "ok": true,
           "evidence": {
+            "after": null,
             "divider": "Oracle",
-            "unseen": true,
-            "seen": true,
             "kept": true,
-            "after": null
-          }
+            "seen": true,
+            "unseen": true
+          },
+          "guard": "carried off by the pin it stays, seen it stays, and scrolled past the top it goes",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the New from line stays until it's read past through the top of the transcript"
     },
     {
-      "step": "the slash menu's row under the pointer is its active row, as Tauri's onMouseEnter makes it",
       "guards": [
         {
+          "evidence": {
+            "active": 1,
+            "listed": true
+          },
           "guard": "hovering the second row makes it the active one",
-          "ok": true,
-          "evidence": {
-            "listed": true,
-            "active": 1
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "the slash menu's row under the pointer is its active row, as Tauri's onMouseEnter makes it"
     },
     {
-      "step": "typing in a long session's composer leaves its transcript alone",
       "guards": [
         {
-          "guard": "fourteen more keystrokes into a session longer than the mounted window neither rebuild nor redraw its transcript",
-          "ok": true,
           "evidence": {
-            "topLevel": 182,
             "rebuilds": 0,
             "renders": 0,
-            "text": "keep up with me"
-          }
+            "text": "keep up with me",
+            "topLevel": 182
+          },
+          "guard": "fourteen more keystrokes into a session longer than the mounted window neither rebuild nor redraw its transcript",
+          "ok": true
         }
-      ]
+      ],
+      "step": "typing in a long session's composer leaves its transcript alone"
     },
     {
-      "step": "a long session left open while followed keeps a bounded window mounted as turns land",
       "guards": [
         {
-          "guard": "a second long turn into the open, followed session re-tails the window by whole rows instead of mounting every row since it opened",
-          "ok": true,
           "evidence": {
-            "topLevel": 524,
             "bounded": true,
-            "wholeRun": true,
-            "following": true
-          }
+            "following": true,
+            "topLevel": 524,
+            "wholeRun": true
+          },
+          "guard": "a second long turn into the open, followed session re-tails the window by whole rows instead of mounting every row since it opened",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a long session left open while followed keeps a bounded window mounted as turns land"
     },
     {
-      "step": "read scrolled up, turns that land elsewhere neither grow the window nor move what the reader sees",
       "guards": [
         {
-          "guard": "two long turns from another client land while the reader is scrolled up: the window holds its end, a row in view stays put, and a pill leads to the latest",
-          "ok": true,
           "evidence": {
             "bounded": true,
             "held": true,
-            "stayedPut": true,
-            "pill": true
-          }
+            "pill": true,
+            "stayedPut": true
+          },
+          "guard": "two long turns from another client land while the reader is scrolled up: the window holds its end, a row in view stays put, and a pill leads to the latest",
+          "ok": true
         }
-      ]
+      ],
+      "step": "read scrolled up, turns that land elsewhere neither grow the window nor move what the reader sees"
     },
     {
-      "step": "scrolling back down pages through the held turns in a bounded window, then re-tails at the bottom",
       "guards": [
         {
-          "guard": "back at the bottom the window holds the newest reply and re-tails without another turn",
-          "ok": true,
           "evidence": {
             "back": true,
-            "retailed": true,
             "newest": true,
-            "pagedBounded": true
-          }
+            "pagedBounded": true,
+            "retailed": true
+          },
+          "guard": "back at the bottom the window holds the newest reply and re-tails without another turn",
+          "ok": true
         }
-      ]
+      ],
+      "step": "scrolling back down pages through the held turns in a bounded window, then re-tails at the bottom"
     }
   ]
 }

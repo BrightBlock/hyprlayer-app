@@ -181,7 +181,7 @@ impl Journey {
     }
 
     fn report_text(&self, complete: bool) -> String {
-        serde_json::to_string_pretty(&self.report(complete)).expect("encode the report") + "\n"
+        canonical_json(self.report(complete))
     }
 
     fn write(&self, complete: bool) -> std::io::Result<PathBuf> {
@@ -354,18 +354,20 @@ fn golden_path(scenario: &str) -> PathBuf {
         .join(format!("{scenario}.json"))
 }
 
+/// Pretty JSON with every object's keys sorted, so a blessed golden reads the same
+/// whether or not feature unification turns on serde_json's `preserve_order`.
+fn canonical_json(mut value: Value) -> String {
+    value.sort_all_objects();
+    serde_json::to_string_pretty(&value).expect("encode JSON") + "\n"
+}
+
 fn report_difference(expected: &str, actual: &str) -> Option<(usize, String, String)> {
-    let mut expected: Value = serde_json::from_str(expected).expect("the golden is valid JSON");
-    let mut actual: Value = serde_json::from_str(actual).expect("the report is valid JSON");
+    let expected: Value = serde_json::from_str(expected).expect("the golden is valid JSON");
+    let actual: Value = serde_json::from_str(actual).expect("the report is valid JSON");
     if expected == actual {
         return None;
     }
-    expected.sort_all_objects();
-    actual.sort_all_objects();
-    first_difference(
-        &serde_json::to_string_pretty(&expected).expect("encode the golden"),
-        &serde_json::to_string_pretty(&actual).expect("encode the report"),
-    )
+    first_difference(&canonical_json(expected), &canonical_json(actual))
 }
 
 fn first_difference(expected: &str, actual: &str) -> Option<(usize, String, String)> {
@@ -384,5 +386,58 @@ fn first_difference(expected: &str, actual: &str) -> Option<(usize, String, Stri
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{canonical_json, golden_path, report_difference};
+    use serde_json::Value;
+
+    #[test]
+    fn every_golden_is_canonical_json() {
+        let dir = golden_path("any")
+            .parent()
+            .expect("golden dir")
+            .to_path_buf();
+        let drifted: Vec<String> = std::fs::read_dir(&dir)
+            .expect("read the golden dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .filter(|path| {
+                let raw = std::fs::read_to_string(path).expect("read a golden");
+                let value = serde_json::from_str(&raw).expect("a golden is valid JSON");
+                canonical_json(value) != raw
+            })
+            .map(|path| path.display().to_string())
+            .collect();
+        assert!(drifted.is_empty(), "not canonical JSON: {drifted:?}");
+    }
+
+    #[test]
+    fn report_difference_ignores_object_key_order() {
+        let golden = r#"{"scenario":"demo","steps":[{"guards":[{"evidence":{"a":1,"b":2},"guard":"g","ok":true}],"step":"s"}]}"#;
+        let actual = r#"{"steps":[{"step":"s","guards":[{"ok":true,"guard":"g","evidence":{"b":2,"a":1}}]}],"scenario":"demo"}"#;
+        assert_eq!(report_difference(golden, actual), None);
+    }
+
+    #[test]
+    fn report_difference_preserves_array_order() {
+        let golden = r#"{"items":[1,2]}"#;
+        let actual = r#"{"items":[2,1]}"#;
+        let diff = report_difference(golden, actual);
+        assert!(diff.is_some());
+    }
+
+    #[test]
+    fn canonical_json_sorts_nested_object_keys() {
+        let unsorted: Value = serde_json::from_str(r#"{"z":1,"a":{"d":4,"c":3}}"#).unwrap();
+        let sorted: Value = serde_json::from_str(r#"{"a":{"c":3,"d":4},"z":1}"#).unwrap();
+        assert_eq!(canonical_json(unsorted.clone()), canonical_json(sorted));
+        assert_eq!(
+            canonical_json(unsorted),
+            "{\n  \"a\": {\n    \"c\": 3,\n    \"d\": 4\n  },\n  \"z\": 1\n}\n"
+        );
     }
 }

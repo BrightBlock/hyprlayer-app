@@ -2,133 +2,134 @@
   "scenario": "gpui_session_controls",
   "steps": [
     {
-      "step": "a focused chat tab shows its permission pill, model and effort in the status bar",
       "guards": [
         {
-          "guard": "the cluster paints for the session's tab, on the claude catalog",
-          "ok": true,
           "evidence": {
             "attached": true,
-            "painted": true,
-            "harness": "claude"
-          }
+            "harness": "claude",
+            "painted": true
+          },
+          "guard": "the cluster paints for the session's tab, on the claude catalog",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a focused chat tab shows its permission pill, model and effort in the status bar"
     },
     {
-      "step": "with codex not installed, the cluster never asks for its models",
       "guards": [
         {
-          "guard": "the bootstrap reports codex missing, and only claude's catalog was read",
-          "ok": true,
           "evidence": {
             "codexMissing": true,
             "probes": [
               "claude"
             ]
-          }
+          },
+          "guard": "the bootstrap reports codex missing, and only claude's catalog was read",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with codex not installed, the cluster never asks for its models"
     },
     {
-      "step": "the context meter shows the turn's fill, and its popover the numbers",
       "guards": [
         {
-          "guard": "the meter paints the reported tokens and window, and its popover opens and closes",
-          "ok": true,
           "evidence": {
+            "closed": true,
             "context": {
               "tokens": 180000,
               "window": 200000
             },
             "opened": true,
-            "closed": true,
-            "sidebarWhilePopoverFocused": true,
-            "tabWhilePopoverFocused": true,
             "planWhilePopoverFocused": true,
-            "searchWhilePopoverFocused": true
-          }
+            "searchWhilePopoverFocused": true,
+            "sidebarWhilePopoverFocused": true,
+            "tabWhilePopoverFocused": true
+          },
+          "guard": "the meter paints the reported tokens and window, and its popover opens and closes",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the context meter shows the turn's fill, and its popover the numbers"
     },
     {
-      "step": "the permission pill's menu switches claude's mode in place",
       "guards": [
         {
-          "guard": "the row asks for Accept edits, the pill shows it, and claude was not relaunched",
-          "ok": true,
           "evidence": {
             "picked": true,
             "requested": "acceptEdits",
             "shows": true
-          }
+          },
+          "guard": "the row asks for Accept edits, the pill shows it, and claude was not relaunched",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the permission pill's menu switches claude's mode in place"
     },
     {
-      "step": "the effort picker writes the session's effort",
       "guards": [
         {
-          "guard": "the row's effort is low and the picker shows it",
-          "ok": true,
           "evidence": {
-            "picked": true,
             "effort": "low",
-            "shows": true
-          }
-        }
-      ]
-    },
-    {
-      "step": "a model pick on an idle live session relaunches claude on it, keeping effort and mode",
-      "guards": [
-        {
-          "guard": "one relaunch, with the picked model, the effort and the mode, and the tab follows it",
-          "ok": true,
-          "evidence": {
             "picked": true,
-            "launch": {
-              "model": "sonnet",
-              "effort": "low",
-              "mode": "acceptEdits"
-            },
-            "label": "Sonnet 5"
-          }
+            "shows": true
+          },
+          "guard": "the row's effort is low and the picker shows it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the effort picker writes the session's effort"
     },
     {
-      "step": "a model pick mid-turn asks first, then relaunches and leaves the tab idle",
       "guards": [
         {
-          "guard": "the confirm comes before any relaunch, and the relaunch runs the picked model",
-          "ok": true,
           "evidence": {
-            "working": true,
+            "label": "Sonnet 5",
+            "launch": {
+              "effort": "low",
+              "mode": "acceptEdits",
+              "model": "sonnet"
+            },
+            "picked": true
+          },
+          "guard": "one relaunch, with the picked model, the effort and the mode, and the tab follows it",
+          "ok": true
+        }
+      ],
+      "step": "a model pick on an idle live session relaunches claude on it, keeping effort and mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "asked": true,
             "launch": {
-              "model": "haiku",
               "effort": "low",
-              "mode": "acceptEdits"
-            }
-          }
+              "mode": "acceptEdits",
+              "model": "haiku"
+            },
+            "working": true
+          },
+          "guard": "the confirm comes before any relaunch, and the relaunch runs the picked model",
+          "ok": true
         },
         {
-          "guard": "the tab settles idle on the new harness",
-          "ok": true,
           "evidence": {
             "streaming": false
-          }
+          },
+          "guard": "the tab settles idle on the new harness",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a model pick mid-turn asks first, then relaunches and leaves the tab idle"
     },
     {
-      "step": "a menu takes the keyboard: focus starts on the checked item, arrows move it, Enter picks, Escape gives the composer back",
       "guards": [
         {
-          "guard": "the cursor walks the permission menu without wrapping, Enter asks for Plan, and Escape leaves typing in the composer",
-          "ok": true,
           "evidence": {
+            "dismissed": true,
+            "modelCursor": "status:model:claude:haiku",
+            "requested": "plan",
+            "typed": true,
             "walk": [
               "status:permission:acceptEdits",
               "status:permission:plan",
@@ -137,112 +138,111 @@
               "status:permission:default",
               "status:permission:acceptEdits",
               "status:permission:plan"
-            ],
-            "requested": "plan",
-            "modelCursor": "status:model:claude:haiku",
-            "dismissed": true,
-            "typed": true
-          }
+            ]
+          },
+          "guard": "the cursor walks the permission menu without wrapping, Enter asks for Plan, and Escape leaves typing in the composer",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a menu takes the keyboard: focus starts on the checked item, arrows move it, Enter picks, Escape gives the composer back"
     },
     {
-      "step": "at 620 tall the model menu stops at 60% of the window and scrolls",
       "guards": [
         {
-          "guard": "the catalog overflows, the menu's border box is 372 tall, and the wheel reaches Harnesses",
-          "ok": true,
           "evidence": {
-            "overflows": true,
             "height": 372.0,
+            "overflows": true,
             "scrolled": true
-          }
+          },
+          "guard": "the catalog overflows, the menu's border box is 372 tall, and the wheel reaches Harnesses",
+          "ok": true
         },
         {
-          "guard": "after End the last row sits 4px above the bottom, rows are 158 wide beside the gutter, and a line sits above Harnesses",
-          "ok": true,
           "evidence": {
             "ended": true,
             "inset": 4.0,
             "row": 158.0,
             "separator": true
-          }
+          },
+          "guard": "after End the last row sits 4px above the bottom, rows are 158 wide beside the gutter, and a line sits above Harnesses",
+          "ok": true
         }
-      ]
+      ],
+      "step": "at 620 tall the model menu stops at 60% of the window and scrolls"
     },
     {
-      "step": "at 1180 wide the model button gives way to its padding, as Tauri's truncates",
       "guards": [
         {
-          "guard": "the model button is narrower than its label at 1180, and never below its 12px padding",
-          "ok": true,
           "evidence": {
-            "shrinks": true,
-            "floor": true
-          }
+            "floor": true,
+            "shrinks": true
+          },
+          "guard": "the model button is narrower than its label at 1180, and never below its 12px padding",
+          "ok": true
         }
-      ]
+      ],
+      "step": "at 1180 wide the model button gives way to its padding, as Tauri's truncates"
     },
     {
-      "step": "an unstarted tab's picks are what its first send starts on",
       "guards": [
         {
-          "guard": "the new session launches on Haiku in plan mode",
-          "ok": true,
           "evidence": {
             "added": true,
             "fresh": true,
-            "picked": true,
             "keyed": true,
             "launch": {
-              "model": "haiku",
               "effort": "high",
-              "mode": "plan"
-            }
-          }
+              "mode": "plan",
+              "model": "haiku"
+            },
+            "picked": true
+          },
+          "guard": "the new session launches on Haiku in plan mode",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an unstarted tab's picks are what its first send starts on"
     },
     {
-      "step": "an unstarted tab's picks survive a relaunch, and its first send starts on them",
       "guards": [
         {
-          "guard": "the relaunched workstream's unstarted tab takes typing with no click",
-          "ok": true,
           "evidence": {
             "text": "E2E_AFTER"
-          }
+          },
+          "guard": "the relaunched workstream's unstarted tab takes typing with no click",
+          "ok": true
         },
         {
-          "guard": "the relaunched tab shows Sonnet and Accept edits, and its session launches on them",
-          "ok": true,
           "evidence": {
-            "restored": {
-              "model": "claude:sonnet",
-              "mode": "acceptEdits"
-            },
             "keyed": true,
             "launch": {
-              "model": "sonnet",
               "effort": "high",
-              "mode": "acceptEdits"
+              "mode": "acceptEdits",
+              "model": "sonnet"
+            },
+            "restored": {
+              "mode": "acceptEdits",
+              "model": "claude:sonnet"
             }
-          }
+          },
+          "guard": "the relaunched tab shows Sonnet and Accept edits, and its session launches on them",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an unstarted tab's picks survive a relaunch, and its first send starts on them"
     },
     {
-      "step": "Harnesses in the model menu opens Settings on Harnesses",
       "guards": [
         {
-          "guard": "Settings shows the Harnesses section",
-          "ok": true,
           "evidence": {
             "page": "settings",
             "section": "harnesses"
-          }
+          },
+          "guard": "Settings shows the Harnesses section",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Harnesses in the model menu opens Settings on Harnesses"
     }
   ]
 }

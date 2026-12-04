@@ -2,219 +2,216 @@
   "scenario": "gpui_settings",
   "steps": [
     {
-      "step": "a settings RPC sent before settings load still lands",
       "guards": [
         {
-          "guard": "the queued override reaches the server, and the queue drains and loads",
-          "ok": true,
           "evidence": {
-            "unloaded": true,
+            "drained": true,
             "landed": true,
-            "drained": true
-          }
+            "unloaded": true
+          },
+          "guard": "the queued override reaches the server, and the queue drains and loads",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a settings RPC sent before settings load still lands"
     },
     {
-      "step": "an Omarchy palette takes over the default System mode",
       "guards": [
         {
-          "guard": "a user who never picked a theme follows Omarchy",
-          "ok": true,
           "evidence": {
             "theme": {
-              "mode": "dark",
-              "omarchy": "tokyo-night",
+              "accent": "#7aa2f7",
               "choice": "omarchy",
               "explicit": false,
+              "ink": "#c0caf5",
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "panel": "#13141c",
               "resolved": "omarchy",
               "surface": "#0e0e14",
-              "panel": "#13141c",
-              "ink": "#c0caf5",
-              "accent": "#7aa2f7",
               "titleBar": "#0e0e14"
             }
-          }
+          },
+          "guard": "a user who never picked a theme follows Omarchy",
+          "ok": true
         },
         {
-          "guard": "Omarchy paints every UI token, component color, and terminal ANSI palette for tokyo-night",
-          "ok": true,
           "evidence": {
-            "tokensMatch": true,
             "componentMatch": true,
-            "terminalMatch": true,
             "modeMatch": true,
             "terminalDark": true,
+            "terminalMatch": true,
             "tokens": {
-              "surface": "#0e0e14",
-              "panel": "#13141c",
-              "panel2": "#1a1b26",
-              "edge": "#3b3e4f",
-              "edge2": "#2e313f",
-              "lineStrong": "#3b3e4f",
-              "ink": "#c0caf5",
-              "ink2": "#a2abd3",
-              "inkDim": "#747ca0",
-              "ink4": "#595f7c",
               "accent": "#7aa2f7",
               "accentHover": "#7094e1",
               "accentInk": "#0e0e14",
               "accentSoft": "#22293d",
-              "info": "#7aa2f7",
-              "ok": "#9ece6a",
-              "warn": "#e0af68",
               "bad": "#ef5350",
+              "brand": "#7aa2f7",
+              "brandSoft": "#449dab",
               "diffAdd": "#9ece6a",
               "diffDel": "#ef5350",
-              "brand": "#7aa2f7",
-              "brandSoft": "#449dab"
-            }
-          }
+              "edge": "#3b3e4f",
+              "edge2": "#2e313f",
+              "info": "#7aa2f7",
+              "ink": "#c0caf5",
+              "ink2": "#a2abd3",
+              "ink4": "#595f7c",
+              "inkDim": "#747ca0",
+              "lineStrong": "#3b3e4f",
+              "ok": "#9ece6a",
+              "panel": "#13141c",
+              "panel2": "#1a1b26",
+              "surface": "#0e0e14",
+              "warn": "#e0af68"
+            },
+            "tokensMatch": true
+          },
+          "guard": "Omarchy paints every UI token, component color, and terminal ANSI palette for tokyo-night",
+          "ok": true
         }
-      ]
+      ],
+      "step": "an Omarchy palette takes over the default System mode"
     },
     {
-      "step": "live Omarchy palette reload switches UI and terminal colors including light mode",
       "guards": [
         {
-          "guard": "live reload applies flexoki-light in light mode across UI tokens, chrome, and terminal colors",
-          "ok": true,
           "evidence": {
-            "theme": {
-              "mode": "light",
-              "omarchy": "flexoki-light",
-              "choice": "omarchy",
-              "explicit": false,
-              "resolved": "omarchy",
-              "surface": "#fffcf0",
-              "panel": "#f2efe4",
-              "ink": "#100f0f",
-              "accent": "#205ea6",
-              "titleBar": "#fffcf0"
-            },
             "colors": {
-              "tokensMatch": true,
               "componentMatch": true,
-              "terminalMatch": true,
               "modeMatch": true,
               "terminalDark": false,
+              "terminalMatch": true,
               "tokens": {
-                "surface": "#fffcf0",
-                "panel": "#f2efe4",
-                "panel2": "#e6e4d9",
-                "edge": "#bbb9b1",
-                "edge2": "#cdcac1",
-                "lineStrong": "#bbb9b1",
-                "ink": "#100f0f",
-                "ink2": "#383735",
-                "inkDim": "#74736d",
-                "ink4": "#97958e",
                 "accent": "#205ea6",
                 "accentHover": "#000000",
                 "accentInk": "#fffcf0",
                 "accentSoft": "#e5e6e0",
-                "info": "#206eec",
-                "ok": "#69772f",
-                "warn": "#8d6f13",
                 "bad": "#ef0028",
+                "brand": "#205ea6",
+                "brandSoft": "#2d7b74",
                 "diffAdd": "#69772f",
                 "diffDel": "#ef0028",
-                "brand": "#205ea6",
-                "brandSoft": "#2d7b74"
-              }
+                "edge": "#bbb9b1",
+                "edge2": "#cdcac1",
+                "info": "#206eec",
+                "ink": "#100f0f",
+                "ink2": "#383735",
+                "ink4": "#97958e",
+                "inkDim": "#74736d",
+                "lineStrong": "#bbb9b1",
+                "ok": "#69772f",
+                "panel": "#f2efe4",
+                "panel2": "#e6e4d9",
+                "surface": "#fffcf0",
+                "warn": "#8d6f13"
+              },
+              "tokensMatch": true
+            },
+            "theme": {
+              "accent": "#205ea6",
+              "choice": "omarchy",
+              "explicit": false,
+              "ink": "#100f0f",
+              "mode": "light",
+              "omarchy": "flexoki-light",
+              "panel": "#f2efe4",
+              "resolved": "omarchy",
+              "surface": "#fffcf0",
+              "titleBar": "#fffcf0"
             }
-          }
+          },
+          "guard": "live reload applies flexoki-light in light mode across UI tokens, chrome, and terminal colors",
+          "ok": true
         }
-      ]
+      ],
+      "step": "live Omarchy palette reload switches UI and terminal colors including light mode"
     },
     {
-      "step": "removing Omarchy reverts an unpicked theme to OS colors, and restoring re-applies Omarchy",
       "guards": [
         {
-          "guard": "uninstalling Omarchy returns an unpicked choice to system and paints OS colors",
-          "ok": true,
           "evidence": {
             "choice": "system",
             "explicit": false,
             "fallback": {
               "modeMatch": true,
-              "tokensMatch": true,
-              "terminalMatch": true
+              "terminalMatch": true,
+              "tokensMatch": true
             }
-          }
+          },
+          "guard": "uninstalling Omarchy returns an unpicked choice to system and paints OS colors",
+          "ok": true
         },
         {
-          "guard": "restoring Omarchy re-engages tokyo-night for an unpicked user",
-          "ok": true,
           "evidence": {
-            "theme": {
-              "mode": "dark",
-              "omarchy": "tokyo-night",
-              "choice": "omarchy",
-              "explicit": false,
-              "resolved": "omarchy",
-              "surface": "#0e0e14",
-              "panel": "#13141c",
-              "ink": "#c0caf5",
-              "accent": "#7aa2f7",
-              "titleBar": "#0e0e14"
-            },
             "colors": {
-              "tokensMatch": true,
               "componentMatch": true,
-              "terminalMatch": true,
               "modeMatch": true,
               "terminalDark": true,
+              "terminalMatch": true,
               "tokens": {
-                "surface": "#0e0e14",
-                "panel": "#13141c",
-                "panel2": "#1a1b26",
-                "edge": "#3b3e4f",
-                "edge2": "#2e313f",
-                "lineStrong": "#3b3e4f",
-                "ink": "#c0caf5",
-                "ink2": "#a2abd3",
-                "inkDim": "#747ca0",
-                "ink4": "#595f7c",
                 "accent": "#7aa2f7",
                 "accentHover": "#7094e1",
                 "accentInk": "#0e0e14",
                 "accentSoft": "#22293d",
-                "info": "#7aa2f7",
-                "ok": "#9ece6a",
-                "warn": "#e0af68",
                 "bad": "#ef5350",
+                "brand": "#7aa2f7",
+                "brandSoft": "#449dab",
                 "diffAdd": "#9ece6a",
                 "diffDel": "#ef5350",
-                "brand": "#7aa2f7",
-                "brandSoft": "#449dab"
-              }
+                "edge": "#3b3e4f",
+                "edge2": "#2e313f",
+                "info": "#7aa2f7",
+                "ink": "#c0caf5",
+                "ink2": "#a2abd3",
+                "ink4": "#595f7c",
+                "inkDim": "#747ca0",
+                "lineStrong": "#3b3e4f",
+                "ok": "#9ece6a",
+                "panel": "#13141c",
+                "panel2": "#1a1b26",
+                "surface": "#0e0e14",
+                "warn": "#e0af68"
+              },
+              "tokensMatch": true
+            },
+            "theme": {
+              "accent": "#7aa2f7",
+              "choice": "omarchy",
+              "explicit": false,
+              "ink": "#c0caf5",
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "panel": "#13141c",
+              "resolved": "omarchy",
+              "surface": "#0e0e14",
+              "titleBar": "#0e0e14"
             }
-          }
+          },
+          "guard": "restoring Omarchy re-engages tokyo-night for an unpicked user",
+          "ok": true
         }
-      ]
+      ],
+      "step": "removing Omarchy reverts an unpicked theme to OS colors, and restoring re-applies Omarchy"
     },
     {
-      "step": "the settings chord's All settings opens Settings on General",
       "guards": [
         {
-          "guard": "the page and its section nav paint",
-          "ok": true,
           "evidence": {
             "route": {
               "page": "settings"
             },
             "section": "general"
-          }
+          },
+          "guard": "the page and its section nav paint",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the settings chord's All settings opens Settings on General"
     },
     {
-      "step": "each of the eight themes applies from Appearance",
       "guards": [
         {
-          "guard": "all eight are offered, Omarchy included, in THEMES' order",
-          "ok": true,
           "evidence": {
             "offered": [
               "system",
@@ -226,278 +223,278 @@
               "cobalt",
               "matrix"
             ]
-          }
+          },
+          "guard": "all eight are offered, Omarchy included, in THEMES' order",
+          "ok": true
         },
         {
-          "guard": "light paints its palette",
-          "ok": true,
           "evidence": {
             "theme": {
-              "mode": "light",
-              "omarchy": "tokyo-night",
+              "accent": "#111111",
               "choice": "light",
               "explicit": true,
+              "ink": "#111111",
+              "mode": "light",
+              "omarchy": "tokyo-night",
+              "panel": "#ffffff",
               "resolved": "light",
               "surface": "#f7f7f7",
-              "panel": "#ffffff",
-              "ink": "#111111",
-              "accent": "#111111",
               "titleBar": "#f7f7f7"
             }
-          }
+          },
+          "guard": "light paints its palette",
+          "ok": true
         },
         {
-          "guard": "claude paints its palette",
-          "ok": true,
           "evidence": {
             "theme": {
-              "mode": "dark",
-              "omarchy": "tokyo-night",
+              "accent": "#d97757",
               "choice": "claude",
               "explicit": true,
+              "ink": "#f5f4ee",
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "panel": "#262624",
               "resolved": "claude",
               "surface": "#1f1e1d",
-              "panel": "#262624",
-              "ink": "#f5f4ee",
-              "accent": "#d97757",
               "titleBar": "#1f1e1d"
             }
-          }
+          },
+          "guard": "claude paints its palette",
+          "ok": true
         },
         {
-          "guard": "dark paints its palette",
-          "ok": true,
           "evidence": {
             "theme": {
-              "mode": "dark",
-              "omarchy": "tokyo-night",
+              "accent": "#ececee",
               "choice": "dark",
               "explicit": true,
+              "ink": "#ececee",
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "panel": "#18181b",
               "resolved": "dark",
               "surface": "#111113",
-              "panel": "#18181b",
-              "ink": "#ececee",
-              "accent": "#ececee",
               "titleBar": "#111113"
             }
-          }
+          },
+          "guard": "dark paints its palette",
+          "ok": true
         },
         {
-          "guard": "solarized paints its palette",
-          "ok": true,
           "evidence": {
             "theme": {
-              "mode": "dark",
-              "omarchy": "tokyo-night",
+              "accent": "#cb4b16",
               "choice": "solarized",
               "explicit": true,
+              "ink": "#93a1a1",
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "panel": "#073642",
               "resolved": "solarized",
               "surface": "#002b36",
-              "panel": "#073642",
-              "ink": "#93a1a1",
-              "accent": "#cb4b16",
               "titleBar": "#002b36"
             }
-          }
+          },
+          "guard": "solarized paints its palette",
+          "ok": true
         },
         {
-          "guard": "cobalt paints its palette",
-          "ok": true,
           "evidence": {
             "theme": {
-              "mode": "dark",
-              "omarchy": "tokyo-night",
+              "accent": "#66c4ff",
               "choice": "cobalt",
               "explicit": true,
+              "ink": "#e1efff",
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "panel": "#1f4662",
               "resolved": "cobalt",
               "surface": "#193549",
-              "panel": "#1f4662",
-              "ink": "#e1efff",
-              "accent": "#66c4ff",
               "titleBar": "#193549"
             }
-          }
+          },
+          "guard": "cobalt paints its palette",
+          "ok": true
         },
         {
-          "guard": "matrix paints its palette",
-          "ok": true,
           "evidence": {
             "theme": {
-              "mode": "dark",
-              "omarchy": "tokyo-night",
+              "accent": "#3fb950",
               "choice": "matrix",
               "explicit": true,
-              "resolved": "matrix",
-              "surface": "#050905",
-              "panel": "#0d130d",
               "ink": "#c8cdc4",
-              "accent": "#3fb950",
-              "titleBar": "#050905"
-            }
-          }
-        },
-        {
-          "guard": "omarchy paints its palette",
-          "ok": true,
-          "evidence": {
-            "theme": {
               "mode": "dark",
               "omarchy": "tokyo-night",
+              "panel": "#0d130d",
+              "resolved": "matrix",
+              "surface": "#050905",
+              "titleBar": "#050905"
+            }
+          },
+          "guard": "matrix paints its palette",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "theme": {
+              "accent": "#7aa2f7",
               "choice": "omarchy",
               "explicit": true,
+              "ink": "#c0caf5",
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "panel": "#13141c",
               "resolved": "omarchy",
               "surface": "#0e0e14",
-              "panel": "#13141c",
-              "ink": "#c0caf5",
-              "accent": "#7aa2f7",
               "titleBar": "#0e0e14"
             }
-          }
+          },
+          "guard": "omarchy paints its palette",
+          "ok": true
         },
         {
+          "evidence": {
+            "explicit": true,
+            "resolved": "light"
+          },
           "guard": "System follows the OS appearance, and an explicit pick stops Omarchy taking over",
-          "ok": true,
-          "evidence": {
-            "resolved": "light",
-            "explicit": true
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "each of the eight themes applies from Appearance"
     },
     {
-      "step": "zoom scales the window at 1.2 per level",
       "guards": [
         {
-          "guard": "two zoom-ins give level 2, a 23.04px rem and rows 1.44 times as tall",
-          "ok": true,
           "evidence": {
+            "ratio": 1.440000057220459,
             "zoom": {
-              "level": 2,
               "factor": 1.440000057220459,
+              "level": 2,
               "remSize": 23.040000915527344,
-              "textSize": "default",
-              "terminalFontSize": 12
-            },
-            "ratio": 1.440000057220459
-          }
+              "terminalFontSize": 12,
+              "textSize": "default"
+            }
+          },
+          "guard": "two zoom-ins give level 2, a 23.04px rem and rows 1.44 times as tall",
+          "ok": true
         },
         {
+          "evidence": {
+            "page": 2,
+            "zoom": 2
+          },
           "guard": "zoom out steps one level, and the Appearance stepper steps the same zoom",
-          "ok": true,
-          "evidence": {
-            "zoom": 2,
-            "page": 2
-          }
+          "ok": true
         },
         {
-          "guard": "reset returns to 100%",
-          "ok": true,
           "evidence": {
             "zoom": {
-              "level": 0,
               "factor": 1.0,
+              "level": 0,
               "remSize": 16.0,
-              "textSize": "default",
-              "terminalFontSize": 12
+              "terminalFontSize": 12,
+              "textSize": "default"
             }
-          }
+          },
+          "guard": "reset returns to 100%",
+          "ok": true
         },
         {
-          "guard": "text size and the terminal font size change from Appearance",
-          "ok": true,
           "evidence": {
             "zoom": {
-              "level": 1,
               "factor": 1.2000000476837158,
+              "level": 1,
               "remSize": 19.200000762939453,
-              "textSize": "large",
-              "terminalFontSize": 13
+              "terminalFontSize": 13,
+              "textSize": "large"
             }
-          }
+          },
+          "guard": "text size and the terminal font size change from Appearance",
+          "ok": true
         }
-      ]
+      ],
+      "step": "zoom scales the window at 1.2 per level"
     },
     {
-      "step": "the look persists across a relaunch",
       "guards": [
         {
-          "guard": "the relaunched shell opens Solarized at 120% with Large text, not Omarchy",
-          "ok": true,
           "evidence": {
             "theme": "solarized",
             "zoom": {
-              "level": 1,
               "factor": 1.2000000476837158,
+              "level": 1,
               "remSize": 19.200000762939453,
-              "textSize": "large",
-              "terminalFontSize": 13
+              "terminalFontSize": 13,
+              "textSize": "large"
             }
-          }
+          },
+          "guard": "the relaunched shell opens Solarized at 120% with Large text, not Omarchy",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the look persists across a relaunch"
     },
     {
-      "step": "General: three clicks land in order",
       "guards": [
         {
-          "guard": "four writes, one at a time: codex, recaps off then on, confirm-quit flipped",
-          "ok": true,
           "evidence": {
-            "writes": 4,
+            "confirmFlipped": true,
             "defaultHarness": "codex",
             "recapsUnchanged": true,
-            "confirmFlipped": true
-          }
+            "writes": 4
+          },
+          "guard": "four writes, one at a time: codex, recaps off then on, confirm-quit flipped",
+          "ok": true
         }
-      ]
+      ],
+      "step": "General: three clicks land in order"
     },
     {
-      "step": "General: Re-run setup opens the wizard",
       "guards": [
         {
-          "guard": "it opens at step 1, and Exit lands on Home",
-          "ok": true,
           "evidence": {
-            "step": 1,
-            "back": true
-          }
+            "back": true,
+            "step": 1
+          },
+          "guard": "it opens at step 1, and Exit lands on Home",
+          "ok": true
         }
-      ]
+      ],
+      "step": "General: Re-run setup opens the wizard"
     },
     {
-      "step": "Git: a switch and a custom branch prefix typed and committed with Enter",
       "guards": [
         {
-          "guard": "the server stores archive-on-merge and the trimmed custom prefix",
-          "ok": true,
           "evidence": {
             "prefix": "team/"
-          }
+          },
+          "guard": "the server stores archive-on-merge and the trimmed custom prefix",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Git: a switch and a custom branch prefix typed and committed with Enter"
     },
     {
-      "step": "Goals: a valid number commits, an invalid one reverts without a write",
       "guards": [
         {
-          "guard": "25 is stored; 999 is out of range, snaps back, and sends nothing",
-          "ok": true,
           "evidence": {
             "field": {
               "saved": "25",
               "text": "25"
             },
             "maxIterations": 25
-          }
+          },
+          "guard": "25 is stored; 999 is out of range, snaps back, and sends nothing",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Goals: a valid number commits, an invalid one reverts without a write"
     },
     {
-      "step": "Number fields: arrows and Up/Down step, save, and stop at the bounds",
       "guards": [
         {
-          "guard": "max-depth: arrows and keys step by one, stop at 1 and 50, and save",
-          "ok": true,
           "evidence": {
             "stored": [
               3.0,
@@ -514,11 +511,11 @@
               8.0,
               7.0
             ]
-          }
+          },
+          "guard": "max-depth: arrows and keys step by one, stop at 1 and 50, and save",
+          "ok": true
         },
         {
-          "guard": "max-live-children: arrows and keys step by one, stop at 1 and 50, and save",
-          "ok": true,
           "evidence": {
             "stored": [
               5.0,
@@ -535,11 +532,32 @@
               8.0,
               7.0
             ]
-          }
+          },
+          "guard": "max-live-children: arrows and keys step by one, stop at 1 and 50, and save",
+          "ok": true
         },
         {
+          "evidence": {
+            "stored": [
+              7.0,
+              6.0,
+              50.0,
+              50.0,
+              49.0,
+              1.0,
+              1.0,
+              2.0,
+              3.0,
+              2.0,
+              2.0,
+              8.0,
+              7.0
+            ]
+          },
           "guard": "max-agent-hops: arrows and keys step by one, stop at 1 and 50, and save",
-          "ok": true,
+          "ok": true
+        },
+        {
           "evidence": {
             "stored": [
               7.0,
@@ -556,32 +574,11 @@
               8.0,
               7.0
             ]
-          }
-        },
-        {
+          },
           "guard": "lead:max-live-children: arrows and keys step by one, stop at 1 and 50, and save",
-          "ok": true,
-          "evidence": {
-            "stored": [
-              7.0,
-              6.0,
-              50.0,
-              50.0,
-              49.0,
-              1.0,
-              1.0,
-              2.0,
-              3.0,
-              2.0,
-              2.0,
-              8.0,
-              7.0
-            ]
-          }
+          "ok": true
         },
         {
-          "guard": "Goals iterations: the arrows step and stop at 200",
-          "ok": true,
           "evidence": {
             "stored": [
               26.0,
@@ -589,11 +586,11 @@
               200.0,
               199.0
             ]
-          }
+          },
+          "guard": "Goals iterations: the arrows step and stop at 200",
+          "ok": true
         },
         {
-          "guard": "Goals budget: the arrows step by a cent and stop at one",
-          "ok": true,
           "evidence": {
             "stored": [
               0.02,
@@ -602,128 +599,131 @@
               0.02,
               0.03
             ]
-          }
+          },
+          "guard": "Goals budget: the arrows step by a cent and stop at one",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Number fields: arrows and Up/Down step, save, and stop at the bounds"
     },
     {
-      "step": "Agent control: Lead engine picker defaults to Claude and saves Codex",
       "guards": [
         {
-          "guard": "Lead engine defaults to claude and persists switches through set_app_settings",
-          "ok": true,
           "evidence": {
-            "default": "claude",
+            "back": "claude",
             "codex": "codex",
-            "back": "claude"
-          }
+            "default": "claude"
+          },
+          "guard": "Lead engine defaults to claude and persists switches through set_app_settings",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Agent control: Lead engine picker defaults to Claude and saves Codex"
     },
     {
-      "step": "Agent control, Notifications and Advanced",
       "guards": [
         {
-          "guard": "Full access, sound off and developer tools on reach the server",
-          "ok": true,
           "evidence": {
             "level": "full"
-          }
+          },
+          "guard": "Full access, sound off and developer tools on reach the server",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Agent control, Notifications and Advanced"
     },
     {
-      "step": "Keyboard: unbinding Search frees its chord at once",
       "guards": [
         {
-          "guard": "the chord opened Search before, does nothing after, and the server stores the unbind",
-          "ok": true,
           "evidence": {
-            "before": true,
-            "after": false
-          }
+            "after": false,
+            "before": true
+          },
+          "guard": "the chord opened Search before, does nothing after, and the server stores the unbind",
+          "ok": true
         },
         {
-          "guard": "Reset rebinds it",
-          "ok": true,
           "evidence": {
             "after": true
-          }
+          },
+          "guard": "Reset rebinds it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Keyboard: unbinding Search frees its chord at once"
     },
     {
-      "step": "Harnesses: open_settings lands on a harness tab, and its switch writes",
       "guards": [
         {
-          "guard": "the Codex tab is selected",
-          "ok": true,
           "evidence": {
             "harness": "codex"
-          }
+          },
+          "guard": "the Codex tab is selected",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "Default to plan mode reaches the server",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         }
-      ]
+      ],
+      "step": "Harnesses: open_settings lands on a harness tab, and its switch writes"
     },
     {
-      "step": "Harnesses: Run claude login opens a sign-in terminal, and Escape closes it",
       "guards": [
         {
+          "evidence": {
+            "closed": true,
+            "opened": true
+          },
           "guard": "the sign-in dialog opens its terminal, then closes",
-          "ok": true,
-          "evidence": {
-            "opened": true,
-            "closed": true
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "Harnesses: Run claude login opens a sign-in terminal, and Escape closes it"
     },
     {
-      "step": "a settings RPC between two patches lands in order",
       "guards": [
         {
+          "evidence": {
+            "landed": true,
+            "settled": true
+          },
           "guard": "both patches and the override reset are on the server; the reset didn't undo the first patch",
-          "ok": true,
-          "evidence": {
-            "settled": true,
-            "landed": true
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "a settings RPC between two patches lands in order"
     },
     {
-      "step": "explicit Omarchy keeps its choice and falls back to OS colors when uninstalled",
       "guards": [
         {
-          "guard": "an explicit Omarchy selection retains its choice and renders OS colors after uninstall",
-          "ok": true,
           "evidence": {
             "choice": "omarchy",
             "explicit": true,
             "fallback": {
               "modeMatch": true,
-              "tokensMatch": true,
-              "terminalMatch": true
+              "terminalMatch": true,
+              "tokensMatch": true
             }
-          }
+          },
+          "guard": "an explicit Omarchy selection retains its choice and renders OS colors after uninstall",
+          "ok": true
         }
-      ]
+      ],
+      "step": "explicit Omarchy keeps its choice and falls back to OS colors when uninstalled"
     },
     {
-      "step": "the CLI's config is never written",
       "guards": [
         {
-          "guard": "config.json is byte-identical to before the shell opened",
-          "ok": true,
           "evidence": {
             "exists": true
-          }
+          },
+          "guard": "config.json is byte-identical to before the shell opened",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the CLI's config is never written"
     }
   ]
 }

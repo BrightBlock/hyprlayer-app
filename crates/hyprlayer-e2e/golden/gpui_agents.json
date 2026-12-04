@@ -2,190 +2,187 @@
   "scenario": "gpui_agents",
   "steps": [
     {
-      "step": "a new agent in Global saves to the home library with what was typed and picked",
       "guards": [
         {
-          "guard": "the editor opens blank, and typing and picking land in the draft before Save",
-          "ok": true,
           "evidence": {
             "editor": {
-              "path": "",
-              "name": "e2e-scoped",
-              "description": "Checks the e2e scope.",
-              "model": "haiku",
-              "memory": null,
-              "tab": "capabilities",
-              "dirty": true,
-              "saving": false,
-              "readOnly": false,
-              "system": false,
               "default": false,
-              "status": "published"
+              "description": "Checks the e2e scope.",
+              "dirty": true,
+              "memory": null,
+              "model": "haiku",
+              "name": "e2e-scoped",
+              "path": "",
+              "readOnly": false,
+              "saving": false,
+              "status": "published",
+              "system": false,
+              "tab": "capabilities"
             },
             "folderOpenIcon": true
-          }
+          },
+          "guard": "the editor opens blank, and typing and picking land in the draft before Save",
+          "ok": true
         },
         {
-          "guard": "Save writes ~/.claude/agents/e2e-scoped.md, named by its stem, with the description, model, tools and prompt",
-          "ok": true,
           "evidence": {
             "file": "---\ndescription: Checks the e2e scope.\ntools: Read, Write, Edit, Glob, Grep, WebFetch, WebSearch, Task, TodoWrite, NotebookEdit, SlashCommand, Skill\nmodel: haiku\n---\nYou check scopes.\n",
             "toast": {
-              "title": "Agents",
-              "message": "“e2e-scoped” saved",
               "bad": false,
-              "shown": 1
+              "message": "“e2e-scoped” saved",
+              "shown": 1,
+              "title": "Agents"
             }
-          }
+          },
+          "guard": "Save writes ~/.claude/agents/e2e-scoped.md, named by its stem, with the description, model, tools and prompt",
+          "ok": true
         },
         {
-          "guard": "the server lists it as yours, in the home library, and its effort lives in the overlay",
-          "ok": true,
           "evidence": {
+            "effort": "low",
             "listed": {
+              "managed": false,
               "path": "$HOME_AGENT",
-              "source": "user",
-              "managed": false
-            },
-            "effort": "low"
-          }
+              "source": "user"
+            }
+          },
+          "guard": "the server lists it as yours, in the home library, and its effort lives in the overlay",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a new agent in Global saves to the home library with what was typed and picked"
     },
     {
-      "step": "the same name in a project is its own file, and each scope shows its own row",
       "guards": [
         {
-          "guard": "Save in the project writes <repo>/.claude/agents/e2e-scoped.md, and the home file stays",
-          "ok": true,
           "evidence": {
+            "file": "---\ndescription: Checks the project scope.\n---\n",
             "listed": {
               "path": "$PROJECT_AGENT",
               "source": "project"
-            },
-            "file": "---\ndescription: Checks the project scope.\n---\n"
-          }
+            }
+          },
+          "guard": "Save in the project writes <repo>/.claude/agents/e2e-scoped.md, and the home file stays",
+          "ok": true
         },
         {
-          "guard": "the two rows have distinct ids, and each scope paints only its own",
-          "ok": true,
           "evidence": {
-            "project": [
-              "agent-row:$PROJECT_AGENT",
-              true,
-              true
-            ],
             "global": [
               "agent-row:$HOME_AGENT",
               true,
               true
+            ],
+            "project": [
+              "agent-row:$PROJECT_AGENT",
+              true,
+              true
             ]
-          }
+          },
+          "guard": "the two rows have distinct ids, and each scope paints only its own",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the same name in a project is its own file, and each scope shows its own row"
     },
     {
-      "step": "editing a saved agent rewrites its file and keeps what it did not touch",
       "guards": [
         {
-          "guard": "the description and memory change on disk; the model, tools and prompt stay",
-          "ok": true,
           "evidence": {
             "draft": {
-              "path": "$HOME_AGENT",
-              "name": "e2e-scoped",
-              "description": "Checks scopes, edited.",
-              "model": "haiku",
-              "memory": "project",
-              "tab": "setup",
-              "dirty": true,
-              "saving": false,
-              "readOnly": false,
-              "system": false,
               "default": false,
-              "status": "published"
+              "description": "Checks scopes, edited.",
+              "dirty": true,
+              "memory": "project",
+              "model": "haiku",
+              "name": "e2e-scoped",
+              "path": "$HOME_AGENT",
+              "readOnly": false,
+              "saving": false,
+              "status": "published",
+              "system": false,
+              "tab": "setup"
             },
             "file": "---\ndescription: Checks scopes, edited.\ntools: Read, Write, Edit, Glob, Grep, WebFetch, WebSearch, Task, TodoWrite, NotebookEdit, SlashCommand, Skill\nmodel: haiku\nmemory: project\n---\nYou check scopes.\n"
-          }
+          },
+          "guard": "the description and memory change on disk; the model, tools and prompt stay",
+          "ok": true
         }
-      ]
+      ],
+      "step": "editing a saved agent rewrites its file and keeps what it did not touch"
     },
     {
-      "step": "a plugin's agent is a System agent; Save writes a copy and Reset removes it",
       "guards": [
         {
-          "guard": "the shipped agent lists under System from the plugin, editable, with its file untouched by Save",
-          "ok": true,
           "evidence": {
+            "readOnly": false,
             "shipped": {
               "path": "$SANDBOX/plugins/e2e-kit/agents/e2e-shipped.md",
-              "source": "plugin",
-              "plugin": "e2e-kit"
-            },
-            "readOnly": false
-          }
+              "plugin": "e2e-kit",
+              "source": "plugin"
+            }
+          },
+          "guard": "the shipped agent lists under System from the plugin, editable, with its file untouched by Save",
+          "ok": true
         },
         {
-          "guard": "Save wrote the copy into ~/.claude/agents, which the server lists as the modified shipped agent",
-          "ok": true,
           "evidence": {
             "copy": {
-              "path": "$SANDBOX/home/.claude/agents/e2e-shipped.md",
               "modified": true,
+              "path": "$SANDBOX/home/.claude/agents/e2e-shipped.md",
               "shipped": "$SANDBOX/plugins/e2e-kit/agents/e2e-shipped.md"
             }
-          }
+          },
+          "guard": "Save wrote the copy into ~/.claude/agents, which the server lists as the modified shipped agent",
+          "ok": true
         },
         {
-          "guard": "Reset to default deletes the copy, and the shipped agent lists again from the plugin",
-          "ok": true,
           "evidence": {
+            "copyExists": false,
             "toast": {
-              "title": "Agents",
-              "message": "Deleted 1 agent",
               "bad": false,
-              "shown": 5
-            },
-            "copyExists": false
-          }
+              "message": "Deleted 1 agent",
+              "shown": 5,
+              "title": "Agents"
+            }
+          },
+          "guard": "Reset to default deletes the copy, and the shipped agent lists again from the plugin",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a plugin's agent is a System agent; Save writes a copy and Reset removes it"
     },
     {
-      "step": "a row's menu duplicates an agent, makes the copy the default, and moves it to a folder",
       "guards": [
         {
-          "guard": "Duplicate writes a second file in ~/.claude/agents with the original's settings, and the original stays",
-          "ok": true,
           "evidence": {
             "copy": {
-              "path": "$COPY_AGENT",
-              "name": "e2e-scoped copy"
+              "name": "e2e-scoped copy",
+              "path": "$COPY_AGENT"
             }
-          }
+          },
+          "guard": "Duplicate writes a second file in ~/.claude/agents with the original's settings, and the original stays",
+          "ok": true
         },
         {
-          "guard": "Set as default stores the copy's path as the default agent",
-          "ok": true,
           "evidence": {
             "default": "$COPY_AGENT"
-          }
+          },
+          "guard": "Set as default stores the copy's path as the default agent",
+          "ok": true
         },
         {
-          "guard": "Move to folder writes the folder into the copy's file, and the server lists it there",
-          "ok": true,
           "evidence": {
             "category": "Review"
-          }
+          },
+          "guard": "Move to folder writes the folder into the copy's file, and the server lists it there",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a row's menu duplicates an agent, makes the copy the default, and moves it to a folder"
     },
     {
-      "step": "deleting an agent asks first, then removes its file",
       "guards": [
         {
-          "guard": "the row's menu offers Delete agent, which confirms before the file goes",
-          "ok": true,
           "evidence": {
             "items": [
               "open",
@@ -195,54 +192,57 @@
               "export",
               "delete"
             ]
-          }
+          },
+          "guard": "the row's menu offers Delete agent, which confirms before the file goes",
+          "ok": true
         },
         {
-          "guard": "confirming deletes ~/.claude/agents/e2e-scoped.md, and the list no longer has it",
-          "ok": true,
           "evidence": {
+            "exists": false,
             "toast": {
-              "title": "Agents",
-              "message": "Deleted 1 agent",
               "bad": false,
-              "shown": 9
-            },
-            "exists": false
-          }
+              "message": "Deleted 1 agent",
+              "shown": 9,
+              "title": "Agents"
+            }
+          },
+          "guard": "confirming deletes ~/.claude/agents/e2e-scoped.md, and the list no longer has it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "deleting an agent asks first, then removes its file"
     },
     {
-      "step": "with the server gone, Save shows its error and the file is unchanged",
       "guards": [
         {
-          "guard": "Save says it failed and why, the draft stays, and the file's bytes are the same",
-          "ok": true,
           "evidence": {
-            "toast": {
-              "title": "Save failed",
-              "message": "Not connected to the Hyprlayer server.",
-              "bad": true,
-              "shown": 10
-            },
+            "besideLostNotice": true,
             "editor": {
-              "path": "$PROJECT_AGENT",
-              "name": "e2e-scoped",
-              "description": "Never written.",
-              "model": null,
-              "memory": null,
-              "tab": "setup",
-              "dirty": true,
-              "saving": false,
-              "readOnly": false,
-              "system": false,
               "default": false,
-              "status": "published"
+              "description": "Never written.",
+              "dirty": true,
+              "memory": null,
+              "model": null,
+              "name": "e2e-scoped",
+              "path": "$PROJECT_AGENT",
+              "readOnly": false,
+              "saving": false,
+              "status": "published",
+              "system": false,
+              "tab": "setup"
             },
-            "besideLostNotice": true
-          }
+            "toast": {
+              "bad": true,
+              "message": "Not connected to the Hyprlayer server.",
+              "shown": 10,
+              "title": "Save failed"
+            }
+          },
+          "guard": "Save says it failed and why, the draft stays, and the file's bytes are the same",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with the server gone, Save shows its error and the file is unchanged"
     }
   ]
 }

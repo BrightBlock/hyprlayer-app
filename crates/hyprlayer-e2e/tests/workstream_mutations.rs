@@ -8,7 +8,7 @@ use std::path::Path;
 use hyprlayer_core::{Stage, WorktreeMode};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    events_until, json, sorted_keys, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -175,7 +175,7 @@ async fn workstream_mutations() {
     j.guard(
         "the prompt context resolves for the workstream",
         !context.is_null(),
-        json!({ "keys": context.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()) }),
+        json!({ "keys": sorted_keys(&context) }),
     );
 
     j.step("reprovision the thoughts links");

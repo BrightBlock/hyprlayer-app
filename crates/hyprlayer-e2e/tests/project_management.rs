@@ -8,7 +8,7 @@
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{
-    events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    events_until, json, sorted_keys, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -203,7 +203,7 @@ async fn project_management() {
     j.guard(
         "a workstream starts with readable project memory",
         !before.is_null(),
-        json!({ "keys": before.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()) }),
+        json!({ "keys": sorted_keys(&before) }),
     );
     // Saving edits an existing memory file and refuses to create one, so the
     // absent-file case is the contract, not a setup problem.
@@ -293,7 +293,7 @@ async fn project_management() {
     j.guard(
         "the thoughts repo reports a git status",
         !thoughts.is_null(),
-        json!({ "keys": thoughts.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()) }),
+        json!({ "keys": sorted_keys(&thoughts) }),
     );
     // The app hides its sync button on this code, since syncing these fails.
     let unmapped_repo = sandbox.fixture_repo("unmapped", &[("README.md", "# unmapped\n")]);

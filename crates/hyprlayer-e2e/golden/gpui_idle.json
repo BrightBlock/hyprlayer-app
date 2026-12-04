@@ -2,88 +2,88 @@
   "scenario": "gpui_idle",
   "steps": [
     {
-      "step": "the project page settles",
       "guards": [
         {
-          "guard": "its workstream is painted",
-          "ok": true,
           "evidence": {
             "card": "workstreams:$WS"
-          }
+          },
+          "guard": "its workstream is painted",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the project page settles"
     },
     {
-      "step": "the window sits idle",
       "guards": [
         {
-          "guard": "it draws no frames",
-          "ok": true,
           "evidence": {
             "renders": 0
-          }
+          },
+          "guard": "it draws no frames",
+          "ok": true
         },
         {
+          "evidence": {
+            "moved": false
+          },
           "guard": "its bounds hold",
-          "ok": true,
-          "evidence": {
-            "moved": false
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "the window sits idle"
     },
     {
-      "step": "the bridge reads a visible window",
       "guards": [
         {
+          "evidence": {
+            "renders": 1
+          },
           "guard": "a read draws one frame",
-          "ok": true,
-          "evidence": {
-            "renders": 1
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "the bridge reads a visible window"
     },
     {
-      "step": "the compositor stops presenting a visible window and the user moves to the Library",
       "guards": [
         {
-          "guard": "a read paints it once and sees the Library",
-          "ok": true,
           "evidence": {
-            "visible": true,
             "renders": 1,
-            "stale": false
-          }
+            "stale": false,
+            "visible": true
+          },
+          "guard": "a read paints it once and sees the Library",
+          "ok": true
         },
         {
-          "guard": "the window does not resize",
-          "ok": true,
           "evidence": {
             "moved": false
-          }
+          },
+          "guard": "the window does not resize",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the compositor stops presenting a visible window and the user moves to the Library"
     },
     {
-      "step": "the window is covered and the user moves to the Library",
       "guards": [
         {
-          "guard": "a read paints it once and sees the Library",
-          "ok": true,
           "evidence": {
-            "visible": false,
-            "renders": 1
-          }
+            "renders": 1,
+            "visible": false
+          },
+          "guard": "a read paints it once and sees the Library",
+          "ok": true
         },
         {
-          "guard": "the window does not resize",
-          "ok": true,
           "evidence": {
             "moved": false
-          }
+          },
+          "guard": "the window does not resize",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the window is covered and the user moves to the Library"
     }
   ]
 }

@@ -2,209 +2,212 @@
   "scenario": "gpui_quick_settings",
   "steps": [
     {
-      "step": "the title bar's gear opens quick settings, every row painted",
       "guards": [
         {
-          "guard": "it opens on a click with the gear marked open",
-          "ok": true,
           "evidence": {
-            "open": true,
-            "expanded": true,
             "chord": true,
-            "tooltip": true,
-            "menuOpens": true,
+            "expanded": true,
             "menuKeepsOpen": true,
-            "sidebarWhilePopoverFocused": true
-          }
+            "menuOpens": true,
+            "open": true,
+            "sidebarWhilePopoverFocused": true,
+            "tooltip": true
+          },
+          "guard": "it opens on a click with the gear marked open",
+          "ok": true
         },
         {
-          "guard": "every row paints with the state a fresh profile has",
-          "ok": true,
           "evidence": {
-            "missing": [],
             "appearance": "system",
-            "serverStats": false,
             "autoUpdate": true,
-            "server": {
-              "defaultHarness": "claude",
-              "notify": true,
-              "confirmQuit": true
-            },
             "links": [
               {
-                "to": "workshop",
                 "enabled": true,
-                "meta": "<agents> · <skills>"
+                "meta": "<agents> · <skills>",
+                "to": "workshop"
               },
               {
-                "to": "servers",
                 "enabled": true,
-                "meta": "1"
+                "meta": "1",
+                "to": "servers"
               },
               {
-                "to": "archived",
                 "enabled": true,
-                "meta": "0"
+                "meta": "0",
+                "to": "archived"
               },
               {
-                "to": "tour",
                 "enabled": true,
-                "meta": "9 steps"
+                "meta": "9 steps",
+                "to": "tour"
               },
               {
-                "to": "whats-new",
                 "enabled": true,
-                "meta": "0.8.25"
+                "meta": "0.8.25",
+                "to": "whats-new"
               },
               {
-                "to": "keyboard",
                 "enabled": true,
-                "meta": null
+                "meta": null,
+                "to": "keyboard"
               },
               {
-                "to": "all-settings",
                 "enabled": true,
-                "meta": null
+                "meta": null,
+                "to": "all-settings"
               }
-            ]
-          }
+            ],
+            "missing": [],
+            "server": {
+              "confirmQuit": true,
+              "defaultHarness": "claude",
+              "notify": true
+            },
+            "serverStats": false
+          },
+          "guard": "every row paints with the state a fresh profile has",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the title bar's gear opens quick settings, every row painted"
     },
     {
-      "step": "Escape, the chord and an outside press each close it",
       "guards": [
         {
-          "guard": "Escape closes it, and the settings chord opens then closes it",
-          "ok": true,
           "evidence": {
-            "escape": true,
+            "chordCloses": true,
             "chordOpens": true,
-            "chordCloses": true
-          }
+            "escape": true
+          },
+          "guard": "Escape closes it, and the settings chord opens then closes it",
+          "ok": true
         },
         {
-          "guard": "a press outside closes it without reaching what is under it",
-          "ok": true,
           "evidence": {
             "statusPopover": false
-          }
+          },
+          "guard": "a press outside closes it without reaching what is under it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Escape, the chord and an outside press each close it"
     },
     {
-      "step": "Appearance switches the theme",
       "guards": [
         {
-          "guard": "Light, Dark and Auto each apply, as an explicit pick, and the popover stays open",
-          "ok": true,
           "evidence": {
             "themes": [
               {
-                "segment": "light",
                 "applied": true,
                 "choice": "light",
                 "explicit": true,
+                "segment": "light",
                 "selected": "light",
                 "stillOpen": true
               },
               {
-                "segment": "dark",
                 "applied": true,
                 "choice": "dark",
                 "explicit": true,
+                "segment": "dark",
                 "selected": "dark",
                 "stillOpen": true
               },
               {
-                "segment": "system",
                 "applied": true,
                 "choice": "system",
                 "explicit": true,
+                "segment": "system",
                 "selected": "system",
                 "stillOpen": true
               }
             ]
-          }
+          },
+          "guard": "Light, Dark and Auto each apply, as an explicit pick, and the popover stays open",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Appearance switches the theme"
     },
     {
-      "step": "the machine's toggles survive a relaunch",
       "guards": [
         {
-          "guard": "server stats on and server updates off, on disk and after a relaunch",
-          "ok": true,
           "evidence": {
+            "autoUpdate": false,
             "onDisk": {
-              "server_stats": true,
-              "server_auto_update": false
+              "server_auto_update": false,
+              "server_stats": true
             },
-            "serverStats": true,
-            "autoUpdate": false
-          }
+            "serverStats": true
+          },
+          "guard": "server stats on and server updates off, on disk and after a relaunch",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the machine's toggles survive a relaunch"
     },
     {
-      "step": "the server-backed rows land on the server",
       "guards": [
         {
-          "guard": "an independent client reads notify off, confirm-quit off and Codex as the default",
-          "ok": true,
           "evidence": {
-            "notify": false,
             "confirmQuit": false,
             "defaultHarness": "codex",
+            "notify": false,
             "shown": {
+              "confirmQuit": false,
               "defaultHarness": "codex",
-              "notify": false,
-              "confirmQuit": false
+              "notify": false
             }
-          }
+          },
+          "guard": "an independent client reads notify off, confirm-quit off and Codex as the default",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the server-backed rows land on the server"
     },
     {
-      "step": "a failed save shows its note until dismissed",
       "guards": [
         {
-          "guard": "the note shows and the row keeps the stored value",
-          "ok": true,
           "evidence": {
-            "error": true,
-            "confirmQuit": false
-          }
+            "confirmQuit": false,
+            "error": true
+          },
+          "guard": "the note shows and the row keeps the stored value",
+          "ok": true
         },
         {
-          "guard": "Dismiss clears its own note and the popover stays open; the error other settings pages show stays",
-          "ok": true,
           "evidence": {
             "error": null,
             "storeKeepsError": true
-          }
+          },
+          "guard": "Dismiss clears its own note and the popover stays open; the error other settings pages show stays",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a failed save shows its note until dismissed"
     },
     {
-      "step": "another client's write reaches the open popover",
       "guards": [
         {
-          "guard": "the row reads the new value with no re-read of its own",
-          "ok": true,
           "evidence": {
             "confirmQuit": true
-          }
+          },
+          "guard": "the row reads the new value with no re-read of its own",
+          "ok": true
         }
-      ]
+      ],
+      "step": "another client's write reaches the open popover"
     },
     {
-      "step": "links navigate and close the popover",
       "guards": [
         {
-          "guard": "Keyboard shortcuts, Servers, All settings and Archived worktrees each open their page and close it",
-          "ok": true,
           "evidence": {
+            "all": {
+              "page": "settings",
+              "section": "general"
+            },
+            "archive": true,
+            "gearOpen": true,
             "keyboard": {
               "page": "settings",
               "section": "keyboard"
@@ -212,93 +215,90 @@
             "servers": {
               "page": "settings",
               "section": "servers"
-            },
-            "all": {
-              "page": "settings",
-              "section": "general"
-            },
-            "archive": true,
-            "gearOpen": true
-          }
+            }
+          },
+          "guard": "Keyboard shortcuts, Servers, All settings and Archived worktrees each open their page and close it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "links navigate and close the popover"
     },
     {
-      "step": "icons, muted text, input placeholders and shadows match Tauri",
       "guards": [
         {
-          "guard": "icon strokes follow Icon.tsx widths, muted_foreground stays full ink_dim after Input renders, and shadow blur uses half CSS px",
-          "ok": true,
           "evidence": {
             "assetStroke15": true,
-            "iconXs18": true,
-            "iconMd15": true,
-            "vendoredXs18": true,
-            "vendoredMd15": true,
-            "mutedFull": true,
             "cardBlur": 1.5,
+            "iconMd15": true,
+            "iconXs18": true,
+            "mutedFull": true,
             "popBlur": 10.0,
-            "popoverBlur": 10.0
-          }
+            "popoverBlur": 10.0,
+            "vendoredMd15": true,
+            "vendoredXs18": true
+          },
+          "guard": "icon strokes follow Icon.tsx widths, muted_foreground stays full ink_dim after Input renders, and shadow blur uses half CSS px",
+          "ok": true
         }
-      ]
+      ],
+      "step": "icons, muted text, input placeholders and shadows match Tauri"
     },
     {
-      "step": "Take the tour and What's new open the tour and close the popover",
       "guards": [
         {
+          "evidence": {
+            "cardOpen": true,
+            "tour": "fr.intro"
+          },
           "guard": "Take the tour starts first run at its intro, and What's new opens the card",
-          "ok": true,
-          "evidence": {
-            "tour": "fr.intro",
-            "cardOpen": true
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "Take the tour and What's new open the tour and close the popover"
     },
     {
-      "step": "a drawer opened over the popover takes Escape first",
       "guards": [
         {
-          "guard": "the newer drawer closes and the popover stays, as the layer opened last wins",
-          "ok": true,
           "evidence": {
-            "home": true,
-            "compact": true,
-            "popoverOpened": true,
-            "chord": true,
             "afterChord": {
               "drawer": "project",
               "popover": true
             },
-            "drawerOverIt": true,
+            "chord": true,
+            "compact": true,
             "drawer": null,
-            "popover": true
-          }
+            "drawerOverIt": true,
+            "home": true,
+            "popover": true,
+            "popoverOpened": true
+          },
+          "guard": "the newer drawer closes and the popover stays, as the layer opened last wins",
+          "ok": true
         },
         {
-          "guard": "the next Escape then closes the popover",
-          "ok": true,
           "evidence": {
-            "popover": false,
-            "drawer": null
-          }
+            "drawer": null,
+            "popover": false
+          },
+          "guard": "the next Escape then closes the popover",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a drawer opened over the popover takes Escape first"
     },
     {
-      "step": "a dropped server closes it and keeps it shut",
       "guards": [
         {
-          "guard": "the popover closes on the drop, and neither the gear nor the chord opens it",
-          "ok": true,
           "evidence": {
-            "closedOnDrop": true,
             "afterClick": true,
-            "chordHandled": true
-          }
+            "chordHandled": true,
+            "closedOnDrop": true
+          },
+          "guard": "the popover closes on the drop, and neither the gear nor the chord opens it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a dropped server closes it and keeps it shut"
     }
   ]
 }

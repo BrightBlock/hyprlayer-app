@@ -193,8 +193,7 @@ shared_server() {
   echo "$bin"
 }
 
-# One nextest invocation per line: `--features gpui` turns on serde_json/preserve_order, which
-# reorders the other scenarios' golden keys, so gpui scenarios run in a build of their own.
+# One nextest invocation per line: plain scenarios skip compiling the GPUI crates.
 invocations() {
   local -a gpui=($(gpui_tests)) plain=() ui=()
   local t base="nextest run -p hyprlayer-e2e"

@@ -15,7 +15,8 @@ use hyprlayer_e2e::cloud::{
     location, query, spawn_browse, Stub, Walk, CLIENT_ID, CODE, SUCCESS_PAGE,
 };
 use hyprlayer_e2e::{
-    events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    events_until, eventually, json, sorted_keys, text, Journey, Request, RuntimeEvent, Sandbox,
+    Server, Value,
 };
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;
@@ -163,10 +164,7 @@ async fn account_sign_in() {
             && logout.len() == 2,
         json!({ "at": location(&logout_url), "params": logout }),
     );
-    let keys: Vec<String> = start
-        .as_object()
-        .map(|o| o.keys().cloned().collect())
-        .unwrap_or_default();
+    let keys = sorted_keys(&start);
     j.guard(
         "the start answer carries the state and the two URLs, and no verifier",
         keys == ["authorize_url", "logout_url", "state"],
@@ -324,10 +322,7 @@ async fn account_sign_in() {
         .map(|meta| meta.permissions().mode() & 0o777)
         .unwrap_or_default();
     let stored = sandbox.read_json(&account_file);
-    let stored_keys: Vec<String> = stored
-        .as_object()
-        .map(|o| o.keys().cloned().collect())
-        .unwrap_or_default();
+    let stored_keys = sorted_keys(&stored);
     j.guard(
         "the file is owner-only and records the pool that issued it",
         mode == 0o600

@@ -2,99 +2,96 @@
   "scenario": "gpui_prompts",
   "steps": [
     {
-      "step": "the Prompts section lists the built-ins, and New prompt saves an untitled one",
       "guards": [
         {
-          "guard": "it opens on Commit with the stock text and both built-ins listed",
-          "ok": true,
           "evidence": {
+            "filter": "all",
             "rows": [
               "builtin:commit",
               "builtin:ship"
             ],
-            "selected": "builtin:commit",
-            "filter": "all"
-          }
+            "selected": "builtin:commit"
+          },
+          "guard": "it opens on Commit with the stock text and both built-ins listed",
+          "ok": true
         },
         {
-          "guard": "the server holds one Untitled prompt, selected in the editor",
-          "ok": true,
           "evidence": {
             "names": [
               "Untitled prompt"
             ]
-          }
+          },
+          "guard": "the server holds one Untitled prompt, selected in the editor",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the Prompts section lists the built-ins, and New prompt saves an untitled one"
     },
     {
-      "step": "typing a name and text saves them after the pause, and pin saves at once",
       "guards": [
         {
-          "guard": "the server has the name and the text the fields hold, and the preview fills the branch",
-          "ok": true,
           "evidence": {
-            "name": "Review module",
             "body": "Review {{input:which module}} on {{branch}}",
+            "name": "Review module",
             "preview": "Review ‹which module› on $BRANCH"
-          }
+          },
+          "guard": "the server has the name and the text the fields hold, and the preview fills the branch",
+          "ok": true
         },
         {
-          "guard": "Pin to composer is on, here and on the server",
-          "ok": true,
           "evidence": {
             "pinned": true
-          }
+          },
+          "guard": "Pin to composer is on, here and on the server",
+          "ok": true
         }
-      ]
+      ],
+      "step": "typing a name and text saves them after the pause, and pin saves at once"
     },
     {
-      "step": "the shortcut recorder takes a chord, records a bound one without running it, and saves",
       "guards": [
         {
-          "guard": "mod+k is recorded with its conflict named, and the palette stays shut",
-          "ok": true,
           "evidence": {
+            "overlay": null,
             "recording": {
               "candidate": "mod+k",
               "conflicts": [
                 "Prompt Library"
               ],
               "reserved": false
-            },
-            "overlay": null
-          }
+            }
+          },
+          "guard": "mod+k is recorded with its conflict named, and the palette stays shut",
+          "ok": true
         },
         {
+          "evidence": {
+            "chord": "mod+alt+j"
+          },
           "guard": "the server stores mod+alt+j",
-          "ok": true,
-          "evidence": {
-            "chord": "mod+alt+j"
-          }
+          "ok": true
         },
         {
-          "guard": "Escape leaves the recorder and keeps the shortcut",
-          "ok": true,
           "evidence": {
             "chord": "mod+alt+j"
-          }
+          },
+          "guard": "Escape leaves the recorder and keeps the shortcut",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the shortcut recorder takes a chord, records a bound one without running it, and saves"
     },
     {
-      "step": "a project override edits only that project's text, and the filters find it",
       "guards": [
         {
-          "guard": "the override holds the new text and the global text is untouched",
-          "ok": true,
           "evidence": {
             "global": "Review {{input:which module}} on {{branch}}",
             "override": "Review {{input:which module}} carefully"
-          }
+          },
+          "guard": "the override holds the new text and the global text is untouched",
+          "ok": true
         },
         {
-          "guard": "Project overrides and Pinned list only this prompt; All adds the built-ins",
-          "ok": true,
           "evidence": [
             {
               "filter": "overrides",
@@ -116,233 +113,236 @@
                 "custom:$PROMPT"
               ]
             }
-          ]
+          ],
+          "guard": "Project overrides and Pinned list only this prompt; All adds the built-ins",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a project override edits only that project's text, and the filters find it"
     },
     {
-      "step": "Export writes the prompt where the picker says, as the server renders it",
       "guards": [
         {
-          "guard": "a path with no extension gets .hlprompts, and the bytes are the server's rendering",
-          "ok": true,
           "evidence": {
+            "file": true,
             "toast": {
-              "title": "Prompt exported",
-              "message": "Exported “Review module” → review.hlprompts.",
               "bad": false,
-              "shown": 1
-            },
-            "file": true
-          }
+              "message": "Exported “Review module” → review.hlprompts.",
+              "shown": 1,
+              "title": "Prompt exported"
+            }
+          },
+          "guard": "a path with no extension gets .hlprompts, and the bytes are the server's rendering",
+          "ok": true
         },
         {
-          "guard": "the dialog lists the custom prompt only, and refuses another extension without writing",
-          "ok": true,
           "evidence": {
             "entries": [
               {
-                "name": "Review module",
-                "checked": true
+                "checked": true,
+                "name": "Review module"
               }
             ],
+            "open": true,
             "toast": {
-              "title": "Export failed",
-              "message": "Prompt exports must use the .hlprompts extension.",
               "bad": true,
-              "shown": 2
-            },
-            "open": true
-          }
+              "message": "Prompt exports must use the .hlprompts extension.",
+              "shown": 2,
+              "title": "Export failed"
+            }
+          },
+          "guard": "the dialog lists the custom prompt only, and refuses another extension without writing",
+          "ok": true
         },
         {
-          "guard": "the ticked prompt is written without its shortcut or override, and the dialog closes",
-          "ok": true,
           "evidence": {
             "toast": {
-              "title": "Prompts exported",
-              "message": "Exported 1 prompt → all.hlprompts.",
               "bad": false,
-              "shown": 3
+              "message": "Exported 1 prompt → all.hlprompts.",
+              "shown": 3,
+              "title": "Prompts exported"
             }
-          }
+          },
+          "guard": "the ticked prompt is written without its shortcut or override, and the dialog closes",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Export writes the prompt where the picker says, as the server renders it"
     },
     {
-      "step": "Import previews the file, and merges only what stays ticked",
       "guards": [
         {
-          "guard": "the preview names the file's source, flags the clash, and counts what Skip leaves",
-          "ok": true,
           "evidence": {
             "file": "shared.hlprompts",
-            "source": "a teammate",
-            "willImport": 2,
             "rows": [
               {
-                "name": "Review module",
                 "conflict": "Custom",
                 "include": true,
+                "name": "Review module",
                 "resolution": "KeepBoth"
               },
               {
-                "name": "Summarize",
                 "conflict": null,
                 "include": true,
+                "name": "Summarize",
                 "resolution": "KeepBoth"
               }
-            ]
-          }
+            ],
+            "source": "a teammate",
+            "willImport": 2
+          },
+          "guard": "the preview names the file's source, flags the clash, and counts what Skip leaves",
+          "ok": true
         },
         {
-          "guard": "Summarize lands without the taken shortcut, the clash is skipped, and it is selected",
-          "ok": true,
           "evidence": {
-            "toast": {
-              "title": "Prompts imported",
-              "message": "Imported 1 prompt from shared.hlprompts.",
-              "bad": false,
-              "shown": 4
-            },
+            "dialog": null,
+            "editing": "Summarize",
             "names": [
               "Review module",
               "Summarize"
             ],
             "selected": "custom:$IMPORTED",
-            "editing": "Summarize",
-            "dialog": null
-          }
+            "toast": {
+              "bad": false,
+              "message": "Imported 1 prompt from shared.hlprompts.",
+              "shown": 4,
+              "title": "Prompts imported"
+            }
+          },
+          "guard": "Summarize lands without the taken shortcut, the clash is skipped, and it is selected",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Import previews the file, and merges only what stays ticked"
     },
     {
-      "step": "Delete asks first, then removes the prompt and returns to Commit",
       "guards": [
         {
-          "guard": "the confirm comes first, and only Review module is left",
-          "ok": true,
           "evidence": {
             "names": [
               "Review module"
             ]
-          }
+          },
+          "guard": "the confirm comes first, and only Review module is left",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Delete asks first, then removes the prompt and returns to Commit"
     },
     {
-      "step": "the palette lists every prompt in a workstream and filters by name or text",
       "guards": [
         {
-          "guard": "Commit, Ship, the custom prompt and Manage; on a clean worktree Commit and Ship say why they're off",
-          "ok": true,
           "evidence": {
             "rows": [
               {
-                "key": "builtin:commit",
-                "name": "Commit",
                 "chord": "mod+shift+enter",
-                "disabled": "Nothing to commit right now"
+                "disabled": "Nothing to commit right now",
+                "key": "builtin:commit",
+                "name": "Commit"
               },
               {
-                "key": "builtin:ship",
-                "name": "Ship",
                 "chord": "mod+shift+p",
-                "disabled": "Nothing to ship right now"
+                "disabled": "Nothing to ship right now",
+                "key": "builtin:ship",
+                "name": "Ship"
               },
               {
-                "key": "custom:$PROMPT",
-                "name": "Review module",
                 "chord": "mod+alt+j",
-                "disabled": null
+                "disabled": null,
+                "key": "custom:$PROMPT",
+                "name": "Review module"
               },
               {
-                "key": "manage",
-                "name": "Manage prompts…",
                 "chord": null,
-                "disabled": null
+                "disabled": null,
+                "key": "manage",
+                "name": "Manage prompts…"
               }
             ]
-          }
+          },
+          "guard": "Commit, Ship, the custom prompt and Manage; on a clean worktree Commit and Ship say why they're off",
+          "ok": true
         },
         {
-          "guard": "a route change that drops the open palette leaves the shell's chords working",
-          "ok": true,
           "evidence": {
             "left": true,
             "reopened": true
-          }
+          },
+          "guard": "a route change that drops the open palette leaves the shell's chords working",
+          "ok": true
         },
         {
-          "guard": "text matches the workstream's project override, a name matches Manage, and Escape closes it",
-          "ok": true,
           "evidence": {
             "carefully": [
               {
-                "key": "custom:$PROMPT",
-                "name": "Review module",
                 "chord": "mod+alt+j",
-                "disabled": null
+                "disabled": null,
+                "key": "custom:$PROMPT",
+                "name": "Review module"
               }
             ],
             "manage": [
               {
-                "key": "manage",
-                "name": "Manage prompts…",
                 "chord": null,
-                "disabled": null
+                "disabled": null,
+                "key": "manage",
+                "name": "Manage prompts…"
               }
             ]
-          }
+          },
+          "guard": "text matches the workstream's project override, a name matches Manage, and Escape closes it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the palette lists every prompt in a workstream and filters by name or text"
     },
     {
-      "step": "a field focused in the Workshop lets the shell's chords through once the route hides it",
       "guards": [
         {
-          "guard": "with the prompt's text focused, Dashboard leaves the Workshop and mod+k opens the palette",
-          "ok": true,
           "evidence": {
             "home": true,
             "palette": true
-          }
+          },
+          "guard": "with the prompt's text focused, Dashboard leaves the Workshop and mod+k opens the palette",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a field focused in the Workshop lets the shell's chords through once the route hides it"
     },
     {
-      "step": "leaving the section mid-pause still saves the text",
       "guards": [
         {
+          "evidence": {
+            "kept": true,
+            "typing": true
+          },
           "guard": "the name typed just before leaving reaches the server before its pause could end",
-          "ok": true,
-          "evidence": {
-            "typing": true,
-            "kept": true
-          }
+          "ok": true
         }
-      ]
+      ],
+      "step": "leaving the section mid-pause still saves the text"
     },
     {
-      "step": "with the server gone a save fails; a typed name saves once it's back, a pin doesn't",
       "guards": [
         {
-          "guard": "the name's save fails with its error, and the field keeps the name as unsaved",
-          "ok": true,
           "evidence": {
-            "error": "Not connected to the Hyprlayer server.",
-            "editor": "Review module offline"
-          }
+            "editor": "Review module offline",
+            "error": "Not connected to the Hyprlayer server."
+          },
+          "guard": "the name's save fails with its error, and the field keeps the name as unsaved",
+          "ok": true
         },
         {
-          "guard": "after a restart the name typed while down is on the server, and the pin is as it was",
-          "ok": true,
           "evidence": {
             "name": "Review module offline",
             "pinned": true
-          }
+          },
+          "guard": "after a restart the name typed while down is on the server, and the pin is as it was",
+          "ok": true
         }
-      ]
+      ],
+      "step": "with the server gone a save fails; a typed name saves once it's back, a pin doesn't"
     }
   ]
 }

@@ -2,225 +2,225 @@
   "scenario": "gpui_hosts",
   "steps": [
     {
-      "step": "open the Servers page",
       "guards": [
         {
-          "guard": "nav.settings and its Servers section show this machine as the connected default",
-          "ok": true,
           "evidence": {
             "rows": [
               {
+                "actions": [],
+                "connected": true,
+                "default": true,
+                "detail": "this machine · v$SERVER_VERSION · 0 worktrees",
                 "key": "local",
                 "name": "This machine",
-                "default": true,
-                "connected": true,
-                "state": "ok",
-                "detail": "this machine · v$SERVER_VERSION · 0 worktrees",
-                "actions": []
+                "state": "ok"
               }
             ]
-          }
+          },
+          "guard": "nav.settings and its Servers section show this machine as the connected default",
+          "ok": true
         }
-      ]
+      ],
+      "step": "open the Servers page"
     },
     {
-      "step": "a destination ssh would misread is refused before it is saved",
       "guards": [
         {
-          "guard": "each names its problem, and Add server writes nothing",
-          "ok": true,
           "evidence": {
             "refused": [
               {
-                "typed": "-oProxyCommand=sh",
-                "error": "Destination cannot start with \"-\" — ssh would read it as an option."
+                "error": "Destination cannot start with \"-\" — ssh would read it as an option.",
+                "typed": "-oProxyCommand=sh"
               },
               {
-                "typed": "local",
-                "error": "Destination cannot be \"local\" — that name is this machine."
+                "error": "Destination cannot be \"local\" — that name is this machine.",
+                "typed": "local"
               },
               {
-                "typed": "https://devbox",
-                "error": "Destination must be an SSH destination like user@host, not a URL."
+                "error": "Destination must be an SSH destination like user@host, not a URL.",
+                "typed": "https://devbox"
               },
               {
-                "typed": "two words",
-                "error": "Destination cannot contain spaces."
+                "error": "Destination cannot contain spaces.",
+                "typed": "two words"
               }
             ]
-          }
+          },
+          "guard": "each names its problem, and Add server writes nothing",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a destination ssh would misread is refused before it is saved"
     },
     {
-      "step": "add a host; its test runs and reports it unreachable",
       "guards": [
         {
-          "guard": "hosts.json holds it, and its row offers Retry",
-          "ok": true,
           "evidence": {
+            "hosts": [
+              "e2e-down"
+            ],
             "row": {
-              "key": "e2e-down",
-              "name": "Down box",
-              "default": false,
-              "connected": false,
-              "state": "unreachable",
-              "detail": "e2e-down · Unreachable",
               "actions": [
                 "retry",
                 "edit",
                 "remove"
-              ]
-            },
-            "hosts": [
-              "e2e-down"
-            ]
-          }
+              ],
+              "connected": false,
+              "default": false,
+              "detail": "e2e-down · Unreachable",
+              "key": "e2e-down",
+              "name": "Down box",
+              "state": "unreachable"
+            }
+          },
+          "guard": "hosts.json holds it, and its row offers Retry",
+          "ok": true
         },
         {
-          "guard": "Hosts::test stays single-flight while a test is already running",
-          "ok": true,
           "evidence": {
-            "first": "e2e-down",
-            "afterSecond": "e2e-down"
-          }
+            "afterSecond": "e2e-down",
+            "first": "e2e-down"
+          },
+          "guard": "Hosts::test stays single-flight while a test is already running",
+          "ok": true
         },
         {
+          "evidence": {},
           "guard": "a host added twice is refused",
-          "ok": true,
-          "evidence": {}
+          "ok": true
         },
         {
-          "guard": "a blank label takes the destination",
-          "ok": true,
           "evidence": {
             "hosts": [
               "e2e-down",
               "e2e-two"
             ]
-          }
+          },
+          "guard": "a blank label takes the destination",
+          "ok": true
         }
-      ]
+      ],
+      "step": "add a host; its test runs and reports it unreachable"
     },
     {
-      "step": "edit a host, refusing a destination another host has",
       "guards": [
         {
-          "guard": "the duplicate is refused in place; a fresh destination saves",
-          "ok": true,
           "evidence": {
+            "editing": null,
             "error": "Another server already uses this destination.",
             "hosts": [
               "e2e-down",
               "e2e-three"
-            ],
-            "editing": null
-          }
+            ]
+          },
+          "guard": "the duplicate is refused in place; a fresh destination saves",
+          "ok": true
         }
-      ]
+      ],
+      "step": "edit a host, refusing a destination another host has"
     },
     {
-      "step": "remove a host behind a confirm",
       "guards": [
         {
-          "guard": "Escape dismisses the confirm and keeps the host",
-          "ok": true,
           "evidence": {
             "confirm": null
-          }
+          },
+          "guard": "Escape dismisses the confirm and keeps the host",
+          "ok": true
         },
         {
-          "guard": "Remove asks first, then forgets it",
-          "ok": true,
           "evidence": {
             "rows": 2
-          }
+          },
+          "guard": "Remove asks first, then forgets it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "remove a host behind a confirm"
     },
     {
-      "step": "switch servers from the status-bar menu",
       "guards": [
         {
-          "guard": "the menu lists the new host; confirming writes it active and relaunches",
-          "ok": true,
           "evidence": {
             "active": "e2e-later",
             "relaunched": true
-          }
+          },
+          "guard": "the menu lists the new host; confirming writes it active and relaunches",
+          "ok": true
         }
-      ]
+      ],
+      "step": "switch servers from the status-bar menu"
     },
     {
-      "step": "a failed write keeps what was typed",
       "guards": [
         {
-          "guard": "the page shows the error, keeps the draft, and does not list the host",
-          "ok": true,
           "evidence": {
             "error": true
-          }
+          },
+          "guard": "the page shows the error, keeps the draft, and does not list the host",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a failed write keeps what was typed"
     },
     {
-      "step": "a launch that never connects blocks behind the server dialog",
       "guards": [
         {
-          "guard": "it names the host and why, offers Relaunch, and nothing to sign in to",
-          "ok": true,
           "evidence": {
+            "blocking": true,
             "link": {
-              "state": "failed",
+              "code": "remote_unreachable",
               "host": "e2e-gone",
               "outdated": false,
-              "code": "remote_unreachable"
-            },
-            "blocking": true
-          }
+              "state": "failed"
+            }
+          },
+          "guard": "it names the host and why, offers Relaunch, and nothing to sign in to",
+          "ok": true
         },
         {
-          "guard": "the shell behind it takes no clicks or chords, and Escape cannot close it",
-          "ok": true,
           "evidence": {
-            "page": "home",
-            "chord": false
-          }
+            "chord": false,
+            "page": "home"
+          },
+          "guard": "the shell behind it takes no clicks or chords, and Escape cannot close it",
+          "ok": true
         }
-      ]
+      ],
+      "step": "a launch that never connects blocks behind the server dialog"
     },
     {
-      "step": "the dialog's list adds and removes hosts in place",
       "guards": [
         {
-          "guard": "a host added from the + lands in hosts.json; its menu's Remove takes it out",
-          "ok": true,
           "evidence": {
             "hosts": [
               "e2e-gone"
             ],
             "list": [
               {
-                "label": "Gone",
-                "destination": "e2e-gone"
+                "destination": "e2e-gone",
+                "label": "Gone"
               }
             ]
-          }
+          },
+          "guard": "a host added from the + lands in hosts.json; its menu's Remove takes it out",
+          "ok": true
         }
-      ]
+      ],
+      "step": "the dialog's list adds and removes hosts in place"
     },
     {
-      "step": "Use this machine switches back behind a confirm",
       "guards": [
         {
-          "guard": "confirming clears the active host, keeps the list, and relaunches",
-          "ok": true,
           "evidence": {
             "active": null,
             "relaunched": true
-          }
+          },
+          "guard": "confirming clears the active host, keeps the list, and relaunches",
+          "ok": true
         }
-      ]
+      ],
+      "step": "Use this machine switches back behind a confirm"
     }
   ]
 }
