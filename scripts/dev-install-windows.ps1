@@ -155,15 +155,26 @@ function StopProcessesUnder($dir) {
   }
 }
 
+# Windows releases a killed process's exe a moment after the process is gone.
+function RemoveWithRetry($path) {
+  for ($i = 1; Test-Path $path; $i++) {
+    try { Remove-Item -Recurse -Force $path -ErrorAction Stop }
+    catch {
+      if ($i -ge 20) { throw }
+      Start-Sleep -Milliseconds 500
+    }
+  }
+  Info "removed $path"
+}
+
 if ($Uninstall -and $Gpui) {
   Step 'Removing the GPUI dev install'
   $m = ReadGpuiManifest
   if ($m) {
     StopProcessesUnder $m.InstallDir
-    foreach ($p in @($m.InstallDir, $m.Shortcut)) {
-      if (Test-Path $p) { Remove-Item -Recurse -Force $p; Info "removed $p" }
+    foreach ($p in @($m.InstallDir, $m.Shortcut, $m.AumidKey)) {
+      if (Test-Path $p) { RemoveWithRetry $p }
     }
-    if (Test-Path $m.AumidKey) { Remove-Item -Recurse -Force $m.AumidKey; Info "removed $($m.AumidKey)" }
   }
   foreach ($p in @($GpuiManifest, $GpuiStamp)) {
     if (Test-Path $p) { Remove-Item -Force $p }
@@ -304,50 +315,40 @@ function SetShortcutAumid($Lnk, $Id) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 namespace HlDev {
+  // PreserveSig: without it .NET reads each int return as an implicit HRESULT plus a retval
+  // argument, and every call passes the wrong arguments.
   [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface IPropertyStore {
-    int GetCount(out uint count);
-    int GetAt(uint index, out PropertyKey key);
-    int GetValue(ref PropertyKey key, out PropVariant value);
-    int SetValue(ref PropertyKey key, ref PropVariant value);
-    int Commit();
+    [PreserveSig] int GetCount(out uint count);
+    [PreserveSig] int GetAt(uint index, out PropertyKey key);
+    [PreserveSig] int GetValue(ref PropertyKey key, IntPtr value);
+    [PreserveSig] int SetValue(ref PropertyKey key, ref PropVariant value);
+    [PreserveSig] int Commit();
   }
   [StructLayout(LayoutKind.Sequential, Pack = 4)]
   struct PropertyKey { public Guid Fmtid; public uint Pid; }
   [StructLayout(LayoutKind.Explicit)]
   struct PropVariant { [FieldOffset(0)] public ushort Vt; [FieldOffset(8)] public IntPtr Ptr; }
+  [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+  class ShellLink { }
   public static class Aumid {
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
-    static extern void SHGetPropertyStoreFromParsingName(string path, IntPtr bindCtx, int flags, ref Guid iid, out IPropertyStore store);
-    static PropertyKey Key() { return new PropertyKey { Fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Pid = 5 }; }
-    static IPropertyStore Open(string lnk, int flags) {
-      Guid iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
-      IPropertyStore store;
-      SHGetPropertyStoreFromParsingName(lnk, IntPtr.Zero, flags, ref iid, out store);
-      return store;
-    }
+    // System.AppUserModel.ID, set through the link's own property store and saved, as NSIS does.
     public static void Set(string lnk, string id) {
-      IPropertyStore store = Open(lnk, 2);
-      PropertyKey key = Key();
-      PropVariant value = new PropVariant { Vt = 31, Ptr = Marshal.StringToCoTaskMemUni(id) };
+      object link = new ShellLink();
+      IntPtr text = Marshal.StringToCoTaskMemUni(id);
       try {
+        ((IPersistFile)link).Load(lnk, 2);
+        PropertyKey key = new PropertyKey { Fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Pid = 5 };
+        PropVariant value = new PropVariant { Vt = 31, Ptr = text };
+        IPropertyStore store = (IPropertyStore)link;
         Marshal.ThrowExceptionForHR(store.SetValue(ref key, ref value));
         Marshal.ThrowExceptionForHR(store.Commit());
+        ((IPersistFile)link).Save(lnk, true);
       } finally {
-        Marshal.FreeCoTaskMem(value.Ptr);
-        Marshal.ReleaseComObject(store);
-      }
-    }
-    public static string Get(string lnk) {
-      IPropertyStore store = Open(lnk, 0);
-      PropertyKey key = Key();
-      PropVariant value;
-      try {
-        Marshal.ThrowExceptionForHR(store.GetValue(ref key, out value));
-        return value.Vt == 31 ? Marshal.PtrToStringUni(value.Ptr) : null;
-      } finally {
-        Marshal.ReleaseComObject(store);
+        Marshal.FreeCoTaskMem(text);
+        Marshal.ReleaseComObject(link);
       }
     }
   }
@@ -355,7 +356,8 @@ namespace HlDev {
 '@
   }
   [HlDev.Aumid]::Set($Lnk, $Id)
-  $got = [HlDev.Aumid]::Get($Lnk)
+  $item = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $Lnk)).ParseName((Split-Path $Lnk -Leaf))
+  $got = [string]$item.ExtendedProperty('System.AppUserModel.ID')
   if ($got -ne $Id) { throw "the shortcut's AUMID reads back as '$got', not '$Id'" }
 }
 
