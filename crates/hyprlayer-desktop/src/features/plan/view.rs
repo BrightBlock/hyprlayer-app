@@ -333,6 +333,7 @@ impl PlanView {
         inline: Option<Entity<Transcript>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let key = path.to_string();
         // An inline plan is parsed with no path, as `usePlan` parses it.
         let path = match inline {
             Some(_) => String::new(),
@@ -378,8 +379,8 @@ impl PlanView {
             cx,
         );
         let lifecycle = {
-            let (services, place, path) = (services.clone(), place.clone(), path.clone());
-            cx.new(|cx| LifecycleSteps::new(services, place, path, cx))
+            let (services, place) = (services.clone(), place.clone());
+            cx.new(|cx| LifecycleSteps::new(services, place, key, cx))
         };
         let subscriptions = vec![
             cx.observe(&lifecycle, |_, _, cx| cx.notify()),

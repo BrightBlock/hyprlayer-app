@@ -2482,6 +2482,23 @@ fn gpui_session() {
         json!({ "label": label(&dump) }),
     );
 
+    j.step("an implement session's inline plan carries its lifecycle steps");
+    restage(&claude, claude_stubs::PLAN_MODE);
+    let (ws, _) = run.workstream(&mut j, &project, "Inline build");
+    let s11 = run.start(&mut j, &ws, Stage::Implement, "PRESENT_PLAN now", None);
+    j.alias(&s11, "$SESSION_11");
+    let (shown, _) = run.open(&s11);
+    run.settle(&s11, at_rest);
+    let (mounted, d) = run.wait(SETTLE, |d| {
+        d["shell"]["aside"]["plan"]["lifecycle"]["implement"] == s11.as_str()
+    });
+    let panel = &d["shell"]["aside"]["plan"];
+    j.guard(
+        "the inline Plan panel's steps attach to the session that presented it",
+        shown && mounted,
+        json!({ "title": panel["title"], "stage": panel["lifecycle"]["stage"], "badge": panel["badge"] }),
+    );
+
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
     let stopped = io.handle().block_on(server.shutdown(&client));
