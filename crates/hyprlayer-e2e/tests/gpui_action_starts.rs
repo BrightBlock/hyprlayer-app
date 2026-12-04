@@ -17,6 +17,7 @@ use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::features::library::DOC;
 use hyprlayer_desktop::features::review::flow::FAIL_VALIDATE_STARTS;
 use hyprlayer_desktop::features::terminal::FAIL_ACTION_LAUNCHES;
 use hyprlayer_desktop::io::Io;
@@ -27,7 +28,7 @@ use hyprlayer_e2e::agent_stub::{
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, control};
-use hyprlayer_e2e::plans::shared_thoughts;
+use hyprlayer_e2e::plans::{plan_session, shared_thoughts};
 use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
@@ -380,10 +381,24 @@ fn gpui_action_starts() {
             },
         ))
         .expect("attach_workstream_doc");
+    let built_plan = io.handle().block_on(plan_session(
+        &mut j,
+        &client,
+        &built,
+        &draft_path,
+        "$BUILT_PLAN",
+    ));
     let listed = format!("workstreams:{built}");
     shell.wait(SETTLE, |d| painted(d, &listed));
-    shell.open_plan_tab(&built, &draft_path);
-    let (ready, _) = shell.wait(SETTLE, |d| painted(d, "plan-build-mode:once"));
+    shell.show_plan(&built, &built_plan);
+    let (ready, _) = shell.wait(SETTLE, |d| {
+        let approve = &d["shell"]["aside"]["plan"]["approve"];
+        painted(d, "plan-build-mode:once")
+            && approve["shown"] == true
+            && approve["blocked"].is_null()
+    });
+    // The refused Validate's toast covers the aside's buttons.
+    shell.click("toast:dismiss");
     shell.click("plan-build-mode:once");
     let approved = shell.click("plan-approve");
     let implement = agent_opened(&mut shell, "Implement");
@@ -408,9 +423,9 @@ fn gpui_action_starts() {
     );
 
     j.step("with the CLI default, a prompt's shortcut opens a claude-code tab typing its text");
-    shell.open_plan_tab(&ws, &draft_path);
-    let (planned, d) = shell.wait(SETTLE, |d| active(d)["kind"] == "plan");
-    // The chord runs in the shown workstream, the one holding the plan's tab.
+    shell.open_doc_tab(&ws, &draft_path);
+    let (planned, d) = shell.wait(SETTLE, |d| active(d)["kind"] == DOC);
+    // The chord runs in the shown workstream, the one holding the plan's doc tab.
     let here = text(&d, "/shell/route/workstream");
     let generals = staged(&io, &client, &here, Stage::General).len();
     shell.key(&keymap::keystroke("mod+alt+u", mac()));
@@ -430,8 +445,8 @@ fn gpui_action_starts() {
     );
 
     j.step("with the CLI default, an action whose agent fails to launch says it didn't start and closes its tab");
-    shell.open_plan_tab(&ws, &draft_path);
-    let (planned, _) = shell.wait(SETTLE, |d| active(d)["kind"] == "plan");
+    shell.open_doc_tab(&ws, &draft_path);
+    let (planned, _) = shell.wait(SETTLE, |d| active(d)["kind"] == DOC);
     FAIL_ACTION_LAUNCHES.store(1, Relaxed);
     shell.key(&keymap::keystroke("mod+alt+u", mac()));
     let (failed, d) = shell.wait(SETTLE, |d| {
@@ -549,8 +564,8 @@ fn gpui_action_starts() {
         .await;
     });
     let (applied, _) = shell.wait(SETTLE, |d| d["shell"]["actionEngine"] != "claude-code");
-    shell.open_plan_tab(&ws, &draft_path);
-    let (planned, _) = shell.wait(SETTLE, |d| active(d)["kind"] == "plan");
+    shell.open_doc_tab(&ws, &draft_path);
+    let (planned, _) = shell.wait(SETTLE, |d| active(d)["kind"] == DOC);
     shell.key(&keymap::keystroke("mod+alt+u", mac()));
     let (pinged, _) = shell.wait(SETTLE, |d| {
         let tab = active(d);

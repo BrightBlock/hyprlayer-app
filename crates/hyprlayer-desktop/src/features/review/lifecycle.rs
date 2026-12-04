@@ -211,9 +211,8 @@ fn implement_for<'a>(
 }
 
 impl LifecycleSteps {
-    pub fn new(services: Services, place: TabPlace, cx: &mut Context<Self>) -> Self {
+    pub fn new(services: Services, place: TabPlace, path: String, cx: &mut Context<Self>) -> Self {
         let review = cx.global::<Review>().clone();
-        let path = place.spec.key.clone().unwrap_or_default();
         let ws = place.workstream.clone();
         let sessions = sessions_query(&services, &ws, cx);
         let goals = services.query(
@@ -262,7 +261,7 @@ impl LifecycleSteps {
         this
     }
 
-    /// The steps attach to an implement session; without one the plan tab stays as it was.
+    /// The steps attach to an implement session; without one the plan panel stays as it was.
     pub fn mounted(&self) -> bool {
         self.flow.is_some()
     }

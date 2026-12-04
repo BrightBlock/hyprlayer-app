@@ -1,4 +1,4 @@
-//! The plan tab's header action (`PlanAside`'s `headerAction`): a thoughts plan opens in the Library
+//! The aside's Plan header action (`PlanAside`'s `headerAction`): a thoughts plan opens in the Library
 //! at that doc with its project to go back to, as `openDoc` does; a plan outside thoughts opens as
 //! a doc tab. Needs `--features gpui`.
 
@@ -7,7 +7,8 @@ use std::time::Duration;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
+use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::plans::{plan_session, shared_thoughts, PLAN};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -22,6 +23,9 @@ fn tabs(dump: &Value) -> Vec<&Value> {
 }
 
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
+    if kind == "plan" {
+        return &dump["shell"]["aside"]["plan"];
+    }
     tabs(dump)
         .into_iter()
         .find(|t| t["kind"] == kind)
@@ -36,6 +40,7 @@ fn library(dump: &Value) -> &Value {
 fn gpui_plan_library() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_plan_library", &sandbox);
     let outside = "# Outside plan\n\n## Phase 1: Only\n\n- [ ] A task\n";
     let repo = sandbox.fixture_repo(
@@ -87,6 +92,11 @@ fn gpui_plan_library() {
         }
     });
     j.alias(&plan_id, "$PLAN_ID");
+    let (thoughts_session, outside_session) = io.handle().block_on(async {
+        let a = plan_session(&mut j, &client, &ws, &plan_path, "$PLAN_SESSION").await;
+        let b = plan_session(&mut j, &client, &ws, &outside_path, "$OUTSIDE_SESSION").await;
+        (a, b)
+    });
     let mut shell = Shell::open(&io, &sandbox);
     shell.resize(1400.0, 900.0);
 
@@ -123,13 +133,13 @@ fn gpui_plan_library() {
         json!({ "breadcrumb": library(&d)["breadcrumb"] }),
     );
 
-    j.step("the plan's own tab still offers Open in Library");
+    j.step("the aside's Plan panel offers Open in Library");
     shell.click("rail-projects");
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.wait(SETTLE, |d| painted(d, &ws_row));
     shell.click(&ws_row);
-    shell.open_plan_tab(&ws, &plan_path);
+    shell.show_plan(&ws, &thoughts_session);
     let (ready, d) = shell.wait(SETTLE, |d| {
         view(d, "plan")["indexed"] == json!(true) && painted(d, "plan-open-doc")
     });
@@ -158,17 +168,11 @@ fn gpui_plan_library() {
     let outside_chip = format!("doc-chip:{outside_path}");
     shell.show_tab(carrier);
     shell.wait(SETTLE, |d| painted(d, &outside_chip));
-    shell.open_plan_tab(&ws, &outside_path);
+    shell.show_plan(&ws, &outside_session);
     let (file, d) = shell.wait(SETTLE, |d| {
-        tabs(d)
-            .iter()
-            .any(|t| t["kind"] == json!("plan") && t["key"] == json!(outside_path))
-            && painted(d, "plan-open-doc")
+        view(d, "plan")["file"] == json!("outside.md") && painted(d, "plan-open-doc")
     });
-    let indexed = tabs(&d)
-        .iter()
-        .find(|t| t["key"] == json!(outside_path))
-        .map(|t| t["view"]["indexed"].clone());
+    let indexed = Some(view(&d, "plan")["indexed"].clone());
     j.guard(
         "its header says Open file, since the doc is not indexed",
         file && indexed == Some(json!(false)),

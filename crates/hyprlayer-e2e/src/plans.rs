@@ -3,8 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
+use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::Request;
+use hyprlayer_server::streams::StreamStartOpts;
 
 use crate::{text, Journey};
 
@@ -64,4 +66,49 @@ pub async fn shared_thoughts(j: &mut Journey, client: &RpcClient, project: &str)
         .to_path_buf();
     j.alias(shared.display().to_string(), "$SHARED");
     shared
+}
+
+/// A General session whose first turn carries `plan`, so the aside's Plan panel shows it while
+/// that session's tab is focused. Waits for the turn to end. Needs a claude stub staged.
+pub async fn plan_session(
+    j: &mut Journey,
+    client: &RpcClient,
+    ws: &str,
+    plan: &str,
+    alias: &str,
+) -> String {
+    let (session, _, stream, mut events) = client
+        .start_stage_session_stream(
+            ws.to_string(),
+            Stage::General,
+            "Read the plan".into(),
+            vec![plan.to_string()],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&session.id, alias);
+    j.call(
+        client,
+        Request::LaunchAndConverse {
+            session_id: session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    let done = async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, SessionEvent::TurnDone { .. }) {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), done)
+        .await
+        .expect("the plan session's first turn ends");
+    let _ = client.cancel_stream(stream).await;
+    session.id
 }

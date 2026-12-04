@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, Global,
+    div, relative, AnyElement, App, AppContext as _, Context, Entity, FontWeight, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
@@ -53,10 +53,8 @@ use crate::features::session::transcript::Transcript;
 use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
 use crate::query::{fetch, Query};
 use crate::services::Services;
-use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
+use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::tree::{TabSpec, SESSION};
-
-pub struct PlanKind(pub Services);
 
 /// The last few plan docs read, newest first: a rebuilt panel starts from its copy, as
 /// react-query's cache gives `usePlan` the doc on the frame a tab switch remounts it.
@@ -78,21 +76,6 @@ fn recall(path: &str, cx: &App) -> Option<Document> {
     (cx.try_global::<ReadDocs>()?.0.iter())
         .find(|(p, _)| p == path)
         .map(|(_, doc)| doc.clone())
-}
-
-impl TabKind for PlanKind {
-    fn open(&self, place: &TabPlace, _: &mut Window, cx: &mut App) -> AnyView {
-        let (services, place) = (self.0.clone(), place.clone());
-        // A `plan` tab always opens a doc; only the aside has an inline plan to show.
-        cx.new(|cx| PlanView::new(services, place, None, cx)).into()
-    }
-
-    fn dump(&self, view: &AnyView, cx: &App) -> Value {
-        view.clone()
-            .downcast::<PlanView>()
-            .map(|v| v.read(cx).dump(cx))
-            .unwrap_or(Value::Null)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,7 +177,6 @@ pub struct PlanView {
     settings: Entity<Query<(), AppSettings>>,
     plan: Option<PlanDoc>,
     parsed: Option<u64>,
-    titled: Option<String>,
     build: Build,
     until: Option<Until>,
     /// The live goal's detail, for each check's last outcome.
@@ -347,13 +329,14 @@ impl PlanView {
     pub(super) fn new(
         services: Services,
         place: TabPlace,
+        path: &str,
         inline: Option<Entity<Transcript>>,
         cx: &mut Context<Self>,
     ) -> Self {
         // An inline plan is parsed with no path, as `usePlan` parses it.
         let path = match inline {
             Some(_) => String::new(),
-            None => place.spec.key.clone().unwrap_or_default(),
+            None => path.to_string(),
         };
         // Reparse follows the session model, not its transcript, which notifies on every scroll.
         let (source, reparse) = match inline {
@@ -395,13 +378,13 @@ impl PlanView {
             cx,
         );
         let lifecycle = {
-            let (services, place) = (services.clone(), place.clone());
-            cx.new(|cx| LifecycleSteps::new(services, place, cx))
+            let (services, place, path) = (services.clone(), place.clone(), path.clone());
+            cx.new(|cx| LifecycleSteps::new(services, place, path, cx))
         };
         let subscriptions = vec![
             cx.observe(&lifecycle, |_, _, cx| cx.notify()),
             reparse,
-            // Not from render: a plan tab behind another still follows its goal.
+            // Not from render: a panel off screen still follows its goal.
             cx.observe(&goals, |this, _, cx| {
                 this.follow_goal(cx);
                 cx.notify();
@@ -419,7 +402,6 @@ impl PlanView {
             settings,
             plan: None,
             parsed: None,
-            titled: None,
             build: Build::Once,
             until: None,
             goal: None,
@@ -466,14 +448,6 @@ impl PlanView {
         });
         if let Some((stamp, plan)) = parsed {
             self.parsed = Some(stamp);
-            if self.titled.as_deref() != Some(plan.title.as_str()) {
-                self.titled = Some(plan.title.clone());
-                let update = TabUpdate {
-                    title: Some(plan.title.clone()),
-                    ..Default::default()
-                };
-                kinds::update(&self.place, update, cx);
-            }
             self.plan = Some(plan);
         }
         cx.notify();

@@ -42,7 +42,7 @@
           }
         },
         {
-          "guard": "the plan's status is active on disk, and the plan tab tracks it",
+          "guard": "the plan's status is active on disk, and the Plan panel tracks it",
           "ok": true,
           "evidence": {
             "status": "active",

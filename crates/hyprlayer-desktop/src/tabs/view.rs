@@ -21,7 +21,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::session::composer;
 use crate::features::terminal::{self as terminal, AgentState, TERMINAL};
-use crate::features::{goals, plan, settings, web};
+use crate::features::{goals, settings, web};
 use crate::navigation::Navigation;
 use crate::tabs::seed;
 use crate::tabs::tree::{Dir, Layout, Tab, SESSION};
@@ -276,7 +276,6 @@ impl Navigation {
                     None => plain(Key::Terminal),
                 }
             }
-            plan::KIND => plain(Key::Doc),
             goals::KIND => plain(Key::Goal),
             web::KIND => plain(Key::Globe),
             _ => plain(Key::Doc),
