@@ -45,15 +45,11 @@
       "step": "the plan opens in draft, and opening it writes nothing",
       "guards": [
         {
-          "guard": "the plan tab is active, named by the plan's title once read",
+          "guard": "the aside shows its Plan panel over the plan's file",
           "ok": true,
           "evidence": {
-            "titles": [
-              "Agent",
-              "Agent",
-              "Counter plan"
-            ],
-            "active": "plan"
+            "aside": "plan",
+            "file": "counter.md"
           }
         },
         {
@@ -523,9 +519,9 @@
             "titles": [
               "Agent",
               "Agent",
-              "Counter plan"
+              "Plan session"
             ],
-            "active": "plan"
+            "active": "session"
           }
         },
         {
@@ -556,10 +552,10 @@
       ]
     },
     {
-      "step": "a chip reads its own label and role, whatever its doc's own tab is titled",
+      "step": "a chip reads its own label and role, whatever its doc is titled",
       "guards": [
         {
-          "guard": "the plan's chip says `counter`, not the title of its open tab, and research gets a chip",
+          "guard": "the plan's chip says `counter`, not the plan's title, and research gets a chip",
           "ok": true,
           "evidence": {
             "chips": [
@@ -569,7 +565,7 @@
             "titles": [
               "Agent 5",
               "Agent",
-              "Counter plan",
+              "Plan session",
               "Agent"
             ]
           }

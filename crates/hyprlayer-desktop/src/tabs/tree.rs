@@ -630,6 +630,21 @@ impl WsTabs {
         }
     }
 
+    fn drop_retired(&mut self) {
+        let retired: Vec<u32> = (self.tabs.iter())
+            .filter(|t| RETIRED.contains(&t.spec.kind.as_str()))
+            .map(|t| t.id)
+            .collect();
+        // `close` keeps the last tab, so a layout of only retired tabs needs a fresh one first.
+        if !retired.is_empty() && retired.len() == self.tabs.len() {
+            let title = self.new_agent_title();
+            self.append(TabSpec::agent(title));
+        }
+        retired.into_iter().for_each(|id| {
+            self.close(id);
+        });
+    }
+
     /// Repairs a loaded state so every tab's pane is a leaf and every leaf has an active tab.
     pub fn normalized(mut self) -> Self {
         let leaves = self.layout.leaves();
@@ -655,5 +670,36 @@ impl WsTabs {
             self.focused = self.layout.first();
         }
         self
+    }
+}
+
+/// Kinds that used to open as tabs. A saved layout may still hold one, and nothing builds it now.
+const RETIRED: [&str; 2] = ["plan", "review"];
+
+pub fn drop_retired(tabs: &mut BTreeMap<String, WsTabs>) {
+    tabs.values_mut().for_each(WsTabs::drop_retired);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(ws: &WsTabs) -> Vec<&str> {
+        ws.tabs.iter().map(|t| t.spec.kind.as_str()).collect()
+    }
+
+    #[test]
+    fn a_saved_retired_tab_is_dropped_even_when_it_is_the_only_one() {
+        let mut beside = WsTabs::default();
+        beside.append(TabSpec::keyed("plan", "plans/a.md", "A"));
+        let mut alone = beside.clone();
+        alone.close(alone.tabs[0].id);
+        let mut tabs =
+            BTreeMap::from([("beside".to_string(), beside), ("alone".to_string(), alone)]);
+
+        drop_retired(&mut tabs);
+
+        assert_eq!(kinds(&tabs["beside"]), [SESSION]);
+        assert_eq!(kinds(&tabs["alone"]), [SESSION]);
     }
 }

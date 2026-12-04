@@ -118,7 +118,7 @@
       "step": "Validate in new agent starts a linked validate session",
       "guards": [
         {
-          "guard": "a start whose plan tab closed mid-flight still opens the validate tab and records the step",
+          "guard": "a start whose Plan panel left the screen mid-flight still opens the validate tab and records the step",
           "ok": true,
           "evidence": {
             "starting": true,
@@ -279,7 +279,7 @@
       "step": "Fix with agent sends one finding to the implement chat",
       "guards": [
         {
-          "guard": "a send whose plan tab closed mid-flight still reaches the chat and records the fix",
+          "guard": "a send whose Plan panel left the screen mid-flight still reaches the chat and records the fix",
           "ok": true,
           "evidence": {
             "sending": true,

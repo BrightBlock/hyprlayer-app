@@ -1,4 +1,4 @@
-//! The plan tab's validation steps (`LifecycleSteps`) through the GPUI shell, against
+//! The aside's Plan panel validation steps (`LifecycleSteps`) through the GPUI shell, against
 //! `goal_stub`'s claude and the stub `gh`: waiting on the build, the validate choice, a run in a
 //! new agent, its summary, issues and Fix with agent, the summary's fallback, a pass, and the PR
 //! stages, with starts that outlive their tab, failing reads and a steps file it can't fully read.
@@ -21,7 +21,7 @@ use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control, control_for};
-use hyprlayer_e2e::plans::shared_thoughts;
+use hyprlayer_e2e::plans::{plan_session, shared_thoughts};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
@@ -78,6 +78,9 @@ fn tab_ids(dump: &Value, keep: impl Fn(&Value) -> bool) -> Vec<String> {
 }
 
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
+    if kind == "plan" {
+        return &dump["shell"]["aside"]["plan"];
+    }
     tabs(dump)
         .into_iter()
         .find(|t| t["kind"] == kind)
@@ -155,11 +158,20 @@ fn close_tab(shell: &mut Shell, kind: &str) -> bool {
 }
 
 fn focus_plan(shell: &mut Shell) -> bool {
-    let ids = tab_ids(&shell.dump(), |t| t["kind"] == "plan");
+    let ids = tab_ids(&shell.dump(), |t| {
+        t["kind"] == "session" && t["title"] == "Implement"
+    });
     ids.first().is_some_and(|tab| shell.click(tab))
+        && shell.wait(SETTLE, |d| painted(d, "aside-view:plan")).0
+        && shell.click("aside-view:plan")
 }
 
-/// Shows the plan tab, then clicks one of its controls once it is drawn.
+/// Leaves the Plan panel and drops it, which the aside alone does only for another plan.
+fn drop_plan_panel(shell: &mut Shell) -> bool {
+    shell.click("aside-view:changes") && shell.nav(|n, _, _| n.plan_aside.take().is_some())
+}
+
+/// Shows the Plan panel, then clicks one of its controls once it is drawn.
 fn press(shell: &mut Shell, id: &str) -> bool {
     focus_plan(shell) && shell.wait(SETTLE, |d| painted(d, id)).0 && shell.click(id)
 }
@@ -247,6 +259,10 @@ fn gpui_validate_flow() {
             },
         ))
         .expect("attach_workstream_doc");
+    // Keeps the Plan panel up while the implement session has no tab.
+    let reader = io
+        .handle()
+        .block_on(plan_session(&mut j, &client, &ws, &plan_path, "$READER"));
     // Turn 1 ticks every box, so the plan's tasks are done once it ends.
     control(&sandbox, "tick-plan", &format!("{plan_path}\n1\n"));
     control(&sandbox, "hold", "");
@@ -295,7 +311,7 @@ fn gpui_validate_flow() {
     let chip = format!("plan-chip:{plan_path}");
     shell.seed_doc_tab(&ws, &[(&plan_path, "plan")]);
     shell.wait(SETTLE, |d| painted(d, &chip));
-    shell.open_plan_tab(&ws, &plan_path);
+    shell.show_plan(&ws, &implement);
 
     j.step("while the implement turn runs, the plan waits on the build");
     let (waiting, d) = shell.wait(START, |d| {
@@ -323,19 +339,13 @@ fn gpui_validate_flow() {
     j.step("a read of the running implement session that keeps failing backs off");
     // Only a read without the session's tab goes to the server; the adopted tab detaches on close.
     let d = shell.dump();
-    let session_tab = |d: &Value| {
-        tabs(d)
-            .iter()
-            .any(|t| t["kind"] == "session" && t["key"] == implement.as_str())
-    };
-    eprintln!(
-        "implement tab: {}, live: {}",
-        session_tab(&d),
-        d["shell"]["liveSessions"]
-    );
+    let own = tab_ids(&d, |t| t["key"] == implement.as_str());
+    let detached = own
+        .first()
+        .is_none_or(|tab| shell.click(tab) && shell.chord("tab.close").1);
     FAILED_READS.store(0, Relaxed);
     FAIL_READS.store(true, Relaxed);
-    let detached = !session_tab(&d) || close_tab(&mut shell, "session");
+    let reading = shell.show_plan(&ws, &reader);
     run_clock(&mut shell, Duration::from_secs(15));
     FAIL_READS.store(false, Relaxed);
     let failed = FAILED_READS.load(Relaxed);
@@ -349,11 +359,11 @@ fn gpui_validate_flow() {
     let reopened = shell
         .nav(move |n, _, cx| n.open_tab(&ws_id, spec, cx))
         .is_some();
-    shell.open_plan_tab(&ws, &plan_path);
+    shell.show_plan(&ws, &implement);
     // Two surfaces' flows each read it; a 1.5 s poll made 22 reads here.
     j.guard(
         "15 s of failures reads the session a few times, not every 1.5 s",
-        detached && reopened && (1..=10).contains(&failed),
+        detached && reading && reopened && (1..=10).contains(&failed),
         json!({ "tried": failed > 0, "backedOff": failed <= 10 }),
     );
 
@@ -459,11 +469,11 @@ fn gpui_validate_flow() {
     control_for(&sandbox, "validate", "hold", "");
     control(&sandbox, "hold-summary", "");
     control(&sandbox, "validation-report", REPORT_ISSUES);
-    // The start's reply is held until the plan tab that asked has closed.
+    // The start's reply is held until the Plan panel that asked has left the screen.
     shell.link().stalled.store(true, Relaxed);
     let pressed = press(&mut shell, "validate-agent");
     let (starting, _) = shell.wait(SETTLE, |d| lifecycle(d)["busy"] == "agent");
-    let left = close_tab(&mut shell, "plan");
+    let left = drop_plan_panel(&mut shell);
     shell.link().stalled.store(false, Relaxed);
     let (landed, _) = shell.wait(START, |d| {
         let tab = tabs(d)
@@ -472,11 +482,11 @@ fn gpui_validate_flow() {
         tab && recorded(&steps_file, &implement).as_deref() == Some("agent")
     });
     j.guard(
-        "a start whose plan tab closed mid-flight still opens the validate tab and records the step",
+        "a start whose Plan panel left the screen mid-flight still opens the validate tab and records the step",
         pressed && starting && left && landed,
         json!({ "starting": starting, "landed": landed, "step": recorded(&steps_file, &implement) }),
     );
-    shell.open_plan_tab(&ws, &plan_path);
+    shell.show_plan(&ws, &implement);
     let (validating, d) = shell.wait(START, |d| {
         let l = lifecycle(d);
         l["phase"] == "validating" && l["step"]["kind"] == "agent" && has(d, "validate-open")
@@ -600,22 +610,22 @@ fn gpui_validate_flow() {
 
     j.step("Fix with agent sends one finding to the implement chat");
     let before = user_lines(&sandbox, &implement).len();
-    // The send waits on the implement tab's first read, held until the plan tab has closed.
+    // The send waits on the implement tab's first read, held until the Plan panel has left the screen.
     shell.link().stalled.store(true, Relaxed);
     let pressed = press(&mut shell, "validation-fix:issue:1");
     let (sending, _) = shell.wait(SETTLE, |d| lifecycle(d)["busy"] == "fix");
-    let left = close_tab(&mut shell, "plan");
+    let left = drop_plan_panel(&mut shell);
     shell.link().stalled.store(false, Relaxed);
     let (landed, _) = shell.wait(START, |_| {
         user_lines(&sandbox, &implement).len() > before
             && recorded(&steps_file, &implement).as_deref() == Some("fixing")
     });
     j.guard(
-        "a send whose plan tab closed mid-flight still reaches the chat and records the fix",
+        "a send whose Plan panel left the screen mid-flight still reaches the chat and records the fix",
         pressed && sending && left && landed,
         json!({ "sending": sending, "landed": landed, "step": recorded(&steps_file, &implement) }),
     );
-    shell.open_plan_tab(&ws, &plan_path);
+    shell.show_plan(&ws, &implement);
     let sent = user_lines(&sandbox, &implement)
         .get(before)
         .cloned()
@@ -842,6 +852,8 @@ fn gpui_validate_flow() {
     );
 
     j.step("an open PR moves the plan to Ship, and a merged one to Shipped");
+    // The Ship session took the focus, and the Plan panel follows the focused session.
+    shell.show_plan(&ws, &implement);
     let pr = |state: &'static str| FakePr {
         title: Some("Theme the app"),
         head: Some("e2e/theme"),

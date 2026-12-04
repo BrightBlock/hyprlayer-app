@@ -1,5 +1,6 @@
-//! The plan and goal tabs with no agent: draft, Build until met, tracking, check-offs and the
-//! goal sheet, and that a failed action writes nothing. Needs `--features gpui`.
+//! The aside's Plan panel and the goal tab: draft, Build until met, tracking, check-offs and the
+//! goal sheet, and that a failed action writes nothing. A stub agent only supplies the session
+//! that names the plan. Needs `--features gpui`.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -7,7 +8,8 @@ use std::time::{Duration, SystemTime};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
+use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::plans::{plan_session, shared_thoughts, PLAN};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -24,6 +26,9 @@ fn tabs(dump: &Value) -> Vec<&Value> {
 }
 
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
+    if kind == "plan" {
+        return &dump["shell"]["aside"]["plan"];
+    }
     tabs(dump)
         .into_iter()
         .find(|t| t["kind"] == kind)
@@ -106,6 +111,7 @@ fn select_all() -> &'static str {
 fn gpui_plan() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_plan", &sandbox);
     let repo = sandbox.fixture_repo(
         "demo",
@@ -137,6 +143,13 @@ fn gpui_plan() {
             },
         ))
         .expect("attach_workstream_doc");
+    let anchor = io.handle().block_on(plan_session(
+        &mut j,
+        &client,
+        &ws,
+        &plan_path,
+        "$PLAN_SESSION",
+    ));
     let chip_id = format!("plan-chip:{plan_path}");
     let mut shell = Shell::open(&io, &sandbox);
 
@@ -189,7 +202,7 @@ fn gpui_plan() {
 
     j.step("the plan opens in draft, and opening it writes nothing");
     let before = on_disk(&plan);
-    shell.open_plan_tab(&ws, &plan_path);
+    shell.show_plan(&ws, &anchor);
     let (ready, d) = shell.wait(SETTLE, |d| {
         let v = view(d, "plan");
         v["mode"] == "draft" && v["approve"]["blocked"].is_null() && v["approve"]["shown"] == true
@@ -202,16 +215,15 @@ fn gpui_plan() {
         .filter_map(|p| p["label"].as_str())
         .collect();
     j.guard(
-        "the plan tab is active, named by the plan's title once read",
-        ready
-            && active_kind(&d).as_deref() == Some("plan")
-            && titles(&d).contains(&"Counter plan".to_string()),
-        json!({ "titles": titles(&d), "active": active_kind(&d) }),
+        "the aside shows its Plan panel over the plan's file",
+        ready && d["shell"]["aside"]["view"] == "plan" && view(&d, "plan")["file"] == "counter.md",
+        json!({ "aside": d["shell"]["aside"]["view"], "file": view(&d, "plan")["file"] }),
     );
     j.guard(
         "draft shows every phase with its checks, and Approve & build is ready",
         labels == ["1", "2", "3", "4"]
             && v["file"] == "counter.md"
+            && v["title"] == "Counter plan"
             && v["status"] == "draft"
             && v["progressLabel"] == "0 of 8 automated · 0 of 3 manual"
             && v["phases"][0]["rows"][1]["check"] == "manual",
@@ -323,7 +335,7 @@ fn gpui_plan() {
     );
     shell.click("goal-cancel");
     let (back, d) = shell.wait(SETTLE, |d| {
-        view(d, "goal").is_null() && active_kind(d).as_deref() == Some("plan")
+        view(d, "goal").is_null() && active_kind(d).as_deref() == Some("session")
     });
     let v = view(&d, "plan");
     let ready = back
@@ -541,7 +553,9 @@ fn gpui_plan() {
     );
     shell.click("goal-cancel");
     let (closed, d) = shell.wait(SETTLE, |d| {
-        view(d, "goal").is_null() && active_kind(d).as_deref() == Some("plan")
+        view(d, "goal").is_null()
+            && active_kind(d).as_deref() == Some("session")
+            && view(d, "plan")["file"] == "counter.md"
     });
     let (cancelled, _) = on_disk(&plan);
     j.guard(
@@ -583,12 +597,12 @@ fn gpui_plan() {
     // That tab carries no docs, so the plan's chip is seeded again beside it.
     shell.seed_doc_tab(&ws, &[(&plan_path, "plan")]);
     shell.wait(SETTLE, |d| painted(d, &chip_id));
-    shell.open_plan_tab(&ws, &plan_path);
+    shell.show_plan(&ws, &anchor);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["openManual"] == json!(["P2.3", "P3.4"])
     });
 
-    j.step("a chip reads its own label and role, whatever its doc's own tab is titled");
+    j.step("a chip reads its own label and role, whatever its doc is titled");
     let research = shared.join("research").join("2026-01-01-auth-notes.md");
     std::fs::create_dir_all(research.parent().expect("a research dir"))
         .expect("create the research dir");
@@ -601,11 +615,8 @@ fn gpui_plan() {
         painted(d, &chip_id) && painted(d, &research_chip)
     });
     j.guard(
-        "the plan's chip says `counter`, not the title of its open tab, and research gets a chip",
-        roles_tab > 0
-            && roled
-            && titles(&d).contains(&"Counter plan".to_string())
-            && chips(&d) == ["counter:plan", "auth-notes:research"],
+        "the plan's chip says `counter`, not the plan's title, and research gets a chip",
+        roles_tab > 0 && roled && chips(&d) == ["counter:plan", "auth-notes:research"],
         json!({ "chips": chips(&d), "titles": titles(&d) }),
     );
 
@@ -648,7 +659,7 @@ fn gpui_plan() {
     shell.wait(SETTLE, |d| painted(d, &ws_row));
     shell.click(&ws_row);
     shell.show_tab(both_tab);
-    shell.open_plan_tab(&ws, &plan_path);
+    shell.show_plan(&ws, &anchor);
     shell.wait(SETTLE, |d| painted(d, "plan-check:P2.3"));
 
     j.step("with the server gone, a check-off writes nothing and says why");

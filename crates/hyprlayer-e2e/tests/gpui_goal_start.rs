@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use hyprlayer_core::models::goal::{GoalSource, GoalStatus, GoalStep};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{mac, painted, Shell};
+use hyprlayer_e2e::desktop::{mac, painted, Shell, PLAN_SESSION_TITLE};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control, control_for};
-use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
+use hyprlayer_e2e::plans::{plan_session, shared_thoughts, PLAN};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
@@ -44,17 +44,21 @@ fn tab_ids(dump: &Value, keep: impl Fn(&Value) -> bool) -> Vec<String> {
 }
 
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
+    if kind == "plan" {
+        return &dump["shell"]["aside"]["plan"];
+    }
     tabs(dump)
         .into_iter()
         .find(|t| t["kind"] == kind)
         .map_or(&Value::Null, |t| &t["view"])
 }
 
-/// The session tabs' (title, key).
+/// The session tabs' (title, key), but for the ones the scenario opened to reach a plan.
 fn session_tabs(dump: &Value) -> Vec<(String, String)> {
     tabs(dump)
         .into_iter()
         .filter(|t| t["kind"] == "session" && t["key"].is_string())
+        .filter(|t| t["title"] != PLAN_SESSION_TITLE)
         .map(|t| {
             (
                 t["title"].as_str().unwrap_or_default().to_string(),
@@ -178,26 +182,12 @@ fn start_working(
     Some(session.id)
 }
 
-/// Shows `tab`, the one seeded with `plan`, and answers its chip.
-fn show_plan_tab(shell: &mut Shell, tab: u32, plan: &str) -> String {
-    let chip = format!("plan-chip:{plan}");
-    shell.show_tab(tab);
-    shell.wait(SETTLE, |d| painted(d, &chip));
-    chip
-}
-
-/// Opens `plan`'s own tab, as the aside's Plan panel shows it; a chip opens the Library.
-fn open_plan_tab(shell: &mut Shell, ws: &str, tab: u32, plan: &str) {
-    show_plan_tab(shell, tab, plan);
-    shell.open_plan_tab(ws, plan);
-}
-
-/// Opens a workstream from the sidebar, then its plan from the chip of the tab carrying it.
-fn open_plan(shell: &mut Shell, ws: &str, tab: u32, plan: &str) -> (bool, Value) {
+/// Opens a workstream from the sidebar, then its plan in the aside, through the session naming it.
+fn open_plan(shell: &mut Shell, ws: &str, anchor: &str) -> (bool, Value) {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
-    open_plan_tab(shell, ws, tab, plan);
+    shell.show_plan(ws, anchor);
     shell.wait(SETTLE, |d| {
         let v = view(d, "plan");
         v["mode"] == "draft" && v["approve"] == json!({ "shown": true, "blocked": null })
@@ -239,19 +229,21 @@ fn gpui_goal_start() {
     let plan_b = write_plan(&shared, "counter-b.md");
     attach(&io, &mut j, &client, &ws_a, &plan_a);
     attach(&io, &mut j, &client, &ws_b, &plan_b);
+    let (anchor_a, anchor_b) = io.handle().block_on(async {
+        let a = plan_session(&mut j, &client, &ws_a, &plan_a, "$PLAN_SESSION_A").await;
+        let b = plan_session(&mut j, &client, &ws_b, &plan_b, "$PLAN_SESSION_B").await;
+        (a, b)
+    });
     let mut shell = Shell::open(&io, &sandbox);
     let project_row = format!("projects:{project}");
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
-    // One tab per workstream carrying its plan, as approving one seeds its stage tab; each
-    // workstream is listed first, since a tab opens on the row the sidebar knows.
+    // Each workstream is listed first, since a tab opens on the row the sidebar knows.
     shell.wait(SETTLE, |d| painted(d, &format!("workstreams:{ws_a}")));
     shell.wait(SETTLE, |d| painted(d, &format!("workstreams:{ws_b}")));
-    let tab_a = shell.seed_doc_tab(&ws_a, &[(&plan_a, "plan")]);
-    let tab_b = shell.seed_doc_tab(&ws_b, &[(&plan_b, "plan")]);
 
     j.step("only a plan-stage session mid-turn holds the plan's approval");
-    let (ready, _) = open_plan(&mut shell, &ws_a, tab_a, &plan_a);
+    let (ready, _) = open_plan(&mut shell, &ws_a, &anchor_a);
     let chat = start_working(
         &io,
         &mut j,
@@ -327,7 +319,7 @@ fn gpui_goal_start() {
     );
     let (tracking, d) = shell.wait(SETTLE, |d| view(d, "plan")["mode"] == "tracking");
     j.guard(
-        "the plan's status is active on disk, and the plan tab tracks it",
+        "the plan's status is active on disk, and the Plan panel tracks it",
         status(Path::new(&plan_a)) == "active" && tracking,
         json!({ "status": status(Path::new(&plan_a)), "mode": view(&d, "plan")["mode"] }),
     );
@@ -336,7 +328,7 @@ fn gpui_goal_start() {
     // From here every turn waits for a release, so the goals stay running and only the
     // released turn ends.
     control(&sandbox, "hold", "");
-    let (ready, _) = open_plan(&mut shell, &ws_b, tab_b, &plan_b);
+    let (ready, _) = open_plan(&mut shell, &ws_b, &anchor_b);
     shell.click("plan-build-mode:until");
     let (derived, _) = shell.wait(SETTLE, |d| {
         view(d, "plan")["until"]["commands"]
@@ -421,7 +413,7 @@ fn gpui_goal_start() {
     j.step("the goal sheet's submit starts a goal and closes its tab");
     let row = format!("workstreams:{ws_a}");
     shell.click(&row);
-    open_plan_tab(&mut shell, &ws_a, tab_a, &plan_a);
+    shell.show_plan(&ws_a, &anchor_a);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["goalAction"] == "Run plan until met"
     });
@@ -556,7 +548,7 @@ fn gpui_goal_start() {
         .unwrap_or_default();
     let row = format!("workstreams:{ws_b}");
     shell.click(&row);
-    open_plan_tab(&mut shell, &ws_b, tab_b, &plan_b);
+    shell.show_plan(&ws_b, &anchor_b);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["goalAction"]
             .as_str()

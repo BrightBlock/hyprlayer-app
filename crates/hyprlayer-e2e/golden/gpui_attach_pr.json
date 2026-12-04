@@ -160,10 +160,10 @@
       ]
     },
     {
-      "step": "the board card's menu has the PR items, and Run until met… once a plan is open",
+      "step": "the board card's menu has the PR items, and Run until met… once a tab carries a plan",
       "guards": [
         {
-          "guard": "Attach PR… alone, with no plan open",
+          "guard": "Attach PR… alone, with no tab carrying a plan",
           "ok": true,
           "evidence": {
             "menu": [
@@ -183,7 +183,7 @@
           }
         },
         {
-          "guard": "an open plan adds Run until met…",
+          "guard": "a tab carrying a plan adds Run until met…",
           "ok": true,
           "evidence": {
             "menu": [

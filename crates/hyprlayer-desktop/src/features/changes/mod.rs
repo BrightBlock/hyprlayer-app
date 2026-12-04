@@ -538,10 +538,9 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         "view": view.as_str(),
         "segments": segments(nav, cx).iter().map(|v| v.as_str()).collect::<Vec<_>>(),
         "changesLabel": changes_label(nav, cx),
-        "plan": (view == AsideView::Plan)
-            .then(|| (nav.plan_aside.as_ref()).zip(crate::tabs::kinds::get(plan::KIND, cx)))
-            .flatten()
-            .map(|((_, panel), kind)| kind.dump(panel, cx)),
+        "plan": (nav.plan_aside.as_ref())
+            .filter(|_| view == AsideView::Plan)
+            .map(|(_, panel)| panel.read(cx).dump(cx)),
         "goal": (view == AsideView::Goal)
             .then(|| nav.goal.as_ref().map(|w| w.aside.read(cx).dump(cx)))
             .flatten(),

@@ -1,27 +1,23 @@
 //! The plan surface (`src/features/plan/`): a thoughts plan's phases, progress, approval and
-//! build-until-met, opened as a `plan` tab keyed by the doc's path.
+//! build-until-met, shown as the workstream aside's Plan panel.
 
 pub mod doc;
 pub mod tracker;
 mod view;
 pub(crate) mod widgets;
 
-use gpui::{AnyView, App, AppContext as _, Entity};
+use gpui::{App, AppContext as _, Entity};
 
 use crate::features::session::transcript::Transcript;
 use crate::services::Services;
-use crate::tabs::kinds::{self, TabPlace};
+use crate::tabs::kinds::TabPlace;
 use crate::tabs::tree::TabSpec;
 
-pub const KIND: &str = "plan";
+pub use view::PlanView;
 
-pub fn register(services: Services, cx: &mut App) {
-    kinds::register(KIND, view::PlanKind(services), cx);
-}
-
-/// The workstream aside's Plan panel: the `plan` tab's own view over `path`. It sits in no pane,
-/// so the tab id it writes back to names none, as ids count up from one. `inline` is the
-/// transcript that holds the plan's text, for the inline key, which has no doc to read.
+/// The workstream aside's Plan panel over `path`. It sits in no pane, so the tab id it writes
+/// back to names none, as ids count up from one. `inline` is the transcript that holds the
+/// plan's text, for the inline key, which has no doc to read.
 pub fn aside(
     services: Services,
     workstream: &str,
@@ -29,24 +25,14 @@ pub fn aside(
     path: &str,
     inline: Option<Entity<Transcript>>,
     cx: &mut App,
-) -> AnyView {
+) -> Entity<PlanView> {
     let place = TabPlace {
         workstream: workstream.to_string(),
         project: project.to_string(),
         tab: u32::MAX,
-        spec: tab(path),
+        spec: TabSpec::default(),
     };
-    cx.new(|cx| view::PlanView::new(services, place, inline, cx))
-        .into()
-}
-
-pub fn tab(path: &str) -> TabSpec {
-    TabSpec {
-        kind: KIND.into(),
-        key: Some(path.to_string()),
-        title: stem(path).to_string(),
-        ..Default::default()
-    }
+    cx.new(|cx| PlanView::new(services, place, path, inline, cx))
 }
 
 /// A plan's file name without `.md`, what its chip and tab say before the doc is read.

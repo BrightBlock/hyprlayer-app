@@ -17,11 +17,13 @@ use hyprlayer_core::models::ReleaseNotes;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::drive;
+use hyprlayer_desktop::features::library::DOC;
 use hyprlayer_desktop::features::tour::release_notes::Release;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Navigation;
 use hyprlayer_desktop::shell;
+use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
 use hyprlayer_ui::track::Tracker;
 use serde_json::Value;
 
@@ -73,6 +75,20 @@ pub struct Shell {
 pub fn mac() -> bool {
     cfg!(target_os = "macos")
 }
+
+/// The open tab of `kind` holding `key`.
+fn tab_holding(dump: &Value, kind: &str, key: &str) -> Option<u32> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|pane| pane["tabs"].as_array().into_iter().flatten())
+    .find(|tab| tab["kind"] == kind && tab["key"].as_str() == Some(key))
+    .and_then(|tab| u32::try_from(tab["id"].as_u64()?).ok())
+}
+
+/// The title of a tab `Shell::show_plan` adopts to reach a plan.
+pub const PLAN_SESSION_TITLE: &str = "Plan session";
 
 /// Every tour seen through a version far ahead, so no scenario but the tour's own meets it.
 const SETTLED_TOUR: &str = r#"{"lastSeenVersion":"999.0.0","seen":[],"firstRun":{"status":"done","stepIds":[],"index":0},"whatsNew":{"status":"done","stepIds":[],"index":0},"projectPath":null}"#;
@@ -484,37 +500,50 @@ impl Shell {
     /// a stage tab with the plan it was started for. Answers the tab's id; a plan's chip is
     /// `plan-chip:<path>`, any other doc's `doc-chip:<path>`.
     pub fn seed_doc_tab(&mut self, workstream: &str, docs: &[(&str, &str)]) -> u32 {
-        let spec = docs.iter().fold(
-            hyprlayer_desktop::tabs::tree::TabSpec::agent("Agent"),
-            |spec, (path, role)| spec.with_doc(path, role),
-        );
+        let spec = docs
+            .iter()
+            .fold(TabSpec::agent("Agent"), |spec, (path, role)| {
+                spec.with_doc(path, role)
+            });
         let ws = workstream.to_string();
         self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))
             .unwrap_or_default()
     }
 
-    /// Opens `path`'s plan tab, as the aside's Plan switcher does; a chip opens the Library.
-    /// One tab per path, as `Change::Open` gives: a second would hide behind the first.
-    pub fn open_plan_tab(&mut self, workstream: &str, path: &str) -> u32 {
-        let dump = self.dump();
-        let open = (dump["shell"]["tabs"]["panes"]
-            .as_array()
-            .into_iter()
-            .flatten())
-        .flat_map(|pane| pane["tabs"].as_array().into_iter().flatten())
-        .find(|tab| tab["kind"] == "plan" && tab["key"].as_str() == Some(path))
-        .and_then(|tab| tab["id"].as_u64());
-        if let Some(id) = open {
-            let id = id as u32;
-            self.show_tab(id);
-            return id;
+    /// Shows the doc tab over `path`, opening one in `workstream` if none holds it.
+    pub fn open_doc_tab(&mut self, workstream: &str, path: &str) {
+        match tab_holding(&self.dump(), DOC, path) {
+            Some(id) => {
+                self.show_tab(id);
+            }
+            None => {
+                let (ws, spec) = (workstream.to_string(), TabSpec::keyed(DOC, path, "Doc"));
+                self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx));
+            }
         }
-        let (ws, spec) = (
-            workstream.to_string(),
-            hyprlayer_desktop::features::plan::tab(path),
-        );
-        self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))
-            .unwrap_or_default()
+    }
+
+    /// Shows `session`'s tab, adopting it into `workstream` if no tab holds it, then the aside's
+    /// Plan panel over the plan that session names.
+    pub fn show_plan(&mut self, workstream: &str, session: &str) -> bool {
+        let open = tab_holding(&self.dump(), SESSION, session);
+        let shown = match open {
+            Some(id) => self.show_tab(id),
+            None => {
+                let (ws, spec) = (
+                    workstream.to_string(),
+                    TabSpec {
+                        adopted: true,
+                        ..TabSpec::keyed(SESSION, session, PLAN_SESSION_TITLE)
+                    },
+                );
+                self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))
+                    .is_some()
+            }
+        };
+        let segment = "aside-view:plan";
+        let (offered, _) = self.wait(Duration::from_secs(30), |d| painted(d, segment));
+        shown && offered && self.click(segment)
     }
 
     /// Shows the tab `id` holds in the first pane, by its pill.

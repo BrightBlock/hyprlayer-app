@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_client::error::AppError;
@@ -30,7 +30,6 @@ use crate::error::UiError;
 use crate::features::dashboard::fleet;
 use crate::features::dashboard::model::compact_age;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
-use crate::features::plan;
 use crate::features::projects::{git_chip, pr_items};
 use crate::features::review::Review;
 use crate::features::session::live;
@@ -547,7 +546,16 @@ impl Navigation {
         if folder {
             card.into_any_element()
         } else {
-            card.context_menu(self.card_menu(w, cx)).into_any_element()
+            let id = w.item.id.clone();
+            // Read on the click that opens the menu, so painting the board reads no session.
+            let ask = cx.listener(move |this: &mut Self, _, _, cx| {
+                if this.carried_plan(&id).is_some() {
+                    this.want_plan_keys(&id, cx);
+                }
+            });
+            card.on_mouse_down(MouseButton::Right, ask)
+                .context_menu(self.card_menu(w, cx))
+                .into_any_element()
         }
     }
 
@@ -559,15 +567,11 @@ impl Navigation {
     ) -> impl Fn(PopupMenu, &mut gpui::Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let nav = cx.entity();
         let (id, pr) = (w.item.id.clone(), w.item.pr_number);
-        let plan = self.carried_plan(&id);
-        if plan.is_some() {
-            self.want_plan_keys(&id, cx);
-        }
-        move |menu, window, _| {
+        move |menu, window, cx| {
             let menu = pr_items(sized_menu(menu, window), &nav, &id, pr, true);
-            match &plan {
+            match nav.read(cx).carried_plan(&id) {
                 Some(path) => {
-                    let (nav, id, path) = (nav.clone(), id.clone(), path.clone());
+                    let (nav, id) = (nav.clone(), id.clone());
                     menu.item(menu_item("menu:run-until-met", "Run until met…").on_click(
                         move |_, _, cx| {
                             nav.update(cx, |n, cx| {
@@ -598,22 +602,17 @@ impl Navigation {
         let Some(keys) = cx.try_global::<Review>().map(|r| r.keys.clone()) else {
             return;
         };
-        let sessions: Vec<String> = self.session_tabs(id).map(str::to_string).collect();
-        keys.update(cx, |k, cx| sessions.iter().for_each(|s| k.want(s, cx)));
+        keys.update(cx, |k, cx| {
+            self.session_tabs(id).for_each(|s| k.want(s, cx))
+        });
     }
 
-    /// `usePlanPath`: Tauri reads a plan attached to one of the workstream's tabs; GPUI tabs carry
-    /// no docs, so its first open plan tab stands in.
+    /// `usePlanPath`: the first plan doc one of the workstream's tabs carries.
     fn carried_plan(&self, id: &str) -> Option<String> {
-        self.state
-            .tabs
-            .get(id)?
-            .tabs
-            .iter()
-            .find(|tab| tab.spec.kind == plan::KIND)?
-            .spec
-            .key
-            .clone()
+        (self.state.tabs.get(id)?.tabs.iter())
+            .flat_map(|tab| &tab.spec.docs)
+            .find(|doc| doc.role == "plan")
+            .map(|doc| doc.path.clone())
     }
 
     pub fn render_board(

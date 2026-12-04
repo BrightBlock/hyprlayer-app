@@ -232,7 +232,10 @@ pub struct Navigation {
     /// `seenWithoutPlan`: sessions read whole with no plan, so the next one is a creation.
     pub plan_seen_without: HashSet<String>,
     /// The aside's Plan panel, kept while it stays the focused session's plan.
-    pub plan_aside: Option<(crate::features::changes::PlanAsideKey, AnyView)>,
+    pub plan_aside: Option<(
+        crate::features::changes::PlanAsideKey,
+        Entity<crate::features::plan::PlanView>,
+    )>,
     /// The focused session's goal: the aside's Goal view and the status bar's chip.
     pub goal: Option<goal::GoalWatch>,
     pub goal_pick: Option<Entity<crate::features::goals::aside::GoalPick>>,
@@ -380,7 +383,7 @@ impl Navigation {
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let hosts = crate::features::hosts::new(&connection, &io, cx);
         let mut state = store.get();
-        crate::features::review::drop_saved_tabs(&mut state.tabs);
+        crate::tabs::tree::drop_retired(&mut state.tabs);
         let appearance = store.appearance();
         cx.set_global(effects::LinkBrowser(store.browser()));
         let settings_store = services.settings.clone();

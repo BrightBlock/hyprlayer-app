@@ -6,8 +6,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::WorktreeMode;
-use hyprlayer_desktop::features::plan;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_e2e::desktop::{mac, page, Shell};
 use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -314,14 +314,14 @@ fn gpui_attach_pr() {
     );
     shell.key("escape");
 
-    j.step("the board card's menu has the PR items, and Run until met… once a plan is open");
+    j.step("the board card's menu has the PR items, and Run until met… once a tab carries a plan");
     let card = format!("card:{ws}");
     let (board, _) = until(&mut shell, |s| {
         page(&s.dump) == "board" && s.has(&card) && s.menu().is_empty()
     });
     let (open, items) = open_menu(&mut shell, &card);
     j.guard(
-        "Attach PR… alone, with no plan open",
+        "Attach PR… alone, with no tab carrying a plan",
         board && open && items == ["menu:attach-pr"],
         json!({ "menu": items }),
     );
@@ -350,13 +350,14 @@ fn gpui_attach_pr() {
     j.alias(&plan_path, "$PLAN");
     let (path, id) = (plan_path.clone(), ws.clone());
     shell.nav(move |n, _, cx| {
-        n.tabs(&id).open(plan::tab(&path));
+        n.tabs(&id)
+            .open(TabSpec::agent("Agent").with_doc(&path, "plan"));
         n.save();
         cx.notify();
     });
     let (open, items) = open_menu(&mut shell, &card);
     j.guard(
-        "an open plan adds Run until met…",
+        "a tab carrying a plan adds Run until met…",
         open && items == ["menu:change-pr", "menu:detach-pr", "menu:run-until-met"],
         json!({ "menu": items }),
     );

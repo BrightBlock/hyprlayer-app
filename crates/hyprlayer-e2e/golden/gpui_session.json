@@ -1786,6 +1786,20 @@
       ]
     },
     {
+      "step": "an implement session's inline plan carries its lifecycle steps",
+      "guards": [
+        {
+          "guard": "the inline Plan panel's steps attach to the session that presented it",
+          "ok": true,
+          "evidence": {
+            "title": "Hello plan",
+            "stage": "implement",
+            "badge": "Implement"
+          }
+        }
+      ]
+    },
+    {
       "step": "shutdown",
       "guards": [
         {

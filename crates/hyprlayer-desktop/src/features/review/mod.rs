@@ -1,6 +1,6 @@
 //! `ReviewWorkspace`: the branch's changed files, a diff with the comment gutter and threads, and a
 //! submitted round delivered to the implement agent. It takes the place of the panes and the aside.
-//! Also the plan's lifecycle after it is built: validation, review and ship, read by the plan tab
+//! Also the plan's lifecycle after it is built: validation, review and ship, read by the plan panel
 //! and the transcript; the `Review` global holds what those surfaces share.
 
 mod attribution;
@@ -61,29 +61,10 @@ use crate::io::Io;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Query};
 use crate::state::DiffMode;
-use crate::tabs::tree::WsTabs;
 
 use model::{Compose, Group, GroupBy, Item, Placement};
 use slots::Slot;
 use submit::Submit;
-
-/// The tab kind a review used to open as; a saved one is dropped on load.
-const KIND: &str = "review";
-
-/// Drops review tabs saved before the review left the tab strip.
-pub fn drop_saved_tabs(tabs: &mut BTreeMap<String, WsTabs>) {
-    tabs.values_mut().for_each(|ws| {
-        let ids: Vec<u32> = ws
-            .tabs
-            .iter()
-            .filter(|t| t.spec.kind == KIND)
-            .map(|t| t.id)
-            .collect();
-        ids.into_iter().for_each(|id| {
-            ws.close(id);
-        });
-    });
-}
 
 #[derive(Clone)]
 pub struct Review {

@@ -35,7 +35,7 @@
       ]
     },
     {
-      "step": "the plan's own tab still offers Open in Library",
+      "step": "the aside's Plan panel offers Open in Library",
       "guards": [
         {
           "guard": "the indexed plan's header carries the Open in Library action",
@@ -75,8 +75,8 @@
             "kinds": [
               "session",
               "session",
-              "plan",
-              "plan",
+              "session",
+              "session",
               "doc"
             ]
           }
