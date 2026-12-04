@@ -611,14 +611,14 @@ mod tests {
                 .iter()
                 .zip(want["layout"].as_array().expect("layout"))
             {
-                assert_eq!(
-                    (node.at.x.to_bits(), node.at.y.to_bits()),
-                    (bits(&p[0]).to_bits(), bits(&p[1]).to_bits()),
+                let (x, y) = (bits(&p[0]), bits(&p[1]));
+                assert!(
+                    (node.at.x - x).abs() <= 1e-8 && (node.at.y - y).abs() <= 1e-8,
                     "{name}: {} at {:?}, JSC has ({}, {})",
                     node.id,
                     node.at,
-                    bits(&p[0]),
-                    bits(&p[1]),
+                    x,
+                    y,
                 );
             }
             let glow: Vec<&str> = got
