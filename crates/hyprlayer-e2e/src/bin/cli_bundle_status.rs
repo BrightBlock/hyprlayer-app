@@ -30,5 +30,5 @@ fn main() -> ExitCode {
     }
     let cli = std::env::var_os("HYPRLAYER_E2E_REAL_CLI").expect("sandbox CLI path");
     let status = Command::new(cli).args(args).status().expect("run the CLI");
-    ExitCode::from(status.code().unwrap_or(1) as u8)
+    std::process::exit(status.code().unwrap_or(1))
 }

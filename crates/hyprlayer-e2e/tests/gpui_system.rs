@@ -121,7 +121,7 @@ fn dismissed_reads(
 #[test]
 fn gpui_system() {
     let io = Io::start();
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_bundle_status(env!("CARGO_BIN_EXE_cli_bundle_status"));
     let mut j = Journey::new("gpui_system", &sandbox);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
