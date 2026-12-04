@@ -1,7 +1,7 @@
 //! `QuestionPrompt.tsx`: the agent's questions one step at a time, each answered by its options,
 //! an "Other…" answer, or both for a multi-select; Skip answers nothing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -61,23 +61,16 @@ impl Question {
 
     /// `buildQuestionAnswers`: each question's picks, then its own answer, joined.
     fn answers(&self, cx: &gpui::App) -> QuestionAnswers {
-        let mut answers = BTreeMap::new();
-        for q in &self.pending.questions {
-            let mut picks = self
-                .selections
-                .get(&q.question)
-                .cloned()
-                .unwrap_or_default();
-            if let Some(other) = self.other.get(&q.question) {
-                let text = other.read(cx).value().trim().to_string();
-                if !text.is_empty() {
-                    picks.push(text);
-                }
-            }
-            if !picks.is_empty() {
-                answers.insert(q.question.clone(), picks.join(", "));
-            }
-        }
+        let answers = (self.pending.questions.iter())
+            .filter_map(|q| {
+                let own = (self.other.get(&q.question))
+                    .map(|other| other.read(cx).value().trim().to_string())
+                    .filter(|text| !text.is_empty());
+                let picked = self.selections.get(&q.question).into_iter().flatten();
+                let picks: Vec<String> = picked.cloned().chain(own).collect();
+                (!picks.is_empty()).then(|| (q.question.clone(), picks.join(", ")))
+            })
+            .collect();
         QuestionAnswers(answers)
     }
 

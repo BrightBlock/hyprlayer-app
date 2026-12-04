@@ -1364,16 +1364,17 @@ impl TerminalView {
             .unwrap_or_default()
             .into_iter()
             .map(|(cells, _)| {
-                let mut line = String::new();
-                for cell in cells {
-                    match cell.wide {
-                        ghostty_vt::CellWide::SpacerTail => {}
-                        _ if cell.text.is_empty() || cell.style.invisible => line.push(' '),
-                        _ => line.push_str(&cell.text),
-                    }
-                }
-                line.truncate(line.trim_end().len());
-                line
+                let line: String = (cells.iter())
+                    .filter(|cell| cell.wide != ghostty_vt::CellWide::SpacerTail)
+                    .map(|cell| {
+                        if cell.text.is_empty() || cell.style.invisible {
+                            " "
+                        } else {
+                            &cell.text
+                        }
+                    })
+                    .collect();
+                line.trim_end().to_string()
             })
             .collect();
         let (cols, rows) = self.screen.size().unwrap_or((0, 0));
