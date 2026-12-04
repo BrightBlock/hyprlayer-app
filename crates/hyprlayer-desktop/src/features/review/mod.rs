@@ -226,14 +226,23 @@ pub fn request_open_at(workstream: &Workstream, goto: Goto, cx: &mut App) {
 }
 
 fn request_open(workstream: &str, goto: Goto, cx: &mut App) {
+    let workstream = workstream.to_string();
     cx.default_global::<Gotos>()
         .0
-        .insert(workstream.to_string(), goto);
+        .insert(workstream.clone(), goto);
     let nav = cx.global::<Services>().nav.clone();
     // A click inside a view the shell renders: Navigation may be updating.
     cx.defer(move |cx| {
-        let _ = nav.update(cx, open);
+        let _ = nav.update(cx, |nav, cx| show(nav, &workstream, cx));
     });
+}
+
+/// The asker may not be on `workstream`, so go there before opening its review.
+fn show(nav: &mut Navigation, workstream: &str, cx: &mut Context<Navigation>) {
+    nav.open_workstream(workstream, cx);
+    if nav.route.item() == Some(workstream) {
+        open(nav, cx);
+    }
 }
 
 /// The file the diff pane shows, and the sides read for its `content_oid`.
