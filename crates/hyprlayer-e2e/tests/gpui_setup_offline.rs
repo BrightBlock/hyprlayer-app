@@ -52,7 +52,7 @@ fn notice(d: &Value) -> &Value {
 #[test]
 fn gpui_setup_offline() {
     let io = Io::start();
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_bundle_status(env!("CARGO_BIN_EXE_cli_bundle_status"));
     let mut j = Journey::new("gpui_setup_offline", &sandbox);
     let cli = sandbox.cli_config();
     let held = cli.with_extension("json.held");

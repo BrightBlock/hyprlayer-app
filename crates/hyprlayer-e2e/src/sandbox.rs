@@ -142,6 +142,33 @@ impl Sandbox {
         sandbox
     }
 
+    /// Windows' CLI asks Known Folders for the user profile (`~/.claude`, `~/.codex`), ignoring `USERPROFILE`.
+    pub fn with_bundle_status(stub: &str) -> Self {
+        let sandbox = Self::new();
+        #[cfg(windows)]
+        {
+            let mut sandbox = sandbox;
+            sandbox.set_env("HYPRLAYER_E2E_REAL_CLI", sandbox.hyprlayer.clone());
+            sandbox.set_env(
+                "HYPRLAYER_E2E_CLI_VERSION",
+                cli_assets::version(&sandbox.hyprlayer),
+            );
+            let staged = sandbox.bin.join("hyprlayer.exe");
+            let _ = std::fs::remove_file(&staged);
+            std::fs::hard_link(stub, &staged)
+                .or_else(|_| std::fs::copy(stub, &staged).map(drop))
+                .expect("stage the CLI bundle status wrapper");
+            sandbox.hyprlayer = staged.clone();
+            sandbox.pin_tool("hyprlayer", &staged);
+            sandbox
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = stub;
+            sandbox
+        }
+    }
+
     fn write_settings(&self) {
         let mut pins = serde_json::Map::new();
         pins.insert("git".into(), json!(self.git));
@@ -340,8 +367,8 @@ impl Sandbox {
 
     fn pin_tool(&self, name: &str, path: &Path) {
         assert!(
-            ABSENT.contains(&name),
-            "{name} is not pinned absent; repinning it would not override anything"
+            name == "hyprlayer" || ABSENT.contains(&name),
+            "{name} has no sandbox override"
         );
         let settings_path = self.app_config.join("settings.json");
         let mut settings = self.read_json(&settings_path);
