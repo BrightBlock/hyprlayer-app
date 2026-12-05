@@ -134,7 +134,10 @@ pub enum CoreError {
          can confine it here ({why}).",
         .kind.as_str()
     )]
-    LeadScriptUnconfined { kind: ScriptKind, why: String },
+    LeadScriptUnconfined {
+        kind: ScriptKind,
+        why: crate::runtime::agent_control::Unconfined,
+    },
 
     #[error("{path} is a folder project, so it has no Lead Engineer.")]
     LeadNeedsGit { path: String },
@@ -679,11 +682,7 @@ impl CoreError {
             CoreError::LeadCommitBusy { .. } => Some(
                 "Wait for that command to finish, then call commit_workstream again.".into(),
             ),
-            CoreError::LeadScriptUnconfined { .. } => Some(
-                "Install codex on this machine so the script runs in its sandbox, or ask the user \
-                 to run it."
-                    .into(),
-            ),
+            CoreError::LeadScriptUnconfined { why, .. } => Some(why.remedy()),
             CoreError::LeadNeedsGit { .. } => None,
             CoreError::LeadQueueItemGone { .. } => {
                 Some("Read the queue again; never start an item that left it.".into())

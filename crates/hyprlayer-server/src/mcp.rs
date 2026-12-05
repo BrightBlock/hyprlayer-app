@@ -463,7 +463,7 @@ const TOOLS: [Tool; 42] = [
     },
     Tool {
         name: "create_workstream",
-        description: "Creates a workstream in this project; its setup script runs as it would for the user.",
+        description: "Creates a workstream in this project and runs its setup script, sandboxed for a Lead; if that script was refused, `setupRefused` says why and what to do.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["title"], "properties": {
@@ -732,6 +732,17 @@ fn pty_summary(agent: &PtyAgent) -> Value {
         "engineId": agent.engine_id,
         "state": agent.state,
     })
+}
+
+/// A refused setup script, told to the Lead beside the workstream it still created.
+fn with_setup_refusal(mut created: Value, refused: Option<crate::rpc::ScriptRefusal>) -> Value {
+    if let Some(refused) = refused {
+        created["setupRefused"] = json!({
+            "message": refused.message,
+            "remedy": refused.remedy,
+        });
+    }
+    created
 }
 
 fn spawned_summary(spawned: &SpawnedAgent) -> Value {
@@ -1105,12 +1116,13 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
                     None,
                 )
                 .await?;
-            Ok(json!({
+            let created = json!({
                 "id": view.item.id,
                 "title": view.item.title,
                 "branch": view.item.branch,
                 "worktreePath": view.item.worktree_path,
-            }))
+            });
+            Ok(with_setup_refusal(created, view.setup_refused))
         }
         // Implement activates the attached plan as it starts, as Approve & build does.
         "approve_plan" => {
@@ -1403,6 +1415,21 @@ fn error_reply(id: Value, code: i32, message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_setup_rides_beside_the_created_workstream() {
+        let created = json!({"id": "w1"});
+        assert_eq!(with_setup_refusal(created.clone(), None), created);
+
+        let refused = crate::rpc::ScriptRefusal {
+            message: "refused".into(),
+            remedy: Some("ask the user".into()),
+        };
+        assert_eq!(
+            with_setup_refusal(created, Some(refused)),
+            json!({"id": "w1", "setupRefused": {"message": "refused", "remedy": "ask the user"}})
+        );
+    }
 
     #[test]
     fn a_message_reads_text_or_its_message_alias() {

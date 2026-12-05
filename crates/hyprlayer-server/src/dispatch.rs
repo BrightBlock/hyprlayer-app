@@ -109,7 +109,8 @@ use crate::agent_access;
 use crate::events::{Clients, Decoder, TRANSCRIPT_SYNC};
 use crate::rpc::{
     AnnouncedClient, ArchivedWorkstreamView, CreatedProject, Dispatch, PromptContext, RepoAvatar,
-    Request, ResolvedBranchPrefixes, Response, WatchedSession, WorkstreamView, WorktreeFile,
+    Request, ResolvedBranchPrefixes, Response, ScriptRefusal, WatchedSession, WorkstreamView,
+    WorktreeFile,
 };
 use crate::streams::StreamState;
 
@@ -365,6 +366,21 @@ fn item_view(item: Workstream, link: Option<LinkStatus>) -> WorkstreamView {
         item,
         git,
         seed: None,
+        setup_refused: None,
+    }
+}
+
+/// A setup run's refusal as the agent that created the workstream should hear it; any other
+/// failure shows only in the setup output.
+fn setup_refusal(
+    ran: hyprlayer_core::Result<hyprlayer_core::runtime::scripts::LifecycleResult>,
+) -> Option<ScriptRefusal> {
+    match ran {
+        Err(refused @ CoreError::LeadScriptUnconfined { .. }) => Some(ScriptRefusal {
+            message: refused.to_string(),
+            remedy: refused.remedy(),
+        }),
+        _ => None,
     }
 }
 
@@ -1009,24 +1025,27 @@ impl Dispatch for Server {
             .await
             .wire()?;
         // TODO: Gate setup scripts on repository trust.
-        if runs_setup {
-            let by = StartedBy::caller(identity.as_ref());
-            if let Err(e) = self
-                .runtime
-                .scripts()
-                .run_lifecycle(RunLifecycleRequest {
-                    workstream: result.item.clone(),
-                    kind: ScriptKind::Setup,
-                    by,
-                })
-                .await
-            {
-                tracing::warn!(
-                    "setup script for workstream {} did not run: {e}",
-                    result.item.id
-                );
+        let setup_refused = match runs_setup {
+            true => {
+                let ran = self
+                    .runtime
+                    .scripts()
+                    .run_lifecycle(RunLifecycleRequest {
+                        workstream: result.item.clone(),
+                        kind: ScriptKind::Setup,
+                        by: StartedBy::caller(identity.as_ref()),
+                    })
+                    .await;
+                if let Err(e) = &ran {
+                    tracing::warn!(
+                        "setup script for workstream {} did not run: {e}",
+                        result.item.id
+                    );
+                }
+                setup_refusal(ran)
             }
-        }
+            false => None,
+        };
 
         let seed = result.seed;
         let mut view = blocking("create_workstream_status", move || {
@@ -1034,6 +1053,7 @@ impl Dispatch for Server {
         })
         .await?;
         view.seed = seed;
+        view.setup_refused = setup_refused;
         Ok(view)
     }
 
@@ -3397,6 +3417,23 @@ mod tests {
     use crate::streams::{self, StreamRegistry, StreamSource};
     use crate::transport::{FrameReader, FrameWriter};
     use crate::SocketServer;
+
+    #[test]
+    fn only_a_leads_refused_setup_reaches_the_create_result() {
+        let refused = CoreError::LeadScriptUnconfined {
+            kind: ScriptKind::Setup,
+            why: hyprlayer_core::runtime::agent_control::Unconfined::Windows,
+        };
+        let told = setup_refusal(Err(refused)).unwrap();
+        assert!(
+            told.message.contains("setup script was refused"),
+            "{told:?}"
+        );
+        assert!(told.remedy.unwrap().contains("Windows"));
+
+        assert_eq!(setup_refusal(Ok(None)), None);
+        assert_eq!(setup_refusal(Err(CoreError::ArchiveScriptFailed)), None);
+    }
 
     // The same hermetic shape as crates/hyprlayer-core/tests/headless_runtime.rs:
     // an unspawnable SHELL keeps the login-shell probe off the developer's rc files.

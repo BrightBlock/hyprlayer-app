@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::blocking;
-use super::lead_sandbox::{Reach, Sandbox};
+use super::lead_sandbox::{Reach, Sandbox, Unconfined};
 use crate::error::{CoreError, Result};
 use crate::process::{binaries::BinaryKind, Exec};
 use crate::runtime::HyprlayerRuntime;
@@ -77,8 +77,10 @@ impl HyprlayerRuntime {
     async fn open_script_sandbox(
         &self,
         item: &Workstream,
-    ) -> std::result::Result<ScriptSandbox, String> {
-        let said = |e: CoreError| e.to_string();
+    ) -> std::result::Result<ScriptSandbox, Unconfined> {
+        let said = |e: CoreError| Unconfined::Failed {
+            detail: e.to_string(),
+        };
         let git = self.binaries.require(BinaryKind::Git).await.map_err(said)?;
         let search = self.binaries.augmented_path().await;
         let (path, project) = (
@@ -120,7 +122,9 @@ impl HyprlayerRuntime {
             .await
             .map_err(said)?;
         if top != root || common != shared {
-            return Err("the workstream is not a worktree of this project".into());
+            return Err(Unconfined::Failed {
+                detail: "the workstream is not a worktree of this project".into(),
+            });
         }
         // In the project's own checkout, `.hyprlayer` holds the commands the user's runs execute.
         let read_only = std::iter::once(root.join(".git"))
