@@ -149,24 +149,25 @@ shipped; check the bundle's contents.
 ### Merging
 
 Merge a PR or stack only once a validator has returned `verdict: promote` for its head;
-with that, no further approval is needed. Branch protection wants a code-owner review,
-`gh pr merge --admin` refuses stacked PRs and `gh stack merge` cannot bypass rules, so
-squash through GitHub's merge-async API, as an account allowed to bypass:
+with that, no further approval is needed. `main` needs a PR and the `CLAAssistant` check
+but no approving review, so squash with plain `gh pr merge`, pinned to the validated head:
 
 ```sh
-n=<PR number> sha=<validated head SHA>
-gh api -X PUT "repos/{owner}/{repo}/pulls/$n/merge-async" \
-  -f sha=$sha -f merge_method=squash -f merge_action=direct_merge -F bypass_rules=true \
-  -f commit_title="$(gh pr view $n --json title --jq .title) (#$n)"
+n=<PR number> sha=<validated head SHA> below=<validated head of the PR below, or origin/main>
+gh pr merge $n --squash --match-head-commit $sha \
+  --subject "$(gh pr view $n --json title --jq .title) (#$n)" \
+  --body "$(git log --no-merges --format=%B $below..$sha)"
 ```
 
-The call returns before the merge lands: wait until `gh pr view $n --json state` says
-`MERGED` (a GET on the same path plus `/<uuid from the response>` says why one failed).
-A stack merges bottom-up, one call per PR, since rules can be bypassed only on the
-bottom-most unmerged one. GitHub rewrites the heads above after each merge, so before
-the next call wait until that PR's `baseRefName` is `main` and it is `MERGEABLE`, then
-fetch `main` and its new `headRefOid`. The new head's tree must be the validated tree
-plus only what `main` gained from outside the stack:
+Pass `--body` every time. GitHub's default squash body lists every commit on the branch, so
+a PR higher in a stack would repeat the commit messages of the PRs below it. Keep
+attribution trailers and WIP or resume notes out of every commit, read the body before
+merging, and check `git log -1 --format=%B origin/main` after each merge.
+
+A stack merges bottom-up, one PR at a time. The repository deletes a merged head branch,
+and GitHub then retargets the PR above to `main`. Before the next merge, wait until that PR's
+`baseRefName` is `main` and it is `MERGEABLE`, then fetch `main` and its `headRefOid`. The
+tree you merge must be the validated tree plus only what `main` gained from outside the stack:
 
 ```sh
 below=<validated head SHA of the PR below> validated=<this PR's validated head SHA>
@@ -175,31 +176,31 @@ git rev-parse <headRefOid>^{tree}
 git merge-tree --write-tree --merge-base=$below origin/main $validated
 ```
 
-If `$below` is an ancestor and the two trees match, use the new head as `sha` and show the
-comparison in a PR comment. If not, or `merge-tree` reports a conflict, stop and have it
-validated again: a lower PR fixed after this one was validated would otherwise be undone
-in the expected tree. A match says nothing about how outside code changes work with the
-stack, so if `main` gained more than docs from outside it, run the compile gate on the new
-head before merging. `--merge-base` is needed because the PR below landed as a squash: without it git
-falls back to the commit under the whole stack, finds the lower PR's changes on both
-sides, and can report a conflict that is not there. The bottom PR has no PR below, so
-leave `--merge-base` out for it.
+If `$below` is an ancestor and `merge-tree` writes a tree cleanly, merge. If the head did
+not move, GitHub builds that same tree. If it moved, its tree must match: use it as `sha`
+and show the comparison in a PR comment. If the PR is `CONFLICTING` because its branch carries the
+lower PR's commits, have its owner merge `origin/main` into it, keep the PR's side of
+each conflict, check that the new head's tree equals the `merge-tree` result, and push.
+If `$below` is not an ancestor, `merge-tree` reports a conflict or the trees differ, stop
+and have it validated again: a lower PR fixed after this one was validated would
+otherwise be undone. A match says nothing about how outside code changes work with the
+stack, so if `main` gained more than docs from outside it, run the compile gate on that tree
+before merging. `--merge-base` is needed because the PR below landed as a squash: without
+it git falls back to the commit under the whole stack, finds the lower PR's changes on
+both sides, and can report a conflict that is not there. The bottom PR has no PR below,
+so leave `--merge-base` out for it.
 
-For example, #211 (validated `d76c7ae6`) had been squashed onto a `main` that had also
-gained #210's docs change, and GitHub rewrote #212's head from the validated `e4921b91`
-to `93730ad0`:
+For example, #263 (validated `61dae8e2`) was squashed onto `main` as `773b5a33`, and #264's
+branch, which carried #263's commits through merge commits, became `CONFLICTING`.
+Merging `origin/main` into it gave `1ddc9cad`, whose tree equals the expected one:
 
 ```sh
-git rev-parse 93730ad0^{tree}                                             # f2099e5f
-git merge-tree --write-tree --merge-base=d76c7ae6 2e6b0c3b e4921b91       # f2099e5f
-git merge-tree --write-tree 2e6b0c3b e4921b91                             # conflict in format.rs
+git merge-tree --write-tree --merge-base=61dae8e2 773b5a33 3a59c3f2   # a1e134e5
+git rev-parse 1ddc9cad^{tree}                                          # a1e134e5
 ```
 
-The squash body is GitHub's default, built from the branch's commit messages; an empty
-`commit_message` does not clear it. Keep attribution trailers and WIP or resume notes
-out of every branch commit, read `git log origin/main..<tip> --format=%B` before merging,
-and fetch and check `git log -1 --format=%B origin/main` after each merge. Never
-force-push: if a branch commit's message is wrong, open a new PR from a fresh branch.
+Never force-push: if a branch commit's message is wrong, override it with `--body` or open
+a new PR from a fresh branch.
 
 ## Comments
 
