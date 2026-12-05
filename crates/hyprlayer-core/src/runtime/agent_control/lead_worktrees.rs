@@ -7,6 +7,7 @@ use std::time::Duration;
 use hyprlayer_models::{AgentCaller, LeadWriteScope, PermissionMode, Workstream, WorktreeMode};
 
 use super::commit_sandbox::{CommitSandbox, Worktree};
+use super::commit_signing::Signing;
 use super::{blocking, denied, AgentControlService, AgentIdentity};
 use crate::claude::memory;
 use crate::error::{CoreError, Result};
@@ -257,14 +258,14 @@ impl AgentControlService<'_> {
             .run()
             .await?
             .stdout;
-        let hooks = TrustedGit {
+        let trusted = TrustedGit {
             worktree: &worktree.root,
             common: &worktree.common,
             writable: &writable,
             search: &worktree.search,
             home: &self.runtime.environment.home_dir,
-        }
-        .hooks(&config)?;
+        };
+        let hooks = trusted.hooks(&config)?;
         let request = |hooks: PathBuf| CommitRequest {
             worktree: &worktree,
             hooks,
@@ -280,6 +281,8 @@ impl AgentControlService<'_> {
             .join(&item.id);
         match CommitSandbox::open(codex, base.clone(), &worktree).await {
             Ok(sandbox) => {
+                let signing = Signing::vetted(&config, &trusted)?;
+                let agents = self.runtime.child_env().await;
                 let lock = worktree.lock_index()?;
                 let old = worktree
                     .git()
@@ -289,7 +292,9 @@ impl AgentControlService<'_> {
                     .await?;
                 sandbox.mirror(&config).await?;
                 let commit = request(hooks);
-                commit.run(|| sandbox.git()).await.map_err(|e| match e {
+                // The sandbox can't reach a signing agent; the server signs once it publishes.
+                let unsigned = || sandbox.git().args(["-c", "commit.gpgsign=false"]);
+                commit.run(unsigned).await.map_err(|e| match e {
                     CoreError::AgentControlDenied { detail } => denied(&format!(
                         "{detail}\n(Git and its hooks ran in a sandbox that writes only this \
                          worktree)"
@@ -297,8 +302,15 @@ impl AgentControlService<'_> {
                     other => other,
                 })?;
                 let subject = commit.message.lines().next().unwrap_or_default();
+                let signer = signing.as_ref().map(|signing| (signing, agents.as_slice()));
                 sandbox
-                    .publish(old.stdout.trim(), subject, &config_hooks(&config), lock)
+                    .publish(
+                        old.stdout.trim(),
+                        subject,
+                        &config_hooks(&config),
+                        signer,
+                        lock,
+                    )
                     .await?;
             }
             Err(why) => {
@@ -490,12 +502,12 @@ fn clean_commit_message(message: &str) -> String {
 }
 
 /// What the server's `git` may run for a Lead: nothing the Lead can rewrite.
-struct TrustedGit<'a> {
-    worktree: &'a Path,
-    common: &'a Path,
-    writable: &'a [PathBuf],
-    search: &'a OsStr,
-    home: &'a Path,
+pub(super) struct TrustedGit<'a> {
+    pub(super) worktree: &'a Path,
+    pub(super) common: &'a Path,
+    pub(super) writable: &'a [PathBuf],
+    pub(super) search: &'a OsStr,
+    pub(super) home: &'a Path,
 }
 
 impl TrustedGit<'_> {
@@ -537,7 +549,7 @@ impl TrustedGit<'_> {
         }
     }
 
-    fn command(&self, value: &str) -> Result<()> {
+    pub(super) fn command(&self, value: &str) -> Result<()> {
         if value.contains([';', '|', '&', '`', '$', '<', '>', '\n', '"', '\'']) {
             return Err(denied(
                 "a Git filter or driver uses shell syntax, so what it runs can't be checked",
@@ -562,7 +574,7 @@ impl TrustedGit<'_> {
             .try_for_each(|word| self.outside(&self.expand(word)).map(drop))
     }
 
-    fn outside(&self, path: &Path) -> Result<PathBuf> {
+    pub(super) fn outside(&self, path: &Path) -> Result<PathBuf> {
         let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let inside = self
             .writable
@@ -589,6 +601,7 @@ fn runs_a_command(key: &str) -> bool {
             .iter()
             .any(|suffix| key.ends_with(suffix))
         || key == "core.fsmonitor"
+        || key == "gpg.ssh.defaultkeycommand"
 }
 
 #[cfg(test)]
@@ -1203,6 +1216,98 @@ mod tests {
         std::fs::remove_file(p.worktree.join("fail")).unwrap();
         p.commit(&p.owned, &[]).await.unwrap();
         assert_eq!(git(&p.worktree, &["status", "--porcelain"]), "");
+    }
+
+    /// A gpg that signs anything and notes where it ran, which a sandbox would stop.
+    #[cfg(unix)]
+    fn fake_gpg(p: &Project) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = p.checkout.parent().unwrap();
+        let (gpg, ran) = (root.join("fake-gpg"), root.join("gpg-ran"));
+        std::fs::write(
+            &gpg,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\necho \"$@\" > '{}'\n\
+                 printf '\\n[GNUPG:] SIG_CREATED D 1 8 00 0 0\\n' >&2\n\
+                 printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nfake\\n-----END PGP SIGNATURE-----\\n'\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (gpg, ran)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sandboxed_commit_is_signed_by_the_server_with_a_program_set_outside_the_repo() {
+        let p = project().await;
+        let (gpg, ran) = fake_gpg(&p);
+        let included = p.checkout.parent().unwrap().join("signing.config");
+        std::fs::write(
+            &included,
+            format!(
+                "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = {}\n",
+                gpg.display()
+            ),
+        )
+        .unwrap();
+        git(
+            &p.checkout,
+            &["config", "include.path", &included.to_string_lossy()],
+        );
+        p.note();
+        let before = git(&p.worktree, &["rev-parse", "HEAD"]);
+        if !p.sandboxed().await {
+            return;
+        }
+
+        let made = p.commit(&p.owned, &["note.md"]).await.unwrap();
+
+        assert_eq!(made, git(&p.checkout, &["rev-parse", "fix"]));
+        let object = git(&p.worktree, &["cat-file", "commit", "fix"]);
+        assert!(
+            object.contains("gpgsig -----BEGIN PGP SIGNATURE-----"),
+            "{object}"
+        );
+        assert_eq!(git(&p.worktree, &["rev-parse", "fix^"]), before);
+        assert_eq!(
+            git(&p.worktree, &["log", "-1", "--format=%B"]),
+            "docs: note"
+        );
+        assert_eq!(git(&p.worktree, &["show", "fix:note.md"]), "note");
+        assert_eq!(git(&p.worktree, &["status", "--porcelain"]), "");
+        let asked = std::fs::read_to_string(&ran).unwrap();
+        assert!(asked.contains("-bsau Lead <lead@example.org>"), "{asked}");
+        git(&p.checkout, &["fsck", "--strict"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_signing_program_from_the_repositorys_own_config_never_runs() {
+        let p = project().await;
+        let (gpg, ran) = fake_gpg(&p);
+        git(&p.checkout, &["config", "commit.gpgsign", "true"]);
+        git(
+            &p.checkout,
+            &["config", "gpg.program", &gpg.to_string_lossy()],
+        );
+        p.note();
+        let before = git(&p.worktree, &["rev-parse", "HEAD"]);
+        if !p.sandboxed().await {
+            return;
+        }
+
+        let refused = p.commit(&p.owned, &["note.md"]).await.unwrap_err();
+
+        assert!(
+            refused
+                .to_string()
+                .contains("`gpg.program` is set in this repository"),
+            "{refused}"
+        );
+        assert_eq!(git(&p.worktree, &["rev-parse", "HEAD"]), before);
+        assert!(!ran.exists());
     }
 
     #[tokio::test]
