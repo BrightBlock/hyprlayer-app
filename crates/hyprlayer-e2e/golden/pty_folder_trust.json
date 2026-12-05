@@ -33,9 +33,11 @@
         {
           "evidence": {
             "briefed": true,
+            "idle": true,
+            "state": "awaiting_permission",
             "untouched": true
           },
-          "guard": "nothing is typed at the prompt, which defaults to yes; once the person trusts the folder the brief arrives",
+          "guard": "nothing is typed at the prompt, which defaults to yes, and the agent shows as awaiting; once the person trusts the folder the brief arrives and its screen reads as idle",
           "ok": true
         }
       ],

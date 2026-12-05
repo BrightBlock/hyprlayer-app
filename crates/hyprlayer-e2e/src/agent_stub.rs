@@ -666,7 +666,8 @@ done
 
 /// Antigravity's TUI, which runs no hooks: its folder-trust prompt first ("Yes, I trust this
 /// folder" highlighted with `>`, its path wrapped at 40 columns, ↓/↑ move, Enter logs `trust`
-/// and goes on, or `no` and exits), then each line read to `stdin.log` in its launch dir.
+/// and goes on, or `no` and exits), then its empty input box, with each line read to `stdin.log`
+/// in its launch dir.
 pub const PTY_AGY: &str = r#"#!/bin/sh
 dir="$(dirname "$0")/../agent-control/${HYPRLAYER_TERMINAL_ID:-agy}"
 mkdir -p "$dir"
@@ -691,7 +692,7 @@ while :; do
       printf 'trust\n' >> "$dir/stdin.log"; break ;;
   esac
 done
-printf '\033[2J\033[H> '
+printf '\033[2J\033[H────────\n>\n────────\n? for shortcuts\n'
 stty -icanon min 1 time 0
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$dir/stdin.log"
