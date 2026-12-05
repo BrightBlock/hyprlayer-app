@@ -266,6 +266,18 @@ Two related, harness-aware seams sit alongside it:
   LFS is off for that fill, as is `core.fsmonitor`. When the server can't create a Lead's Claude
   worktree, the hook refuses rather than fall back to a plain `git worktree add`. A worktree the
   user or another agent creates runs its hooks and filters as before.
+- *(Amended 2026-12-04 —)* **The server signs a sandboxed Lead commit.** The sandbox can't reach
+  gpg-agent or ssh-agent, so it commits unsigned, and before the branch moves the server rebuilds
+  that commit with `git commit-tree -S`. That Git reads no config file (`GIT_CONFIG_NOSYSTEM`, an
+  empty `GIT_CONFIG_GLOBAL`, a throwaway `GIT_DIR` writing into the real objects) and gets only
+  `gpg.format`, the `gpg.*.program`s, `gpg.ssh.defaultKeyCommand`, `user.signingKey` and
+  `i18n.commitEncoding` with `-c`. A program that signs must be set outside the repository's own
+  config files, which include any file in the main checkout or the worktree reached through
+  `include.path` (as does `user.signingKey`), (the format's default, `gpg`, `ssh-keygen` or `gpgsm`, is looked up and passed
+  explicitly) and resolve, by `PATH` or as an absolute or `~/` path, to somewhere the Lead can't
+  write. An ssh key file must too. Otherwise the commit is refused. The signed commit must equal
+  the unsigned one apart from its `gpgsig`, or nothing is published. An unconfined commit (no
+  sandbox) signs as Git always has.
 
 ## Rationale
 

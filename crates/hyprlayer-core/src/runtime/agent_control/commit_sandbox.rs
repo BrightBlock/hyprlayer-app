@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use super::commit_signing::Signing;
 use super::lead_sandbox::{Reach, Sandbox};
 use super::lead_worktrees::config_entries;
 use super::{blocking, denied};
@@ -197,13 +198,14 @@ impl CommitSandbox {
         .await
     }
 
-    /// Brings the private commit into the real repository: objects re-hashed by Git, then the
-    /// index and the branch, with no hooks run.
+    /// Brings the private commit into the real repository: objects re-hashed by Git, then signed
+    /// by `signer` with the agents it names, then the index and the branch, with no hooks run.
     pub async fn publish(
         &self,
         old: &str,
         subject: &str,
         config_hooks: &[String],
+        signer: Option<(&Signing, &[(String, String)])>,
         lock: IndexLock,
     ) -> Result<()> {
         let Folders { repo, staging, .. } = self.folders.clone();
@@ -251,6 +253,10 @@ impl CommitSandbox {
         if parent.stdout.trim() != old {
             return Err(denied("the commit does not sit on your branch's tip"));
         }
+        let tip = match signer {
+            Some((signing, agents)) => signing.sign(&self.worktree, &staging, &tip, agents).await?,
+            None => tip,
+        };
         let (private, shared) = (repo.join("lfs/objects"), self.worktree.common.clone());
         let (from, index) = (self.worktree.git_dir.join("index"), staging.join("index"));
         let copy = index.clone();
