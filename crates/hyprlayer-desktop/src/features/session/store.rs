@@ -563,6 +563,7 @@ pub fn fold_log(
     for stored in &read.entries {
         applied_seq = applied_seq.max(stored.seq);
         reduce_event(&mut view, &stored.event, Some(stored.seq));
+        view.note_time(&stored.event, stored.created_at);
         if !matches!(stored.event, SessionEvent::UserMessage { .. }) {
             continue;
         }
@@ -1024,6 +1025,9 @@ pub fn apply_event(
     let was_streaming = entry.view.streaming;
     let seq = synced.and_then(|item| item.seq);
     reduce_event(&mut entry.view, event, seq);
+    entry
+        .view
+        .note_time(event, synced.and_then(|i| i.created_at).unwrap_or(ctx.now));
     mode_fields(entry, event);
     if let SessionEvent::UserMessage {
         client_message_id: Some(id),

@@ -117,7 +117,8 @@ impl SessionView {
                 )
             }),
         };
-        composer.update(cx, |c, _| c.set_harness(row.session.harness));
+        composer.update(cx, |c, cx| c.set_session(&row.session, cx));
+        transcript.update(cx, |t, cx| t.set_drawer(!row.session.lead, cx));
         let mut subscriptions = vec![
             cx.subscribe(
                 &transcript,
@@ -135,6 +136,9 @@ impl SessionView {
                     ComposerEvent::JumpTo(tool) => this
                         .transcript
                         .update(cx, |t, cx| t.scroll_to_tool(tool, cx)),
+                    ComposerEvent::ShowAsk(item) => this
+                        .transcript
+                        .update(cx, |t, cx| t.scroll_to_item(item, cx)),
                     ComposerEvent::Started(_)
                     | ComposerEvent::DismissNudge
                     | ComposerEvent::ClearAndResume
