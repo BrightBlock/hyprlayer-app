@@ -1696,3 +1696,58 @@ async fn a_leads_create_runs_no_checkout_hook_or_filter_and_a_users_runs_them_as
     );
     f.runtime.shutdown().await;
 }
+
+/// Hooks that fire with no checkout: `post-index-change` from filling the worktree and
+/// `reference-transaction` from making its branch, from a hooks path inside the worktree and from
+/// config, each running a file on the Lead's base.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_leads_create_runs_no_index_or_ref_hook_from_a_relative_path_or_config() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, repo) = fixture(Some(0)).await;
+    let ran = repo.parent().unwrap().join("ran");
+    sh(&repo, &["switch", "--create", "lead-base"]);
+    std::fs::create_dir_all(repo.join(".husky/_")).unwrap();
+    let note = |line: &str| format!("#!/bin/sh\necho {line} >> '{}'\n", ran.display());
+    for name in ["post-index-change", "reference-transaction"] {
+        let hook = repo.join(".husky/_").join(name);
+        std::fs::write(&hook, note(&format!("path-{name}"))).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(repo.join(".husky/handoff"), note("config-\"$1\"")).unwrap();
+    sh(&repo, &["add", ".husky"]);
+    sh(&repo, &["commit", "--message", "hooks"]);
+    sh(&repo, &["switch", "main"]);
+    sh(&repo, &["config", "core.hooksPath", ".husky/_"]);
+    for (name, event) in [
+        ("pic", "post-index-change"),
+        ("rt", "reference-transaction"),
+    ] {
+        let command = format!("[ ! -f .husky/handoff ] || sh .husky/handoff {event}");
+        sh(
+            &repo,
+            &["config", &format!("hook.{name}.command"), &command],
+        );
+        sh(&repo, &["config", &format!("hook.{name}.event"), event]);
+    }
+    let request = CreateWorkstreamRequest {
+        base: Some("lead-base".into()),
+        ..isolated_request(&repo, "Lead")
+    };
+
+    let lead = f
+        .runtime
+        .workstreams()
+        .create_by(request, StartedBy::Lead)
+        .await
+        .unwrap();
+
+    assert!(
+        !ran.exists(),
+        "a hook ran: {}",
+        std::fs::read_to_string(&ran).unwrap_or_default()
+    );
+    let worktree = Path::new(&lead.item.worktree_path);
+    assert!(worktree.join(".husky/handoff").is_file());
+    f.runtime.shutdown().await;
+}
