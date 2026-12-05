@@ -134,6 +134,8 @@ export function AgentControlSettings({ settings, project }: { settings: AppSetti
             lead={lead}
             project={project}
             codex={settings.providers?.codex}
+            // A server before 0.9.4 has no per-engine choice: it drops a codex pick and never applies one.
+            keepsCodexModel={settings.agentControl?.lead?.engineModels !== undefined}
             everyAgentLimit={current.maxLiveChildren}
             error={saveLead.isError ? saveLead.error : null}
             onDismissError={() => saveLead.reset()}
@@ -150,6 +152,7 @@ function LeadCard({
   lead,
   project,
   codex,
+  keepsCodexModel,
   everyAgentLimit,
   error,
   onDismissError,
@@ -158,6 +161,7 @@ function LeadCard({
   lead: Lead;
   project?: string;
   codex?: NonNullable<AppSettings["providers"]>["codex"];
+  keepsCodexModel: boolean;
   everyAgentLimit: number;
   error: unknown;
   onDismissError: () => void;
@@ -206,9 +210,15 @@ function LeadCard({
         >
           {LEAD_HARNESS_SWITCH_NOTE}
         </SettingRow>
-        <SettingRow title="Model" control={<LeadModelPicker lead={lead} harness={harness} codex={codex} onPatch={onPatch} />}>
-          The Lead plans and judges; its agents use their own stage's model.
-        </SettingRow>
+        {harness === "codex" && !keepsCodexModel ? (
+          <SettingRow title="Model" control={null}>
+            This Hyprlayer server can't save a codex Lead's model. Update it from the Hyprlayer server panel.
+          </SettingRow>
+        ) : (
+          <SettingRow title="Model" control={<LeadModelPicker lead={lead} harness={harness} codex={codex} onPatch={onPatch} />}>
+            The Lead plans and judges; its agents use their own stage's model.
+          </SettingRow>
+        )}
         <SettingRow
           title="Permission mode"
           control={

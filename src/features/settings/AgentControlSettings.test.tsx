@@ -33,6 +33,7 @@ function makeSettings(harness?: Harness | null): AppSettings {
     permissionMode: "auto",
     remoteControl: [],
     projectHarnesses: { "/repo-override": "codex" },
+    engineModels: {},
     ...(harness !== undefined ? { harness } : {}),
   };
   return {
@@ -93,6 +94,16 @@ describe("AgentControlSettings Lead engine picker", () => {
     const lead = (ipc.setAppSettings.mock.calls[0][0] as AppSettings).agentControl?.lead;
     expect(lead?.engineModels).toEqual({ codex: { model: "gpt-6.2-sol", effort: null } });
     expect(lead?.model).toBe("sonnet");
+  });
+
+  it("offers no codex model on a server that could not save one", async () => {
+    ipc.listLeads.mockReturnValue(ok([{ projectPath: "/repo-override", harness: "codex" }]));
+    const settings = makeSettings("claude");
+    delete settings.agentControl?.lead?.engineModels;
+    mount(settings, "/repo-override");
+
+    expect(await screen.findByText(/can't save a codex Lead's model/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Lead model" })).toBeNull();
   });
 
   it("saves the engine for the current project through its own RPC", async () => {
