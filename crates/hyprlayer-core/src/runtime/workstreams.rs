@@ -1932,11 +1932,10 @@ impl WorkstreamService<'_> {
         let dirs = ["lead-script", "lead-commit"].map(|kind| data.join(kind).join(id));
         let removed = blocking(move || {
             dirs.iter()
-                .map(|dir| match std::fs::remove_dir_all(dir) {
+                .try_for_each(|dir| match std::fs::remove_dir_all(dir) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(CoreError::from(e)),
                     _ => Ok(()),
                 })
-                .collect::<Result<()>>()
         })
         .await;
         if let Err(e) = removed {
