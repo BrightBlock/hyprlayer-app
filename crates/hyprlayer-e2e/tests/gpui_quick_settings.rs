@@ -126,7 +126,7 @@ fn open_popover(shell: &mut Shell) -> (bool, Value) {
 #[test]
 fn gpui_quick_settings() {
     let io = Io::start();
-    let sandbox = Sandbox::with_bundle_status(env!("CARGO_BIN_EXE_cli_bundle_status"));
+    let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_quick_settings", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut server = io.handle().block_on(Server::start(&sandbox));

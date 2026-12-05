@@ -1,11 +1,12 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
-use crate::cli_assets;
+use crate::{cli_assets, windows_cli};
 
 /// The resolver searches well-known install dirs whatever `PATH` says, so these are pinned
 /// to a missing file to keep them off the network (`cli_assets` covers the CLI).
@@ -25,7 +26,8 @@ const GITCONFIG_WINDOWS: &str = "[core]\n\tlongpaths = true\n\tautocrlf = false\
 /// block the CLI re-enrolls a fresh install in anonymous telemetry, and without
 /// `disableUpdateCheck` it asks GitHub for a newer release. `Sandbox::new` adds
 /// `agentsInstalledVersion` and seeds `agents/<ver>`, or its first call fetches the bundle.
-const CLI_CONFIG: &str = r#"{
+/// Windows seeds `windows_cli::STORE_DIR` and backs agent setup off instead.
+pub(crate) const CLI_CONFIG: &str = r#"{
   "version": 4,
   "disableUpdateCheck": true,
   "autoUpdate": false,
@@ -107,22 +109,30 @@ impl Sandbox {
         for (name, tool) in [("git", &sandbox.git), ("hyprlayer", &sandbox.hyprlayer)] {
             std::os::unix::fs::symlink(tool, sandbox.bin.join(name)).expect("link a tool");
         }
-        // A symlink needs Developer Mode, and `git.exe` is a shim that finds its install
-        // beside it, so the CLI is copied and git's own dir goes on PATH (`path_var`).
+        // `git.exe` is a shim that finds its install beside it, so git's own dir goes on PATH
+        // (`path_var`), and `hyprlayer` there is the wrapper.
         #[cfg(windows)]
-        std::fs::copy(&sandbox.hyprlayer, sandbox.bin.join("hyprlayer.exe")).expect("copy the CLI");
+        let sandbox = sandbox.isolate_cli();
         let cli_config = sandbox.cli_config();
         let cli_dir = cli_config.parent().expect("CLI config dir");
         std::fs::create_dir_all(cli_dir).expect("create the CLI config dir");
         let version = cli_assets::version(&sandbox.hyprlayer);
         let mut config: Value = serde_json::from_str(CLI_CONFIG).expect("CLI_CONFIG is JSON");
         config["agentsInstalledVersion"] = json!(version);
+        if cfg!(windows) {
+            config["lastAgentCheck"] = json!(unix_now());
+        }
         std::fs::write(
             &cli_config,
             serde_json::to_vec_pretty(&config).expect("encode the CLI config"),
         )
         .expect("seed the CLI config");
-        cli_assets::seed(version, &cli_dir.join("agents").join(version));
+        let store = if cfg!(windows) {
+            windows_cli::STORE_DIR
+        } else {
+            "agents"
+        };
+        cli_assets::seed(version, &cli_dir.join(store).join(version));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -142,31 +152,23 @@ impl Sandbox {
         sandbox
     }
 
-    /// Windows' CLI asks Known Folders for the user profile (`~/.claude`, `~/.codex`), ignoring `USERPROFILE`.
-    pub fn with_bundle_status(stub: &str) -> Self {
-        let sandbox = Self::new();
-        #[cfg(windows)]
-        {
-            let mut sandbox = sandbox;
-            sandbox.set_env("HYPRLAYER_E2E_REAL_CLI", sandbox.hyprlayer.clone());
-            sandbox.set_env(
-                "HYPRLAYER_E2E_CLI_VERSION",
-                cli_assets::version(&sandbox.hyprlayer),
-            );
-            let staged = sandbox.bin.join("hyprlayer.exe");
-            let _ = std::fs::remove_file(&staged);
-            std::fs::hard_link(stub, &staged)
-                .or_else(|_| std::fs::copy(stub, &staged).map(drop))
-                .expect("stage the CLI bundle status wrapper");
-            sandbox.hyprlayer = staged.clone();
-            sandbox.pin_tool("hyprlayer", &staged);
-            sandbox
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = stub;
-            sandbox
-        }
+    /// Replaces the CLI with `bin/sandbox_cli.rs`, which cargo builds beside the test binaries.
+    #[cfg(windows)]
+    fn isolate_cli(mut self) -> Self {
+        let exe = std::env::current_exe().expect("locate the test executable");
+        let wrapper = exe
+            .parent()
+            .and_then(Path::parent)
+            .expect("target/<profile>/deps/<test>")
+            .join("sandbox_cli.exe");
+        let staged = self.bin.join("hyprlayer.exe");
+        std::fs::hard_link(&wrapper, &staged)
+            .or_else(|_| std::fs::copy(&wrapper, &staged).map(drop))
+            .unwrap_or_else(|e| panic!("stage the CLI wrapper {}: {e}", wrapper.display()));
+        let real = std::mem::replace(&mut self.hyprlayer, staged);
+        self.set_env("HYPRLAYER_E2E_CLI_VERSION", cli_assets::version(&real));
+        self.set_env("HYPRLAYER_E2E_REAL_CLI", real);
+        self
     }
 
     fn write_settings(&self) {
@@ -366,10 +368,7 @@ impl Sandbox {
     }
 
     fn pin_tool(&self, name: &str, path: &Path) {
-        assert!(
-            name == "hyprlayer" || ABSENT.contains(&name),
-            "{name} has no sandbox override"
-        );
+        assert!(ABSENT.contains(&name), "{name} has no sandbox override");
         let settings_path = self.app_config.join("settings.json");
         let mut settings = self.read_json(&settings_path);
         settings["binaryOverrides"][name] = json!(path);
@@ -489,6 +488,12 @@ impl Drop for Sandbox {
             }
         }
     }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |age| age.as_secs())
 }
 
 /// `name` on this process's `PATH`, then the install dirs the server's own

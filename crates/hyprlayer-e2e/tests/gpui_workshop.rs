@@ -101,7 +101,7 @@ fn same_lists(dump: &Value, want: &Value) -> bool {
 #[test]
 fn gpui_workshop() {
     let io = Io::start();
-    let sandbox = Sandbox::with_bundle_status(env!("CARGO_BIN_EXE_cli_bundle_status"));
+    let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_workshop", &sandbox);
     let repo = sandbox.fixture_repo(
         "demo",

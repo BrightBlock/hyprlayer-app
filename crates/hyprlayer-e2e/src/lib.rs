@@ -19,6 +19,7 @@ pub mod proxy;
 mod sandbox;
 mod server;
 mod terminal;
+pub mod windows_cli;
 
 use std::collections::BTreeSet;
 
