@@ -11,7 +11,7 @@ use gpui::{
 use image::imageops::{self, FilterType};
 use image::{Frame, RgbaImage};
 
-use crate::scale::zpx;
+use crate::scale::{device_pixels, zpx};
 
 /// Distinct (picture, size) pairs kept before the cache starts over; a zoom step or a second
 /// display adds one per picture.
@@ -49,9 +49,7 @@ pub struct Picture {
 impl RenderOnce for Picture {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scale = window.scale_factor();
-        let device = (f32::from(self.size.to_pixels(window.rem_size())) * scale)
-            .round()
-            .max(1.0);
+        let device = device_pixels(self.size.to_pixels(window.rem_size()), window);
         let Some(image) = resampled(&self.source, device as u32, window, cx) else {
             return (self.fallback)();
         };
@@ -141,7 +139,38 @@ fn cover(mut source: RgbaImage, side: u32) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{div, point, size, ImageFormat, InteractiveElement as _, TestAppContext};
     use image::Rgba;
+
+    const SQUARE: &[u8] =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64"/></svg>"#;
+
+    #[gpui::test]
+    fn a_picture_lays_out_like_any_box_of_its_size(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let source = Arc::new(Image::from_bytes(ImageFormat::Svg, SQUARE.to_vec()));
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            cx.simulate_scale_factor_change(scale);
+            for side in [16.0, 20.0, 22.0] {
+                let source = source.clone();
+                cx.draw(point(px(0.), px(0.)), size(px(200.), px(200.)), |_, _| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .child(
+                            div()
+                                .flex()
+                                .debug_selector(|| "picture".into())
+                                .child(picture(source, side, 4.0, || div().into_any_element())),
+                        )
+                        .child(div().debug_selector(|| "box".into()).size(zpx(side)))
+                });
+                let drawn = cx.debug_bounds("picture").unwrap().size;
+                let plain = cx.debug_bounds("box").unwrap().size;
+                assert_eq!(drawn, plain, "{side}px at {scale}x");
+            }
+        }
+    }
 
     #[test]
     fn minifying_averages_every_source_pixel() {
