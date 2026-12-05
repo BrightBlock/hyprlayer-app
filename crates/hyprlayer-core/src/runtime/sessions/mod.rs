@@ -37,6 +37,8 @@ pub use service::{
 #[cfg(any(test, feature = "test-support"))]
 pub use followup::run_codex_followup_for_test;
 #[cfg(any(test, feature = "test-support"))]
+pub use goal_loop::supersedes_checks;
+#[cfg(any(test, feature = "test-support"))]
 pub use goal_loop::{interrupt_then_kill, watch_iteration, Escalation, IterationEnd, Watch};
 
 pub(crate) struct SessionActors {
