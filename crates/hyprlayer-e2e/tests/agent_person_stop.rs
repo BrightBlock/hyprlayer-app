@@ -109,6 +109,7 @@ async fn agent_person_stop() {
     );
 
     j.step("a person resumes the lead, and the child's message reaches it");
+    let first = launch_token(&sandbox, &lead);
     c.open_session_stream(StreamRequest::ResumeSession {
         session_id: lead.clone(),
         model: None,
@@ -135,7 +136,9 @@ async fn agent_person_stop() {
     );
 
     j.step("Stop's kill leaves the lead revivable by its child");
-    let resumed = env_var(&agent_env(&sandbox, &lead), "HYPRLAYER_AGENT_TOKEN").to_string();
+    // The harness records its token after the message to it is already logged.
+    eventually(IO, || launch_token(&sandbox, &lead) != first).await;
+    let resumed = launch_token(&sandbox, &lead);
     j.call(
         &c,
         Request::ForceStopSession {
@@ -206,6 +209,10 @@ async fn agent_person_stop() {
         json!({ "exited": stopped, "refused": refused, "stillStopped": still }),
     );
     j.finish();
+}
+
+fn launch_token(sandbox: &Sandbox, id: &str) -> String {
+    env_var(&agent_env(sandbox, id), "HYPRLAYER_AGENT_TOKEN").to_string()
 }
 
 async fn arrives(c: &RpcClient, id: &str, needle: &str, count: usize, wait: Duration) -> bool {
