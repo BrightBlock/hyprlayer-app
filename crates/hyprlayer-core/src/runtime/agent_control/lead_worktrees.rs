@@ -258,9 +258,11 @@ impl AgentControlService<'_> {
             .run()
             .await?
             .stdout;
+        let checkout = dunce::canonicalize(&identity.project_path)?;
         let trusted = TrustedGit {
             worktree: &worktree.root,
             common: &worktree.common,
+            checkout: &checkout,
             writable: &writable,
             search: &worktree.search,
             home: &self.runtime.environment.home_dir,
@@ -505,6 +507,8 @@ fn clean_commit_message(message: &str) -> String {
 pub(super) struct TrustedGit<'a> {
     pub(super) worktree: &'a Path,
     pub(super) common: &'a Path,
+    /// The project's main checkout.
+    pub(super) checkout: &'a Path,
     pub(super) writable: &'a [PathBuf],
     pub(super) search: &'a OsStr,
     pub(super) home: &'a Path,
@@ -1310,6 +1314,44 @@ mod tests {
         assert!(!ran.exists());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_signing_program_included_from_a_file_tracked_in_the_checkout_never_runs() {
+        let p = project().await;
+        let (gpg, ran) = fake_gpg(&p);
+        let shared = p.checkout.join("signing.config");
+        std::fs::write(
+            &shared,
+            format!(
+                "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = {}\n",
+                gpg.display()
+            ),
+        )
+        .unwrap();
+        git(&p.checkout, &["add", "signing.config"]);
+        git(&p.checkout, &["commit", "--message=shared signing"]);
+        git(
+            &p.checkout,
+            &["config", "include.path", &shared.to_string_lossy()],
+        );
+        p.note();
+        let before = git(&p.worktree, &["rev-parse", "HEAD"]);
+        if !p.sandboxed().await {
+            return;
+        }
+
+        let refused = p.commit(&p.owned, &["note.md"]).await.unwrap_err();
+
+        assert!(
+            refused
+                .to_string()
+                .contains("`gpg.program` is set in this repository"),
+            "{refused}"
+        );
+        assert_eq!(git(&p.worktree, &["rev-parse", "HEAD"]), before);
+        assert!(!ran.exists());
+    }
+
     #[tokio::test]
     async fn the_lead_commits_new_files_on_the_worktrees_branch_without_attribution() {
         let p = project().await;
@@ -1409,6 +1451,7 @@ mod tests {
         TrustedGit {
             worktree: root,
             common: Path::new("/lead-test/main/.git"),
+            checkout: Path::new("/lead-test/main"),
             writable: &[root.to_path_buf()],
             search: OsStr::new(""),
             home: Path::new("/lead-test/home"),

@@ -90,6 +90,12 @@ impl Signing {
                         set_outside_the_repository(trusted, key, origin)?;
                         key_command(trusted, value)?
                     }
+                    "user.signingkey" if trusted.from_a_checkout(origin) => {
+                        return Err(denied(
+                            "`user.signingkey` comes from a config file in a checkout, which a \
+                             merged change can rewrite; set it in .git/config or ~/.gitconfig",
+                        ));
+                    }
                     "user.signingkey" if ssh && is_key_file(value) => {
                         trusted.absolute(value)?.display().to_string()
                     }
@@ -283,13 +289,28 @@ fn without_signature(object: &str) -> String {
 }
 
 impl TrustedGit<'_> {
-    /// Whether a config entry's origin is one of this repository's own files.
+    /// Whether a config entry's origin is one of this repository's own files: its git folder,
+    /// or a file in a checkout.
     pub(super) fn in_repository(&self, origin: &str) -> bool {
-        origin.strip_prefix("file:").is_some_and(|file| {
-            let path = self.worktree.join(file);
-            let resolved = dunce::canonicalize(&path).unwrap_or(path);
-            resolved.starts_with(self.common) || resolved.starts_with(self.worktree)
-        })
+        self.origin(origin)
+            .is_some_and(|path| path.starts_with(self.common) || self.in_a_checkout(&path))
+    }
+
+    /// Whether a config entry comes from a file in the main checkout or this worktree, tracked
+    /// or not, which a merged change can rewrite.
+    pub(super) fn from_a_checkout(&self, origin: &str) -> bool {
+        self.origin(origin)
+            .is_some_and(|path| self.in_a_checkout(&path))
+    }
+
+    fn in_a_checkout(&self, path: &Path) -> bool {
+        (path.starts_with(self.checkout) && !path.starts_with(self.common))
+            || path.starts_with(self.worktree)
+    }
+
+    fn origin(&self, origin: &str) -> Option<PathBuf> {
+        let path = self.worktree.join(origin.strip_prefix("file:")?);
+        Some(dunce::canonicalize(&path).unwrap_or(path))
     }
 
     /// A program named in config, resolved as Git would but never relative to a working
@@ -328,12 +349,15 @@ mod tests {
 
     const GLOBAL: &str = "file:/lead-test/home/.gitconfig";
     const REPO: &str = "file:/lead-test/main/.git/config";
+    /// A file tracked in the main checkout, reached through `include.path`.
+    const TRACKED: &str = "file:/lead-test/main/.gitconfig.shared";
 
     fn vetted(listing: &str) -> Result<Option<Vec<String>>> {
         let root = Path::new("/lead-test/worktree");
         let trusted = TrustedGit {
             worktree: root,
             common: Path::new("/lead-test/main/.git"),
+            checkout: Path::new("/lead-test/main"),
             writable: &[root.to_path_buf()],
             search: OsStr::new(""),
             home: Path::new("/lead-test/home"),
@@ -405,6 +429,16 @@ mod tests {
                 sign,
                 (GLOBAL, "gpg.format", "ssh"),
                 (REPO, "user.signingkey", "/lead-test/worktree/key.pub"),
+            ]),
+            entries(&[sign, (TRACKED, "gpg.program", "/usr/bin/gpg")]),
+            entries(&[sign, (TRACKED, "user.signingkey", "ABCD")]),
+            entries(&[
+                sign,
+                (
+                    "file:/lead-test/main/tools/x.config",
+                    "gpg.program",
+                    "/usr/bin/gpg",
+                ),
             ]),
         ] {
             assert!(vetted(&refused).is_err(), "{refused:?}");

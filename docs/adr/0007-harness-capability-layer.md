@@ -272,7 +272,8 @@ Two related, harness-aware seams sit alongside it:
   empty `GIT_CONFIG_GLOBAL`, a throwaway `GIT_DIR` writing into the real objects) and gets only
   `gpg.format`, the `gpg.*.program`s, `gpg.ssh.defaultKeyCommand`, `user.signingKey` and
   `i18n.commitEncoding` with `-c`. A program that signs must be set outside the repository's own
-  config files (the format's default, `gpg`, `ssh-keygen` or `gpgsm`, is looked up and passed
+  config files, which include any file in the main checkout or the worktree reached through
+  `include.path` (as does `user.signingKey`), (the format's default, `gpg`, `ssh-keygen` or `gpgsm`, is looked up and passed
   explicitly) and resolve, by `PATH` or as an absolute or `~/` path, to somewhere the Lead can't
   write. An ssh key file must too. Otherwise the commit is refused. The signed commit must equal
   the unsigned one apart from its `gpgsig`, or nothing is published. An unconfined commit (no
