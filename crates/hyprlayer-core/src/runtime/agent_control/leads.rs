@@ -10,7 +10,7 @@ use crate::gitops;
 use crate::pipeline::Stage;
 use crate::runtime::lead_dirs;
 use crate::runtime::sessions::{
-    lead_summary, LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
+    held, lead_summary, LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
 use crate::settings::LeadSettings;
@@ -410,14 +410,29 @@ impl AgentControlService<'_> {
                 .await?;
                 self.take_back_lead(&project_path, handoff).await?;
             }
-            (Ok(()), Some(handoff)) if sessions.is_live(&handoff.from).await => {
-                if let Err(error) = sessions.kill(&handoff.from).await {
-                    tracing::warn!(session = %handoff.from, %error, "failed to stop previous Lead after handoff");
+            (Ok(()), Some(handoff)) => {
+                if sessions.is_live(&handoff.from).await {
+                    if let Err(error) = sessions.kill(&handoff.from).await {
+                        tracing::warn!(session = %handoff.from, %error, "failed to stop previous Lead after handoff");
+                    }
                 }
+                self.pass_on_notices(&project_path, &handoff.from, &id)
+                    .await;
             }
             _ => {}
         }
         launched.map(|()| id)
+    }
+
+    /// What `from` was told and never read goes to `to`: `from` is not relaunched to take it.
+    async fn pass_on_notices(&self, project: &str, from: &str, to: &str) {
+        let unread = held::take_from(self.runtime, from, super::wake::author()).await;
+        if !unread.is_empty() {
+            let successor = AgentCaller::Session {
+                session_id: to.to_string(),
+            };
+            self.notify_spawner(successor, project.to_string(), unread.join("\n\n"));
+        }
     }
 
     /// Held while a project's Lead changes hands, and by whatever a change must not split.

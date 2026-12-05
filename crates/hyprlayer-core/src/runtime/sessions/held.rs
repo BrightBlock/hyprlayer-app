@@ -53,6 +53,49 @@ pub(super) async fn release(rt: &HyprlayerRuntime, session_id: &str, nonce: &str
     }
 }
 
+/// Holds `text` for the session's next relaunch, or sends it now if one has come meanwhile.
+pub(crate) async fn keep_for_relaunch(
+    rt: &HyprlayerRuntime,
+    session_id: &str,
+    text: &str,
+    author: ClientRef,
+) {
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let kept = Hold {
+        nonce: &nonce,
+        text,
+        prompt_name: None,
+        author: Some(author),
+        sender: None,
+    };
+    hold(rt, session_id, kept).await;
+    recover_late_hold(rt, session_id, &nonce).await;
+}
+
+/// Removes what `author` told `session_id` and it never read, for whoever takes over from it.
+pub(crate) async fn take_from(
+    rt: &HyprlayerRuntime,
+    session_id: &str,
+    author: ClientRef,
+) -> Vec<String> {
+    let (db, sid) = (rt.db.clone(), session_id.to_string());
+    let held = match blocking(move || db.held_messages(&sid)).await {
+        Ok(held) => held,
+        Err(e) => {
+            tracing::warn!("session {session_id}: its held messages were not read: {e}");
+            return Vec::new();
+        }
+    };
+    let mut taken = Vec::new();
+    for message in held {
+        if message.sender.is_none() && message.author.as_ref() == Some(&author) {
+            release(rt, session_id, &message.nonce).await;
+            taken.push(message.text);
+        }
+    }
+    taken
+}
+
 /// Tells each sender its message was never read, and forgets the messages. With `told_only`,
 /// a message no one would be told about stays for the next relaunch to resend.
 pub(crate) async fn report_undelivered(
@@ -202,10 +245,12 @@ pub(crate) async fn sweep_after_restart(rt: &HyprlayerRuntime) {
     };
     for id in ids {
         if !rt.sessions().is_live(&id).await {
+            // A Lead is relaunched by the next message, so what no one would hear about waits.
+            let lead = matches!(rt.sessions().get(&id).await, Ok(Some(s)) if s.lead);
             report_undelivered(
                 rt,
                 &id,
-                false,
+                lead,
                 "hyprlayer restarted and did not resume that session",
             )
             .await;
