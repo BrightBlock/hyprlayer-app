@@ -257,11 +257,15 @@ Two related, harness-aware seams sit alongside it:
 - *(Amended 2026-12-04 —)* **A worktree a Lead creates is checked out without hooks.** A trusted
   `post-checkout` hook, or a `hook.*.command` in config, runs in the new worktree, so it can hand
   off to files there (husky, pre-commit), and the Lead chose that worktree's base. `git worktree
-  add` runs with `--no-checkout` and `read-tree -u` fills the worktree, which runs no hook. The
-  worktree's `.gitattributes` picks smudge filters, and a driver such as `./tools/smudge` runs a
-  file from the worktree, so every smudge or process driver but stock Git LFS is off for that
-  fill, as is `core.fsmonitor`. A worktree the user or another agent creates runs its hooks and
-  filters as before.
+  add` runs with `--no-checkout`, so no `post-checkout`, and `read-tree -u` fills the worktree.
+  Both run with `core.hooksPath=/dev/null` and every config-declared hook disabled
+  (`hook.<name>.enabled=false`), because Git still fires `post-index-change` and
+  `reference-transaction` without a checkout, and a relative hooks path resolves inside the new
+  worktree. The worktree's `.gitattributes` picks smudge filters, and a driver such as
+  `./tools/smudge` runs a file from the worktree, so every smudge or process driver but stock Git
+  LFS is off for that fill, as is `core.fsmonitor`. When the server can't create a Lead's Claude
+  worktree, the hook refuses rather than fall back to a plain `git worktree add`. A worktree the
+  user or another agent creates runs its hooks and filters as before.
 
 ## Rationale
 
