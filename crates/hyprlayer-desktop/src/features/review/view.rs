@@ -126,7 +126,7 @@ impl Render for ReviewTab {
                 .min_h_0()
                 .flex()
                 .child(self.tree(review, &weak, cx))
-                .child(self.pane_view(review, &weak, cx))
+                .child(self.pane_view(review, &weak, window, cx))
                 .into_any_element(),
         };
         div()
@@ -544,7 +544,13 @@ impl ReviewTab {
             .into_any_element()
     }
 
-    fn pane_view(&self, review: &ReviewView, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
+    fn pane_view(
+        &self,
+        review: &ReviewView,
+        weak: &WeakEntity<ReviewTab>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let t = tokens(cx);
         let (Some(pane), Some((index, file))) = (&self.pane, self.current(cx)) else {
             return div().into_any_element();
@@ -709,12 +715,11 @@ impl ReviewTab {
                 .flex()
                 .flex_col()
                 .gap(zpx(8.))
-                .children(
-                    self.placed
-                        .above
-                        .iter()
-                        .map(|i| div().max_w(zpx(520.)).child(item(self, weak, i, cx))),
-                )
+                .children(self.placed.above.iter().map(|i| {
+                    div()
+                        .max_w(zpx(520.))
+                        .child(item(self, weak, i, window, cx))
+                }))
         });
         let content = match (&pane.sides, &pane.diff) {
             _ if file.binary => empty("Binary file", &t),

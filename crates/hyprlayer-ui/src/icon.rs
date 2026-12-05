@@ -7,9 +7,11 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::scale::zpx;
+use crate::hint::hint;
+use crate::scale::{device_pixels, zpx};
 use gpui::{
-    svg, App, AssetSource, Easing, Hsla, IntoElement, Rems, RenderOnce, SharedString, Styled, Svg,
+    px, svg, AbsoluteLength, App, AssetSource, DefiniteLength, Easing, Hsla, IntoElement, Length,
+    Pixels, Radians, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Svg,
     TimedTransformation, Transformation, Window,
 };
 use gpui_component::{Icon, IconName, IconNamed as _};
@@ -434,10 +436,6 @@ impl Key {
         Source::Name(name)
     }
 
-    fn glyph(self, size: Size) -> Icon {
-        Icon::default().data(svg_data(self, size))
-    }
-
     /// The asset-source path a named glyph loads from; `None` for embedded bytes.
     pub fn asset_path(self) -> Option<gpui::SharedString> {
         match self.source() {
@@ -459,8 +457,128 @@ enum Source {
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
-pub fn icon(key: Key, size: Size) -> Icon {
-    key.glyph(size).size(size.px())
+pub fn icon(key: Key, size: Size) -> Glyph {
+    Glyph::new(svg_data(key, size), size)
+}
+
+/// A still, square, one-colour glyph, redrawn on the pixel grid of the window that paints it
+/// (`hint`). Its box is a whole number of device pixels, so the raster is never resampled.
+#[derive(IntoElement)]
+pub struct Glyph {
+    data: &'static [u8],
+    style: StyleRefinement,
+    transformation: Option<Transformation>,
+    hinted: bool,
+}
+
+impl Glyph {
+    pub(crate) fn new(data: &'static [u8], size: Size) -> Self {
+        let glyph = Self {
+            data,
+            style: StyleRefinement::default(),
+            transformation: None,
+            hinted: true,
+        };
+        glyph.size(size.px())
+    }
+
+    /// For curved logos, which snapping edges to the grid would deform.
+    pub(crate) fn unhinted(mut self) -> Self {
+        self.hinted = false;
+        self
+    }
+
+    pub fn transform(mut self, transformation: Transformation) -> Self {
+        self.transformation = Some(transformation);
+        self
+    }
+
+    pub fn rotate(self, radians: impl Into<Radians>) -> Self {
+        self.transform(Transformation::rotate(radians))
+    }
+
+    /// The side of the glyph's box in `window`, when the style fixes it as a square.
+    fn side(&self, window: &Window) -> Option<Pixels> {
+        let pixels = |length: Option<Length>| match length? {
+            Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(p))) => Some(p),
+            Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Rems(r))) => {
+                Some(r.to_pixels(window.rem_size()))
+            }
+            _ => None,
+        };
+        let width = pixels(self.style.size.width)?;
+        (pixels(self.style.size.height)? == width).then_some(width)
+    }
+
+    /// For a gpui-component control that sizes its own icon: hinted for the `drawn` size the
+    /// control gives it in `window`, keeping this glyph's stroke.
+    pub fn for_control(mut self, drawn: Size, window: &Window) -> Icon {
+        if self.hinted {
+            let side = device_pixels(drawn.px().to_pixels(window.rem_size()), window);
+            self.data = hinted(self.data, side as u32);
+        }
+        self.into()
+    }
+}
+
+impl Styled for Glyph {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for Glyph {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let scale = window.scale_factor();
+        let device = self
+            .side(window)
+            .filter(|_| self.hinted)
+            .map(|side| device_pixels(side, window));
+        let color = self.style.text.color;
+        let mut element = svg();
+        *element.style() = self.style;
+        let element = element
+            .flex_shrink_0()
+            .text_color(color.unwrap_or_else(|| window.text_style().color));
+        let element = match device {
+            Some(device) => element
+                .size(px(device / scale))
+                .data(hinted(self.data, device as u32)),
+            None => element.data(self.data),
+        };
+        match self.transformation {
+            Some(transformation) => element.with_transformation(transformation),
+            None => element,
+        }
+    }
+}
+
+/// gpui-component's controls take their own `Icon`, which draws the glyph unhinted; `for_control`
+/// hints it for them.
+impl From<Glyph> for Icon {
+    fn from(glyph: Glyph) -> Self {
+        let color = glyph.style.text.color;
+        let mut icon = Icon::default().data(glyph.data);
+        *icon.style() = glyph.style;
+        if let Some(transformation) = glyph.transformation {
+            icon = icon.transform(transformation);
+        }
+        match color {
+            Some(color) => Styled::text_color(icon, color),
+            None => icon,
+        }
+    }
+}
+
+/// `data` hinted for a `side` device-pixel box. Memoised by the glyph's address, since every
+/// caller passes bytes that live for the program, and bounded by glyphs × the sizes drawn.
+fn hinted(data: &'static [u8], side: u32) -> &'static [u8] {
+    type Hinted = HashMap<(usize, u32), &'static [u8]>;
+    static CACHE: LazyLock<Mutex<Hinted>> = LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    cache
+        .entry((data.as_ptr() as usize, side))
+        .or_insert_with(|| hint(data, side).map_or(data, |svg| Box::leak(svg.into_boxed_slice())))
 }
 
 /// `<Spinner>`: the loading glyph turning once a second (`animate-spin`). The window turns it, so
@@ -567,4 +685,44 @@ pub fn shimmer(width: gpui::Pixels, color: Hsla) -> Svg {
                 .from(at(-width))
                 .to(at(width)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{div, point, InteractiveElement as _, ParentElement as _};
+
+    #[gpui::test]
+    fn a_hinted_glyph_lays_out_like_the_unhinted_icon(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            cx.simulate_scale_factor_change(scale);
+            for side in [Size::Xs, Size::Sm, Size::Md, Size::Rail, Size::Lg] {
+                cx.draw(
+                    point(px(0.), px(0.)),
+                    gpui::size(px(200.), px(200.)),
+                    |_, _| {
+                        div()
+                            .flex()
+                            .items_start()
+                            .child(
+                                div()
+                                    .flex()
+                                    .debug_selector(|| "hinted".into())
+                                    .child(icon(Key::Search, side)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .debug_selector(|| "unhinted".into())
+                                    .child(Icon::from(icon(Key::Search, side))),
+                            )
+                    },
+                );
+                let hinted = cx.debug_bounds("hinted").unwrap().size;
+                let unhinted = cx.debug_bounds("unhinted").unwrap().size;
+                assert_eq!(hinted, unhinted, "{side:?} at {scale}x");
+            }
+        }
+    }
 }

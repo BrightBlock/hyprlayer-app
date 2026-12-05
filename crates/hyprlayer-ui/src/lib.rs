@@ -12,6 +12,7 @@ pub mod drop;
 pub mod editor;
 pub mod elevation;
 pub mod fonts;
+pub mod hint;
 pub mod icon;
 pub mod input;
 pub mod markdown;

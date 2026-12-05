@@ -34,6 +34,8 @@ ghostty-vt.workspace = true
 image = { version = "0.25", default-features = false }
 serde_json.workspace = true
 similar = { version = "2", default-features = false }
+# `hint` redraws glyphs on the pixel grid; gpui-pre rasterizes with the same usvg.
+usvg = { version = "0.46", default-features = false }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
