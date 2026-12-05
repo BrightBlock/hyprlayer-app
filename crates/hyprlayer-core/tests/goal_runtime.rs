@@ -14,7 +14,7 @@ use hyprlayer_core::error::Result as CoreResult;
 use hyprlayer_core::models::session::QuestionAnswers;
 use hyprlayer_core::pipeline::Stage;
 use hyprlayer_core::runtime::sessions::{
-    interrupt_then_kill, watch_iteration, SessionRuntimeHandle,
+    interrupt_then_kill, supersedes_checks, watch_iteration, IterationEnd, SessionRuntimeHandle,
 };
 use hyprlayer_core::store::{Db, NewSession, NewWorkstream, WorktreeMode};
 
@@ -146,6 +146,109 @@ async fn a_turn_done_before_the_echo_is_ignored() {
     assert_eq!(end.turn_status.as_deref(), Some("completed"));
     assert_eq!(end.cost_usd, Some(0.4));
     assert!(!end.steered);
+}
+
+const SPAWN: &str = "call-spawn";
+
+fn from_child(text: &str) -> SessionEvent {
+    SessionEvent::AssistantText {
+        text: text.into(),
+        parent_id: Some(SPAWN.into()),
+        injected: false,
+        auth_required: false,
+    }
+}
+
+fn child_call(id: &str) -> SessionEvent {
+    SessionEvent::ToolUse {
+        id: id.into(),
+        name: "Bash".into(),
+        input: "{}".into(),
+        parent_id: Some(SPAWN.into()),
+    }
+}
+
+fn child_result(id: &str) -> SessionEvent {
+    SessionEvent::ToolResult {
+        tool_use_id: id.into(),
+        content: "ok".into(),
+        is_error: false,
+        parent_id: Some(SPAWN.into()),
+    }
+}
+
+fn child_ask(call: &str) -> SessionEvent {
+    SessionEvent::PermissionAsk {
+        request_id: "r1".into(),
+        tool_name: "Bash".into(),
+        input: "{}".into(),
+        tool_use_id: Some(call.into()),
+    }
+}
+
+async fn iteration_over(events: Vec<SessionEvent>) -> IterationEnd {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    seed_session(&db, "s1");
+    let handle = SessionRuntimeHandle::new(db.clone());
+    let mut watch = handle.watch("s1").await;
+    let ingress = handle.ingress("s1").await;
+    let len = events.len();
+    for event in events {
+        ingress.send(event).await.unwrap();
+    }
+    wait_for_log_len(&db, "s1", len).await;
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        watch_iteration(&mut watch, "n1", Duration::from_millis(100), &idle),
+    )
+    .await
+    .expect("the iteration never ended")
+}
+
+#[tokio::test]
+async fn a_subagents_events_after_the_turn_do_not_hold_the_iteration_open() {
+    let end = iteration_over(vec![
+        user_message("n1"),
+        assistant("launched"),
+        turn_done(0.4, "completed"),
+        from_child("working on it"),
+        child_call("c1"),
+        child_result("c1"),
+        from_child("done"),
+    ])
+    .await;
+    assert_eq!(end.last_text.as_deref(), Some("launched"));
+}
+
+#[tokio::test]
+async fn a_subagents_answered_ask_after_the_turn_lets_the_iteration_end() {
+    iteration_over(vec![
+        user_message("n1"),
+        turn_done(0.4, "completed"),
+        child_call("c1"),
+        child_ask("c1"),
+        SessionEvent::PermissionResolved {
+            request_id: "r1".into(),
+            allow: true,
+            withdrawn: false,
+            by: None,
+        },
+        child_result("c1"),
+    ])
+    .await;
+}
+
+#[test]
+fn a_subagents_events_do_not_supersede_the_checks() {
+    for event in [from_child("still going"), child_call("c1")] {
+        assert!(!supersedes_checks(&event, false), "{event:?}");
+        assert!(
+            supersedes_checks(&event, true),
+            "claude follows up: {event:?}"
+        );
+    }
+    assert!(supersedes_checks(&assistant("a new turn"), false));
+    assert!(supersedes_checks(&user_message("steer"), false));
 }
 
 #[tokio::test]

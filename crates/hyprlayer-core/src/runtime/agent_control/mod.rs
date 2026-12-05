@@ -1,5 +1,6 @@
 //! Caller identity and the control-level policy for agents that call back into the runtime.
 
+pub(crate) mod antigravity;
 pub(crate) mod codex_remote;
 mod commit_sandbox;
 mod commit_signing;
@@ -610,19 +611,23 @@ impl AgentControlService<'_> {
         });
     }
 
+    fn report_pty_signal(&self, terminal_id: &str, signal: &AgentSignal) {
+        let before = self
+            .runtime
+            .pty_agents
+            .snapshot(terminal_id)
+            .map(|s| s.agent.state);
+        self.runtime.pty_agents.apply(terminal_id, signal);
+        if let Some(before) = before {
+            notices::on_pty_signal(self.runtime, terminal_id, before, signal);
+        }
+    }
+
     /// Folds a hook signal into its PTY agent; an unknown or revoked token is ignored.
     pub fn report_signal(&self, token: &str, signal: &AgentSignal) {
         match self.runtime.agent_tokens.lookup(token).map(|i| i.caller) {
             Some(AgentCaller::Terminal { terminal_id }) => {
-                let before = self
-                    .runtime
-                    .pty_agents
-                    .snapshot(&terminal_id)
-                    .map(|s| s.agent.state);
-                self.runtime.pty_agents.apply(&terminal_id, signal);
-                if let Some(before) = before {
-                    notices::on_pty_signal(self.runtime, &terminal_id, before, signal);
-                }
+                self.report_pty_signal(&terminal_id, signal);
                 if signal.event == "PostToolUse" && !signal.written_paths.is_empty() {
                     self.credit_writes(&terminal_id, signal.written_paths.clone());
                 }

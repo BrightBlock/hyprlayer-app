@@ -258,7 +258,7 @@ impl SessionView {
 }
 
 impl Render for SessionView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let chat = div()
             .relative()
@@ -327,7 +327,7 @@ impl Render for SessionView {
                                 "preview:close",
                                 Button::new("preview:close")
                                     .relative()
-                                    .icon(icon(Key::Close, Size::Xs))
+                                    .icon(icon(Key::Close, Size::Xs).for_control(Size::Xs, window))
                                     .ghost()
                                     .xsmall()
                                     .on_click(cx.listener(|this, _, _, cx| {

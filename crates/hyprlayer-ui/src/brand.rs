@@ -7,9 +7,8 @@ use gpui::{
     div, svg, Easing, Hsla, IntoElement, ParentElement as _, Rems, Styled as _,
     TimedTransformation, Transformation,
 };
-use gpui_component::Icon;
 
-use crate::icon::Size;
+use crate::icon::{Glyph, Size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Brand {
@@ -46,8 +45,12 @@ impl Brand {
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
-pub fn mark(brand: Brand, size: Size) -> Icon {
-    Icon::default().data(brand.svg()).size(size.px())
+pub fn mark(brand: Brand, size: Size) -> Glyph {
+    let glyph = Glyph::new(brand.svg(), size);
+    match brand {
+        Brand::OpenAi | Brand::OpenCode => glyph,
+        Brand::Claude | Brand::Ollama | Brand::GitHub | Brand::Hyprlayer => glyph.unhinted(),
+    }
 }
 
 /// `LAYERS`, bottom up: each layer's path and resting opacity.

@@ -1785,14 +1785,20 @@ impl Composer {
         dump
     }
 
-    fn notice_view(&self, notice: &Notice, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn notice_view(
+        &self,
+        notice: &Notice,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = tokens(cx);
+        let arrow = icon(Key::ArrowDown, Size::Xs).for_control(Size::Sm, window);
         let model = self.session.clone();
         let pull = move |label: &str, primary: bool, disabled: bool, cx: &App| {
             let model = model.clone();
             let b = Button::new("composer:pull")
                 .relative()
-                .when(primary, |b| b.icon(icon(Key::ArrowDown, Size::Xs)))
+                .when(primary, |b| b.icon(arrow.clone()))
                 .label(label.to_string())
                 .small()
                 .on_click(move |_, _, cx| {
@@ -2018,11 +2024,11 @@ impl Render for Composer {
         let above = notice
             .as_ref()
             .filter(|_| !behind)
-            .map(|n| self.notice_view(n, cx));
+            .map(|n| self.notice_view(n, window, cx));
         let strip = notice
             .as_ref()
             .filter(|_| behind)
-            .map(|n| self.notice_view(n, cx));
+            .map(|n| self.notice_view(n, window, cx));
         let banner = self.handoff(cx).map(|b| self.handoff_view(b, cx));
         let dropdown = menu.map(|(trigger, rows)| {
             let active = self.menu.active;

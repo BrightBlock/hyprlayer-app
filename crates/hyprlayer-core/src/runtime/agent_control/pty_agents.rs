@@ -23,6 +23,7 @@ use crate::terminal::screen::Screen;
 use crate::terminal::{PtySession, RingReader};
 
 pub(crate) const CLAUDE_ENGINE: &str = "claude-code";
+pub(crate) const ANTIGRAVITY_ENGINE: &str = "antigravity";
 const ACTIVITY_THROTTLE: Duration = Duration::from_millis(500);
 const SETTLE_QUIET: Duration = Duration::from_secs(2);
 const SETTLE_GIVE_UP: Duration = Duration::from_secs(30);
@@ -732,7 +733,11 @@ impl PtyAgents {
             let Some(entry) = entries.get_mut(terminal_id) else {
                 return;
             };
-            if !entry.agent.hooked || !settles(entry.agent.state, entry.screen.is_some()) {
+            // Antigravity's screen watcher sees a cancelled turn itself, and quiet there isn't idle.
+            if !entry.agent.hooked
+                || entry.agent.engine_id == ANTIGRAVITY_ENGINE
+                || !settles(entry.agent.state, entry.screen.is_some())
+            {
                 return;
             }
             let live = entry.settle.is_some();

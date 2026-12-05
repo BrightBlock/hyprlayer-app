@@ -67,7 +67,7 @@ fn engine_session(engine_id: &str) -> EngineSession {
             resume_by_id: Some(|id| owned(&["--conversation", id])),
             resume_latest: &["--continue"],
             bypass: &["--dangerously-skip-permissions"],
-            model: None,
+            model: Some("--model"),
             permission_mode: None,
             effort: None,
         },
@@ -177,8 +177,8 @@ mod tests {
     }
 
     #[test]
-    fn claude_and_codex_launch_the_model_asked_for() {
-        for engine_id in ["claude-code", "codex"] {
+    fn engines_with_a_model_flag_launch_the_model_asked_for() {
+        for engine_id in ["claude-code", "codex", "antigravity"] {
             let argv = argv_for(engine_id, Some("haiku"));
             let at = argv.iter().position(|a| a == "--model");
             assert_eq!(
