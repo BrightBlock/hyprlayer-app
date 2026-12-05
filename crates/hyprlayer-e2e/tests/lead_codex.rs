@@ -125,6 +125,7 @@ async fn lead_codex() {
         "rootReadOnly": has("\":root\" = \"read\""),
         "network": has("permissions.hyprlayer-lead.network.enabled=true"),
         "projectUntrusted": has("trust_level='untrusted'"),
+        "turnEndCompaction": has("model_post_turn_compact_threshold_percent=85"),
         "approvalPolicy": thread["params"]["approvalPolicy"],
         "sandboxParam": thread["params"].get("sandbox").is_some(),
         "hookTrust": thread["params"]["config"]["hooks.state"],
