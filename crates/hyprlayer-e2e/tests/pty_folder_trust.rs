@@ -45,7 +45,7 @@ async fn pty_folder_trust() {
         s.agent_control.max_live_children = 10;
     })
     .await;
-    // Bypass, since Antigravity reports no state a caller could wait on before typing.
+    // Bypass, since hyprlayer sets no permission mode for Antigravity.
     let lead = start_lead(&mut j, &c, &ws).await;
     let mut mcp = driver(&mut j, &sandbox, &lead).await;
 
@@ -98,14 +98,16 @@ async fn pty_folder_trust() {
     let stdin = launch_log(&sandbox, &theirs).join("stdin.log");
     tokio::time::sleep(QUIET).await;
     let untouched = lines(&stdin).is_empty();
+    let state = pty_state(&mut mcp, &theirs).await;
     c.terminal_write(theirs.clone(), keystrokes("\r"))
         .await
         .expect("terminal_write");
     let briefed = eventually(IO, || briefed_after_trust(&lines(&stdin), "E2E_THEIRS")).await;
+    let idle = eventually_state(&mut mcp, &theirs, "idle").await;
     j.guard(
-        "nothing is typed at the prompt, which defaults to yes; once the person trusts the folder the brief arrives",
-        untouched && briefed,
-        json!({ "untouched": untouched, "briefed": briefed }),
+        "nothing is typed at the prompt, which defaults to yes, and the agent shows as awaiting; once the person trusts the folder the brief arrives and its screen reads as idle",
+        untouched && state == "awaiting_permission" && briefed && idle,
+        json!({ "untouched": untouched, "state": state, "briefed": briefed, "idle": idle }),
     );
     j.finish();
 }
@@ -193,6 +195,17 @@ async fn pty_state(mcp: &mut McpDriver, terminal_id: &str) -> String {
         .and_then(|a| a["state"].as_str())
         .unwrap_or_default()
         .to_string()
+}
+
+async fn eventually_state(mcp: &mut McpDriver, terminal_id: &str, want: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        if pty_state(mcp, terminal_id).await == want {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
 }
 
 fn parsed(result: &Value) -> Value {
