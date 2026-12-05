@@ -7,6 +7,8 @@
 
 use std::time::Duration;
 
+use gpui::Focusable as _;
+
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
@@ -18,11 +20,15 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const LEAD_START: Duration = Duration::from_secs(60);
 
 /// `FAN_OUT` backgrounds three agents, the third asking permission, and closes them once
 /// `<sandbox>/gate` exists. `SPAWN_CHILD` reports the `spawn_agent` call whose child the scenario
-/// made; that child's own turn (`E2E_CHILD`) runs until `<sandbox>/child-gate` exists.
+/// made; that child's own turn (`E2E_CHILD`) runs until `<sandbox>/child-gate` exists. `SPAWN_CRASH`
+/// and `E2E_CRASH` are the same for a child whose harness dies once `<sandbox>/crash-gate` exists.
+/// `LEAD_FAN` backgrounds one agent that runs until `<sandbox>/lead-gate` exists.
 const CLAUDE: &str = r##"#!/bin/sh
+if [ "$1" = --version ]; then echo "2.1.295 (Claude Code)"; exit 0; fi
 sid=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -74,6 +80,27 @@ while IFS= read -r line; do
       call toolu_spawn mcp__hyprlayer__spawn_agent '{"title":"Child review","prompt":"E2E_CHILD"}' null
       answer toolu_spawn "{\\\"sessionId\\\":\\\"$(cat "$root/child-id")\\\"}"
       say E2E_SPAWNED
+      done_turn
+      ;;
+    *SPAWN_CRASH*)
+      wait_for crash-id
+      call toolu_crashing mcp__hyprlayer__spawn_agent '{"title":"Crash review of every archive, restore and install path on both platforms and the test hosts","prompt":"E2E_CRASH"}' null
+      answer toolu_crashing "{\\\"sessionId\\\":\\\"$(cat "$root/crash-id")\\\"}"
+      say E2E_CRASH_SPAWNED
+      done_turn
+      ;;
+    *E2E_CRASH*)
+      call toolu_doomed Bash '{"command":"cargo check"}' null
+      wait_for crash-gate
+      exit 3
+      ;;
+    *LEAD_FAN*)
+      call toolu_lead Agent '{"description":"Lead probe","prompt":"go","run_in_background":true}' null
+      answer toolu_lead "Async agent launched"
+      say E2E_LEAD_FANNED
+      done_turn
+      wait_for lead-gate
+      printf '{"type":"system","subtype":"task_notification","task_id":"lead1","tool_use_id":"toolu_lead","status":"completed","session_id":"%s"}\n' "$sid"
       done_turn
       ;;
     *E2E_CHILD*)
@@ -187,6 +214,28 @@ fn send(shell: &mut Shell, text: &str) {
     shell.click("composer:box");
     shell.type_text(text);
     shell.key("enter");
+}
+
+/// A child of `sid` made through its own `spawn_agent`.
+fn spawn_child(io: &Io, sandbox: &Sandbox, sid: &str, prompt: &str, title: &str) -> String {
+    io.handle().block_on(async {
+        let token = || !env_var(&agent_env(sandbox, sid), "HYPRLAYER_AGENT_TOKEN").is_empty();
+        eventually(SETTLE, token).await;
+        let mut mcp = McpDriver::start(&agent_env(sandbox, sid), false);
+        mcp.initialize("2025-06-18").await;
+        let args = json!({ "prompt": prompt, "title": title });
+        let spawned = mcp.call("spawn_agent", args).await;
+        let spawned: Value = serde_json::from_str(&tool_text(&spawned)).unwrap_or_default();
+        text(&spawned, "/sessionId")
+    })
+}
+
+/// Hands the stub the id its next `spawn_agent` call reports.
+fn name_child(sandbox: &Sandbox, name: &str, id: &str) {
+    let part = sandbox.root.join(format!("{name}.part"));
+    std::fs::write(&part, id)
+        .and_then(|()| std::fs::rename(&part, sandbox.root.join(name)))
+        .expect("name the child");
 }
 
 #[test]
@@ -341,21 +390,9 @@ fn gpui_subagents() {
 
     j.step("an agent spawned through hyprlayer sits in the drawer until its turn ends");
     send(&mut shell, "SPAWN_CHILD");
-    let child = io.handle().block_on(async {
-        let token = || !env_var(&agent_env(&sandbox, &sid), "HYPRLAYER_AGENT_TOKEN").is_empty();
-        eventually(SETTLE, token).await;
-        let mut mcp = McpDriver::start(&agent_env(&sandbox, &sid), false);
-        mcp.initialize("2025-06-18").await;
-        let args = json!({ "prompt": "E2E_CHILD", "title": "Child review" });
-        let spawned = mcp.call("spawn_agent", args).await;
-        let spawned: Value = serde_json::from_str(&tool_text(&spawned)).unwrap_or_default();
-        text(&spawned, "/sessionId")
-    });
+    let child = spawn_child(&io, &sandbox, &sid, "E2E_CHILD", "Child review");
     j.alias(&child, "$CHILD");
-    let named = sandbox.root.join("child-id.part");
-    std::fs::write(&named, &child)
-        .and_then(|()| std::fs::rename(&named, sandbox.root.join("child-id")))
-        .expect("name the child");
+    name_child(&sandbox, "child-id", &child);
     let (held, d) = shell.wait(SETTLE, |d| {
         drawer(d)["agents"] == "1 agent"
             && drawer(d)["rows"][0]["step"]
@@ -374,6 +411,35 @@ fn gpui_subagents() {
         "its line takes the spawn call's place",
         left,
         json!(blocks(&d)),
+    );
+
+    j.step(
+        "a spawned agent that crashes leaves a line saying so, its outcome clear of a long title",
+    );
+    send(&mut shell, "SPAWN_CRASH");
+    let doomed = spawn_child(&io, &sandbox, &sid, "E2E_CRASH", "Crash review");
+    j.alias(&doomed, "$CRASHING");
+    name_child(&sandbox, "crash-id", &doomed);
+    let (held, d) = shell.wait(SETTLE, |d| {
+        drawer(d)["agents"] == "1 agent" && said(d, "E2E_CRASH_SPAWNED")
+    });
+    j.guard("it sits in the drawer while it runs", held, shown(&d));
+    std::fs::write(sandbox.root.join("crash-gate"), "").expect("crash the child");
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        drawer(d).is_null() && blocks(d).iter().any(|(_, line)| line.contains("failed"))
+    });
+    j.guard("its line says it failed", failed, json!(blocks(&d)));
+    let line = agent_row(&d, "Crash review").unwrap_or_default();
+    shell.wait(SETTLE, |d| painted(d, &format!("{line}#outcome")));
+    let row = shell.bounds_of(&format!("{line}#toggle"));
+    let outcome = shell.bounds_of(&format!("{line}#outcome"));
+    let clear = row.zip(outcome).is_some_and(|(row, outcome)| {
+        outcome.size.width > gpui::px(0.) && outcome.right() <= row.right()
+    });
+    j.guard(
+        "the outcome and time stay inside the line",
+        clear,
+        json!(clear),
     );
 
     j.step("an OpenCode subagent gets the same drawer and the same line");
@@ -433,6 +499,36 @@ fn gpui_subagents() {
     std::fs::write(control.join("subagent-release"), "").expect("end the subagent");
     let (finished, d) = shell.wait(SETTLE, |d| drawer(d).is_null() && blocks(d).len() == 1);
     j.guard("it leaves one line behind", finished, json!(blocks(&d)));
+
+    j.step("the Lead's composer has no drawer, and its transcript keeps the running block");
+    let project_row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let (docked, _) = shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+    shell.nav(|n, window, cx| {
+        if let Some((_, ask)) = &n.lead_ask {
+            ask.read(cx)
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        }
+    });
+    shell.type_text("LEAD_FAN");
+    shell.key("enter");
+    let probe = |d: &Value| {
+        (d["shell"]["lead"]["chat"].as_array().into_iter().flatten())
+            .any(|r| r["text"].as_str().is_some_and(|t| t.contains("Lead probe")))
+    };
+    let (running, d) = shell.wait(LEAD_START, |d| {
+        d["shell"]["lead"]["dock"] == "open" && painted(d, "lead-dock-panel") && probe(d)
+    });
+    j.guard(
+        "its background agent shows in the chat and in no drawer",
+        docked && running && !painted(&d, "drawer") && !painted(&d, "drawer:strip"),
+        json!({ "dock": d["shell"]["lead"]["dock"], "drawer": painted(&d, "drawer") }),
+    );
+    std::fs::write(sandbox.root.join("lead-gate"), "").expect("end the Lead's agent");
 
     shell.quit();
     io.handle().block_on(server.shutdown(&client));

@@ -342,6 +342,61 @@
       "guards": [
         {
           "evidence": {
+            "agents": "1 agent",
+            "expanded": false,
+            "needsYou": null,
+            "rows": [
+              {
+                "ask": null,
+                "harness": "claude",
+                "open": false,
+                "step": "cargo check",
+                "timed": true,
+                "title": "Crash review"
+              }
+            ]
+          },
+          "guard": "it sits in the drawer while it runs",
+          "ok": true
+        },
+        {
+          "evidence": [
+            [
+              "agent",
+              "Agent · Reproduce goal-card flake · done in m:ss"
+            ],
+            [
+              "agent",
+              "Agent · Review hook path · done in m:ss"
+            ],
+            [
+              "agent",
+              "Agent · Check archive model · done in m:ss"
+            ],
+            [
+              "agent",
+              "Agent · Child review · done in m:ss"
+            ],
+            [
+              "agent",
+              "Agent · Crash review of every archive, restore and install path on both platforms and the test hosts · failed in m:ss"
+            ]
+          ],
+          "guard": "its line says it failed",
+          "ok": true
+        },
+        {
+          "evidence": true,
+          "guard": "the outcome and time stay inside the line",
+          "ok": true
+        }
+      ],
+      "step": "a spawned agent that crashes leaves a line saying so, its outcome clear of a long title"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "blocks": [],
             "drawer": {
               "agents": "1 agent",
@@ -393,6 +448,19 @@
         }
       ],
       "step": "an OpenCode subagent gets the same drawer and the same line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dock": "open",
+            "drawer": false
+          },
+          "guard": "its background agent shows in the chat and in no drawer",
+          "ok": true
+        }
+      ],
+      "step": "the Lead's composer has no drawer, and its transcript keeps the running block"
     }
   ]
 }
