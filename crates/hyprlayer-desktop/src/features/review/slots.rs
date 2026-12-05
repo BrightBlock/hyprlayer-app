@@ -37,7 +37,7 @@ impl Slot {
 }
 
 impl Render for Slot {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(tab) = self.tab.upgrade() else {
             return div();
         };
@@ -55,7 +55,7 @@ impl Render for Slot {
             .flex()
             .flex_col()
             .gap(zpx(8.))
-            .children(items.iter().map(|i| item(this, &self.tab, i, cx)))
+            .children(items.iter().map(|i| item(this, &self.tab, i, window, cx)))
     }
 }
 
@@ -70,7 +70,13 @@ pub fn act(
     }
 }
 
-pub fn item(tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, item: &Item, cx: &App) -> AnyElement {
+pub fn item(
+    tab: &ReviewTab,
+    weak: &WeakEntity<ReviewTab>,
+    item: &Item,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
     let Some(review) = tab.data(cx) else {
         return div().into_any_element();
     };
@@ -83,7 +89,7 @@ pub fn item(tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, item: &Item, cx: &App
             .notes
             .iter()
             .find(|n| n.id == *id)
-            .map(|note| note_conversation(tab, weak, review, note, replies, *outdated, cx))
+            .map(|note| note_conversation(tab, weak, review, note, replies, *outdated, window, cx))
             .unwrap_or_else(|| div().into_any_element()),
         Item::Thread {
             root,
@@ -92,7 +98,7 @@ pub fn item(tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, item: &Item, cx: &App
         } => model::group_threads(&review.comments)
             .iter()
             .find(|t| t.root.id == *root)
-            .map(|thread| thread_card(tab, weak, thread, *outdated, *context, false, cx))
+            .map(|thread| thread_card(tab, weak, thread, *outdated, *context, false, window, cx))
             .unwrap_or_else(|| div().into_any_element()),
         Item::Composer(c) => composer(tab, weak, c, cx),
     }
@@ -289,6 +295,7 @@ fn thread_card(
     outdated: bool,
     context: bool,
     embedded: bool,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let t = tokens(cx);
@@ -348,7 +355,7 @@ fn thread_card(
                     .relative()
                     .small()
                     .outline()
-                    .icon(icon(Key::Check, IconSize::Xs))
+                    .icon(icon(Key::Check, IconSize::Xs).for_control(IconSize::Sm, window))
                     .label(if resolved { "Resolved" } else { "Resolve" })
                     .loading(busy)
                     .on_click(act(weak, move |tab, _, cx| tab.resolve(&r2, !resolved, cx))),
@@ -500,6 +507,7 @@ fn note_conversation(
     note: &ReviewNote,
     replies: &[String],
     outdated: bool,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let t = tokens(cx);
@@ -564,7 +572,7 @@ fn note_conversation(
             .relative()
             .small()
             .outline()
-            .icon(icon(Key::Check, IconSize::Xs))
+            .icon(icon(Key::Check, IconSize::Xs).for_control(IconSize::Sm, window))
             .label(if resolved { "Resolved" } else { "Resolve" })
             .loading(tab.busy.contains(&note.id))
             .on_click(act(weak, move |tab, _, cx| {
@@ -602,6 +610,7 @@ fn note_conversation(
             th.root.current_line.is_none(),
             false,
             true,
+            window,
             cx,
         )
     });

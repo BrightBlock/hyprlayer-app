@@ -61,6 +61,34 @@ impl Axis {
     }
 }
 
+/// Places a row of evenly spaced dots (the keyboard's keys) a whole number of pixels apart about
+/// the middle one, as snapping each alone leaves uneven gaps. A pitch far from whole is left
+/// alone: rounding it would resize the row too much.
+fn even(shapes: &mut [Shape], x: &Axis) {
+    let mut at: Vec<f32> = shapes
+        .iter()
+        .filter_map(|shape| shape.dot.map(|dot| dot.centre.x))
+        .collect();
+    at.sort_by(f32::total_cmp);
+    at.dedup_by(|next, kept| *next - *kept < SAME);
+    if at.len() < 4 {
+        return;
+    }
+    let spacing = at[1] - at[0];
+    let pitch = spacing.round().max(1.0);
+    let regular = at.windows(2).all(|d| (d[1] - d[0] - spacing).abs() < SAME);
+    if !regular || (spacing - pitch).abs() > 0.34 {
+        return;
+    }
+    let middle = at.len() / 2;
+    let base = x.map(at[middle]);
+    for dot in shapes.iter_mut().filter_map(|shape| shape.dot.as_mut()) {
+        if let Some(index) = at.iter().position(|v| (*v - dot.centre.x).abs() < SAME) {
+            dot.column = Some(base + (index as f32 - middle as f32) * pitch);
+        }
+    }
+}
+
 /// `(coordinate, stroke width)` pairs along one axis.
 type Edges = Vec<(f32, f32)>;
 
@@ -78,6 +106,8 @@ struct Dot {
     centre: Point,
     width: f32,
     height: f32,
+    /// Where `even` put the centre across, when it did.
+    column: Option<f32>,
 }
 
 struct Pen {
@@ -114,6 +144,7 @@ impl Shape {
                 ),
                 width: bounds.width(),
                 height: bounds.height(),
+                column: None,
             }),
             segments: data.segments().collect(),
             fill: path.fill().map(|f| (f.opacity().get(), f.rule())),
@@ -165,7 +196,12 @@ impl Shape {
     fn write(&self, x: &Axis, y: &Axis, out: &mut String) {
         let at = |p: Point| {
             let (to_x, to_y) = match self.dot {
-                Some(Dot { centre: c, .. }) => (p.x + x.map(c.x) - c.x, p.y + y.map(c.y) - c.y),
+                Some(Dot {
+                    centre: c, column, ..
+                }) => (
+                    p.x + column.unwrap_or_else(|| x.map(c.x)) - c.x,
+                    p.y + y.map(c.y) - c.y,
+                ),
                 None => (x.map(p.x), y.map(p.y)),
             };
             format!("{to_x:.3} {to_y:.3}")
@@ -237,6 +273,7 @@ pub fn hint(svg: &[u8], side: u32) -> Option<Vec<u8>> {
     shapes(tree.root(), side_f / tree.size().width(), &mut found)?;
     let (xs, ys): (Vec<_>, Vec<_>) = found.iter().map(Shape::edges).unzip();
     let x = Axis::new(xs.concat(), side_f);
+    even(&mut found, &x);
     let y = Axis::new(ys.concat(), side_f);
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{side}\" height=\"{side}\" \
@@ -296,6 +333,18 @@ mod tests {
         let more = hinted(Key::More, Size::Sm, 14);
         assert_eq!(more.matches("<path d=\"M").count(), 3, "{more}");
         assert!(more.contains("M7.583 7.000"), "{more}");
+    }
+
+    #[test]
+    fn the_keyboards_keys_are_evenly_spaced() {
+        let keyboard = hinted(Key::Keyboard, Size::Sm, 14);
+        for x in [4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5] {
+            // Each dot is a 0.006px dash centred on a pixel.
+            assert!(
+                keyboard.contains(&format!("M{:.3} ", x - 0.003)),
+                "{x}: {keyboard}"
+            );
+        }
     }
 
     #[test]
