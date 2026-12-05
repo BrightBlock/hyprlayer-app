@@ -20,7 +20,7 @@ needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
-change outside that map runs the full tier. Validators run the same per PR or stack: `affected`, the compile gate and
+change outside that map runs the full tier. Where a change needs a validator, it runs the same per PR or stack: `affected`, the compile gate and
 any triggered TLA+. `scripts/e2e.sh full` runs once on main after a batch of stacks merges, not per stack (the release
 gate still runs its own): on macOS it runs everything but the gpui half on
 the Linux test host (Linux's gpui leg included), with that half here at the same time, fetches the reports into
@@ -148,8 +148,11 @@ shipped; check the bundle's contents.
 
 ### Merging
 
-Merge a PR or stack only once a validator has returned `verdict: promote` for its head;
-with that, no further approval is needed. `main` needs a PR and the `CLAAssistant` check
+A stack whose triggered TLA+ check passed at its tip, with the implementer's checks green, needs no
+validator: the passing run is the validation. A small PR with no TLA+ trigger (a UI fix, a one-liner, a test
+or docs cleanup) may merge once the Lead has read the diff and checked its logic. A larger change no TLA+
+check covers, or any PR the owner asks to have validated, needs a validator's `verdict: promote` for its
+head. Once validated, no further approval is needed. `main` needs a PR and the `CLAAssistant` check
 but no approving review, so squash with plain `gh pr merge`, pinned to the validated head:
 
 ```sh
