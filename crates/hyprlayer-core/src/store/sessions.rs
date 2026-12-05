@@ -1369,10 +1369,36 @@ impl Db {
         })
     }
 
+    /// A message no sender waits on is released wherever it is held: a Lead switch can move it
+    /// while the harness that was given it is still reading.
     pub fn release_held(&self, session_id: &str, nonce: &str) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "DELETE FROM held_messages WHERE session_id = ?1 AND nonce = ?2",
+                "DELETE FROM held_messages
+                  WHERE nonce = ?2 AND (session_id = ?1 OR sender IS NULL)",
+                params![session_id, nonce],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Moves what `author_id` told `from`, with no sender to tell, to `to`, as never resent.
+    pub fn reassign_held(&self, from: &str, to: &str, author_id: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE held_messages SET session_id = ?2, resent = 0
+                  WHERE session_id = ?1 AND author_id = ?3 AND sender IS NULL",
+                params![from, to, author_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// For a resend that never reached the harness, so it does not count as the one resend.
+    pub fn unmark_resent(&self, session_id: &str, nonce: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE held_messages SET resent = 0 WHERE session_id = ?1 AND nonce = ?2",
                 params![session_id, nonce],
             )?;
             Ok(())
