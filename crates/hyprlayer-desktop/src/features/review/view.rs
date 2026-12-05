@@ -945,13 +945,17 @@ fn strip(
     let tab = |key: &'static str, label: String, count: Option<String>, to: Showing| {
         let id = format!("review-tab:{key}");
         let active = showing == to;
+        // Tauri parts the two with a text space, which a flex gap overshoots.
+        let label = match count {
+            Some(_) => format!("{label}\u{a0}"),
+            None => label,
+        };
         tracked(
             id.clone(),
             div()
                 .id(SharedString::from(id))
                 .relative()
                 .flex()
-                .gap(zpx(4.))
                 .px(zpx(8.))
                 .py(zpx(4.))
                 .rounded(zpx(6.))
