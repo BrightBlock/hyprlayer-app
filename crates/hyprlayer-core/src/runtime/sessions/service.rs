@@ -2416,6 +2416,7 @@ impl SessionService<'_> {
                     model,
                     effort,
                     chrome: claude_cfg.chrome_enabled,
+                    auto_compact_window: session.lead.then_some(lead::CLAUDE_AUTO_COMPACT_WINDOW),
                     agent,
                     append_system_prompt: review_notes
                         .then(|| pipeline::review_notes_instruction(&session.workstream_id)),

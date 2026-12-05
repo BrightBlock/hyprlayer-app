@@ -107,6 +107,10 @@ pub fn refresh_retired_rules(rules: &mut [GuardrailRule]) -> bool {
     changed
 }
 
+/// A claude Lead's `--autocompact`: today's `auto` window on 1M models, pinned since claude may
+/// change what `auto` means. A user's `CLAUDE_CODE_AUTO_COMPACT_WINDOW` still wins.
+pub const CLAUDE_AUTO_COMPACT_WINDOW: u32 = 400_000;
+
 /// Names the Lead's scratch folder to its shell.
 pub const LEAD_SCRATCH_ENV: &str = "HYPRLAYER_LEAD_SCRATCH";
 

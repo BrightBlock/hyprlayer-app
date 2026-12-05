@@ -652,7 +652,7 @@ fn gpui_board_lead() {
             && answered
             && full
             && compacted.len() == 1
-            && compacted[0].1 == "Context compacted · 167k before"
+            && compacted[0].1 == "Context compacted · 167.0k before"
             && !painted(&d, "handoff:banner")
             && d["session"]["composer"]["handoff"].is_null(),
         json!({ "turn": turn, "full": full, "handoff": d["session"]["composer"]["handoff"] }),
