@@ -134,6 +134,7 @@ pub struct HostState {
     /// Every session's tasks panel, folded to its header.
     pub tasks_collapsed: bool,
     /// The sessions whose subagent drawer is expanded.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub expanded_drawers: std::collections::BTreeSet<String>,
     pub lead: crate::features::lead::state::Dock,
     pub tabs: BTreeMap<String, WsTabs>,

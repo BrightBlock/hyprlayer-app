@@ -66,30 +66,29 @@
             "redraws": 0,
             "settling": 3
           },
-          "guard": "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
+          "guard": "with Explore still running and no turn running, twenty frames ask for no view redraw",
           "ok": true
         },
         {
           "evidence": {
-            "following": true,
-            "hidden": true,
+            "drawer": "Survey callers",
             "listOpen": false,
             "listed": true,
-            "shown": true
+            "open": true
           },
-          "guard": "with Explore scrolled out of view, its row in the composer's background list closes the list and brings Explore into view",
+          "guard": "Explore's row in the composer's background list closes the list and opens it in the drawer",
           "ok": true
         },
         {
           "evidence": {
-            "after": false,
-            "before": true
+            "absentWhileRunning": true,
+            "left": "agent"
           },
-          "guard": "the Explore subagent shows running after its launch ack, and stops once its task ends",
+          "guard": "Explore stays out of the transcript while it runs, and leaves one line once its task ends",
           "ok": true
         }
       ],
-      "step": "a turn of every kind: the subagent runs in the background until its task ends"
+      "step": "a turn of every kind: the subagent runs in the drawer until its task ends"
     },
     {
       "guards": [
