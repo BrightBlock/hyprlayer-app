@@ -216,6 +216,29 @@
       "guards": [
         {
           "evidence": {
+            "full": true,
+            "handoff": null,
+            "turn": [
+              [
+                "compact",
+                "Context compacted · 167.0k before"
+              ],
+              [
+                "assistant",
+                "counter is 5"
+              ]
+            ]
+          },
+          "guard": "one collapsed compaction line, the reply after it, and no banner on the Lead's composer",
+          "ok": true
+        }
+      ],
+      "step": "a Lead turn that auto-compacts and ends past 60% full shows one Context compacted line, its reply and no handoff banner"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "leadCard": {
               "answer": "answer below ↓",
               "line": "Ship it?"
