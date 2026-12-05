@@ -361,12 +361,24 @@ impl WorktreeManager {
             detail: "worktree path is not valid UTF-8".into(),
         })?;
         let overlay = self.child_env().await;
-        let no_checkout: &[&str] = match hooks {
-            Hooks::Run => &[],
-            Hooks::Skip => &["--no-checkout"],
+        let (off, no_checkout): (Vec<String>, &[&str]) = match hooks {
+            Hooks::Run => (Vec::new(), &[]),
+            Hooks::Skip => {
+                let declared = git_in(
+                    git,
+                    project_repo,
+                    &["config", "--null", "--get-regexp", r"^hook\."],
+                    &overlay,
+                )
+                .run_unchecked()
+                .await?;
+                (hooks_off(&declared.stdout), &["--no-checkout"])
+            }
         };
-        let args: Vec<&str> = ["worktree", "add"]
-            .into_iter()
+        let args: Vec<&str> = off
+            .iter()
+            .map(String::as_str)
+            .chain(["worktree", "add"])
             .chain(no_checkout.iter().copied())
             .chain(extra.iter().copied())
             .chain([path_str, committish])
@@ -384,13 +396,18 @@ impl WorktreeManager {
             )
             .run_unchecked()
             .await?;
-            let unhooked: Vec<String> = untrusted_filters(&drivers.stdout)
-                .into_iter()
-                .flat_map(|setting| ["-c".to_string(), setting])
+            let unhooked: Vec<String> = off
+                .iter()
+                .cloned()
+                .chain(
+                    untrusted_filters(&drivers.stdout)
+                        .into_iter()
+                        .flat_map(|setting| ["-c".to_string(), setting]),
+                )
                 .chain(["-c", "core.fsmonitor=false"].map(str::to_string))
                 .chain(["read-tree", "--reset", "-u", "HEAD"].map(str::to_string))
                 .collect();
-            // Fills the worktree as checkout would, but read-tree runs no hook.
+            // Fills the worktree as checkout would, without checkout's post-checkout hook.
             let unhooked: Vec<&str> = unhooked.iter().map(String::as_str).collect();
             git_in(git, path, &unhooked, &overlay)
                 .timeout(Duration::from_secs(120))
@@ -747,6 +764,33 @@ pub fn ensure_removable(worktree: &Path, base_branch: &str, branch: &str) -> Res
         });
     }
     Ok(())
+}
+
+/// `-c` arguments that turn off every hook, from the hooks folder or declared in config, given
+/// `git config --null --get-regexp '^hook\.'`. Git still runs `reference-transaction` and
+/// `post-index-change` with no checkout, in the new worktree.
+fn hooks_off(listing: &str) -> Vec<String> {
+    let declared: std::collections::BTreeSet<&str> = listing
+        .split_terminator('\0')
+        .filter_map(|entry| {
+            entry
+                .split_once('\n')
+                .map_or(Some(entry), |(key, _)| Some(key))
+        })
+        .filter_map(|key| {
+            key.strip_prefix("hook.")?
+                .rsplit_once('.')
+                .map(|(name, _)| name)
+        })
+        .collect();
+    std::iter::once("core.hooksPath=/dev/null".to_string())
+        .chain(
+            declared
+                .into_iter()
+                .map(|name| format!("hook.{name}.enabled=false")),
+        )
+        .flat_map(|setting| ["-c".to_string(), setting])
+        .collect()
 }
 
 /// The settings that turn off every smudge filter but stock Git LFS, from `git config --null
@@ -1326,6 +1370,23 @@ pub fn slug_stem(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_hook_a_lead_could_reach_is_off() {
+        let listing = "hook.lint.command\nsh .husky/lint\0hook.lint.event\npost-index-change\0hook.a.b.event\nreference-transaction\0";
+        assert_eq!(
+            hooks_off(listing),
+            [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "hook.a.b.enabled=false",
+                "-c",
+                "hook.lint.enabled=false",
+            ]
+        );
+        assert_eq!(hooks_off(""), ["-c", "core.hooksPath=/dev/null"]);
+    }
 
     #[test]
     fn only_stock_lfs_smudges_a_worktree_a_lead_chose() {
