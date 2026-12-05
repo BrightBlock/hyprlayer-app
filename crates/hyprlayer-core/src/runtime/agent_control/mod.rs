@@ -40,6 +40,7 @@ use crate::settings::AgentControlSettings;
 pub use lead_sandbox::Unconfined;
 use pty_agents::PtySnapshot;
 pub use tokens::{AgentIdentity, AgentTokens, TokenGuard};
+pub(crate) use wake::author as notice_author;
 
 /// How far a descendant check climbs; lineage is far shallower than this.
 const LINEAGE_WALK: usize = 64;

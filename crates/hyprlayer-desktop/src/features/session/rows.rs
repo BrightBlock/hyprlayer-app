@@ -13,6 +13,8 @@ use regex::Regex;
 use serde::Serialize;
 
 use super::background;
+use super::subagents::Left;
+use super::subagents::Lines;
 use super::tools::{self, Explore, Naming, ResultLine};
 
 /// `TAIL_ITEMS` in `TranscriptView.tsx`: the newest top-level items a session opens on.
@@ -36,6 +38,8 @@ pub struct Ctx<'a> {
     pub auth_open: Option<&'a str>,
     /// A compaction is running: its pending line ends the transcript.
     pub compacting: bool,
+    /// The calls whose subagents the composer's drawer owns.
+    pub agents: Option<&'a Lines>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -88,6 +92,12 @@ pub enum Body {
         tool: Tool,
         tools: usize,
         running: bool,
+        children: Vec<Row>,
+    },
+    /// A finished subagent's one line, which opens on its calls and result.
+    Agent {
+        left: Left,
+        tool: Tool,
         children: Vec<Row>,
     },
     Plan(Plan),
@@ -266,6 +276,7 @@ impl Row {
             Body::Tool(_) => "tool",
             Body::Group { .. } => "group",
             Body::Subagent { .. } => "subagent",
+            Body::Agent { .. } => "agent",
             Body::Plan(_) => "plan",
             Body::Permission(_) => "permission",
             Body::Error { .. } => "error",
@@ -320,6 +331,7 @@ impl Row {
             Body::Tool(t) => tool_summary(t),
             Body::Group { label, members, .. } => format!("{label} ({} rows)", members.len()),
             Body::Subagent { tool, tools, .. } => format!("{} · {tools} tools", tool_summary(tool)),
+            Body::Agent { left, .. } => left.text(),
             Body::Plan(p) => p.title.clone(),
             Body::Permission(p) => format!("{} {} · {:?}", p.label, p.summary, p.ask),
             Body::Error { detail, .. } => detail.clone(),
@@ -524,13 +536,29 @@ fn visible(item: &TranscriptItem) -> bool {
 impl<'a> Fold<'a> {
     /// Subagents and plan cards never fold into a group.
     fn keep_out(&self, item: &TranscriptItem) -> bool {
-        tool_use_id(item)
-            .is_some_and(|id| self.children.contains_key(id) || self.plans.contains_key(id))
+        tool_use_id(item).is_some_and(|id| {
+            self.children.contains_key(id)
+                || self.plans.contains_key(id)
+                || self.agent(id).is_some()
+        })
+    }
+
+    fn agent(&self, tool: &str) -> Option<&Option<Left>> {
+        self.ctx.agents.and_then(|lines| lines.get(tool))
+    }
+
+    /// A running subagent lives in the drawer alone.
+    fn in_drawer(&self, item: &TranscriptItem) -> bool {
+        tool_use_id(item).is_some_and(|id| matches!(self.agent(id), Some(None)))
     }
 
     /// `ItemList`: a subagent's runs fold whole; the main list folds only read/search runs.
     fn list(&self, items: &[&'a TranscriptItem], fold_tools: bool) -> Vec<Row> {
-        let shown: Vec<&TranscriptItem> = items.iter().copied().filter(|it| visible(it)).collect();
+        let shown: Vec<&TranscriptItem> = items
+            .iter()
+            .copied()
+            .filter(|it| visible(it) && !self.in_drawer(it))
+            .collect();
         let units = if fold_tools {
             self.units(&shown)
         } else {
@@ -788,7 +816,25 @@ impl<'a> Fold<'a> {
                 skill_body,
                 ..
             } => {
-                if let Some(kids) = self.children.get(tool_use_id.as_str()) {
+                if let Some(Some(left)) = self.agent(tool_use_id) {
+                    // A backgrounded call's result is only its launch ack.
+                    let ack = background::is_spawn(name, input);
+                    let tool = self.tool(item)?;
+                    Body::Agent {
+                        left: left.clone(),
+                        tool: Tool {
+                            result: result
+                                .clone()
+                                .filter(|r| r.is_error || !ack)
+                                .and(tool.result),
+                            ..tool
+                        },
+                        children: self
+                            .children
+                            .get(tool_use_id.as_str())
+                            .map_or_else(Vec::new, |kids| self.list(kids, true)),
+                    }
+                } else if let Some(kids) = self.children.get(tool_use_id.as_str()) {
                     let tool = self.tool(item)?;
                     let running = self.background.contains(tool_use_id)
                         || (self.ctx.busy && result.is_none());
@@ -1252,7 +1298,9 @@ pub fn mounted_ids(rows: &[Row]) -> HashSet<String> {
             out.insert(row.id.clone());
             match &row.body {
                 Body::Group { members, .. } => walk(members, out),
-                Body::Subagent { children, .. } => walk(children, out),
+                Body::Subagent { children, .. } | Body::Agent { children, .. } => {
+                    walk(children, out)
+                }
                 _ => {}
             }
         }

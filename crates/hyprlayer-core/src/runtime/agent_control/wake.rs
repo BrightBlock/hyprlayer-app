@@ -33,6 +33,8 @@ const DEFAULT_TIMEOUT_MS: u32 = 3_600_000;
 const POLL: Duration = Duration::from_secs(60);
 // ponytail: a fixed retry while an idle PTY caller refuses a paste; no event says when its input clears.
 const RECHECK: Duration = Duration::from_secs(2);
+/// Seconds before each try at a held notice; one still unsent after the last waits for a relaunch.
+const NOTICE_TRIES: [u64; 6] = [0, 1, 5, 30, 120, 600];
 
 #[derive(Default)]
 pub(crate) struct Wakes {
@@ -192,6 +194,36 @@ impl AgentControlService<'_> {
                 return;
             }
             waiter.run(cancelled).await
+        });
+    }
+
+    /// Sends `session_id` the notices it holds, at a turn boundary.
+    pub(crate) fn deliver_notices(&self, session_id: String) {
+        self.deliver_notices_from(session_id, 0);
+    }
+
+    /// For a notice its harness just refused: the same, after a wait.
+    pub(crate) fn retry_notices(&self, session_id: String) {
+        self.deliver_notices_from(session_id, 1);
+    }
+
+    fn deliver_notices_from(&self, session_id: String, first_try: usize) {
+        let runtime = self.runtime.handle.clone();
+        let settings = self.runtime.settings.clone();
+        tokio::spawn(async move {
+            for wait in &NOTICE_TRIES[first_try..] {
+                tokio::time::sleep(Duration::from_secs(*wait)).await;
+                if settings.get().await.agent_control.level == AgentControlLevel::Off {
+                    return;
+                }
+                let Some(waiter) = Waiter::for_notices(&runtime, &session_id).await else {
+                    return;
+                };
+                if waiter.send_notices().await {
+                    return;
+                }
+            }
+            tracing::warn!("session {session_id}: its held notices wait for its next relaunch");
         });
     }
 
@@ -868,7 +900,7 @@ async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &
     held::keep_for_relaunch(rt, session_id, text, author()).await;
 }
 
-pub(super) fn author() -> ClientRef {
+pub(crate) fn author() -> ClientRef {
     ClientRef {
         client_id: format!("{}hyprlayer", ClientRef::AGENT_PREFIX),
         device: "hyprlayer".into(),
@@ -1259,6 +1291,53 @@ impl Waiter {
         self.deliver(text).await;
     }
 
+    /// `None` once the runtime or the session is gone.
+    async fn for_notices(runtime: &Weak<HyprlayerRuntime>, session_id: &str) -> Option<Self> {
+        let rt = runtime.upgrade()?;
+        // Before the session is looked at, so no turn end after that is missed.
+        let events = rt.events.subscribe();
+        let session = rt.sessions().get(session_id).await.ok().flatten()?;
+        let workstream = rt.workstreams().find(&session.workstream_id).await.ok()?;
+        Some(Waiter {
+            runtime: runtime.clone(),
+            caller: AgentCaller::Session {
+                session_id: session.id,
+            },
+            project: workstream.project_path,
+            wake: Wake {
+                id: uuid::Uuid::new_v4().to_string(),
+                condition: WakeCondition::After { secs: 0 },
+                deadline_ms: now_ms(),
+            },
+            deadline: Instant::now(),
+            waited_secs: 0,
+            watch: Watch::Timer,
+            events,
+            notice: true,
+        })
+    }
+
+    /// False when a later try could still send what the caller holds.
+    async fn send_notices(mut self) -> bool {
+        let ready = self.caller_ready().await;
+        let _switch = self.wait_out_lead_switch().await;
+        // A switch moved the rows to the successor, which delivers them itself.
+        if self.successor().await.is_some() {
+            return true;
+        }
+        let Some(rt) = self.runtime.upgrade() else {
+            return true;
+        };
+        let session_id = self.caller.id();
+        if !ready {
+            if let Err(e) = rt.agent_control().revive_spawner(session_id).await {
+                tracing::warn!("session {session_id}: not resumed for its held notices: {e}");
+                return false;
+            }
+        }
+        held::send_notices(&rt, session_id).await
+    }
+
     fn clear(&self) {
         if let Some(rt) = self.runtime.upgrade() {
             rt.wakes.clear(self.caller.id());
@@ -1374,8 +1453,9 @@ mod tests {
             std::fs::write(
                 &path,
                 format!(
-                    "#!/bin/sh\n[ \"$1\" = --version ] && echo '{version} (Claude Code)' && exit 0\nwhile IFS= read -r line; do\nprintf '%s\\n' \"$line\" >> '{}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}}'\ndone\n",
-                    log.display()
+                    "#!/bin/sh\n[ \"$1\" = --version ] && echo '{version} (Claude Code)' && exit 0\nwhile IFS= read -r line; do\nprintf '%s\\n' \"$line\" >> '{}'\n[ -e '{}' ] && continue\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}}'\ndone\n",
+                    log.display(),
+                    root.join("busy").display()
                 ),
             )
             .unwrap();
@@ -1446,6 +1526,24 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             true
+        }
+
+        fn restart_from(rt: &HyprlayerRuntime, root: &Path, after: &Path) {
+            let (data, config) = (after.join("app-data"), after.join("app-config"));
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::create_dir_all(&config).unwrap();
+            let db = data.join("hyprlayer.db").display().to_string();
+            rt.db
+                .with(|conn| conn.execute("VACUUM INTO ?1", [db]))
+                .unwrap();
+            for entry in std::fs::read_dir(root.join("app-config")).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_file() {
+                    std::fs::copy(entry.path(), config.join(entry.file_name())).unwrap();
+                }
+            }
+            let thoughts = "hyprlayer-config.json";
+            std::fs::copy(root.join(thoughts), after.join(thoughts)).unwrap();
         }
 
         fn heard(root: &Path) -> usize {
@@ -1524,6 +1622,77 @@ mod tests {
                 eventually(|| heard(root.path()) > 0).await,
                 "the report never reached the Lead"
             );
+            assert_eq!(heard(root.path()), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_report_outlives_a_restart_during_the_successors_first_turn() {
+            let root = tempfile::tempdir().unwrap();
+            let (rt, project) = exited_lead(root.path()).await;
+            rt.db
+                .with(|conn| conn.execute("UPDATE sessions SET harness = 'codex'", []))
+                .unwrap();
+            let control = rt.agent_control();
+            let lead = AgentCaller::Session {
+                session_id: "lead".into(),
+            };
+            control.notify_spawner(lead, project.clone(), REPORT.into());
+            assert!(
+                eventually(|| !rt.db.held_messages("lead").unwrap().is_empty()).await,
+                "the report was not kept"
+            );
+
+            claude(root.path(), "9.0.0");
+            std::fs::write(root.path().join("busy"), "").unwrap();
+            rt.binaries.redetect().await;
+            control
+                .set_lead_harness(&project, Harness::Claude)
+                .await
+                .unwrap();
+            rt.settings
+                .update(|s| {
+                    let mut lead = s.agent_control.lead();
+                    lead.enabled = true;
+                    s.agent_control.lead = Some(lead);
+                })
+                .await
+                .unwrap();
+            let successor = control
+                .send_session_message("lead", "carry on", &[], None, None, Default::default())
+                .await
+                .unwrap()
+                .expect("a successor");
+            assert!(
+                eventually(|| std::fs::read_to_string(root.path().join("input"))
+                    .is_ok_and(|t| t.contains("carry on")))
+                .await,
+                "the successor never started its first turn"
+            );
+            assert_eq!(heard(root.path()), 0, "the report cut into the first turn");
+
+            // The server dies here: a second one starts from what reached disk.
+            std::fs::remove_file(root.path().join("busy")).unwrap();
+            let after = tempfile::tempdir().unwrap();
+            restart_from(&rt, root.path(), after.path());
+            let again =
+                test_runtime_with_path(after.path(), Some(root.path().join("bin").into())).await;
+            crate::runtime::sessions::held::sweep_after_restart(&again).await;
+            again
+                .db
+                .with(|conn| conn.execute("UPDATE sessions SET claude_session_id = 'conv-2'", []))
+                .unwrap();
+            again.db.settle_session(&successor).unwrap();
+            again
+                .agent_control()
+                .revive_session(&successor)
+                .await
+                .unwrap();
+
+            assert!(
+                eventually(|| heard(root.path()) > 0).await,
+                "the report was lost with the restart"
+            );
+            assert!(eventually(|| again.db.held_messages(&successor).unwrap().is_empty()).await);
             assert_eq!(heard(root.path()), 1);
         }
     }

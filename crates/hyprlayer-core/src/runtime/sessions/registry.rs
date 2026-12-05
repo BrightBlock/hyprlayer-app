@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -9,6 +9,8 @@ use crate::claude::PermissionMode;
 struct LiveSession {
     driver: Arc<dyn AgentDriver>,
     permission_mode: Option<PermissionMode>,
+    /// Nonces of the held messages this harness has been given.
+    handed: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -33,6 +35,7 @@ impl SessionRegistry {
             LiveSession {
                 driver,
                 permission_mode,
+                handed: HashSet::new(),
             },
         );
     }
@@ -48,6 +51,24 @@ impl SessionRegistry {
 
     pub async fn get(&self, id: &str) -> Option<Arc<dyn AgentDriver>> {
         self.live.lock().await.get(id).map(|s| s.driver.clone())
+    }
+
+    /// Gives `nonce` to `driver`; false when that harness already has it. One the registry no
+    /// longer holds claims nothing: its send fails or is recovered.
+    pub(crate) async fn claim(&self, id: &str, driver: &Arc<dyn AgentDriver>, nonce: &str) -> bool {
+        self.live
+            .lock()
+            .await
+            .get_mut(id)
+            .filter(|s| Arc::ptr_eq(&s.driver, driver))
+            .is_none_or(|s| s.handed.insert(nonce.to_string()))
+    }
+
+    /// For a message the harness refused or dropped, so it may be given it again.
+    pub(crate) async fn unclaim(&self, id: &str, nonce: &str) {
+        if let Some(session) = self.live.lock().await.get_mut(id) {
+            session.handed.remove(nonce);
+        }
     }
 
     pub async fn permission_mode(&self, id: &str) -> Option<PermissionMode> {

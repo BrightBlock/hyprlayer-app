@@ -166,6 +166,7 @@ impl Run {
             harness_label: harness_label(Some(Harness::Claude)),
             auth_open: store::open_auth_prompt(folded),
             compacting: false,
+            agents: None,
         };
         rows::build(&folded.items, None, None, ctx).rows
     }

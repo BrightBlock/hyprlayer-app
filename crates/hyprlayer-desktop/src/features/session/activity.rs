@@ -12,7 +12,7 @@ use hyprlayer_client::session::transcript::{
     has_pending_permission, is_terminal, ItemKind, TranscriptItem,
 };
 use hyprlayer_core::models::RelaunchReason;
-use hyprlayer_core::SessionState;
+use hyprlayer_core::{Harness, SessionState};
 use hyprlayer_ui::brand::hyprlayer_mark;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -336,7 +336,9 @@ pub fn status(entry: Option<&SessionEntry>, clock: &Clock, ctx: Ctx) -> Option<A
     }
     let last = clock.last?;
     // Held until the follow-up turn ends, not until the task does, so it doesn't flash "done".
-    if let Some(waiting) = last.waiting.filter(|_| clock.wait_since.is_some()) {
+    // Codex opens no follow-up, so there the wait ends with the task.
+    let held = entry.harness != Some(Harness::Codex) || Pending::of(&clock.tasks).is_some();
+    if let Some(waiting) = last.waiting.filter(|_| clock.wait_since.is_some() && held) {
         return Some(quiet(waiting.label(), None));
     }
     let shells = clock
@@ -598,4 +600,59 @@ fn recap_line(recap: &str, ink: Hsla) -> StyledText {
             },
         ),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::session::store::tests::restored;
+    use hyprlayer_models::SessionEvent;
+
+    fn label(harness: Harness) -> Option<String> {
+        let events = vec![
+            SessionEvent::ToolUse {
+                id: "a".into(),
+                name: "Task".into(),
+                input: "{}".into(),
+                parent_id: None,
+            },
+            SessionEvent::ToolResult {
+                tool_use_id: "a".into(),
+                content: "Sub-agent started".into(),
+                is_error: false,
+                parent_id: None,
+            },
+        ];
+        let mut entry = restored(events.clone(), false);
+        (entry.live, entry.harness) = (true, Some(harness));
+        let waiting = Clock::default().next(&entry, 10_000.);
+        let mut done = events;
+        done.push(SessionEvent::BackgroundTaskUpdate {
+            task_id: "t".into(),
+            tool_use_id: Some("a".into()),
+            status: "completed".into(),
+        });
+        entry.view = restored(done, false).view;
+        let after = waiting.next(&entry, 20_000.);
+        let ctx = Ctx {
+            harness: harness.as_str(),
+            naming: Naming::default(),
+            started: true,
+        };
+        status(Some(&entry), &after, ctx).map(|a| a.label)
+    }
+
+    #[test]
+    fn a_codex_subagents_end_clears_the_wait_no_turn_will() {
+        let said = label(Harness::Codex).unwrap_or_default();
+        assert!(!said.starts_with("Waiting for"), "{said}");
+    }
+
+    #[test]
+    fn claude_holds_the_wait_for_its_follow_up_turn() {
+        assert_eq!(
+            label(Harness::Claude).as_deref(),
+            Some("Waiting for 1 background agent to finish")
+        );
+    }
 }

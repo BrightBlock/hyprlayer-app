@@ -158,6 +158,63 @@ impl Translator {
         }
     }
 
+    /// A subagent session's tool calls, under the call that launched it.
+    pub fn child(&mut self, session: &str, ev: &OcEvent) -> Vec<SessionEvent> {
+        let tool = matches!(
+            ev.kind.as_str(),
+            "session.tool.input.started"
+                | "session.tool.called"
+                | "session.tool.success"
+                | "session.tool.failed"
+        );
+        let Some(launch) = self.tasks.get(session).filter(|_| tool).cloned() else {
+            return Vec::new();
+        };
+        let mut out = self.child_question(ev).unwrap_or_else(|| self.content(ev));
+        for event in &mut out {
+            if let SessionEvent::ToolUse { parent_id, .. }
+            | SessionEvent::ToolResult { parent_id, .. } = event
+            {
+                *parent_id = Some(launch.clone());
+            }
+        }
+        out
+    }
+
+    /// A subagent's question keeps its call, which is all that ties the form to the subagent.
+    fn child_question(&mut self, ev: &OcEvent) -> Option<Vec<SessionEvent>> {
+        let id = ev.str("id");
+        self.tool_names.get(id).filter(|name| *name == "question")?;
+        let key = match ev.kind.as_str() {
+            "session.tool.called" => format!("u:{id}"),
+            "session.tool.success" | "session.tool.failed" => format!("o:{id}"),
+            _ => return None,
+        };
+        if !self.shown.insert(key) {
+            return Some(Vec::new());
+        }
+        let event = match ev.kind.as_str() {
+            "session.tool.called" => SessionEvent::ToolUse {
+                id: id.to_string(),
+                name: "AskUserQuestion".into(),
+                input: ev
+                    .data
+                    .get("input")
+                    .cloned()
+                    .unwrap_or(json!({}))
+                    .to_string(),
+                parent_id: None,
+            },
+            kind => SessionEvent::ToolResult {
+                tool_use_id: id.to_string(),
+                content: content_text(ev.data.get("content")),
+                is_error: kind == "session.tool.failed",
+                parent_id: None,
+            },
+        };
+        Some(vec![event])
+    }
+
     /// A stored assistant message, as a read-back after a gap in the stream sees it.
     pub fn replay(&mut self, message: &Value) -> Vec<SessionEvent> {
         let id = message
@@ -334,11 +391,29 @@ impl Translator {
             return Vec::new();
         };
         let status = attribute(head, "state").unwrap_or("completed");
-        vec![SessionEvent::BackgroundTaskUpdate {
-            task_id: child.to_string(),
-            tool_use_id: self.tasks.get(child).cloned(),
-            status: status.to_string(),
-        }]
+        let launch = self.tasks.get(child).cloned();
+        let result = text
+            .split_once('>')
+            .map(|(_, body)| {
+                body.trim_end()
+                    .trim_end_matches("</background-result>")
+                    .trim()
+            })
+            .filter(|body| !body.is_empty() && launch.is_some())
+            .map(|body| SessionEvent::AssistantText {
+                text: body.to_string(),
+                parent_id: launch.clone(),
+                injected: false,
+                auth_required: false,
+            });
+        result
+            .into_iter()
+            .chain([SessionEvent::BackgroundTaskUpdate {
+                task_id: child.to_string(),
+                tool_use_id: launch,
+                status: status.to_string(),
+            }])
+            .collect()
     }
 }
 
@@ -699,6 +774,56 @@ mod tests {
     }
 
     #[test]
+    fn a_subagents_tool_calls_sit_under_the_call_that_launched_it() {
+        let mut t = Translator::default();
+        t.note_task("c1", Some(&json!({ "sessionID": "ses_child" })));
+        let ev = OcEvent::new;
+        t.child(
+            "ses_child",
+            &ev(
+                "session.tool.input.started",
+                json!({ "id": "k1", "name": "shell" }),
+            ),
+        );
+        let used = t.child(
+            "ses_child",
+            &ev(
+                "session.tool.called",
+                json!({ "id": "k1", "input": { "command": "ls" } }),
+            ),
+        );
+        assert!(
+            matches!(&used[..], [SessionEvent::ToolUse { name, parent_id, .. }]
+            if name == "Bash" && parent_id.as_deref() == Some("c1"))
+        );
+        let text = ev("session.text.ended", json!({ "text": "hidden" }));
+        assert!(t.child("ses_child", &text).is_empty());
+    }
+
+    #[test]
+    fn a_subagents_question_is_a_call_under_its_launch() {
+        let mut t = Translator::default();
+        t.note_task("c1", Some(&json!({ "sessionID": "ses_child" })));
+        let mut child = |kind: &str, data: Value| t.child("ses_child", &OcEvent::new(kind, data));
+        child(
+            "session.tool.input.started",
+            json!({ "id": "q1", "name": "question" }),
+        );
+        let asked = child("session.tool.called", json!({ "id": "q1", "input": {} }));
+        assert!(
+            matches!(&asked[..], [SessionEvent::ToolUse { id, name, parent_id, .. }]
+            if id == "q1" && name == "AskUserQuestion" && parent_id.as_deref() == Some("c1")),
+            "{asked:?}"
+        );
+        let answered = child("session.tool.success", json!({ "id": "q1", "content": [] }));
+        assert!(
+            matches!(&answered[..], [SessionEvent::ToolResult { tool_use_id, parent_id, is_error: false, .. }]
+            if tool_use_id == "q1" && parent_id.as_deref() == Some("c1")),
+            "{answered:?}"
+        );
+    }
+
+    #[test]
     fn a_subagent_is_a_background_task_its_result_closes() {
         let mut x = Translator::default();
         x.content(&ev(
@@ -729,16 +854,21 @@ mod tests {
             } } }),
         ));
         match &result[..] {
-            [SessionEvent::BackgroundTaskUpdate {
+            [SessionEvent::AssistantText {
+                text,
+                parent_id: Some(parent),
+                ..
+            }, SessionEvent::BackgroundTaskUpdate {
                 task_id,
                 tool_use_id,
                 status,
             }] => {
+                assert_eq!((text.as_str(), parent.as_str()), ("hello", "c1"));
                 assert_eq!(task_id, "ses_child");
                 assert_eq!(tool_use_id.as_deref(), Some("c1"));
                 assert_eq!(status, "completed");
             }
-            other => panic!("expected one BackgroundTaskUpdate, got {other:?}"),
+            other => panic!("expected the reply, then the update, got {other:?}"),
         }
         let user = ev(
             "session.inbox.enqueued",

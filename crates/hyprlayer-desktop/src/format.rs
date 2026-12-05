@@ -44,6 +44,16 @@ pub fn elapsed(ms: f64) -> String {
     }
 }
 
+/// A subagent's run, as a stopwatch reads: `2:41`, `1:02:05`.
+pub fn stopwatch(ms: f64) -> String {
+    let seconds = (ms.max(0.) / 1000.) as u64;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match hours {
+        0 => format!("{minutes}:{seconds:02}"),
+        _ => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
+}
+
 /// `formatRunningElapsed`: whole seconds under a minute, as a ticking clock shows them.
 pub fn running_elapsed(ms: f64) -> String {
     match ms.max(0.) / 1000. {

@@ -388,7 +388,7 @@ async fn validate(
     let mut guard = KillOnDrop(sessions.live_driver(&session_id).await);
 
     let idle = idle_probe(runtime.session_actors.clone(), session_id.clone());
-    let mut state = IterationWatch::new(&nonce, QUIET);
+    let mut state = IterationWatch::new(&nonce, QUIET).for_harness(run.harness);
     let deadline = tokio::time::Instant::now() + VALIDATION_TIMEOUT;
     let cancelled = loop {
         tokio::select! {

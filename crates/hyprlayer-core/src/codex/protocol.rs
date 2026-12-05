@@ -122,6 +122,12 @@ pub enum ApprovalKind {
     Legacy,
 }
 
+struct ChildAgent {
+    /// The spawn call's id, which the sub-agent's own tool calls sit under.
+    call: String,
+    running: bool,
+}
+
 #[derive(Default)]
 pub struct Translator {
     root_thread_id: Option<String>,
@@ -134,6 +140,8 @@ pub struct Translator {
     // Child transcript events stay hidden, but file-change approvals omit the
     // proposed patch and need the preceding item/started payload for context.
     child_file_change_inputs: HashMap<(String, String), Map<String, Value>>,
+    /// Spawned sub-agents by their thread id.
+    children: HashMap<String, ChildAgent>,
     context_window_sent: bool,
     /// The thread's last reported total; `thread/resume` reports it again.
     pub thread_tokens: Option<u32>,
@@ -349,7 +357,7 @@ impl Translator {
                     }];
                 }
             }
-            return Vec::new();
+            return self.child_notification(method, p);
         }
         match method {
             "turn/started" => {
@@ -509,7 +517,7 @@ impl Translator {
                 }
                 vec![SessionEvent::PermissionAsk {
                     request_id,
-                    tool_use_id: gated_call(p),
+                    tool_use_id: self.gated_call(p),
                     tool_name: "Bash".into(),
                     input: Value::Object(input).to_string(),
                 }]
@@ -527,7 +535,7 @@ impl Translator {
                 }
                 vec![SessionEvent::PermissionAsk {
                     request_id,
-                    tool_use_id: gated_call(p),
+                    tool_use_id: self.gated_call(p),
                     tool_name: "Edit".into(),
                     input: Value::Object(input).to_string(),
                 }]
@@ -546,7 +554,7 @@ impl Translator {
                 );
                 vec![SessionEvent::PermissionAsk {
                     request_id,
-                    tool_use_id: gated_call(p),
+                    tool_use_id: self.gated_call(p),
                     tool_name: "Permissions".into(),
                     input: json!({
                         "cwd": p.get("cwd").cloned().unwrap_or(Value::Null),
@@ -691,7 +699,169 @@ impl Translator {
         out
     }
 
+    /// A sub-agent's own tool calls, under its spawn call, and the end of its turn.
+    fn child_notification(&mut self, method: &str, p: &Value) -> Vec<SessionEvent> {
+        let Some(thread) = p.get("threadId").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        let Some(parent) = self.children.get(thread).map(|c| c.call.clone()) else {
+            return Vec::new();
+        };
+        let item = p.get("item").unwrap_or(&Value::Null);
+        match method {
+            // Its words are the run's result; claude's subagent text arrives under its call too.
+            "item/completed"
+                if item.get("type").and_then(Value::as_str) == Some("agentMessage") =>
+            {
+                let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
+                (!text.is_empty())
+                    .then(|| SessionEvent::AssistantText {
+                        text: text.to_string(),
+                        parent_id: Some(parent),
+                        injected: false,
+                        auth_required: false,
+                    })
+                    .into_iter()
+                    .collect()
+            }
+            "item/started" | "item/completed" => {
+                if item.get("type").and_then(Value::as_str) == Some("webSearch")
+                    && method == "item/started"
+                {
+                    return Vec::new();
+                }
+                let Some((id, name, input)) = tool_call(item) else {
+                    return Vec::new();
+                };
+                let id = scoped(thread, &id);
+                let used = self
+                    .started_tools
+                    .insert(id.clone())
+                    .then(|| SessionEvent::ToolUse {
+                        id: id.clone(),
+                        name,
+                        input: input.to_string(),
+                        parent_id: Some(parent.clone()),
+                    });
+                let result = (method == "item/completed").then(|| {
+                    let (content, is_error) = tool_result(item);
+                    SessionEvent::ToolResult {
+                        tool_use_id: id,
+                        content,
+                        is_error,
+                        parent_id: Some(parent),
+                    }
+                });
+                used.into_iter().chain(result).collect()
+            }
+            "turn/completed" => {
+                let status = p.pointer("/turn/status").and_then(Value::as_str);
+                self.child_ended(thread, status.unwrap_or("completed"))
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Multi-agent v2 reports `subAgentActivity`; v1, `collabAgentToolCall`.
+    fn sub_agent_item(&mut self, item: &Value) -> Vec<SessionEvent> {
+        let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
+        match text("type") {
+            "subAgentActivity" => match text("kind") {
+                "started" => {
+                    let name = text("agentPath").rsplit('/').next().unwrap_or_default();
+                    self.child_spawned(text("agentThreadId"), text("id"), name)
+                }
+                kind @ ("completed" | "interrupted") => {
+                    self.child_ended(text("agentThreadId"), kind)
+                }
+                _ => Vec::new(),
+            },
+            "collabAgentToolCall" => {
+                let spawned = (text("tool") == "spawnAgent")
+                    .then(|| item.pointer("/receiverThreadIds/0").and_then(Value::as_str))
+                    .flatten();
+                let mut out = spawned.map_or_else(Vec::new, |thread| {
+                    let prompt = text("prompt").trim().lines().next().unwrap_or_default();
+                    self.child_spawned(thread, text("id"), prompt)
+                });
+                let mut ended: Vec<(&String, &str)> = item
+                    .get("agentsStates")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(thread, state)| Some((thread, state.get("status")?.as_str()?)))
+                    .filter(|(_, status)| !matches!(*status, "pendingInit" | "running"))
+                    .collect();
+                ended.sort();
+                out.extend(
+                    ended
+                        .into_iter()
+                        .flat_map(|(thread, status)| self.child_ended(thread, status)),
+                );
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Shaped as a backgrounded `Task` call, which the clients already read as a sub-agent.
+    fn child_spawned(&mut self, thread: &str, call: &str, name: &str) -> Vec<SessionEvent> {
+        if thread.is_empty() || call.is_empty() || self.children.contains_key(thread) {
+            return Vec::new();
+        }
+        self.children.insert(
+            thread.to_string(),
+            ChildAgent {
+                call: call.to_string(),
+                running: true,
+            },
+        );
+        vec![
+            SessionEvent::ToolUse {
+                id: call.to_string(),
+                name: "Task".into(),
+                input: json!({ "description": name, "run_in_background": true }).to_string(),
+                parent_id: None,
+            },
+            SessionEvent::ToolResult {
+                tool_use_id: call.to_string(),
+                content: "Sub-agent started".into(),
+                is_error: false,
+                parent_id: None,
+            },
+        ]
+    }
+
+    fn child_ended(&mut self, thread: &str, status: &str) -> Vec<SessionEvent> {
+        self.children
+            .get_mut(thread)
+            .filter(|c| c.running)
+            .map(|child| {
+                child.running = false;
+                SessionEvent::BackgroundTaskUpdate {
+                    task_id: thread.to_string(),
+                    tool_use_id: Some(child.call.clone()),
+                    status: status.to_string(),
+                }
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// The tool row an ask gates; a sub-agent's rows are scoped by its thread.
+    fn gated_call(&self, p: &Value) -> Option<String> {
+        let item = p.get("itemId").and_then(Value::as_str)?;
+        let child = p
+            .get("threadId")
+            .and_then(Value::as_str)
+            .filter(|t| self.children.contains_key(*t));
+        Some(child.map_or_else(|| item.to_string(), |thread| scoped(thread, item)))
+    }
+
     fn item_started(&mut self, item: &Value) -> Vec<SessionEvent> {
+        if is_sub_agent(item) {
+            return self.sub_agent_item(item);
+        }
         // codex fills a web search's action in only on completion, and a tool's input is fixed once used.
         if item.get("type").and_then(Value::as_str) == Some("webSearch") {
             return Vec::new();
@@ -761,6 +931,7 @@ impl Translator {
                 }
             }
             "plan" => proposed_plan(id, item),
+            "subAgentActivity" | "collabAgentToolCall" => self.sub_agent_item(item),
             "contextCompaction" => vec![SessionEvent::CompactBoundary {
                 trigger: "auto".into(),
                 pre_tokens: None,
@@ -800,8 +971,8 @@ fn thread_total(total: &Value) -> Option<u32> {
     Some(tokens.min(u32::MAX as u64) as u32)
 }
 
-fn gated_call(p: &Value) -> Option<String> {
-    p.get("itemId").and_then(Value::as_str).map(str::to_string)
+fn scoped(thread: &str, item: &str) -> String {
+    format!("{thread}:{item}")
 }
 
 fn approval_request_id(p: &Value, rpc_id: &Value) -> String {
@@ -968,6 +1139,13 @@ fn proposed_plan(id: String, item: &Value) -> Vec<SessionEvent> {
             parent_id: None,
         },
     ]
+}
+
+fn is_sub_agent(item: &Value) -> bool {
+    matches!(
+        item.get("type").and_then(Value::as_str),
+        Some("subAgentActivity" | "collabAgentToolCall")
+    )
 }
 
 fn tool_call(item: &Value) -> Option<(String, String, Value)> {
@@ -2329,6 +2507,85 @@ mod tests {
                 trigger: "auto".into(),
                 pre_tokens: None,
             }]
+        );
+    }
+
+    fn rooted() -> Translator {
+        let mut t = Translator::default();
+        t.set_root_thread_id("root".into());
+        t
+    }
+
+    // Item shapes as codex 0.174.0 sends them.
+    #[test]
+    fn a_sub_agent_is_a_background_task_with_its_calls_under_it() {
+        let mut t = rooted();
+        let spawn = json!({ "threadId": "root", "item": {
+            "type": "subAgentActivity", "id": "call_1", "kind": "started",
+            "agentThreadId": "kid", "agentPath": "/root/shell" } });
+        let used = t.notification("item/started", &spawn);
+        assert!(
+            matches!(&used[0], SessionEvent::ToolUse { id, name, input, .. }
+            if id == "call_1" && name == "Task" && input.contains("\"shell\""))
+        );
+        assert!(t.notification("item/completed", &spawn).is_empty());
+
+        let step = json!({ "threadId": "kid", "item": {
+            "type": "commandExecution", "id": "exec-1", "command": "sleep 3", "cwd": "/w" } });
+        let step = t.notification("item/started", &step);
+        assert!(
+            matches!(&step[0], SessionEvent::ToolUse { id, parent_id, .. }
+            if id == "kid:exec-1" && parent_id.as_deref() == Some("call_1"))
+        );
+
+        let ask = t.server_request(
+            &json!(7),
+            "item/commandExecution/requestApproval",
+            &json!({ "threadId": "kid", "itemId": "exec-1", "command": "sleep 3" }),
+        );
+        assert!(
+            matches!(&ask[0], SessionEvent::PermissionAsk { tool_use_id, .. }
+            if tool_use_id.as_deref() == Some("kid:exec-1"))
+        );
+
+        let said = json!({ "threadId": "kid", "item": {
+            "type": "agentMessage", "id": "i9", "text": "hi" } });
+        let said = t.notification("item/completed", &said);
+        assert!(
+            matches!(&said[..], [SessionEvent::AssistantText { parent_id, .. }]
+            if parent_id.as_deref() == Some("call_1"))
+        );
+
+        let done = json!({ "threadId": "kid", "turn": { "status": "completed" } });
+        let closed = t.notification("turn/completed", &done);
+        assert!(
+            matches!(&closed[..], [SessionEvent::BackgroundTaskUpdate { tool_use_id, .. }]
+            if tool_use_id.as_deref() == Some("call_1"))
+        );
+        let again = json!({ "threadId": "root", "item": {
+            "type": "subAgentActivity", "id": "subagent-completed-1", "kind": "completed",
+            "agentThreadId": "kid", "agentPath": "/root/shell" } });
+        assert!(t.notification("item/completed", &again).is_empty());
+    }
+
+    #[test]
+    fn a_collab_spawn_call_opens_a_sub_agent_and_its_state_closes_it() {
+        let mut t = rooted();
+        let spawn = json!({ "threadId": "root", "item": {
+            "type": "collabAgentToolCall", "id": "call_1", "tool": "spawnAgent",
+            "status": "completed", "receiverThreadIds": ["kid"],
+            "prompt": "Check the tests\nand report", "agentsStates": { "kid": { "status": "running" } } } });
+        let used = t.notification("item/completed", &spawn);
+        assert!(matches!(&used[0], SessionEvent::ToolUse { input, .. }
+            if input.contains("Check the tests") && !input.contains("report")));
+        assert_eq!(used.len(), 2);
+        let wait = json!({ "threadId": "root", "item": {
+            "type": "collabAgentToolCall", "id": "call_2", "tool": "wait", "status": "completed",
+            "receiverThreadIds": [], "agentsStates": { "kid": { "status": "errored" } } } });
+        let closed = t.notification("item/completed", &wait);
+        assert!(
+            matches!(&closed[..], [SessionEvent::BackgroundTaskUpdate { status, .. }]
+            if status == "errored")
         );
     }
 }

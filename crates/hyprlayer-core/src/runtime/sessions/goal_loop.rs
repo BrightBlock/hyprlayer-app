@@ -149,12 +149,34 @@ struct TokenCap {
     max: u32,
 }
 
+/// Claude opens a follow-up turn when a background subagent reports; codex's result starts none,
+/// so nothing after the turn ends would close a window its events reopened.
+pub(crate) fn children_report_back(harness: Harness) -> bool {
+    harness == Harness::Claude
+}
+
+/// Whether `event`, arriving while the checks run, starts a turn that voids their result.
+pub fn supersedes_checks(event: &SessionEvent, children_report_back: bool) -> bool {
+    match event {
+        SessionEvent::AssistantText { parent_id, .. } | SessionEvent::ToolUse { parent_id, .. } => {
+            children_report_back || parent_id.is_none()
+        }
+        SessionEvent::UserMessage { .. }
+        | SessionEvent::PermissionAsk { .. }
+        | SessionEvent::QuestionAsk { .. } => true,
+        _ => false,
+    }
+}
+
 /// One iteration's state, kept apart from the future that advances it so a caller can stop polling and come back.
 pub(crate) struct IterationWatch {
     /// `None` waits out a turn that is not ours.
     nonce: Option<String>,
     quiet: Duration,
     echoed: bool,
+    children_report_back: bool,
+    /// The turn ended and nothing has opened another.
+    done: bool,
     deadline: Option<Instant>,
     token_cap: Option<TokenCap>,
     /// A usage report reached `token_cap`; the iteration is cut short.
@@ -184,6 +206,8 @@ impl IterationWatch {
             nonce: Some(nonce.to_string()),
             quiet,
             echoed: false,
+            children_report_back: false,
+            done: false,
             deadline: None,
             token_cap: None,
             capped: false,
@@ -200,6 +224,8 @@ impl IterationWatch {
             nonce: None,
             quiet,
             echoed: true,
+            children_report_back: false,
+            done: false,
             deadline: Some(Instant::now() + quiet),
             token_cap: None,
             capped: false,
@@ -211,6 +237,13 @@ impl IterationWatch {
         }
     }
 
+    pub(crate) fn for_harness(self, harness: Harness) -> Self {
+        Self {
+            children_report_back: children_report_back(harness),
+            ..self
+        }
+    }
+
     pub(crate) fn into_end(self) -> IterationEnd {
         self.end
     }
@@ -219,7 +252,19 @@ impl IterationWatch {
         self.end.clone()
     }
 
+    /// A subagent still talking after our turn ended, on a harness that opens no turn for it.
+    fn is_late(&self, parent_id: Option<&str>) -> bool {
+        self.nonce.is_some() && self.done && !self.children_report_back && parent_id.is_some()
+    }
+
+    fn activity_from(&mut self, parent_id: Option<&str>) {
+        if !self.is_late(parent_id) {
+            self.activity();
+        }
+    }
+
     fn activity(&mut self) {
+        self.done = false;
         // Our own iteration waits for its next `TurnDone`; someone else's turn only for quiet.
         self.deadline = self.nonce.is_none().then(|| Instant::now() + self.quiet);
     }
@@ -240,15 +285,36 @@ impl IterationWatch {
         if self.waiting {
             self.waiting = false;
             self.change = Some(Progress::Answered);
+            if self.done {
+                self.deadline = Some(Instant::now() + self.quiet);
+            }
         }
     }
 
     /// A parallel subagent's items say nothing about an ask made elsewhere.
     fn item_from(&mut self, parent_id: Option<&str>) {
-        self.activity();
+        self.activity_from(parent_id);
         if parent_id == self.ask_scope.as_deref() {
             self.answered();
         }
+    }
+
+    /// A subagent's ask after our turn still needs a person, without reopening the turn.
+    fn ask_from(&mut self, scope: Option<String>, what: String) {
+        if self.is_late(scope.as_deref()) {
+            self.deadline = None;
+        } else {
+            self.turn_item();
+        }
+        self.ask_scope = scope;
+        self.asked(what);
+    }
+
+    fn parent_of(&self, tool_use_id: &str) -> Option<String> {
+        self.open_tools
+            .iter()
+            .find(|(id, ..)| id == tool_use_id)
+            .and_then(|(.., parent)| parent.clone())
     }
 
     /// The subagent call behind an ask, read off the newest open call of the asking tool.
@@ -296,8 +362,8 @@ impl IterationWatch {
                 parent_id,
                 ..
             } => {
+                self.activity_from(parent_id.as_deref());
                 self.open_tools.push((id, name, parent_id));
-                self.activity();
             }
             // Asking tools run serially, so a result after an ask means it was resolved.
             SessionEvent::ToolResult {
@@ -311,16 +377,19 @@ impl IterationWatch {
             SessionEvent::PermissionResolved { .. } | SessionEvent::QuestionAnswered { .. } => {
                 self.answered();
             }
-            SessionEvent::PermissionAsk { tool_name, .. } => {
-                self.turn_item();
-                self.ask_scope = self.scope_of(&tool_name);
-                self.asked(tool_name);
+            SessionEvent::PermissionAsk {
+                tool_name,
+                tool_use_id,
+                ..
+            } => {
+                let scope = tool_use_id
+                    .and_then(|id| self.parent_of(&id))
+                    .or_else(|| self.scope_of(&tool_name));
+                self.ask_from(scope, tool_name);
             }
             SessionEvent::QuestionAsk { questions, .. } => {
-                self.turn_item();
-                self.ask_scope = self.scope_of(QUESTION_TOOL);
                 let question = questions.into_iter().next().map(|q| q.question);
-                self.asked(question.unwrap_or_default());
+                self.ask_from(self.scope_of(QUESTION_TOOL), question.unwrap_or_default());
             }
             SessionEvent::Usage {
                 thread_tokens: Some(total),
@@ -346,6 +415,7 @@ impl IterationWatch {
                 if thread_tokens.is_some() {
                     self.end.thread_tokens = thread_tokens;
                 }
+                self.done = true;
                 self.deadline = Some(Instant::now() + self.quiet);
                 self.answered();
             }
@@ -1020,7 +1090,7 @@ impl Run {
 
     async fn working(&mut self, sent: &Sent) -> Step<IterationEnd> {
         self.in_flight = true;
-        let mut state = IterationWatch::new(&sent.nonce, QUIET);
+        let mut state = IterationWatch::new(&sent.nonce, QUIET).for_harness(self.session.harness);
         state.token_cap = self.token_cap();
         let idle = self.idle_probe();
         loop {
@@ -1427,11 +1497,7 @@ impl Run {
                         Progress::Answered | Progress::Ended => self.back_to(GoalStep::Checking).await?,
                     },
                     event = self.watch.next(), if watching => match event {
-                        Some(SessionEvent::UserMessage { .. }
-                            | SessionEvent::AssistantText { .. }
-                            | SessionEvent::ToolUse { .. }
-                            | SessionEvent::PermissionAsk { .. }
-                            | SessionEvent::QuestionAsk { .. }) => {
+                        Some(event) if supersedes_checks(&event, children_report_back(self.session.harness)) => {
                             if !superseded {
                                 superseded = true;
                                 cancel.notify_one();

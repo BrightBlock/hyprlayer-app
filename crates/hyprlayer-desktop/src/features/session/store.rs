@@ -563,6 +563,7 @@ pub fn fold_log(
     for stored in &read.entries {
         applied_seq = applied_seq.max(stored.seq);
         reduce_event(&mut view, &stored.event, Some(stored.seq));
+        view.note_time(&stored.event, stored.created_at);
         if !matches!(stored.event, SessionEvent::UserMessage { .. }) {
             continue;
         }
@@ -1025,6 +1026,9 @@ pub fn apply_event(
     let was_streaming = entry.view.streaming;
     let seq = synced.and_then(|item| item.seq);
     reduce_event(&mut entry.view, event, seq);
+    entry
+        .view
+        .note_time(event, synced.and_then(|i| i.created_at).unwrap_or(ctx.now));
     mode_fields(entry, event);
     if let SessionEvent::UserMessage {
         client_message_id: Some(id),
@@ -2600,8 +2604,40 @@ impl AuthWatch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A session restored from `events`, logged a second apart from 1000 ms.
+    pub(crate) fn restored(events: Vec<SessionEvent>, live: bool) -> SessionEntry {
+        let mint = || "send".to_string();
+        let ctx = Ctx {
+            now: 60_000.0,
+            self_id: None,
+            mint: &mint,
+        };
+        let meta = Meta {
+            id: "s".into(),
+            workstream_id: "main".into(),
+            stage: Stage::General,
+            permission_mode: None,
+            unsent: Unsent::default(),
+        };
+        let entries = (events.into_iter().enumerate())
+            .map(|(i, event)| SessionLogEntry {
+                seq: i as i64,
+                kind: event.kind().into(),
+                created_at: (i + 1) as f64 * 1_000.,
+                event,
+            })
+            .collect();
+        let read = Read {
+            entries,
+            cursor: LogCursor::Empty,
+            revs: None,
+            open: None,
+        };
+        restore(meta, &read, live, &ctx).0
+    }
 
     fn sends(effects: &[Effect]) -> Vec<(&str, &str)> {
         effects

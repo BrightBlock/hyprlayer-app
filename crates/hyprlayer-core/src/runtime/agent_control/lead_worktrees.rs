@@ -1247,9 +1247,42 @@ mod tests {
         (gpg, ran)
     }
 
+    /// Git reads the developer's global and system config, and a test cannot change its
+    /// environment while its siblings run, so it runs again in a process that sees neither.
+    /// `true` in the outer process, once the inner one has passed.
+    #[cfg(unix)]
+    fn passed_without_the_users_git_config() -> bool {
+        let isolated = [
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ];
+        if isolated
+            .iter()
+            .all(|(key, value)| std::env::var(key).is_ok_and(|v| v == *value))
+        {
+            return false;
+        }
+        let test = std::thread::current().name().unwrap().to_string();
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test.as_str(), "--exact", "--nocapture"])
+            .envs(isolated)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        true
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_sandboxed_commit_is_signed_by_the_server_with_a_program_set_outside_the_repo() {
+        if passed_without_the_users_git_config() {
+            return;
+        }
         let p = project().await;
         let (gpg, ran) = fake_gpg(&p);
         let included = p.checkout.parent().unwrap().join("signing.config");

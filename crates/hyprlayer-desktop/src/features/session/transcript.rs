@@ -36,6 +36,7 @@ use serde_json::{json, Value};
 
 use hyprlayer_core::models::session::ExitOutcome;
 
+use super::drawer;
 use super::model::SessionModel;
 use super::place::Place;
 use super::ready::{self, Card, Ready};
@@ -44,6 +45,7 @@ use super::rows::{
     Tool, User,
 };
 use super::store::{self, Link, QueuedMessage};
+use super::subagents::{self, Left, Spawned};
 use super::sync::SyncPhase;
 use super::tools::{base_name, DiffKind, DiffLine, EditDiff, Naming};
 use crate::connection::Connection;
@@ -138,6 +140,10 @@ pub struct Transcript {
     plan_wide: Rc<RefCell<HashMap<String, bool>>>,
     connection: Entity<Connection>,
     io: Io,
+    /// `None` without a subagent drawer; else the spawned agents it was last built around.
+    drawer: Option<Spawned>,
+    history: Option<Entity<drawer::History>>,
+    _spawns: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -217,6 +223,9 @@ impl Transcript {
             jump: None,
             copied: None,
             previewing: None,
+            drawer: None,
+            history: None,
+            _spawns: Vec::new(),
             plan_facts: HashMap::new(),
             plan_wide: Rc::default(),
             connection,
@@ -234,6 +243,10 @@ impl Transcript {
             cx.notify();
             return;
         };
+        let lines = self
+            .drawer
+            .as_ref()
+            .map(|spawned| subagents::lines(entry, spawned));
         let ctx = rows::Ctx {
             self_id: Some(model.self_id()),
             // `busy={working}`: a pending ask stops the spinners.
@@ -246,6 +259,7 @@ impl Transcript {
             harness_label: harness_label(entry.harness),
             auth_open: store::open_auth_prompt(&entry.view),
             compacting: entry.view.compacting,
+            agents: lines.as_ref(),
         };
         let built = rows::build(
             &entry.view.items,
@@ -423,21 +437,71 @@ impl Transcript {
     /// `scrollToTool`: shows the row holding a tool call, mounting older rows and opening its
     /// group first; the next frame centres it.
     pub fn scroll_to_tool(&mut self, tool: &str, cx: &mut Context<Self>) {
-        let target = {
+        let item = (self.model.read(cx).entry())
+            .and_then(|e| rows::top_level_of(&e.view.items, tool))
+            .map(|it| it.id.clone());
+        if let Some(item) = item {
+            self.scroll_to_item(&item, cx);
+        }
+    }
+
+    /// The composer's drawer owns this session's subagents; `workstream` is `None` for the Lead,
+    /// whose composer has none.
+    pub fn set_drawer(&mut self, workstream: Option<String>, cx: &mut Context<Self>) {
+        let drawer = workstream.is_some();
+        self.history = workstream.and_then(|ws| drawer::history(ws, cx));
+        let history = self.history.clone();
+        let sources = drawer
+            .then(|| cx.try_global::<drawer::Sources>())
+            .flatten()
+            .map(|s| (s.sessions.clone(), s.ptys.clone()));
+        self._spawns = sources
+            .into_iter()
+            .flat_map(|(sessions, ptys)| {
+                [
+                    cx.observe(&sessions, |this, _, cx| this.follow_spawned(cx)),
+                    cx.observe(&ptys, |this, _, cx| this.follow_spawned(cx)),
+                ]
+            })
+            .collect();
+        if let Some(history) = history {
+            self._spawns
+                .push(cx.observe(&history, |this, _, cx| this.follow_spawned(cx)));
+        }
+        self.drawer = drawer.then(|| self.spawned(cx));
+        self.rebuild(cx);
+    }
+
+    fn spawned(&self, cx: &App) -> Spawned {
+        let past = (self.history.as_ref())
+            .and_then(|h| h.read(cx).last())
+            .map_or(&[][..], Vec::as_slice);
+        drawer::spawned(self.model.read(cx).id(), past, cx)
+    }
+
+    fn follow_spawned(&mut self, cx: &mut Context<Self>) {
+        let next = Some(self.spawned(cx));
+        if self.drawer.is_some() && self.drawer != next {
+            self.drawer = next;
+            self.rebuild(cx);
+        }
+    }
+
+    /// `scroll_to_tool` by a top-level item's id, as a permission card has.
+    pub fn scroll_to_item(&mut self, item: &str, cx: &mut Context<Self>) {
+        let item = item.to_string();
+        let shown = {
             let Some(entry) = self.model.read(cx).entry() else {
                 return;
             };
-            let items = &entry.view.items;
-            let Some(top) = rows::top_level_of(items, tool) else {
-                return;
-            };
-            let shown = (items.iter())
+            (entry.view.items.iter())
                 .filter(|it| rows::is_top_level(it))
-                .position(|it| it.id == top.id)
-                .is_some_and(|at| at >= self.built.start && at < self.built.end);
-            (top.id.clone(), shown)
+                .position(|it| it.id == item)
+                .map(|at| at >= self.built.start && at < self.built.end)
         };
-        let (item, shown) = target;
+        let Some(shown) = shown else {
+            return;
+        };
         if !shown {
             self.built.first = Some(item.clone());
             self.until = None;
@@ -630,6 +694,7 @@ impl Transcript {
                     row["running"] = json!(running);
                 }
                 match &r.body {
+                    Body::Agent { .. } => row["open"] = json!(self.open.contains(&r.id)),
                     Body::GoalIteration { client_message_id, .. } => {
                         row["label"] = json!(self.iteration_label(client_message_id.as_deref(), cx));
                     }
@@ -824,6 +889,11 @@ impl Transcript {
                 running,
                 children,
             } => self.subagent(id, tool, *tools, *running, children, cx),
+            Body::Agent {
+                left,
+                tool,
+                children,
+            } => self.agent_line(id, left, tool, children, cx),
             Body::Plan(plan) => self.plan(plan, cx),
             Body::Permission(permission) => self.permission(permission, cx),
             Body::Error { detail, raw } => self.error(id, detail, raw, cx),
@@ -1814,6 +1884,48 @@ impl Transcript {
         block.into_any_element()
     }
 
+    fn agent_line(
+        &mut self,
+        id: &str,
+        left: &Left,
+        tool: &Tool,
+        children: &[Row],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let open = self.open.contains(id);
+        let key = format!("{id}#toggle");
+        let header = step(&key, cx)
+            .on_click(self.toggler(id.to_string(), cx))
+            .child(status_dot(tool.status, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .gap(zpx(4.))
+                    .text_color(t.ink_dim)
+                    .child(div().min_w_0().truncate().child(left.name.clone()))
+                    .child(tracked(
+                        format!("{id}#outcome"),
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .child(format!("· {}", left.outcome)),
+                    )),
+            )
+            .child(chevron(open, None, cx));
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .typed(Type::Ui)
+            .child(tracked(key.clone(), header.relative()));
+        if open {
+            block = block.child(self.run_body(id, tool, children, cx));
+        }
+        block.into_any_element()
+    }
+
     fn subagent(
         &mut self,
         id: &str,
@@ -1823,7 +1935,6 @@ impl Transcript {
         children: &[Row],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = tokens(cx);
         let open = self.open.contains(id);
         let extra = (tools > 0).then(|| {
             format!(
@@ -1835,36 +1946,48 @@ impl Transcript {
         let header = self.tool_header(id, tool, extra, false, cx);
         let mut block = div().flex().flex_col().typed(Type::Ui).child(header);
         if open {
-            // `space-y-2` between the list and the result; the list keeps its per-kind gaps.
-            let list = children.iter().enumerate().fold(div(), |list, (i, child)| {
-                let above = gap(i.checked_sub(1).map(|p| &children[p]), child);
-                list.child(div().mt(zpx(above)).child(self.row(child, cx)))
-            });
-            let mut body = div()
-                .mt(zpx(4.))
-                .flex()
-                .flex_col()
-                .gap(zpx(8.))
-                .border_l_1()
-                .border_color(t.edge)
-                .pl(zpx(12.))
-                .child(list);
-            if let Some(result) = &tool.result {
-                body = body.child(
-                    div()
-                        .child(
-                            div()
-                                .mb(zpx(4.))
-                                .typed(Type::Label)
-                                .text_color(t.ink_dim.opacity(0.7))
-                                .child("RESULT"),
-                        )
-                        .child(self.output(&format!("{id}#result"), result, cx)),
-                );
-            }
-            block = block.child(body);
+            block = block.child(self.run_body(id, tool, children, cx));
         }
         block.into_any_element()
+    }
+
+    /// A subagent's calls, then its result.
+    fn run_body(
+        &mut self,
+        id: &str,
+        tool: &Tool,
+        children: &[Row],
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = tokens(cx);
+        // `space-y-2` between the list and the result; the list keeps its per-kind gaps.
+        let list = children.iter().enumerate().fold(div(), |list, (i, child)| {
+            let above = gap(i.checked_sub(1).map(|p| &children[p]), child);
+            list.child(div().mt(zpx(above)).child(self.row(child, cx)))
+        });
+        let mut body = div()
+            .mt(zpx(4.))
+            .flex()
+            .flex_col()
+            .gap(zpx(8.))
+            .border_l_1()
+            .border_color(t.edge)
+            .pl(zpx(12.))
+            .child(list);
+        if let Some(result) = &tool.result {
+            body = body.child(
+                div()
+                    .child(
+                        div()
+                            .mb(zpx(4.))
+                            .typed(Type::Label)
+                            .text_color(t.ink_dim.opacity(0.7))
+                            .child("RESULT"),
+                    )
+                    .child(self.output(&format!("{id}#result"), result, cx)),
+            );
+        }
+        body
     }
 
     fn plan(&mut self, plan: &Plan, cx: &mut Context<Self>) -> AnyElement {
