@@ -64,7 +64,7 @@ pub fn session_tab(s: &Session) -> TabSpec {
 }
 
 /// A PTY agent's tab, titled as the agent is, which then holds that title.
-fn pty_tab(p: PtyAgent) -> TabSpec {
+pub(crate) fn pty_tab(p: PtyAgent) -> TabSpec {
     TabSpec {
         title_locked: p.title.is_some(),
         ..attached_tab(&p.terminal_id, p.title.unwrap_or(p.engine_id))

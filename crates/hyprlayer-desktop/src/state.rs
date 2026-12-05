@@ -133,6 +133,8 @@ pub struct HostState {
     pub docs_collapsed: bool,
     /// Every session's tasks panel, folded to its header.
     pub tasks_collapsed: bool,
+    /// The sessions whose subagent drawer is expanded.
+    pub expanded_drawers: std::collections::BTreeSet<String>,
     pub lead: crate::features::lead::state::Dock,
     pub tabs: BTreeMap<String, WsTabs>,
     pub library: crate::features::library::model::Memory,
