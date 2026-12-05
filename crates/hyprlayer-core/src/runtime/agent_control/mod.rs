@@ -35,6 +35,7 @@ use super::scripts::StartedBy;
 use super::HyprlayerRuntime;
 use crate::error::{CoreError, Result};
 use crate::settings::AgentControlSettings;
+pub use lead_sandbox::Unconfined;
 use pty_agents::PtySnapshot;
 pub use tokens::{AgentIdentity, AgentTokens, TokenGuard};
 

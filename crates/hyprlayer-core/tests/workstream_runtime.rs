@@ -1696,3 +1696,43 @@ async fn a_leads_create_runs_no_checkout_hook_or_filter_and_a_users_runs_them_as
     );
     f.runtime.shutdown().await;
 }
+
+#[tokio::test]
+async fn archive_drops_the_leads_sandbox_folders_for_that_workstream_only() {
+    let (f, repo) = fixture(Some(0)).await;
+    let workstreams = f.runtime.workstreams();
+    let archived = workstreams
+        .create(isolated_request(&repo, "Gone"))
+        .await
+        .unwrap();
+    let kept = workstreams
+        .create(isolated_request(&repo, "Kept"))
+        .await
+        .unwrap();
+    let folder = |kind: &str, id: &str| f.paths.app_data_dir.join(kind).join(id);
+    for id in [&archived.item.id, &kept.item.id] {
+        for kind in ["lead-script", "lead-commit"] {
+            let store = folder(kind, id).join("scratch/cache/pnpm");
+            std::fs::create_dir_all(&store).unwrap();
+            std::fs::write(store.join("package"), "x").unwrap();
+        }
+    }
+
+    f.runtime
+        .workstreams()
+        .archive(ArchiveWorkstreamRequest {
+            id: archived.item.id.clone(),
+            skip_scripts: true,
+        })
+        .await
+        .unwrap();
+
+    for kind in ["lead-script", "lead-commit"] {
+        assert!(!folder(kind, &archived.item.id).exists(), "{kind}");
+        assert!(
+            folder(kind, &kept.item.id).join("scratch").is_dir(),
+            "{kind}"
+        );
+    }
+    f.runtime.shutdown().await;
+}

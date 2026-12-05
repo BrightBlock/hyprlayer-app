@@ -142,7 +142,8 @@ impl CommitSandbox {
             writable: vec![worktree.root.clone(), folders.repo.clone()],
             read_only: vec![worktree.root.join(".git")],
         })
-        .await?;
+        .await
+        .map_err(|why| why.to_string())?;
         Ok(Self {
             sandbox,
             worktree: worktree.clone(),

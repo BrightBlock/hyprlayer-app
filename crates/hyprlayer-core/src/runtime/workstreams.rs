@@ -1925,6 +1925,25 @@ impl WorkstreamService<'_> {
         Ok((item, held))
     }
 
+    /// A Lead's sandboxes keep a package store and caches per workstream, which an archived one
+    /// no longer needs. A restored workstream starts them afresh.
+    async fn drop_lead_sandbox_dirs(&self, id: &str) {
+        let data = &self.runtime.paths.app_data_dir;
+        let dirs = ["lead-script", "lead-commit"].map(|kind| data.join(kind).join(id));
+        let removed = blocking(move || {
+            dirs.iter()
+                .map(|dir| match std::fs::remove_dir_all(dir) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(CoreError::from(e)),
+                    _ => Ok(()),
+                })
+                .collect::<Result<()>>()
+        })
+        .await;
+        if let Err(e) = removed {
+            tracing::warn!("the Lead's sandbox folders for {id} stay: {e}");
+        }
+    }
+
     async fn archive_inner(
         &self,
         req: ArchiveWorkstreamRequest,
@@ -1954,6 +1973,7 @@ impl WorkstreamService<'_> {
                 cache_found_pr(&db, &aid, found)
             })
             .await?;
+            self.drop_lead_sandbox_dirs(&id).await;
             archiving.done();
             return self.find(&id).await;
         }
@@ -2123,6 +2143,7 @@ impl WorkstreamService<'_> {
             }
         }
         self.runtime.config.invalidate().await;
+        self.drop_lead_sandbox_dirs(&id).await;
 
         if self
             .runtime

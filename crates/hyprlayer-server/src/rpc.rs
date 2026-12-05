@@ -94,6 +94,15 @@ pub struct WorkstreamView {
     pub item: Workstream,
     pub git: WorktreeStatus,
     pub seed: Option<SeedReport>,
+    /// Why the setup script of a workstream a Lead created was refused, for the Lead to act on.
+    #[serde(default)]
+    pub setup_refused: Option<ScriptRefusal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptRefusal {
+    pub message: String,
+    pub remedy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
