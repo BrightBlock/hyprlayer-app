@@ -43,6 +43,8 @@ function tokenMs(name: string, fallback: number): number {
 }
 
 const SHRINK_SHARE = 0.7;
+/** The open panel rests this far above the board, which clips its top edge under the header's. */
+const TUCK = 1;
 
 export function LeadDock({
   lead,
@@ -217,8 +219,8 @@ export function LeadDock({
         : "transform var(--duration-gentle) var(--ease-std)";
   // The panel keeps its full height and slides; animating its height relaid out the page every frame.
   const panelStyle: CSSProperties = {
-    height: phase === "open" || phase === "fading" ? "100%" : `${heights.full}px`,
-    transform: atDockHeight ? `translateY(${heights.full - heights.docked}px)` : "none",
+    height: phase === "open" || phase === "fading" ? `calc(100% + ${TUCK}px)` : `${heights.full + TUCK}px`,
+    transform: atDockHeight ? `translateY(${heights.full - heights.docked + TUCK}px)` : "none",
     transition: slideCurve,
   };
   const chevronStyle: CSSProperties = {
