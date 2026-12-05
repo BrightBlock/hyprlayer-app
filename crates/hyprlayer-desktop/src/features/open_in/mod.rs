@@ -6,7 +6,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, AnyElement, App, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
+    div, AnyElement, App, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
     InteractiveElement as _, IntoElement, Keystroke, MouseButton, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
     Window,
@@ -16,6 +16,7 @@ use gpui_component::FocusTrapElement as _;
 use hyprlayer_client::editors::{self, EditorKind, EditorTarget};
 use hyprlayer_client::hosts::Target;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::popover::{end_aligned, panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -96,11 +97,10 @@ impl Face<'_> {
     /// `rounded-[4px]` at `size`, or the glyph at `Icon`'s default 16.
     fn render(&self, size: f32) -> AnyElement {
         match self {
-            Face::Image(image) => img((*image).clone())
-                .flex_none()
-                .size(zpx(size))
-                .rounded(zpx(4.0))
-                .into_any_element(),
+            Face::Image(image) => picture((*image).clone(), size, 4.0, || {
+                icon(Key::Code, Size::Md).into_any_element()
+            })
+            .into_any_element(),
             Face::Glyph(key) => icon(*key, Size::Md).into_any_element(),
         }
     }

@@ -4278,6 +4278,7 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
+ "image",
  "serde_json",
  "similar",
 ]

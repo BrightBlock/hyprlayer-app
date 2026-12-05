@@ -99,9 +99,11 @@ impl Dashboard {
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 let scale = window.scale_factor();
+                // Rastered at the device pixels it covers, so the hairlines are not resampled.
+                let bounds = window.pixel_snap_bounds(bounds);
                 let key = ArtKey {
-                    width: (f32::from(bounds.size.width) * scale).ceil() as i32,
-                    height: (f32::from(bounds.size.height) * scale).ceil() as i32,
+                    width: (f32::from(bounds.size.width) * scale).round() as i32,
+                    height: (f32::from(bounds.size.height) * scale).round() as i32,
                     ink,
                 };
                 if let Some((_, image)) = &image {

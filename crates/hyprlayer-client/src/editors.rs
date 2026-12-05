@@ -404,7 +404,7 @@ fn icon_data_url(app_path: &Path) -> Option<String> {
         .unwrap_or("app");
     let out = std::env::temp_dir().join(format!("hyprlayer-icon-{stem}.png"));
     let status = std::process::Command::new("sips")
-        .args(["-s", "format", "png", "-Z", "64"])
+        .args(["-s", "format", "png", "-Z", "128"])
         .arg(&icns)
         .arg("--out")
         .arg(&out)
