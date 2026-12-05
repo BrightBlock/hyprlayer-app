@@ -433,3 +433,33 @@ describe("a tab letting go of its session", () => {
     expect(useSessionStore.getState().sessions[SID]).toBeUndefined();
   });
 });
+
+describe("a session past the handoff threshold", () => {
+  const nearlyFull = (over: Partial<Session>) => {
+    h.state.rows = [sessionRow({ claudeSessionId: "c1", ...over })];
+    h.state.active = [{ session: h.state.rows[0] }];
+    h.state.log = [
+      row(0, { kind: "init", claudeSessionId: "c1", model: "claude-haiku-5-5" }),
+      row(1, USER),
+      row(2, { kind: "contextWindow", tokens: 200_000 }),
+      row(3, { kind: "usage", contextTokens: 170_000 }),
+      row(4, TURN_DONE),
+    ];
+  };
+
+  it("offers a handoff", async () => {
+    nearlyFull({});
+    renderChat();
+    await settle();
+
+    expect(screen.queryByRole("button", { name: "Create handoff" })).not.toBeNull();
+  });
+
+  it("offers the Lead none, since its harness compacts on its own", async () => {
+    nearlyFull({ lead: true });
+    renderChat();
+    await settle();
+
+    expect(screen.queryByRole("button", { name: "Create handoff" })).toBeNull();
+  });
+});

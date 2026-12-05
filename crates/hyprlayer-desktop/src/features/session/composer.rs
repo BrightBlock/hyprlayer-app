@@ -1682,7 +1682,8 @@ impl Composer {
     }
 
     fn handoff(&self, cx: &App) -> Option<handoff::Banner> {
-        self.session.as_ref()?;
+        // The Lead leaves a full context to its harness's auto-compact.
+        self.session.as_ref().filter(|m| !m.read(cx).is_lead())?;
         handoff::banner(self.entry(cx)?, self.handoff_doc(cx), self.nudge_dismissed)
     }
 

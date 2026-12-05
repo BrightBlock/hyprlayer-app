@@ -945,13 +945,15 @@ export function SessionChat({
     if (shell.docs.some((d) => d.path === detectedHandoffPath)) return;
     attachHandoffRef.current(detectedHandoffPath);
   }, [detectedHandoffPath, shell.docs]);
+  // The Lead leaves a full context to its harness's auto-compact.
+  const isLead = Boolean(startedRow?.lead) || (started && lead?.sessionId === shell.sessionId);
+  const handoffOffered = started && !terminal && !isLead;
   const showHandoffSuggest =
-    started &&
-    !terminal &&
+    handoffOffered &&
     !handoffDoc &&
     !shell.handoffNudgeDismissed &&
     contextPct >= HANDOFF_NUDGE_THRESHOLD;
-  const showHandoffReady = Boolean(handoffDoc) && started && !terminal;
+  const showHandoffReady = Boolean(handoffDoc) && handoffOffered;
   const HANDOFF_COMMAND = "/create_handoff";
   const handoffRequested =
     session != null &&
