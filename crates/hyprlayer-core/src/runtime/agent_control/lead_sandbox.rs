@@ -92,7 +92,6 @@ pub(super) struct Reach {
 /// Removes its codex home when dropped, so keep it while anything it started runs.
 pub(crate) struct Sandbox {
     codex: PathBuf,
-    git: PathBuf,
     search: OsString,
     home: PathBuf,
     scratch: PathBuf,
@@ -102,9 +101,9 @@ impl Sandbox {
     /// A sandbox proven to confine on this machine, or why there is none.
     pub(super) async fn open(reach: Reach) -> std::result::Result<Self, Unconfined> {
         let codex = reach.codex.clone().ok_or(Unconfined::NoCodex)?;
+        let git = reach.git.clone();
         let sandbox = Self {
             codex,
-            git: reach.git.clone(),
             search: reach.search.clone(),
             home: reach.home.clone(),
             scratch: reach.scratch.clone(),
@@ -121,12 +120,12 @@ impl Sandbox {
         .map_err(|e| Unconfined::Failed {
             detail: e.to_string(),
         })?;
-        sandbox.probe().await?;
+        sandbox.probe(&git).await?;
         Ok(sandbox)
     }
 
     #[cfg(unix)]
-    async fn probe(&self) -> std::result::Result<(), Unconfined> {
+    async fn probe(&self, git: &Path) -> std::result::Result<(), Unconfined> {
         let failed = |e: std::io::Error| Unconfined::Failed {
             detail: e.to_string(),
         };
@@ -138,7 +137,7 @@ impl Sandbox {
             .command(Path::new("sh"))
             .args(["-c", PROBE, "sh"])
             .arg(&canary)
-            .arg(&self.git)
+            .arg(git)
             .arg(&socket)
             .timeout(PROBE_TIMEOUT)
             .run_unchecked()
@@ -161,7 +160,7 @@ impl Sandbox {
     }
 
     #[cfg(not(unix))]
-    async fn probe(&self) -> std::result::Result<(), Unconfined> {
+    async fn probe(&self, _git: &Path) -> std::result::Result<(), Unconfined> {
         Err(Unconfined::Windows)
     }
 
@@ -227,13 +226,22 @@ impl Drop for Sandbox {
 /// Owner-only from the start. One already there is left as it is: the scratch folder is writable
 /// in the sandbox, so changing its mode could follow a link planted there.
 fn make_private_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    match builder.create(path) {
+    match owner_only().create(path) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
         _ => Ok(()),
     }
+}
+
+#[cfg(unix)]
+fn owner_only() -> std::fs::DirBuilder {
+    let mut builder = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+#[cfg(not(unix))]
+fn owner_only() -> std::fs::DirBuilder {
+    std::fs::DirBuilder::new()
 }
 
 fn profile(reach: &Reach) -> String {
