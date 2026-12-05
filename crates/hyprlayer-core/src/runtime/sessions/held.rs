@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use hyprlayer_models::agent_control::AgentCaller;
 use hyprlayer_models::session::ClientRef;
 
 use crate::agent::AgentDriver;
+use crate::runtime::agent_control::notice_author;
 use crate::runtime::HyprlayerRuntime;
 use crate::store::HeldMessage;
 
@@ -72,28 +75,46 @@ pub(crate) async fn keep_for_relaunch(
     recover_late_hold(rt, session_id, &nonce).await;
 }
 
-/// Removes what `author` told `session_id` and it never read, for whoever takes over from it.
-pub(crate) async fn take_from(
-    rt: &HyprlayerRuntime,
-    session_id: &str,
-    author: ClientRef,
-) -> Vec<String> {
+/// Gives `to` what hyprlayer told `from` and it never read, still held until `to` reads it.
+pub(crate) async fn reassign_notices(rt: &HyprlayerRuntime, from: &str, to: &str) {
+    let (db, from_id, to_id) = (rt.db.clone(), from.to_string(), to.to_string());
+    if let Err(e) =
+        blocking(move || db.reassign_held(&from_id, &to_id, &notice_author().client_id)).await
+    {
+        tracing::warn!("session {from}: its held messages did not move to {to}: {e}");
+    }
+}
+
+pub(crate) async fn has_notices(rt: &HyprlayerRuntime, session_id: &str) -> bool {
+    let (db, sid) = (rt.db.clone(), session_id.to_string());
+    blocking(move || db.held_messages(&sid))
+        .await
+        .is_ok_and(|held| held.iter().any(is_notice))
+}
+
+/// Sends the session's live harness each notice it has not been given, in order. False when
+/// one was refused or the rows are unreadable.
+pub(crate) async fn send_notices(rt: &HyprlayerRuntime, session_id: &str) -> bool {
     let (db, sid) = (rt.db.clone(), session_id.to_string());
     let held = match blocking(move || db.held_messages(&sid)).await {
         Ok(held) => held,
         Err(e) => {
             tracing::warn!("session {session_id}: its held messages were not read: {e}");
-            return Vec::new();
+            return false;
         }
     };
-    let mut taken = Vec::new();
-    for message in held {
-        if message.sender.is_none() && message.author.as_ref() == Some(&author) {
-            release(rt, session_id, &message.nonce).await;
-            taken.push(message.text);
+    for notice in held.into_iter().filter(is_notice) {
+        if let Err(e) = rt.sessions().send_held(session_id, notice).await {
+            tracing::warn!("session {session_id}: a held notice was not sent: {e}");
+            return false;
         }
     }
-    taken
+    true
+}
+
+/// What hyprlayer itself said, with no sender to tell if it is lost.
+fn is_notice(held: &HeldMessage) -> bool {
+    held.sender.is_none() && held.author.as_ref() == Some(&notice_author())
 }
 
 /// Tells each sender its message was never read, and forgets the messages. With `told_only`,
@@ -130,7 +151,7 @@ pub(super) async fn recover_late_hold(rt: &HyprlayerRuntime, session_id: &str, n
             send_again(
                 rt,
                 session_id,
-                driver.as_ref(),
+                &driver,
                 held,
                 "the relaunched session refused it",
             )
@@ -145,7 +166,7 @@ pub(super) async fn recover_late_hold(rt: &HyprlayerRuntime, session_id: &str, n
 }
 
 /// On a relaunch: sends each held message again, once, in order; one already resent is reported lost.
-pub(super) async fn resend(rt: &HyprlayerRuntime, session_id: &str, driver: &dyn AgentDriver) {
+pub(super) async fn resend(rt: &HyprlayerRuntime, session_id: &str, driver: &Arc<dyn AgentDriver>) {
     let (db, sid) = (rt.db.clone(), session_id.to_string());
     let (resend, lost) = match blocking(move || db.relaunch_held(&sid)).await {
         Ok(held) => held,
@@ -184,10 +205,11 @@ pub(super) async fn send_dropped(rt: &HyprlayerRuntime, session_id: &str, nonces
         }
     };
     for held in held.into_iter().filter(|h| nonces.contains(&h.nonce)) {
+        rt.session_registry.unclaim(session_id, &held.nonce).await;
         send_again(
             rt,
             session_id,
-            driver.as_ref(),
+            &driver,
             held,
             "the session dropped it unread and then refused it",
         )
@@ -198,10 +220,18 @@ pub(super) async fn send_dropped(rt: &HyprlayerRuntime, session_id: &str, nonces
 async fn send_again(
     rt: &HyprlayerRuntime,
     session_id: &str,
-    driver: &dyn AgentDriver,
+    driver: &Arc<dyn AgentDriver>,
     held: HeldMessage,
     refused: &str,
 ) {
+    if !rt
+        .session_registry
+        .claim(session_id, driver, &held.nonce)
+        .await
+    {
+        // This harness already has it, so finding it again was no second resend.
+        return unmark_resent(rt, session_id, &held.nonce).await;
+    }
     let reserved = rt
         .session_actors
         .reserve_user_turn(
@@ -224,12 +254,28 @@ async fn send_again(
         Ok(()) => tracing::info!("session {session_id}: sent a held message again"),
         Err(e) => {
             tracing::warn!("session {session_id}: a held message was not sent again: {e}");
-            // One no one would hear about waits for the next relaunch instead.
+            rt.session_registry.unclaim(session_id, &held.nonce).await;
+            // Left reserved, the session would read as busy and a retry would wait it out.
+            rt.session_actors
+                .release_user_turn(session_id, held.nonce.clone())
+                .await;
+            // One no one would hear about waits instead, and a notice is tried again.
             if held.sender.is_some() {
                 release(rt, session_id, &held.nonce).await;
+            } else if is_notice(&held) {
+                unmark_resent(rt, session_id, &held.nonce).await;
+                rt.agent_control().retry_notices(session_id.to_string());
+                return;
             }
             report(rt, vec![held], refused);
         }
+    }
+}
+
+async fn unmark_resent(rt: &HyprlayerRuntime, session_id: &str, nonce: &str) {
+    let (db, sid, nonce) = (rt.db.clone(), session_id.to_string(), nonce.to_string());
+    if let Err(e) = blocking(move || db.unmark_resent(&sid, &nonce)).await {
+        tracing::warn!("session {session_id}: a held message stays marked resent: {e}");
     }
 }
 
@@ -286,5 +332,150 @@ fn report(rt: &HyprlayerRuntime, held: Vec<HeldMessage>, why: &str) {
                 message.session_id
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use hyprlayer_models::session::QuestionAnswers;
+    use hyprlayer_models::{AgentControlLevel, Harness};
+    use tokio::sync::broadcast;
+
+    use super::*;
+    use crate::claude::SessionEvent;
+    use crate::error::{CoreError, Result};
+    use crate::pipeline::Stage;
+    use crate::runtime::agent_control::test_runtime_with_path;
+    use crate::store::{NewSession, NewWorkstream, WorktreeMode};
+
+    /// A live harness that refuses its first `refusals` messages and never echoes the rest.
+    #[derive(Default)]
+    struct Fake {
+        refusals: AtomicUsize,
+        took: Mutex<Vec<String>>,
+    }
+
+    impl AgentDriver for Fake {
+        fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+            broadcast::channel(1).1
+        }
+        fn send_user_turn(
+            &self,
+            text: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<()> {
+            if self.refusals.load(Ordering::SeqCst) > 0 {
+                self.refusals.fetch_sub(1, Ordering::SeqCst);
+                return Err(CoreError::Io(std::io::Error::other("not now")));
+            }
+            self.took.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+        fn respond_permission(&self, _: &str, _: bool, _: Option<&str>) -> Result<()> {
+            Ok(())
+        }
+        fn answer_question(&self, _: &str, _: QuestionAnswers) -> Result<()> {
+            Ok(())
+        }
+        fn interrupt(&self) -> Result<()> {
+            Ok(())
+        }
+        fn kill(&self) {}
+        fn kill_detached(&self) {}
+        fn pid(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    async fn live_lead(
+        root: &std::path::Path,
+        refusals: usize,
+    ) -> (Arc<HyprlayerRuntime>, Arc<Fake>) {
+        let rt = test_runtime_with_path(root, None).await;
+        rt.settings
+            .update(|s| s.agent_control.level = AgentControlLevel::Full)
+            .await
+            .unwrap();
+        let project = root.display().to_string();
+        let main = rt
+            .db
+            .insert_workstream(NewWorkstream {
+                project_path: project.clone(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: project.clone(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Inplace,
+            })
+            .unwrap()
+            .id;
+        rt.db
+            .insert_session(NewSession {
+                id: "lead".into(),
+                workstream_id: main,
+                stage: Stage::General,
+                harness: Harness::Claude,
+                cwd: project,
+                first_input: None,
+            })
+            .unwrap();
+        rt.db.mark_session_lead("lead").unwrap();
+        rt.db.settle_session("lead").unwrap();
+        let driver = Arc::new(Fake {
+            refusals: AtomicUsize::new(refusals),
+            ..Fake::default()
+        });
+        rt.session_registry
+            .insert("lead".into(), driver.clone(), None)
+            .await;
+        (rt, driver)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_held_as_a_relaunch_resends_reaches_the_harness_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (rt, driver) = live_lead(root.path(), 0).await;
+
+        keep_for_relaunch(&rt, "lead", "REPORT", notice_author()).await;
+        let live = rt.session_registry.get("lead").await.unwrap();
+        resend(&rt, "lead", &live).await;
+
+        assert_eq!(*driver.took.lock().unwrap(), ["REPORT"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_a_live_lead_refuses_twice_is_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let (rt, driver) = live_lead(root.path(), 2).await;
+
+        keep_for_relaunch(&rt, "lead", "REPORT", notice_author()).await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while driver.took.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(*driver.took.lock().unwrap(), ["REPORT"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_moved_notice_is_released_by_the_harness_that_was_given_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (rt, driver) = live_lead(root.path(), 0).await;
+        keep_for_relaunch(&rt, "lead", "REPORT", notice_author()).await;
+        let nonce = rt.db.held_messages("lead").unwrap()[0].nonce.clone();
+
+        reassign_notices(&rt, "lead", "successor").await;
+        assert_eq!(rt.db.held_messages("successor").unwrap().len(), 1);
+        release(&rt, "lead", &nonce).await;
+
+        assert!(rt.db.held_messages("successor").unwrap().is_empty());
+        assert_eq!(*driver.took.lock().unwrap(), ["REPORT"]);
     }
 }

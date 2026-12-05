@@ -416,22 +416,17 @@ impl AgentControlService<'_> {
                         tracing::warn!(session = %handoff.from, %error, "failed to stop previous Lead after handoff");
                     }
                 }
-                self.pass_on_notices(&project_path, &handoff.from, &id)
-                    .await;
+                self.deliver_held_notices(&id).await;
             }
             _ => {}
         }
         launched.map(|()| id)
     }
 
-    /// What `from` was told and never read goes to `to`: `from` is not relaunched to take it.
-    async fn pass_on_notices(&self, project: &str, from: &str, to: &str) {
-        let unread = held::take_from(self.runtime, from, super::wake::author()).await;
-        if !unread.is_empty() {
-            let successor = AgentCaller::Session {
-                session_id: to.to_string(),
-            };
-            self.notify_spawner(successor, project.to_string(), unread.join("\n\n"));
+    /// For a Lead that stands after a switch: what moved to it, or back to it.
+    async fn deliver_held_notices(&self, to: &str) {
+        if held::has_notices(self.runtime, to).await {
+            self.deliver_notices(to.to_string());
         }
     }
 
@@ -501,6 +496,8 @@ impl AgentControlService<'_> {
         let db = self.runtime.db.clone();
         let (old, new) = (from.to_string(), to.to_string());
         let handoff = blocking(move || db.hand_over_lead(&old, &new)).await?;
+        // `from` is not relaunched to take what it was told, so `to` holds it from here.
+        held::reassign_notices(self.runtime, from, to).await;
         self.relink(project, from, to);
         Ok(handoff)
     }
@@ -513,6 +510,8 @@ impl AgentControlService<'_> {
             db.set_session_person_stopped(&from, false)
         })
         .await?;
+        held::reassign_notices(self.runtime, &handoff.to, &handoff.from).await;
+        self.deliver_held_notices(&handoff.from).await;
         self.relink(project, &handoff.to, &handoff.from);
         Ok(())
     }

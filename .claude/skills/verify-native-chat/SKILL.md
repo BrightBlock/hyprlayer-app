@@ -5,7 +5,7 @@ description: Model-check the native chat (composer) session protocol in TLA+ per
 
 # Verify the native chat
 
-Five TLA+ models, each checked by TLC over every order of its steps, up to the
+Six TLA+ models, each checked by TLC over every order of its steps, up to the
 bounds in its `.cfg`. The session turn protocol has one model per provider:
 claude's stream-json over stdin with lifecycle frames, codex's JSON-RPC with
 turn ids, and OpenCode 2's HTTP requests plus SSE events from one shared server
@@ -78,6 +78,13 @@ the same) and the same rule names, so each rule is checked per provider.
   the session, the `SessionRevised` events a detached tab hears, and its
   follow when one says a turn runs.
 
+- `LeadNotices.tla` covers what hyprlayer holds for a Lead that could not take
+  it (its own `held_messages` rows with no sender): `keep_for_relaunch` and
+  `recover_late_hold`, a relaunch's `resend`, the registry's claim of each row
+  for one harness, a refused send's retry (`retry_notices`), a Lead switch that
+  moves the rows to the successor (`hand_over_lead`) or back when it fails to
+  launch, harness deaths and server restarts.
+
 ## The rules
 
 `SessionTurns` (claude), `CodexTurns` and `OpenCodeTurns` each check the
@@ -109,6 +116,10 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `SessionSync.FollowsTurn` | Once everything has landed, an open tab whose session runs a turn is attached to it, however the session came back: a restart's wake that lands just after the reconnect checked, an agent's message, another device. | The tab sits detached beside a running turn: no live rows, no Stop, and every turn reads as another device's. |
 | `SessionSync.NoPhantomDevice` | The "new from another device" strip shows only when another device stored a row; this desktop's own and unattributed rows (the server's, agents') are read without it. | After a server restart the composer says the session moved on from another client, and your next send stops at the guard. |
 | `SessionSync.NoLostEvent` | No event a live harness emits reaches an actor that has retired. | A turn's rows vanish: the relay's send to a retired actor fails and nothing stores them. |
+| `LeadNotices.NoLostNotice` | A report kept for the Lead is read, still held for whoever is Lead now, or given up after a harness was given it and never read it. | A child finishes, and the Lead never hears. |
+| `LeadNotices.DroppedOnlyAfterSend` | Nothing is given up that no harness was given. | A report is thrown away unsent. |
+| `LeadNotices.NoDoubleDelivery` | No Lead reads a held report twice, across a relaunch's resend, a switch and a retry. | The Lead acts on one report twice. |
+| `LeadNotices.NothingStranded` | Once nothing is in flight, a running Lead was given everything held for it, unless it refused every try. | A report waits on a Lead that is up and idle until something relaunches it. |
 | `*.TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 
 Results at the sync commit, per provider (`expected.txt`):
@@ -539,6 +550,15 @@ the subagent's (`Ask.owner`); OpenCode answers 404 to a reply under another.
 
 When one of these is fixed in the code, change the model to match, run
 `check.sh`, and change that rule's line in `expected.txt` to `PASS`.
+
+32. **Fixed (found by the model): `LeadNotices.NoDoubleDelivery`, `NothingStranded`:**
+    two paths in the first version that moved held reports to a successor
+    before it launched. The old Lead, still up during the launch, read one and
+    its echo released `(old, nonce)`, so the successor was given it again (8
+    steps): a row with no sender is now released by its nonce wherever it is
+    held. A report recorded while a switch was launching came back to the old
+    Lead with the failed switch, with nothing to send it (5 steps):
+    `take_back_lead` now starts a delivery.
 
 ## The GPUI client's desktop side
 
