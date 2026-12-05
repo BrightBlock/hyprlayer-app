@@ -41,6 +41,9 @@ use crate::tabs::tree::{Tab, TabSpec, SESSION};
 /// `useHostStats`'s refetch interval.
 const HOST_POLL: Duration = Duration::from_secs(3);
 const HEADER_H: f32 = 34.0;
+/// Where the open panel's top rests, in window px. Its top edge parts it from the board while it
+/// slides; at rest that edge sits clipped under the title bar's, which GPUI doesn't zoom.
+const REST_TOP: f32 = -1.0;
 const RELIST_EVERY: Duration = Duration::from_secs(1);
 const RELISTS: usize = 10;
 
@@ -954,6 +957,9 @@ impl Navigation {
                 }
             }
         }
+        // `down` runs from 0, open, to 1, where the docked dock's top edge is.
+        let rise = self.lead.rise;
+        let top = move |down: f32| gpui::px(REST_TOP + (rise - REST_TOP) * down);
         let panel = tracked(
             "lead-dock-panel",
             div()
@@ -962,7 +968,7 @@ impl Navigation {
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .top_0()
+                .top(top(0.0))
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -973,24 +979,21 @@ impl Navigation {
                 .child(header)
                 .children(content),
         );
-        let (rise, id) = (
-            self.lead.rise,
-            ("lead-dock-slide", self.lead.motion as usize),
-        );
+        let id = ("lead-dock-slide", self.lead.motion as usize);
         let gentle = phase.motion().unwrap_or_default();
         Some(match phase {
             DockPhase::Growing => panel
                 .with_animation(
                     id,
                     Animation::new(gentle).with_easing(ease_std),
-                    move |el, d| el.top(gpui::px(rise * (1.0 - d))),
+                    move |el, d| el.top(top(1.0 - d)),
                 )
                 .into_any_element(),
             DockPhase::Shrinking => panel
                 .with_animation(
                     id,
                     Animation::new(gentle).with_easing(ease_in),
-                    move |el, d| el.top(gpui::px(rise * d)),
+                    move |el, d| el.top(top(d)),
                 )
                 .into_any_element(),
             _ => panel.into_any_element(),

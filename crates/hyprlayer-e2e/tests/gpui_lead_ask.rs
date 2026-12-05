@@ -247,6 +247,13 @@ fn gpui_lead_ask() {
         expanded && open,
         json!({ "phase": phase(&d), "asked": asked(&rows), "answered": answered(&rows) }),
     );
+    // The tracked bounds sit inside the panel's top edge, so level tops put that edge above the board.
+    let tops = ["lead-dock-panel", "board-page"].map(|id| shell.bounds_of(id).map(|b| b.top()));
+    j.guard(
+        "the open panel's top edge tucks under the title bar's, leaving one line",
+        tops[0].is_some() && tops[0] == tops[1],
+        json!({ "level": tops[0] == tops[1] }),
+    );
     let split_anchors = ["lead-panel-running", "lead-panel-host", "lead-panel-edge"];
     let (hosted, d) = shell.wait(SETTLE, |d| {
         split_anchors.iter().all(|id| painted(d, id))
