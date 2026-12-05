@@ -1,4 +1,5 @@
 import { Icon, type IconName } from "@/components/Icon";
+import { MarkdownPreview } from "@/features/library/MarkdownPreview";
 import { reattachPtyAgent } from "@/features/multiplexer/ptyAgentBridge";
 import { selectAgentTab } from "@/features/search/selectAgentTab";
 import { goToWorkstream } from "@/lib/appNav";
@@ -10,7 +11,7 @@ import { workstreamSessionsQuery } from "@/lib/queries";
 import { queryClient } from "@/lib/queryClient";
 import { useToast } from "@/lib/toast";
 
-import type { IncomingLink, IncomingMessage } from "./incomingMessage";
+import { keepBreaks, type IncomingLink, type IncomingMessage } from "./incomingMessage";
 import { focusShell, updateWorkstreamTabs, useWorkstreamTabsStore } from "./workstreamTabs";
 
 const ICON: Record<IncomingMessage["kind"], IconName> = { wake: "wake", agent: "agents", hyprlayer: "server" };
@@ -84,7 +85,11 @@ export function IncomingMessageCard({ message }: { message: IncomingMessage }) {
           <LinkButton key={link.kind === "pr" ? link.url : link.id} link={link} />
         ))}
       </div>
-      {body && <p className="selectable whitespace-pre-wrap break-words text-body text-ink">{body}</p>}
+      {body && (
+        <div className="min-w-0 break-words">
+          <MarkdownPreview body={keepBreaks(body)} className="text-body [&>:first-child]:mt-0 [&>:last-child]:mb-0" />
+        </div>
+      )}
     </div>
   );
 }
