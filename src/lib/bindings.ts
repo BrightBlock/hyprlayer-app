@@ -1775,7 +1775,10 @@ export type PtyAgent = {
 	lastReply: string | null,
 	/**  The agent that launched it; desktops adopt these in a background tab. */
 	spawnedBy?: AgentCaller | null,
-	/**  Unhooked entries are listed only when an agent spawned them; their state is never folded. */
+	/**
+	 *  Whether it reports its state, by hooks or a watched screen. Unhooked entries are listed only
+	 *  when an agent spawned them; their state is never folded.
+	 */
 	hooked?: boolean,
 	/**  Generated from its first prompt; set once. */
 	title?: string | null,

@@ -13,7 +13,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use super::pty_agents::asking;
 use super::spawn::{
-    observe_pty, paste, paste_refusal, quiet_spell, session_label, Observed, PROMPT_ACK,
+    holds_mode, observe_pty, paste, paste_refusal, quiet_spell, session_label, Observed, PROMPT_ACK,
 };
 use super::{blocking, denied, AgentControlService, AgentIdentity};
 use crate::error::{CoreError, Result};
@@ -107,7 +107,7 @@ impl AgentControlService<'_> {
                 .runtime
                 .pty_agents
                 .snapshot(terminal_id)
-                .is_some_and(|s| s.agent.hooked);
+                .is_some_and(|s| holds_mode(&s.agent));
             self.check_unhooked_input(identity, hooked).await?;
         }
         let (started, registered) = (Instant::now(), now_ms());

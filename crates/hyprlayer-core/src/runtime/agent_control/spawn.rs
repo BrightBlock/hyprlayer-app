@@ -12,7 +12,8 @@ use hyprlayer_models::{
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
-use super::pty_agents::{asking, PtyAgents, PtySnapshot};
+use super::antigravity;
+use super::pty_agents::{asking, PtyAgents, PtySnapshot, ANTIGRAVITY_ENGINE};
 use super::pty_controls::{self, composing};
 use super::resume::{ResumeCause, Resumed};
 use super::{blocking, denied, in_project, AgentControlService, AgentIdentity};
@@ -940,7 +941,7 @@ impl AgentControlService<'_> {
         }
         let target = self.pty_target(identity, terminal_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
-        self.check_unhooked_input(identity, target.agent.hooked)
+        self.check_unhooked_input(identity, holds_mode(&target.agent))
             .await?;
         let label = self.caller_label(identity).await;
         let text = pipeline::headed(&header(identity, &label), text);
@@ -972,7 +973,7 @@ impl AgentControlService<'_> {
         }
         let delivery = if interrupted
             || agents.holds(terminal_id)
-            || command_while_busy(agents, terminal_id, &text)
+            || waits_for_idle(agents, terminal_id, &text)
         {
             if agents.hold(terminal_id, text) == Some(true) {
                 tokio::spawn(deliver_held(
@@ -1378,16 +1379,34 @@ pub(super) fn paste_refusal(agents: &PtyAgents, terminal_id: &str) -> Option<&'s
              read_prompt shows the prompt and answer_prompt answers it",
         );
     }
+    if is_antigravity(&now.agent) {
+        return match now.session.screen().rows() {
+            Some(rows) => antigravity::paste_refusal(&rows),
+            None => Some("the agent's screen can't be read"),
+        };
+    }
     now.screen.as_deref().and_then(pty_controls::paste_refusal)
 }
 
+fn is_antigravity(agent: &PtyAgent) -> bool {
+    agent.engine_id == ANTIGRAVITY_ENGINE
+}
+
+/// Hooked, and launched under the permission mode asked for. Antigravity reports its state but
+/// runs in whatever mode the user's own settings pick.
+pub(super) fn holds_mode(agent: &PtyAgent) -> bool {
+    agent.hooked && !is_antigravity(agent)
+}
+
 /// claude takes in a slash command sent mid-turn as a queued prompt, and can run it as plain text.
-fn command_while_busy(agents: &PtyAgents, terminal_id: &str, text: &str) -> bool {
-    pipeline::leading_command(text).is_some()
-        && agents.snapshot(terminal_id).is_some_and(|now| {
-            engines::harness_of(&now.agent.engine_id) == Some(Harness::Claude)
-                && (now.agent.state != PtyAgentState::Idle || now.prompt_owed)
-        })
+/// What Antigravity does with anything typed mid-turn is unproven, so it all waits.
+fn waits_for_idle(agents: &PtyAgents, terminal_id: &str, text: &str) -> bool {
+    agents.snapshot(terminal_id).is_some_and(|now| {
+        let claude_command = engines::harness_of(&now.agent.engine_id) == Some(Harness::Claude)
+            && pipeline::leading_command(text).is_some();
+        (claude_command || is_antigravity(&now.agent))
+            && (now.agent.state != PtyAgentState::Idle || now.prompt_owed)
+    })
 }
 
 /// Types the held messages one per idle, in order, as `send_pty_message` would have.
@@ -1478,9 +1497,15 @@ fn submit(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Result<()>
     // A prompt that opened since would take the Enter as its answer.
     let clear = agents.snapshot(terminal_id).is_some_and(|now| {
         !asking(now.agent.state)
-            && now
-                .screen
-                .is_none_or(|screen| screen.rows().is_some_and(|rows| composing(&rows)))
+            && match is_antigravity(&now.agent) {
+                true => pty
+                    .screen()
+                    .rows()
+                    .is_some_and(|rows| antigravity::composing(&rows)),
+                false => now
+                    .screen
+                    .is_none_or(|screen| screen.rows().is_some_and(|rows| composing(&rows))),
+            }
     });
     if !clear {
         agents.clear_prompt_owed(terminal_id);
