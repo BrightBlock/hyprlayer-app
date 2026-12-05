@@ -637,7 +637,7 @@ const CompactDivider = memo(function CompactDivider({
   item: Extract<TranscriptItem, { kind: "compact" }>;
 }) {
   const [open, setOpen] = useState(false);
-  const label = item.trigger === "manual" ? "Conversation compacted" : "Conversation auto-compacted";
+  const label = item.trigger === "manual" ? "Conversation compacted" : "Context compacted";
   const tokens = item.preTokens != null ? ` · ${formatTokens(item.preTokens)} before` : "";
   const { summary } = item;
   return (

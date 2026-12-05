@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Focusable as _, Pixels};
-use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
+use hyprlayer_core::models::{AgentControlLevel, PtyAgentState, SessionEvent};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{
@@ -197,6 +197,24 @@ fn sized(shell: &mut Shell, all: bool) -> (bool, Value) {
     let evidence =
         json!({ "first": first, "widths": widths, "gaps": gaps, "whole": whole.len() >= count });
     (ok, evidence)
+}
+
+/// What claude 2.1.337 streams for an auto-compaction inside a turn.
+fn auto_compaction() -> String {
+    let boundary = json!({
+        "type": "system",
+        "subtype": "compact_boundary",
+        "compact_metadata": { "trigger": "auto", "pre_tokens": 167_000, "post_tokens": 4_700 },
+        "session_id": "{sid}",
+    });
+    let summary = "This session is being continued from a previous conversation that ran out of context. E2E_SUMMARY";
+    let injected = json!({
+        "type": "user",
+        "message": { "role": "user", "content": [{ "type": "text", "text": summary }] },
+        "isSynthetic": true,
+        "session_id": "{sid}",
+    });
+    format!("{boundary}\n{injected}")
 }
 
 #[test]
@@ -553,7 +571,7 @@ fn gpui_board_lead() {
         .unwrap();
     assert_ne!(lead_session, successor);
     let delivered = io.handle().block_on(client.get_session_log(successor.clone())).unwrap()
-        .iter().filter(|entry| matches!(&entry.event, hyprlayer_core::models::SessionEvent::UserMessage { text, .. } if text.contains("E2E_CHAT_HANDOFF"))).count();
+        .iter().filter(|entry| matches!(&entry.event, SessionEvent::UserMessage { text, .. } if text.contains("E2E_CHAT_HANDOFF"))).count();
     j.guard(
         "the successor opens in the same workstream and gets one message",
         input && followed && delivered == 1,
@@ -580,6 +598,67 @@ fn gpui_board_lead() {
             .await
             .unwrap()
     });
+
+    j.step("a Lead turn that auto-compacts and ends past 60% full shows one Context compacted line, its reply and no handoff banner");
+    goal_stub::control_for(&sandbox, &lead_session, "script", &auto_compaction());
+    goal_stub::control_for(&sandbox, &lead_session, "usage", "130000 200000");
+    shell.nav(|nav, _, cx| {
+        nav.go(
+            hyprlayer_desktop::navigation::Route::workstream(&project, &own),
+            cx,
+        );
+        nav.select_agent_tab(&own, &lead_session, "Lead Engineer", cx);
+    });
+    let at_rest = |d: &Value| {
+        let s = &d["session"];
+        s["id"] == lead_session.as_str() && s["link"] == "attached" && s["streaming"] == false
+    };
+    let (ready, _) = shell.wait(LEAD_START, |d| at_rest(d) && painted(d, "composer:input"));
+    shell.click("composer:input");
+    shell.type_text("E2E_COMPACT");
+    shell.key("enter");
+    let rows = |d: &Value| -> Vec<(String, String)> {
+        (d["session"]["rows"].as_array().into_iter().flatten())
+            .map(|r| (text(r, "/kind"), text(r, "/text")))
+            .collect()
+    };
+    let after_prompt = |d: &Value| -> Vec<(String, String)> {
+        let rows = rows(d);
+        let sent = rows.iter().rposition(|(_, t)| t.starts_with("E2E_COMPACT"));
+        sent.map_or_else(Vec::new, |at| rows[at + 1..].to_vec())
+    };
+    let (answered, d) = shell.wait(LEAD_START, |d| {
+        at_rest(d) && after_prompt(d).iter().any(|(kind, _)| kind == "assistant")
+    });
+    let full = io
+        .handle()
+        .block_on(client.get_session_log(lead_session.clone()))
+        .unwrap()
+        .iter()
+        .any(|entry| {
+            matches!(
+                entry.event,
+                SessionEvent::Usage { context_tokens, .. } if context_tokens >= 130_000
+            )
+        });
+    shell.next_frames(4);
+    let d = if answered { shell.dump() } else { d };
+    let turn = after_prompt(&d);
+    let compacted: Vec<&(String, String)> =
+        turn.iter().filter(|(kind, _)| kind == "compact").collect();
+    j.guard(
+        "one collapsed compaction line, the reply after it, and no banner on the Lead's composer",
+        ready
+            && answered
+            && full
+            && compacted.len() == 1
+            && compacted[0].1 == "Context compacted · 167k before"
+            && !painted(&d, "handoff:banner")
+            && d["session"]["composer"]["handoff"].is_null(),
+        json!({ "turn": turn, "full": full, "handoff": d["session"]["composer"]["handoff"] }),
+    );
+    goal_stub::control_for(&sandbox, &lead_session, "script", "");
+    goal_stub::control_for(&sandbox, &lead_session, "usage", "");
 
     j.step("the Lead waiting on a question about nothing on the board shows as its own card in Waiting");
     goal_stub::control(&sandbox, "ask-question", "");

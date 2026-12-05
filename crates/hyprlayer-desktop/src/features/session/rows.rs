@@ -837,7 +837,7 @@ impl<'a> Fold<'a> {
                 let label = if trigger == "manual" {
                     "Conversation compacted"
                 } else {
-                    "Conversation auto-compacted"
+                    "Context compacted"
                 };
                 let tokens =
                     pre_tokens.map_or(String::new(), |n| format!(" · {} before", format_tokens(n)));
