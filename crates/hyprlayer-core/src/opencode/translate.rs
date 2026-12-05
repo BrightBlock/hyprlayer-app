@@ -147,6 +147,12 @@ impl Translator {
                 self.tool_result(ev.str("id"), text, true)
             }
             "session.step.ended" => self.usage(d.get("cost"), d.get("tokens")),
+            "session.compaction.started" => vec![SessionEvent::Compacting { active: true }],
+            "session.compaction.ended" => vec![SessionEvent::CompactBoundary {
+                trigger: ev.str("reason").to_string(),
+                pre_tokens: None,
+            }],
+            "session.compaction.failed" => vec![SessionEvent::Compacting { active: false }],
             "session.inbox.enqueued" => self.background_result(d.get("item")),
             _ => Vec::new(),
         }
@@ -917,5 +923,26 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_compaction_starts_then_ends_at_its_boundary_or_fails() {
+        let mut t = Translator::default();
+        let auto = || json!({ "sessionID": "ses", "reason": "auto" });
+        assert_eq!(
+            t.content(&ev("session.compaction.started", auto())),
+            vec![SessionEvent::Compacting { active: true }]
+        );
+        assert_eq!(
+            t.content(&ev("session.compaction.ended", auto())),
+            vec![SessionEvent::CompactBoundary {
+                trigger: "auto".into(),
+                pre_tokens: None,
+            }]
+        );
+        assert_eq!(
+            t.content(&ev("session.compaction.failed", auto())),
+            vec![SessionEvent::Compacting { active: false }]
+        );
     }
 }

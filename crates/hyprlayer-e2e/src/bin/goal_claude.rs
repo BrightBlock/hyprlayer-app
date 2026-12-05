@@ -284,6 +284,9 @@ impl Session {
         if self.ctl("hold") {
             await_release(&self.base);
         }
+        if self.ctl("compacting") {
+            self.compact();
+        }
         let per = self.setting("cost");
         self.cents += per.trim_end_matches('\n').parse::<i64>().unwrap_or(40);
         if self.cap.is_some_and(|cap| self.cents > cap) {
@@ -450,6 +453,21 @@ impl Session {
             fs::write("counter.txt", format!("{n}\n")).expect("write the counter");
             self.reply(&format!("counter is {n}"));
         }
+    }
+
+    /// An auto-compaction held open until `release`, as claude 2.1.337 streams one.
+    fn compact(&self) {
+        let sid = &self.sid;
+        emit(&format!(
+            r#"{{"type":"system","subtype":"status","status":"compacting","session_id":"{sid}"}}"#
+        ));
+        await_release(&self.base);
+        emit(&format!(
+            r#"{{"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"{sid}"}}"#
+        ));
+        emit(&format!(
+            r#"{{"type":"system","subtype":"compact_boundary","compact_metadata":{{"trigger":"auto","pre_tokens":167000}},"session_id":"{sid}"}}"#
+        ));
     }
 
     /// Emits each line of `script` as is, with `{sid}` as the session id and `{cwd}` as its dir.

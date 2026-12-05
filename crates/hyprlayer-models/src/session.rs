@@ -269,6 +269,10 @@ pub enum SessionEvent {
         #[serde(default)]
         thread_tokens: Option<u32>,
     },
+    // Live state, never stored: a `CompactBoundary` or the turn's end settles it too.
+    Compacting {
+        active: bool,
+    },
     CompactBoundary {
         trigger: String,
         pre_tokens: Option<u32>,
@@ -327,6 +331,7 @@ impl SessionEvent {
             SessionEvent::Usage { .. } => "usage",
             SessionEvent::ContextWindow { .. } => "contextWindow",
             SessionEvent::TurnDone { .. } => "turnDone",
+            SessionEvent::Compacting { .. } => "compacting",
             SessionEvent::CompactBoundary { .. } => "compactBoundary",
             SessionEvent::CommandLifecycle { .. } => "commandLifecycle",
             SessionEvent::BackgroundTaskUpdate { .. } => "backgroundTaskUpdate",

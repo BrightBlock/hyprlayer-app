@@ -182,6 +182,8 @@ pub struct SessionView {
     pub num_turns: Option<u32>,
     pub context_tokens: Option<u32>,
     pub context_window: Option<u32>,
+    /// A compaction is running; live only, so a view read from the log never has one.
+    pub compacting: bool,
     pub model: Option<String>,
     #[serde(rename = "claudeSessionId")]
     pub provider_session_id: Option<String>,
@@ -203,6 +205,7 @@ impl SessionView {
             num_turns: None,
             context_tokens: None,
             context_window: None,
+            compacting: false,
             model: None,
             provider_session_id: None,
             mcp_servers: Vec::new(),
@@ -544,7 +547,9 @@ fn flag_auth_text(view: &mut SessionView) -> bool {
 /// Folds one event into the view; `true` when the TS reducer returned a new view object.
 pub fn reduce_event(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) -> bool {
     let was_streaming = view.streaming;
+    let compacting = compacting_after(view.compacting, event);
     let mut changed = reduce_inner(view, event, seq);
+    changed |= std::mem::replace(&mut view.compacting, compacting) != compacting;
     // A background subagent's events keep arriving after the launching turn's
     // own turnDone; letting one raise `streaming` pins the session at "working".
     if event_parent(event).is_some() && view.streaming && !was_streaming {
@@ -565,6 +570,21 @@ pub fn reduce_event(view: &mut SessionView, event: &SessionEvent, seq: Option<i6
         changed = true;
     }
     changed
+}
+
+/// A compaction lasts until its boundary, unless its turn or its harness goes first.
+fn compacting_after(compacting: bool, event: &SessionEvent) -> bool {
+    match event {
+        SessionEvent::Compacting { active } => *active,
+        SessionEvent::Init { .. }
+        | SessionEvent::CompactBoundary { .. }
+        | SessionEvent::TurnDone { .. }
+        | SessionEvent::ProtocolError { .. }
+        | SessionEvent::Relaunched { .. }
+        | SessionEvent::Rewound { .. }
+        | SessionEvent::Exited { .. } => false,
+        _ => compacting,
+    }
 }
 
 fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) -> bool {
@@ -986,7 +1006,9 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             true
         }
 
-        SessionEvent::PermissionModeChanged { .. } | SessionEvent::PlanModeChanged { .. } => false,
+        SessionEvent::Compacting { .. }
+        | SessionEvent::PermissionModeChanged { .. }
+        | SessionEvent::PlanModeChanged { .. } => false,
     }
 }
 
@@ -1343,4 +1365,48 @@ pub fn cancel_pending_prompts(view: &mut SessionView) {
     view.pending_permission = None;
     view.pending_question = None;
     view.queued_questions.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compacting_after_each(events: Vec<SessionEvent>) -> Vec<bool> {
+        let mut view = SessionView::new(SessionState::Running);
+        events
+            .iter()
+            .map(|event| {
+                reduce_event(&mut view, event, None);
+                view.compacting
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_compaction_runs_until_its_boundary_or_its_turn_ends() {
+        let started = || SessionEvent::Compacting { active: true };
+        let sent = SessionEvent::UserMessage {
+            text: "and then?".into(),
+            stage: None,
+            prompt_name: None,
+            client_message_id: None,
+            author: None,
+        };
+        let boundary = SessionEvent::CompactBoundary {
+            trigger: "auto".into(),
+            pre_tokens: None,
+        };
+        let done = SessionEvent::TurnDone {
+            cost_usd: None,
+            num_turns: None,
+            context_tokens: None,
+            turn_status: None,
+            thread_tokens: None,
+        };
+
+        assert_eq!(
+            compacting_after_each(vec![started(), sent, boundary, started(), done]),
+            [true, true, false, true, false]
+        );
+    }
 }

@@ -782,6 +782,60 @@ fn gpui_session_followups() {
         }),
     );
 
+    j.step("a running compaction shows Compacting… and takes a message, then becomes the collapsed line");
+    let view = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Compacting"));
+    open(&mut shell, &text(&view, "/item/id"));
+    shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    shell.type_text("E2E_BEFORE");
+    shell.key("enter");
+    let (_, d) = shell.wait(START, |d| idle(d, 1));
+    let compacting = d["session"]["id"].as_str().unwrap_or_default().to_string();
+    goal_stub::control_for(&sandbox, &compacting, "compacting", "");
+    shell.type_text("E2E_COMPACTS");
+    shell.key("enter");
+    let activity = |d: &Value| d["session"]["composer"]["activity"]["label"].clone();
+    let lines = |d: &Value| -> Vec<String> {
+        (d["session"]["rows"].as_array().into_iter().flatten())
+            .filter(|r| r["kind"] == "divider" || r["kind"] == "compact")
+            .filter_map(|r| r["text"].as_str().map(str::to_string))
+            .collect()
+    };
+    let (shown, d) = shell.wait(START, |d| {
+        activity(d) == "Compacting…" && lines(d) == ["Compacting…"]
+    });
+    j.guard(
+        "the working line and the transcript's pending row both read Compacting…",
+        shown,
+        json!({ "activity": activity(&d), "lines": lines(&d) }),
+    );
+    shell.type_text("E2E_MEANWHILE");
+    shell.key("enter");
+    let (taken, d) = shell.wait(SETTLE, |d| composer(d).is_empty());
+    let still = activity(&d) == "Compacting…";
+    std::fs::remove_file(
+        sandbox
+            .root
+            .join("goal-control")
+            .join(&compacting)
+            .join("compacting"),
+    )
+    .expect("compact only this turn");
+    goal_stub::control(&sandbox, "release", "");
+    let (answered, d) = shell.wait(START, |d| idle(d, 3));
+    let sent = user_lines(&sandbox, &compacting);
+    j.guard(
+        "the composer takes a message mid-compaction, which reaches claude once, and one collapsed line is left",
+        taken
+            && still
+            && answered
+            && sent.iter().filter(|l| l.starts_with("E2E_MEANWHILE")).count() == 1
+            && lines(&d) == ["Context compacted · 167.0k before"]
+            && activity(&d) != "Compacting…",
+        json!({ "taken": taken, "still": still, "answered": answered, "lines": lines(&d) }),
+    );
+
     j.step("a send refused as not found goes out again once the watch sees the session, not after its backoff");
     let session = d["session"]["id"].as_str().unwrap_or_default().to_string();
     let polls = |shell: &mut Shell| {

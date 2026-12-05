@@ -1002,7 +1002,8 @@ function foldOnto(current: SessionEntry, read: LogRead): Folded | null {
   const before = current.appliedSeq ?? -1;
   // An attach seeds a live turn's text again, and a dead turn's never reaches the log.
   const items = current.items.filter((it) => !(it.kind === "assistant" && it.streaming && !it.parentId));
-  const merged = mergeEntries({ ...current, items }, before, { entries: read.entries, nextCursor: read.cursor });
+  const held = { ...current, items, compacting: false };
+  const merged = mergeEntries(held, before, { entries: read.entries, nextCursor: read.cursor });
   if (merged.reset) return null;
   const opened = turnOpeners(read.entries, before).turnAuthor;
   return {

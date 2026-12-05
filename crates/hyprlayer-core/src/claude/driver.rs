@@ -1084,6 +1084,7 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
             ),
             thread_tokens: None,
         }],
+        ParsedLine::Compacting { active } => vec![SessionEvent::Compacting { active }],
         // A manual /compact's result carries no usage, so the boundary is the
         // only report of the compacted context.
         ParsedLine::CompactBoundary {

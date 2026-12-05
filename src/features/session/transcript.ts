@@ -235,6 +235,8 @@ export type SessionView = {
   numTurns: number | null;
   contextTokens: number | null;
   contextWindow: number | null;
+  /** A compaction is running; live only, so a view read from the log never has one. */
+  compacting?: boolean;
   model: string | null;
   claudeSessionId: string | null;
   mcpServers: string[];
@@ -538,7 +540,9 @@ function appended(
 
 
 export function reduceEvent(view: SessionView, event: SessionEvent, seq: number | null = null): SessionView {
-  const inner = reduceEventInner(view, event, seq);
+  const compacting = compactingAfter(view.compacting ?? false, event);
+  const reduced = reduceEventInner(view, event, seq);
+  const inner = compacting === (view.compacting ?? false) ? reduced : { ...reduced, compacting };
   // A background subagent's events keep arriving after the launching turn's
   // own turnDone; letting one raise `streaming` pins the session at "working"
   // from the moment its work stops until the next turn.
@@ -551,6 +555,24 @@ export function reduceEvent(view: SessionView, event: SessionEvent, seq: number 
     return { ...flagged, state: "running" };
   }
   return flagged;
+}
+
+// A compaction lasts until its boundary, unless its turn or its harness goes first.
+function compactingAfter(compacting: boolean, event: SessionEvent): boolean {
+  switch (event.kind) {
+    case "compacting":
+      return event.active;
+    case "init":
+    case "compactBoundary":
+    case "turnDone":
+    case "protocolError":
+    case "relaunched":
+    case "rewound":
+    case "exited":
+      return false;
+    default:
+      return compacting;
+  }
 }
 
 // The text may have merged into a streamed block, so the flag goes on whichever item holds it now.
@@ -915,6 +937,9 @@ function reduceEventInner(view: SessionView, event: SessionEvent, seq: number | 
           seq,
         ),
       };
+
+    case "compacting":
+      return view;
 
     case "compactBoundary":
       // The pre-compaction fill is stale; a usage after the boundary restores it.

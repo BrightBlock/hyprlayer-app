@@ -514,3 +514,9 @@ describe("recapWanted", () => {
     expect(recapWanted(null, last, { ...ended, goal })).toBe(false);
   });
 });
+
+describe("activityStatus during a compaction", () => {
+  it.each([true, false])("says Compacting…, mid-turn or not (streaming %s)", (streaming) => {
+    expect(activityStatus(entry([user()], { streaming, compacting: true }), ctx)?.label).toBe("Compacting…");
+  });
+});

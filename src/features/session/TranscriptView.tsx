@@ -631,6 +631,17 @@ const AuthPromptCard = memo(function AuthPromptCard({ auth }: { auth: AuthPrompt
   );
 });
 
+/** The pending line a running compaction's `CompactDivider` replaces. */
+function CompactingLine() {
+  return (
+    <div className="mt-5 flex items-center gap-2 text-label text-ink-dim/70">
+      <span className="h-px flex-1 bg-edge" aria-hidden />
+      <span className="shrink-0">Compacting…</span>
+      <span className="h-px flex-1 bg-edge" aria-hidden />
+    </div>
+  );
+}
+
 const CompactDivider = memo(function CompactDivider({
   item,
 }: {
@@ -1548,6 +1559,7 @@ type Props = {
   // Set for an implement session; the review feature decides whether the card shows.
   ready?: (ReadyCardProps & { worktreePath: string }) | null;
   /** A turn is running or held on a prompt, so it has not finished editing. */
+  compacting?: boolean;
   turnOpen?: boolean;
   goal?: TranscriptGoal | null;
   toolNaming?: ToolNaming;
@@ -1653,6 +1665,7 @@ export const TranscriptView = memo(
       sync = NO_SYNC,
       ready = null,
       turnOpen = false,
+      compacting = false,
       goal = null,
       toolNaming,
       queued = NO_QUEUED,
@@ -1934,6 +1947,7 @@ export const TranscriptView = memo(
               </SelfClientId.Provider>
             </JumpTargetId.Provider>
           </OpenBackgroundIds.Provider>
+          {compacting && <CompactingLine />}
           {!goalAnchor && goalCard}
           {!readyAnchor && readyCard}
           {tail && <SyncSkeletonTail tail={tail} />}

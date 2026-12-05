@@ -245,6 +245,7 @@ impl Transcript {
             },
             harness_label: harness_label(entry.harness),
             auth_open: store::open_auth_prompt(&entry.view),
+            compacting: entry.view.compacting,
         };
         let built = rows::build(
             &entry.view.items,

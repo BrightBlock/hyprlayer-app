@@ -12,7 +12,7 @@ use crate::Sandbox;
 /// `bg-result`, `needs-human`, `idle-turn`, `commit`, `fail-turn`, `ask` / `ask-question` (wait
 /// for the reply; `ask` streams a parallel call's second `tool_use` and a subagent's text and
 /// tool result while pending), `crash` / `crash-once` (`exit 1` mid-turn; `-once` deletes itself),
-/// `crash-after` (`exit 1` after the turn's result), `queue` (take the turn's message in, start a
+/// `compacting` (the turn auto-compacts, held until `release`), `crash-after` (`exit 1` after the turn's result), `queue` (take the turn's message in, start a
 /// tool, report the next message as queued and wait for the end of stdin), `queue-crash` (as
 /// `queue`, then `exit 1`) and `queue-drop` (as `queue`, then cancel that message and end the turn).
 /// `slow-exit` (a SIGTERM exits 143 after 2 s; Unix only) is read at launch, and so is `noinit`, under which the launch reports no init and

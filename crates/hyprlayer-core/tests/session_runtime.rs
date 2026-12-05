@@ -207,6 +207,45 @@ async fn attach_observes_a_consistent_view_around_an_in_flight_durable_commit() 
 }
 
 #[tokio::test]
+async fn a_reader_attaching_during_a_compaction_is_told_until_it_settles() {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    seed_session(&db, "s1");
+    let handle = SessionRuntimeHandle::new(db.clone());
+    let mut watching = handle.attach("s1", false).await.unwrap().live;
+    let ingress = handle.ingress("s1").await;
+
+    for (event, seeded) in [
+        (SessionEvent::Compacting { active: true }, true),
+        (SessionEvent::Compacting { active: false }, false),
+        (SessionEvent::Compacting { active: true }, true),
+        (turn_done(0.0), false),
+    ] {
+        ingress.send(event).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), watching.recv())
+            .await
+            .expect("live receiver timed out")
+            .expect("live receiver closed early")
+            .expect("a delivery");
+
+        let mut late = handle.attach("s1", false).await.unwrap().live;
+        let first = tokio::time::timeout(Duration::from_millis(200), late.recv()).await;
+        assert_eq!(
+            matches!(
+                first,
+                Ok(Some(Ok(SessionEvent::Compacting { active: true })))
+            ),
+            seeded,
+            "{first:?}"
+        );
+    }
+
+    let logged = db.session_log("s1").unwrap();
+    assert!(logged
+        .iter()
+        .all(|entry| !matches!(entry.event, SessionEvent::Compacting { .. })));
+}
+
+#[tokio::test]
 async fn an_ephemeral_event_generated_after_attach_reaches_the_live_receiver() {
     let db = Arc::new(Db::open_in_memory().unwrap());
     seed_session(&db, "s1");

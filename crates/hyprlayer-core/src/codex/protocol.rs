@@ -696,6 +696,9 @@ impl Translator {
         if item.get("type").and_then(Value::as_str) == Some("webSearch") {
             return Vec::new();
         }
+        if item.get("type").and_then(Value::as_str) == Some("contextCompaction") {
+            return vec![SessionEvent::Compacting { active: true }];
+        }
         let Some((id, name, input)) = tool_call(item) else {
             return Vec::new();
         };
@@ -2310,5 +2313,22 @@ mod tests {
 
     fn parse(s: &str) -> Value {
         serde_json::from_str(s).expect("event payload is valid JSON")
+    }
+
+    #[test]
+    fn a_context_compaction_starts_then_ends_at_its_boundary() {
+        let mut t = Translator::default();
+        let params = json!({ "item": { "type": "contextCompaction", "id": "c1" } });
+        assert_eq!(
+            t.notification("item/started", &params),
+            vec![SessionEvent::Compacting { active: true }]
+        );
+        assert_eq!(
+            t.notification("item/completed", &params),
+            vec![SessionEvent::CompactBoundary {
+                trigger: "auto".into(),
+                pre_tokens: None,
+            }]
+        );
     }
 }

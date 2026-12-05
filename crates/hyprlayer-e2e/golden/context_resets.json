@@ -25,6 +25,8 @@
           "evidence": {
             "events": [
               "userMessage",
+              "compacting",
+              "compacting",
               "init",
               "compactBoundary",
               "usage:1374",
@@ -39,6 +41,8 @@
           "evidence": {
             "events": [
               "userMessage",
+              "compacting",
+              "compacting",
               "init",
               "compactBoundary",
               "usage:1374",
@@ -53,6 +57,8 @@
           "evidence": {
             "events": [
               "userMessage",
+              "compacting",
+              "compacting",
               "init",
               "compactBoundary",
               "usage:1374",
