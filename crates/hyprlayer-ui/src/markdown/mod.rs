@@ -205,6 +205,26 @@ pub fn plain(text: &str) -> String {
     out
 }
 
+/// `text` as Markdown that keeps its line breaks, for a report or notice that may hold a screen or
+/// a list of lines: each line outside a code fence ends in two spaces, a hard break that Markdown
+/// drops at the end of a block.
+pub fn keep_breaks(text: &str) -> String {
+    text.lines()
+        .scan(false, |fenced, line| {
+            let start = line.trim_start();
+            let fence = start.starts_with("```") || start.starts_with("~~~");
+            *fenced ^= fence;
+            let hard = !(*fenced || fence || start.is_empty());
+            Some(if hard {
+                format!("{line}  ")
+            } else {
+                line.to_string()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn openable(url: &str) -> bool {
     let url = url.trim_start().to_ascii_lowercase();
     ["https://", "http://", "mailto:"]

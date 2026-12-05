@@ -13,7 +13,7 @@ use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::text::TextViewState;
 use gpui_component::Root;
 
-use super::{plain, view, Store};
+use super::{keep_breaks, plain, view, Store};
 use crate::code;
 use crate::theme::{self, Mode, Tokens};
 
@@ -268,4 +268,12 @@ fn plain_text_ending_in_line_breaks_ends_without_a_hard_break() {
     for text in ["one\ntwo\n", "one\ntwo\r\n", "one\ntwo\n\n\n"] {
         assert_eq!(plain(text), "one\\\ntwo", "{text:?}");
     }
+}
+
+#[test]
+fn keep_breaks_ends_prose_lines_and_leaves_blanks_and_fences() {
+    assert_eq!(
+        keep_breaks("## Title\nBash command\n\n```sh\nls  -a\n```\ndone"),
+        "## Title  \nBash command  \n\n```sh\nls  -a\n```\ndone  "
+    );
 }
