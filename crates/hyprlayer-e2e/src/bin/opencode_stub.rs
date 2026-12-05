@@ -10,6 +10,8 @@
 //! asks permission for bash before each reply, and `"question": true` a form before that;
 //! `"aside": true` follows each ask with a text. `"child": true` asks from a subagent's session,
 //! announced with `session.created` naming its parent, and answered only under that session.
+//! `"subagent": true` follows each run with a background subagent: its launch, a tool call and a
+//! permission ask from its session, then, once `opencode-stub/subagent-release` exists, its result.
 //! `"fail": "<message>"` fails each run before any reply. `"lateAsk": true` asks for permission
 //! as a stop lands; the stop drops the ask with no reply event, as 2.4.1 does. `"cut": "<event
 //! type>"` closes every event stream in place of the next event of that type; the events sent
@@ -465,7 +467,7 @@ impl Stub {
                 "agent": "build", "model": model, "started": now() }),
             );
             for (on, form) in [(control.question, true), (control.ask, false)] {
-                match on.then(|| self.asked(id, &assistant, form, &control, stop)) {
+                match on.then(|| self.asked(id, &assistant, form, &control, stop, None)) {
                     Some(Asked::Stopped) => return self.stopped(id, stop),
                     Some(Asked::Refused) => {
                         return self.end(
@@ -494,6 +496,66 @@ impl Stub {
             }
         }
         self.end(id, "succeeded", json!({ "sessionID": id }));
+        if control.subagent {
+            self.subagent(id, &control, stop);
+        }
+    }
+
+    fn subagent(&self, id: &str, control: &Control, stop: &AtomicBool) {
+        let assistant = format!("msg_stub{}", self.next());
+        let launch = "call_sub";
+        let child = format!("ses_stubchild{}", self.next());
+        let called = |session: &str, call: &str, name: &str, input: Value| {
+            self.emit(
+                "session.tool.input.started",
+                json!({ "sessionID": session, "assistantMessageID": assistant, "id": call, "name": name }),
+            );
+            self.emit(
+                "session.tool.called",
+                json!({ "sessionID": session, "assistantMessageID": assistant, "id": call, "input": input }),
+            );
+        };
+        called(
+            id,
+            launch,
+            "subagent",
+            json!({ "agent": "general", "description": "Read the config", "prompt": "read it" }),
+        );
+        self.emit(
+            "session.created",
+            json!({ "sessionID": child, "parentID": id }),
+        );
+        self.emit(
+            "session.tool.success",
+            json!({ "sessionID": id, "assistantMessageID": assistant, "id": launch,
+            "content": [{ "type": "text", "text": "working" }],
+            "metadata": { "sessionID": child, "status": "running" } }),
+        );
+        let call = "call_child";
+        called(
+            &child,
+            call,
+            "shell",
+            json!({ "command": "cat config.toml" }),
+        );
+        let source = Some((child.as_str(), call));
+        if !matches!(
+            self.asked(id, &assistant, false, control, stop, source),
+            Asked::Allowed
+        ) {
+            return;
+        }
+        let release = self.root.join("subagent-release");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !release.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.emit(
+            "session.inbox.enqueued",
+            json!({ "sessionID": id, "inboxID": format!("msg_stub{}", self.next()), "item": { "type": "synthetic", "payload": { "text": format!(
+                "<background-result kind=\"subagent\" sessionID=\"{child}\" state=\"completed\" description=\"Read the config\">\nSTUB_CHILD_RESULT\n</background-result>"
+            ) } } }),
+        );
     }
 
     /// Whether the run goes on: a refusal or a stop ends it.
@@ -504,9 +566,12 @@ impl Stub {
         form: bool,
         control: &Control,
         stop: &AtomicBool,
+        subagent: Option<(&str, &str)>,
     ) -> Asked {
         let ask = format!("{}_{}", if form { "frm" } else { "per" }, self.next());
-        let owner = if control.child {
+        let owner = if let Some((child, _)) = subagent {
+            child.to_string()
+        } else if control.child {
             let child = format!("ses_stubchild{}", self.next());
             self.emit(
                 "session.created",
@@ -524,7 +589,8 @@ impl Stub {
             }] })
         } else {
             json!({ "id": ask, "sessionID": owner, "action": "shell", "resources": ["echo stub"],
-                    "source": { "type": "tool", "messageID": assistant, "id": format!("call_{ask}") } })
+                    "source": { "type": "tool", "messageID": assistant,
+                        "id": subagent.map_or_else(|| format!("call_{ask}"), |(_, call)| call.to_string()) } })
         };
         let asked = request.clone();
         self.asks.lock().unwrap().insert(
@@ -548,7 +614,8 @@ impl Stub {
                 "ordinal": self.next(), "text": format!("waiting on {ask}") }),
             );
         }
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline =
+            Instant::now() + Duration::from_secs(if subagent.is_some() { 120 } else { 30 });
         loop {
             match answered.recv_timeout(Duration::from_millis(50)) {
                 Ok(true) => return Asked::Allowed,
@@ -717,6 +784,7 @@ impl Stub {
             question: on("question"),
             aside: on("aside"),
             child: on("child"),
+            subagent: on("subagent"),
             late_ask: on("lateAsk"),
             fail: control["fail"].as_str().map(str::to_string),
             cut: control["cut"].as_str().map(str::to_string),
@@ -762,6 +830,7 @@ struct Control {
     question: bool,
     aside: bool,
     child: bool,
+    subagent: bool,
     late_ask: bool,
     fail: Option<String>,
     cut: Option<String>,

@@ -27,7 +27,7 @@ use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
-use hyprlayer_models::{GoalSource, Harness, Stage, Workstream, WorktreeMode};
+use hyprlayer_models::{GoalSource, Harness, Session, Stage, Workstream, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::button::primary as primary_button;
@@ -47,6 +47,7 @@ use super::activity::{self, Activity, Clock};
 use super::background::{Task, TaskStatus};
 use super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
 use super::drafts::{self, Drafts};
+use super::drawer::{Drawer, DrawerEvent};
 use super::handoff;
 use super::history::{self, Nav, Recall, Shown};
 use super::model::{SessionModel, SessionNotice};
@@ -237,6 +238,8 @@ pub enum ComposerEvent {
     DetachDoc(String),
     /// A background task's row: the transcript shows its tool, by tool use id.
     JumpTo(String),
+    /// A subagent's permission ask: the transcript shows its card, by item id.
+    ShowAsk(String),
     /// A turn ended here, at this time: the tab asks for its recap if it ended out of view.
     TurnEnded(f64),
     /// `onDismissHandoffNudge`: the tab keeps the nudge away until its next session.
@@ -417,6 +420,7 @@ pub struct Composer {
     /// The session row's; the entry learns it only once its stream attaches.
     harness: Option<Harness>,
     clock: Clock,
+    drawer: Entity<Drawer>,
     _tick: Option<GpuiTask<()>>,
     _subscriptions: Vec<Subscription>,
     _session: Vec<Subscription>,
@@ -444,8 +448,13 @@ impl Composer {
                 .submit_on_enter(true)
                 .default_value(draft.clone())
         });
+        let drawer = cx.new(|cx| Drawer::new(workstream.worktree_path.clone(), cx));
         let subscriptions =
             vec![
+                cx.subscribe(&drawer, |_, _, event: &DrawerEvent, cx| {
+                    let DrawerEvent::ShowAsk(item) = event;
+                    cx.emit(ComposerEvent::ShowAsk(item.clone()));
+                }),
                 cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                     match event {
                         InputEvent::Change => this.changed(cx),
@@ -486,6 +495,7 @@ impl Composer {
             hovered: None,
             harness: None,
             clock: Clock::default(),
+            drawer,
             _tick: None,
             _subscriptions: subscriptions,
             _session: Vec::new(),
@@ -519,6 +529,8 @@ impl Composer {
                 }
             }),
         ];
+        self.drawer
+            .update(cx, |d, cx| d.follow(Some(model.clone()), cx));
         self.session = Some(model);
         self.end_walk();
         self.clock = Clock::default();
@@ -540,6 +552,11 @@ impl Composer {
         }
     }
 
+    pub fn set_session(&mut self, session: &Session, cx: &mut Context<Self>) {
+        self.set_harness(session.harness);
+        self.drawer.update(cx, |d, cx| d.set_session(session, cx));
+    }
+
     pub fn set_harness(&mut self, harness: Harness) {
         self.harness = Some(harness);
     }
@@ -549,6 +566,7 @@ impl Composer {
         let target = self.connection.read(cx).target().name();
         self.draft_key = drafts::key(&target, draft);
         self.session = None;
+        self.drawer.update(cx, |d, cx| d.follow(None, cx));
         self._session.clear();
         self.question = None;
         self.dismissed = None;
@@ -1623,7 +1641,11 @@ impl Composer {
                                 let _ = close.update(cx, |this, cx| {
                                     this.open = Popup::None;
                                     this.retick(cx);
-                                    cx.emit(ComposerEvent::JumpTo(tool.clone()));
+                                    // A running subagent has no transcript row to jump to.
+                                    match this.drawer.update(cx, |d, cx| d.reveal(&tool, cx)) {
+                                        true => {}
+                                        false => cx.emit(ComposerEvent::JumpTo(tool.clone())),
+                                    }
                                     cx.notify();
                                 });
                             })
@@ -1742,6 +1764,10 @@ impl Composer {
         if let (Popup::Mode, Some(fields)) = (self.open, dump.as_object_mut()) {
             let at = MODES[self.mode_at()].as_str();
             fields.insert("modeCursor".into(), format!("composer:mode:{at}").into());
+        }
+        let drawer = self.drawer.read(cx);
+        if let (false, Some(fields)) = (drawer.is_empty(), dump.as_object_mut()) {
+            fields.insert("drawer".into(), drawer.dump(cx));
         }
         // Only a tab that carries docs says so, so every other composer's dump reads as before.
         let docs = self.chips(cx);
@@ -2403,6 +2429,7 @@ impl Render for Composer {
                                 cx.propagate();
                             }
                         }))
+                        .child(self.drawer.clone())
                         .when_some(strip, |el, s| el.child(s))
                         .when_some(dropdown, |el, d| el.child(d))
                         .when_some(staged, |el, c| el.child(c))
