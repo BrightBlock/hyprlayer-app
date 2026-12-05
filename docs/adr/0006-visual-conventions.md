@@ -490,6 +490,12 @@ outside `BrandMark.tsx` (vendor logos, which Lucide lacks), `Logo.tsx` and
   `text-warn`, failed `text-bad-ink`, paused `text-ink-2`, retrying `text-ink`.
 - **Icon-only buttons carry an `aria-label`.** `Icon` is `aria-hidden` unless
   given `label`.
+- **GPUI hints still glyphs to the pixel grid** (`hyprlayer_ui::hint`, 2026-12-05):
+  `icon()` sizes its box to whole device pixels and redraws the glyph in them, with
+  strokes at least one pixel wide and straight edges snapped symmetrically about the
+  centre. A gpui-component control sizes its own icon, so pass it
+  `Glyph::for_control` with that size. Draw new glyphs on the same 24 grid; never `img` a raster, use
+  `hyprlayer_ui::picture`.
 
 ### v4 type scale (2026-09-24)
 

@@ -106,6 +106,16 @@ const mount = (v: LeadView, onExpand = vi.fn(), onMinimize = vi.fn()) => {
   return { onExpand, onMinimize, rerender: (next: LeadView) => r.rerender(ui(next)) };
 };
 
+describe("the expanded panel", () => {
+  it("rests with its top edge above the board, under the header's line", async () => {
+    mount(view("lead-session"));
+    fireEvent.click(screen.getByRole("button", { name: "Expand the Lead" }));
+    const panel = screen.getByRole("button", { name: "Minimize the Lead" }).closest<HTMLElement>(".absolute");
+    await waitFor(() => expect(panel?.style.height).toBe("calc(100% + 1px)"));
+    expect(panel?.style.transform).toBe("none");
+  });
+});
+
 describe("sending from the collapsed Lead dock", () => {
   it("expands the dock onto the chat once the send lands", async () => {
     const { onExpand } = mount(view("lead-session"));

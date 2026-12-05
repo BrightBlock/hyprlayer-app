@@ -261,7 +261,8 @@ Two related, harness-aware seams sit alongside it:
   Both run with `core.hooksPath=/dev/null` and every config-declared hook disabled
   (`hook.<name>.enabled=false`), because Git still fires `post-index-change` and
   `reference-transaction` without a checkout, and a relative hooks path resolves inside the new
-  worktree. The worktree's `.gitattributes` picks smudge filters, and a driver such as
+  worktree. Config hooks are listed again there before the fill, since an
+  `includeIf "onbranch:…"` can add one only on the new branch. The worktree's `.gitattributes` picks smudge filters, and a driver such as
   `./tools/smudge` runs a file from the worktree, so every smudge or process driver but stock Git
   LFS is off for that fill, as is `core.fsmonitor`. When the server can't create a Lead's Claude
   worktree, the hook refuses rather than fall back to a plain `git worktree add`. A worktree the

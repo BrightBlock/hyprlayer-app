@@ -1738,8 +1738,13 @@ async function deliverMessage(
     const latest = entryOf(sessionId);
     const mine = (m: QueuedMessage) => m.clientMessageId === clientMessageId;
     if (isAppError(e) && e.code === "session_not_found") {
-      // No Lead took it over after all, so the next send resumes first again.
-      handedOver.delete(sessionId);
+      // No Lead took it over after all (it was disabled since), so this send resumes first, now.
+      if (handedOver.delete(sessionId) && latest) {
+        const items = latest.items.filter((it) => it.id !== optimisticId);
+        const unechoed = latest.unechoed?.filter((m) => !mine(m));
+        setEntry(sessionId, { ...latest, items, unechoed, ...unsentTurn(current, latest, items) });
+        return deliverMessage(sessionId, text, attachments, promptName, requeue, onSent, steer);
+      }
       if (latest) {
         const back = returnUnechoed(latest, mine);
         setEntry(sessionId, { ...back, ...unsentTurn(current, latest, back.items) });

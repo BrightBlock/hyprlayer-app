@@ -592,6 +592,31 @@ impl AgentControl {
             )
         });
 
+        // A server before 0.9.4 has no per-engine choice: it drops a codex pick and never applies one.
+        let unsavable = harness == Harness::Codex
+            && self
+                .ctx
+                .connection
+                .read(cx)
+                .client()
+                .is_some_and(|client| !client.server_features().lead_chat_handoff);
+        let (model_note, model_controls) = if unsavable {
+            (
+                "This Hyprlayer server can't save a codex Lead's model. Update it from the Hyprlayer server panel.",
+                div(),
+            )
+        } else {
+            (
+                "The Lead plans and judges; its agents use their own stage's model.",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .child(model.w(zpx(160.0)))
+                    .children(effort.map(|e| e.w(zpx(120.0)))),
+            )
+        };
+
         let mode = lead.permission_mode();
         let this = self.this.clone();
         let permission = ui::select(
@@ -653,17 +678,7 @@ impl AgentControl {
                         cx,
                     )
                     .into_any_element(),
-                    ui::row(
-                        "Model",
-                        Some("The Lead plans and judges; its agents use their own stage's model."),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(8.0))
-                            .child(model.w(zpx(160.0)))
-                            .children(effort.map(|e| e.w(zpx(120.0)))),
-                        cx,
-                    )
+                    ui::row("Model", Some(model_note), model_controls, cx)
                     .into_any_element(),
                     ui::row(
                         "Permission mode",

@@ -13,7 +13,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use super::pty_agents::asking;
 use super::spawn::{
-    observe_pty, paste, paste_refusal, quiet_spell, session_label, Observed, PROMPT_ACK,
+    holds_mode, observe_pty, paste, paste_refusal, quiet_spell, session_label, Observed, PROMPT_ACK,
 };
 use super::{blocking, denied, AgentControlService, AgentIdentity};
 use crate::error::{CoreError, Result};
@@ -21,7 +21,7 @@ use crate::gitops;
 use crate::pr::{ChecksState, PrLookup, PrState, PrStatus};
 use crate::process::binaries::BinaryKind;
 use crate::runtime::pr_watcher::{cached_age, cached_lookup, PrCache};
-use crate::runtime::sessions::SendContext;
+use crate::runtime::sessions::{held, SendContext};
 use crate::runtime::workstreams::{current_pr_ref, pr_dir};
 use crate::runtime::HyprlayerRuntime;
 use crate::store::{now_ms, Workstream};
@@ -107,7 +107,7 @@ impl AgentControlService<'_> {
                 .runtime
                 .pty_agents
                 .snapshot(terminal_id)
-                .is_some_and(|s| s.agent.hooked);
+                .is_some_and(|s| holds_mode(&s.agent));
             self.check_unhooked_input(identity, hooked).await?;
         }
         let (started, registered) = (Instant::now(), now_ms());
@@ -849,7 +849,26 @@ fn pty_readiness(rt: &HyprlayerRuntime, terminal_id: &str) -> Readiness {
     }
 }
 
-fn author() -> ClientRef {
+/// A Lead that could not take a child's notice gets it at its next relaunch; one a person
+/// stopped, and any other spawner, loses it.
+async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) {
+    let (db, id) = (rt.db.clone(), session_id.to_string());
+    let kept = blocking(move || {
+        Ok(db.get_session(&id)?.is_some_and(|s| s.lead) && !db.session_person_stopped(&id)?)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("session {session_id}: its row is unreadable: {e}");
+        false
+    });
+    if !kept {
+        return tracing::warn!("a child's notice was dropped: session {session_id}: {why}");
+    }
+    tracing::warn!("a child's notice waits for session {session_id} to relaunch: {why}");
+    held::keep_for_relaunch(rt, session_id, text, author()).await;
+}
+
+pub(super) fn author() -> ClientRef {
     ClientRef {
         client_id: format!("{}hyprlayer", ClientRef::AGENT_PREFIX),
         device: "hyprlayer".into(),
@@ -1146,9 +1165,7 @@ impl Waiter {
                         .send(session_id, text, &[], None, None, ctx)
                         .await
                     {
-                        tracing::warn!(
-                            "a child's notice was not delivered to session {session_id}: {e}"
-                        );
+                        keep_notice(&rt, session_id, text, &e).await;
                     }
                     return true;
                 }
@@ -1237,7 +1254,7 @@ impl Waiter {
             return tracing::warn!("a child's notice was dropped: {} is gone", self.caller.id());
         };
         if let Err(e) = rt.agent_control().revive_spawner(session_id).await {
-            return tracing::warn!("a child's notice was dropped: session {session_id}: {e}");
+            return keep_notice(&rt, session_id, text, &e).await;
         }
         self.deliver(text).await;
     }
@@ -1330,5 +1347,184 @@ mod tests {
             watch.remote_tip(Some(now)).as_deref(),
             Some("origin/feat moved aaaaaaa → bbbbbbb")
         );
+    }
+
+    /// Claudes by version: one under the Lead floor refuses to launch, the other records its input
+    /// and ends a turn for each line.
+    #[cfg(unix)]
+    mod lead_reports {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::path::Path;
+        use std::time::Duration;
+
+        use hyprlayer_models::{AgentCaller, AgentControlLevel, Harness};
+
+        use super::super::super::test_runtime_with_path;
+        use crate::pipeline::Stage;
+        use crate::runtime::HyprlayerRuntime;
+        use crate::store::{NewSession, NewWorkstream, WorktreeMode};
+
+        const REPORT: &str = "[from hyprlayer]\n\nYour agent finished its turn: E2E_REPORT";
+
+        fn claude(root: &Path, version: &str) {
+            let bin = root.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let path = bin.join("claude");
+            let log = root.join("input");
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = --version ] && echo '{version} (Claude Code)' && exit 0\nwhile IFS= read -r line; do\nprintf '%s\\n' \"$line\" >> '{}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}}'\ndone\n",
+                    log.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        async fn exited_lead(root: &Path) -> (std::sync::Arc<HyprlayerRuntime>, String) {
+            claude(root, "1.0.0");
+            let rt = test_runtime_with_path(root, Some(root.join("bin").into())).await;
+            rt.settings
+                .update(|s| s.agent_control.level = AgentControlLevel::Full)
+                .await
+                .unwrap();
+            let repo = root.join("repo");
+            git2::Repository::init(&repo).unwrap();
+            let project = repo.display().to_string();
+            let main = rt
+                .db
+                .insert_workstream(NewWorkstream {
+                    project_path: project.clone(),
+                    title: "main".into(),
+                    slug: "main".into(),
+                    branch: "main".into(),
+                    worktree_path: project.clone(),
+                    base_branch: "origin/main".into(),
+                    worktree_mode: WorktreeMode::Inplace,
+                })
+                .unwrap()
+                .id;
+            rt.db
+                .insert_session(NewSession {
+                    id: "lead".into(),
+                    workstream_id: main,
+                    stage: Stage::General,
+                    harness: Harness::Claude,
+                    cwd: project.clone(),
+                    first_input: None,
+                })
+                .unwrap();
+            rt.db.mark_session_lead("lead").unwrap();
+            rt.db
+                .with(|conn| conn.execute("UPDATE sessions SET claude_session_id = 'conv-1'", []))
+                .unwrap();
+            let config = serde_json::json!({
+                "version": 4,
+                "thoughts": {
+                    "user": "",
+                    "backend": {
+                        "kind": "git",
+                        "thoughtsRepo": root.join("thoughts").display().to_string(),
+                        "reposDir": "repos",
+                        "globalDir": "global",
+                    },
+                    "repoMappings": {},
+                }
+            });
+            std::fs::write(&rt.paths.hyprlayer_config_file, config.to_string()).unwrap();
+            rt.db.settle_session("lead").unwrap();
+            (rt, project)
+        }
+
+        async fn eventually(check: impl Fn() -> bool) -> bool {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !check() {
+                if tokio::time::Instant::now() > deadline {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            true
+        }
+
+        fn heard(root: &Path) -> usize {
+            std::fs::read_to_string(root.join("input"))
+                .map(|t| t.matches("E2E_REPORT").count())
+                .unwrap_or(0)
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_successor_gets_the_report_its_predecessor_could_not_relaunch_for() {
+            let root = tempfile::tempdir().unwrap();
+            let (rt, project) = exited_lead(root.path()).await;
+            rt.db
+                .with(|conn| conn.execute("UPDATE sessions SET harness = 'codex'", []))
+                .unwrap();
+            let control = rt.agent_control();
+            let lead = AgentCaller::Session {
+                session_id: "lead".into(),
+            };
+
+            control.notify_spawner(lead, project.clone(), REPORT.into());
+            assert!(
+                eventually(|| !rt.db.held_messages("lead").unwrap().is_empty()).await,
+                "the report was not kept"
+            );
+
+            claude(root.path(), "9.0.0");
+            rt.binaries.redetect().await;
+            control
+                .set_lead_harness(&project, Harness::Claude)
+                .await
+                .unwrap();
+            rt.settings
+                .update(|s| {
+                    let mut lead = s.agent_control.lead();
+                    lead.enabled = true;
+                    s.agent_control.lead = Some(lead);
+                })
+                .await
+                .unwrap();
+            control
+                .send_session_message("lead", "carry on", &[], None, None, Default::default())
+                .await
+                .unwrap();
+
+            assert!(
+                eventually(|| heard(root.path()) > 0).await,
+                "the report never reached the successor"
+            );
+            assert!(rt.db.held_messages("lead").unwrap().is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_report_a_leads_failed_relaunch_missed_reaches_it_once_it_is_back() {
+            let root = tempfile::tempdir().unwrap();
+            let (rt, project) = exited_lead(root.path()).await;
+            let control = rt.agent_control();
+            let lead = AgentCaller::Session {
+                session_id: "lead".into(),
+            };
+
+            control.notify_spawner(lead, project, REPORT.into());
+            eventually(|| !rt.db.held_messages("lead").unwrap().is_empty()).await;
+            assert!(
+                !rt.sessions().is_live("lead").await,
+                "the old claude launched"
+            );
+            // The restart's sweep is no reason to forget it either.
+            crate::runtime::sessions::held::sweep_after_restart(&rt).await;
+
+            claude(root.path(), "9.0.0");
+            rt.binaries.redetect().await;
+            control.revive_session("lead").await.unwrap();
+
+            assert!(
+                eventually(|| heard(root.path()) > 0).await,
+                "the report never reached the Lead"
+            );
+            assert_eq!(heard(root.path()), 1);
+        }
     }
 }

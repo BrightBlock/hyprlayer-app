@@ -430,7 +430,8 @@ export function AgentPtyTab({
   }, [reportedSessionId, sessionId]);
 
   useEffect(() => {
-    if (hooked || sessionId || !started || !engineResumesById(engine.id)) return;
+    // Antigravity reports its state off its screen, which names no conversation.
+    if ((hooked && engine.id !== "antigravity") || sessionId || !started || !engineResumesById(engine.id)) return;
     let cancelled = false;
     const afterMs = launchedAtRef.current || Date.now();
     void (async () => {

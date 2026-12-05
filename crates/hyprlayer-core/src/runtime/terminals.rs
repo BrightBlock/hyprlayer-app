@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use hyprlayer_models::{
-    AgentCaller, PermissionMode, PtyAgent, PtyAgentState, PtyLaunchSession, PtyLaunched,
-    TerminalTheme,
+    AgentCaller, PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus, PtyLaunchSession,
+    PtyLaunched, TerminalTheme,
 };
 
 use crate::claude::driver::permission_mode_flag;
@@ -22,8 +22,10 @@ use crate::terminal::{PtySession, RingReader, SpawnTerminal};
 #[cfg(unix)]
 use super::agent_control::codex_remote;
 use super::agent_control::codex_remote::CodexRemote;
-use super::agent_control::pty_agents::{is_terminal_reply, CodexGate, PtyLaunchEntry};
-use super::agent_control::{inject, resume, spawn, AgentIdentity};
+use super::agent_control::pty_agents::{
+    is_terminal_reply, CodexGate, PtyLaunchEntry, ANTIGRAVITY_ENGINE,
+};
+use super::agent_control::{antigravity, inject, resume, spawn, AgentIdentity};
 use super::HyprlayerRuntime;
 
 type CodexGateCell = tokio::sync::OnceCell<CodexGate>;
@@ -475,6 +477,7 @@ impl TerminalService<'_> {
         };
         let hooked = injected.is_some();
         let hooked_codex = hooked && engine.id == "codex";
+        let screen_read = engine.id == ANTIGRAVITY_ENGINE;
 
         let mut session = req.session;
         let first_prompt = session.first_prompt.take();
@@ -503,6 +506,7 @@ impl TerminalService<'_> {
         }
 
         let launch_settings = session.clone();
+        let launched_bypass = session.bypass;
         let (identity_env, token) = identity.unzip();
         let mut env = self.runtime.child_env().await;
         env.extend(identity_env.unwrap_or_default());
@@ -596,6 +600,17 @@ impl TerminalService<'_> {
                 .agent_links
                 .link(&terminal_id, lineage.parent, lineage.depth);
         }
+        // Its toggle reads the reported mode, and only the launch flag says it.
+        let status = PtyAgentStatus {
+            permission_mode: screen_read.then(|| {
+                let mode = match launched_bypass {
+                    true => PermissionMode::BypassPermissions,
+                    false => PermissionMode::Default,
+                };
+                permission_mode_flag(mode).to_string()
+            }),
+            ..Default::default()
+        };
         self.runtime.pty_agents.register(PtyLaunchEntry {
             agent: PtyAgent {
                 terminal_id: terminal_id.clone(),
@@ -606,9 +621,9 @@ impl TerminalService<'_> {
                 activity: None,
                 last_reply: None,
                 spawned_by,
-                hooked,
+                hooked: hooked || screen_read,
                 title: None,
-                status: Default::default(),
+                status,
             },
             session: pty.clone(),
             token,
@@ -616,6 +631,13 @@ impl TerminalService<'_> {
             record,
             nudge_owed,
         });
+        if screen_read {
+            antigravity::watch(
+                self.runtime.handle.clone(),
+                terminal_id.clone(),
+                pty.clone(),
+            );
+        }
         if takes_nudge {
             spawn::send_first_prompt(
                 self.runtime.pty_agents.clone(),
@@ -659,7 +681,7 @@ impl TerminalService<'_> {
             PtyLaunched {
                 terminal_id,
                 provider_session_id,
-                hooked,
+                hooked: hooked || screen_read,
             },
         ))
     }

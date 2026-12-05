@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, Image,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    div, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, Image, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_core::repos::RepoPathStatus;
@@ -16,6 +16,7 @@ use hyprlayer_core::worktree::thoughts_links::LinkStatus;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -171,7 +172,7 @@ fn git_chip_view(t: Tokens, view: &WorkstreamView) -> Option<AnyElement> {
 }
 
 /// The size asked of the server, drawn at both 16 and 22 so one read serves every row.
-pub(crate) const AVATAR_PX: u32 = 64;
+pub(crate) const AVATAR_PX: u32 = 128;
 
 /// `RepoAvatar`'s fallback: the project's initial on a filled square.
 fn letter_tile(name: &str, size: f32, radius: f32, t: Tokens) -> Div {
@@ -195,18 +196,17 @@ fn letter_tile(name: &str, size: f32, radius: f32, t: Tokens) -> Div {
 }
 
 /// `RepoAvatar`: the owner's picture once it is in hand, else the letter tile,
-/// tracked as `<kind>-avatar:<key>` and `<kind>-avatar-letter:<key>`. The radius
-/// goes on the `img`, which paints with its own corner radii, not the wrapper's.
+/// tracked as `<kind>-avatar:<key>` and `<kind>-avatar-letter:<key>`.
 fn avatar(
     name: &str,
-    picture: Option<Arc<Image>>,
+    source: Option<Arc<Image>>,
     size: f32,
     radius: f32,
     kind: &str,
     key: &str,
     t: Tokens,
 ) -> AnyElement {
-    let Some(picture) = picture else {
+    let Some(source) = source else {
         return tracked(
             format!("{kind}-avatar-letter:{key}"),
             letter_tile(name, size, radius, t),
@@ -217,13 +217,11 @@ fn avatar(
     let fallback = move || letter_tile(&owned, size, radius, t).into_any_element();
     tracked(
         format!("{kind}-avatar:{key}"),
-        div().relative().flex_none().size(zpx(size)).child(
-            img(picture)
-                .size(zpx(size))
-                .rounded(zpx(radius))
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(fallback),
-        ),
+        div()
+            .relative()
+            .flex_none()
+            .size(zpx(size))
+            .child(picture(source, size, radius, fallback)),
     )
     .into_any_element()
 }

@@ -770,6 +770,28 @@ it("sends what was queued during a Lead switch on to the successor, without resu
   await vi.waitFor(() => expect(isWorking(entryOf(id))).toBe(false));
 });
 
+it("resumes an old Lead at once when no successor takes its next message", async () => {
+  const id = await startBusySession();
+  asLead(id);
+  emit(INIT);
+  emit(TURN_DONE);
+  h.sendUserMessage.mockImplementationOnce(async () => ({ status: "ok", data: "successor" }) as never);
+  await sendMessage(id, "switch Lead engines");
+  emit(EXITED);
+  // The Lead is disabled now, so the server sends into this session, which isn't live.
+  h.sendUserMessage.mockImplementationOnce(
+    async () => ({ status: "error", error: { code: "session_not_found", message: "gone" } }) as never,
+  );
+
+  await sendMessage(id, "still there?");
+
+  expect(h.resumeSession).toHaveBeenCalledTimes(1);
+  expect(h.sendUserMessage).toHaveBeenLastCalledWith(id, "still there?", [], null, expect.any(String), null);
+  expect(h.sendUserMessage).toHaveBeenCalledTimes(3);
+  expect(queued(id)).toEqual([]);
+  expect(entryOf(id).items.filter((it) => it.kind === "user" && it.text === "still there?")).toHaveLength(1);
+});
+
 describe("resuming a silent process settles out of `starting`", () => {
   it("a silent resume settles to a resting state instead of pulsing 'Connecting'", async () => {
     const id = await startBusySession();

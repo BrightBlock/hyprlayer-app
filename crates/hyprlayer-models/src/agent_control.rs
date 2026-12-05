@@ -206,7 +206,8 @@ pub struct PtyAgent {
     /// The agent that launched it; desktops adopt these in a background tab.
     #[serde(default)]
     pub spawned_by: Option<AgentCaller>,
-    /// Unhooked entries are listed only when an agent spawned them; their state is never folded.
+    /// Whether it reports its state, by hooks or a watched screen. Unhooked entries are listed only
+    /// when an agent spawned them; their state is never folded.
     #[serde(default = "listed_hooked")]
     pub hooked: bool,
     /// Generated from its first prompt; set once.

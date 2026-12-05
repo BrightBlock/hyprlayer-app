@@ -4278,8 +4278,10 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
+ "image",
  "serde_json",
  "similar",
+ "usvg 0.46.0",
 ]
 
 [[package]]
