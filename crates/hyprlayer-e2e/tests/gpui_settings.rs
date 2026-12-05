@@ -245,7 +245,7 @@ fn drive_number(
 #[test]
 fn gpui_settings() {
     let io = Io::start();
-    let sandbox = Sandbox::with_bundle_status(env!("CARGO_BIN_EXE_cli_bundle_status"));
+    let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_settings", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
