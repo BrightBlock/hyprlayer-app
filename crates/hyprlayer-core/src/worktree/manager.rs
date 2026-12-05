@@ -57,6 +57,16 @@ pub struct CreateSpec {
     pub base_override: Option<String>,
     pub branch_prefix: String,
     pub mode: CreateMode,
+    pub hooks: Hooks,
+}
+
+/// Whether checking out the new worktree may run `post-checkout` hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hooks {
+    Run,
+    /// A trusted hook still runs in the new worktree, so it can hand off to files there (husky,
+    /// pre-commit, a `hook.*.command` in config). For a worktree whose files a Lead chose.
+    Skip,
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +272,7 @@ impl WorktreeManager {
                     &path,
                     &["--no-track", flag, &branch],
                     &base,
+                    spec.hooks,
                 )
                 .await?;
                 self.windows_longpaths(git, &path).await;
@@ -277,7 +288,7 @@ impl WorktreeManager {
                 let base = detect_base_branch(git, &spec.project_repo, &overlay)
                     .await
                     .unwrap_or_else(|_| branch.clone());
-                self.worktree_add(git, &spec.project_repo, &path, &[], branch)
+                self.worktree_add(git, &spec.project_repo, &path, &[], branch, spec.hooks)
                     .await?;
                 self.windows_longpaths(git, &path).await;
                 Ok(CreatedWorktree {
@@ -343,19 +354,66 @@ impl WorktreeManager {
         path: &Path,
         extra: &[&str],
         committish: &str,
+        hooks: Hooks,
     ) -> Result<()> {
         let path_str = path.to_str().ok_or_else(|| CoreError::OutputParse {
             program: "worktree add".into(),
             detail: "worktree path is not valid UTF-8".into(),
         })?;
-        let mut args = vec!["worktree", "add"];
-        args.extend_from_slice(extra);
-        args.push(path_str);
-        args.push(committish);
-        git_in(git, project_repo, &args, &self.child_env().await)
+        let overlay = self.child_env().await;
+        let (off, no_checkout): (Vec<String>, &[&str]) = match hooks {
+            Hooks::Run => (Vec::new(), &[]),
+            Hooks::Skip => {
+                let declared = git_in(
+                    git,
+                    project_repo,
+                    &["config", "--null", "--get-regexp", r"^hook\."],
+                    &overlay,
+                )
+                .run_unchecked()
+                .await?;
+                (hooks_off(&declared.stdout), &["--no-checkout"])
+            }
+        };
+        let args: Vec<&str> = off
+            .iter()
+            .map(String::as_str)
+            .chain(["worktree", "add"])
+            .chain(no_checkout.iter().copied())
+            .chain(extra.iter().copied())
+            .chain([path_str, committish])
+            .collect();
+        git_in(git, project_repo, &args, &overlay)
             .timeout(Duration::from_secs(120))
             .run()
             .await?;
+        if hooks == Hooks::Skip {
+            let drivers = git_in(
+                git,
+                path,
+                &["config", "--null", "--get-regexp", r"^filter\."],
+                &overlay,
+            )
+            .run_unchecked()
+            .await?;
+            let unhooked: Vec<String> = off
+                .iter()
+                .cloned()
+                .chain(
+                    untrusted_filters(&drivers.stdout)
+                        .into_iter()
+                        .flat_map(|setting| ["-c".to_string(), setting]),
+                )
+                .chain(["-c", "core.fsmonitor=false"].map(str::to_string))
+                .chain(["read-tree", "--reset", "-u", "HEAD"].map(str::to_string))
+                .collect();
+            // Fills the worktree as checkout would, without checkout's post-checkout hook.
+            let unhooked: Vec<&str> = unhooked.iter().map(String::as_str).collect();
+            git_in(git, path, &unhooked, &overlay)
+                .timeout(Duration::from_secs(120))
+                .run()
+                .await?;
+        }
         Ok(())
     }
 
@@ -706,6 +764,61 @@ pub fn ensure_removable(worktree: &Path, base_branch: &str, branch: &str) -> Res
         });
     }
     Ok(())
+}
+
+/// `-c` arguments that turn off every hook, from the hooks folder or declared in config, given
+/// `git config --null --get-regexp '^hook\.'`. Git still runs `reference-transaction` and
+/// `post-index-change` with no checkout, in the new worktree.
+fn hooks_off(listing: &str) -> Vec<String> {
+    let declared: std::collections::BTreeSet<&str> = listing
+        .split_terminator('\0')
+        .filter_map(|entry| {
+            entry
+                .split_once('\n')
+                .map_or(Some(entry), |(key, _)| Some(key))
+        })
+        .filter_map(|key| {
+            key.strip_prefix("hook.")?
+                .rsplit_once('.')
+                .map(|(name, _)| name)
+        })
+        .collect();
+    std::iter::once("core.hooksPath=/dev/null".to_string())
+        .chain(
+            declared
+                .into_iter()
+                .map(|name| format!("hook.{name}.enabled=false")),
+        )
+        .flat_map(|setting| ["-c".to_string(), setting])
+        .collect()
+}
+
+/// The settings that turn off every smudge filter but stock Git LFS, from `git config --null
+/// --get-regexp '^filter\.'`. The worktree's own `.gitattributes` picks which driver a file
+/// uses, and a driver such as `./tools/smudge` runs a file from the worktree.
+fn untrusted_filters(listing: &str) -> Vec<String> {
+    const STOCK_LFS: [&str; 2] = ["git-lfs smudge -- %f", "git-lfs filter-process"];
+    let untrusted: std::collections::BTreeSet<&str> = listing
+        .split_terminator('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .filter(|(_, value)| !value.is_empty() && !STOCK_LFS.contains(value))
+        .filter_map(|(key, _)| {
+            let driver = key.strip_prefix("filter.")?;
+            driver
+                .strip_suffix(".smudge")
+                .or_else(|| driver.strip_suffix(".process"))
+        })
+        .collect();
+    untrusted
+        .into_iter()
+        .flat_map(|driver| {
+            [
+                format!("filter.{driver}.smudge="),
+                format!("filter.{driver}.process="),
+                format!("filter.{driver}.required=false"),
+            ]
+        })
+        .collect()
 }
 
 fn git_in(git: &Path, repo: &Path, args: &[&str], overlay: &[(String, String)]) -> Exec {
@@ -1259,6 +1372,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_hook_a_lead_could_reach_is_off() {
+        let listing = "hook.lint.command\nsh .husky/lint\0hook.lint.event\npost-index-change\0hook.a.b.event\nreference-transaction\0";
+        assert_eq!(
+            hooks_off(listing),
+            [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "hook.a.b.enabled=false",
+                "-c",
+                "hook.lint.enabled=false",
+            ]
+        );
+        assert_eq!(hooks_off(""), ["-c", "core.hooksPath=/dev/null"]);
+    }
+
+    #[test]
+    fn only_stock_lfs_smudges_a_worktree_a_lead_chose() {
+        let listing = "filter.lfs.smudge\ngit-lfs smudge -- %f\0filter.lfs.process\ngit-lfs filter-process\0filter.lfs.required\ntrue\0filter.fmt.smudge\n./tools/smudge\0filter.a.b.process\nsh x\0filter.off.smudge\n\0";
+        assert_eq!(
+            untrusted_filters(listing),
+            [
+                "filter.a.b.smudge=",
+                "filter.a.b.process=",
+                "filter.a.b.required=false",
+                "filter.fmt.smudge=",
+                "filter.fmt.process=",
+                "filter.fmt.required=false",
+            ]
+        );
+        assert!(untrusted_filters("").is_empty());
+    }
+
+    #[test]
     fn folder_status_reports_a_live_directory_git_status_would_call_missing() {
         let dir = tempfile::tempdir().unwrap();
         let notes = dir.path().join("notes");
@@ -1358,6 +1505,7 @@ mod tests {
                     title: "Linux support".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Existing {
                         branch: "linux-support".into(),
                     },
@@ -1411,6 +1559,7 @@ mod tests {
                     title: "Auth work".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Isolated,
                 },
             )
@@ -1517,6 +1666,7 @@ mod tests {
                     title: "Add login".into(),
                     base_override: None,
                     branch_prefix: "hotfix-".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Isolated,
                 },
             )
@@ -1609,6 +1759,7 @@ mod tests {
                     title: "Fresh".into(),
                     base_override: Some("origin/main".into()),
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Isolated,
                 },
             )
@@ -2031,6 +2182,7 @@ mod tests {
                     title: "No u".into(),
                     base_override: Some("origin/main".into()),
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Isolated,
                 },
             )
@@ -2102,6 +2254,7 @@ mod tests {
                     title: "Adopt feature".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Existing {
                         branch: "feature-x".into(),
                     },
@@ -2139,6 +2292,7 @@ mod tests {
                     title: "Work on main".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::InPlace {
                         branch: "main".into(),
                     },
@@ -2196,6 +2350,7 @@ mod tests {
                     title: "Switch away".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::InPlace {
                         branch: "other".into(),
                     },
@@ -2241,6 +2396,7 @@ mod tests {
                     title: "Adopt current".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::InPlace {
                         branch: "main".into(),
                     },
@@ -2283,6 +2439,7 @@ mod tests {
                     title: "Restore me".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Isolated,
                 },
             )
@@ -2345,6 +2502,7 @@ mod tests {
                     title: "Conflict".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Isolated,
                 },
             )
@@ -2385,6 +2543,7 @@ mod tests {
                     title: "Clean me".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Isolated,
                 },
             )
@@ -2438,6 +2597,7 @@ mod tests {
                     title: "Husk".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::Isolated,
                 },
             )
@@ -2659,6 +2819,7 @@ mod tests {
                     title: "Switch away".into(),
                     base_override: None,
                     branch_prefix: "hyprlayer/".into(),
+                    hooks: Hooks::Run,
                     mode: CreateMode::InPlace {
                         branch: "other".into(),
                     },

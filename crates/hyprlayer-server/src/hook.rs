@@ -113,7 +113,11 @@ async fn create_worktree(socket: Option<String>, token: Option<String>) -> i32 {
     let ask = ask_worktree(socket, token, event);
     let path = match tokio::time::timeout(CREATE_BUDGET, ask).await {
         Ok(Some(ClaudeWorktreeAnswer::Path(path))) => path,
-        _ => match claude_layout_worktree(Path::new(&cwd), &name) {
+        _ => match fallback_worktree(
+            Path::new(&cwd),
+            &name,
+            std::env::var_os(LEAD_SCRATCH_ENV).is_some(),
+        ) {
             Ok(path) => path,
             Err(e) => {
                 eprintln!("{e}");
@@ -192,6 +196,20 @@ fn remove_claude_layout(path: &Path) {
             &format!("worktree-{}", name.to_string_lossy()),
         ],
     );
+}
+
+/// What claude gets when the server made no worktree. A Lead's is checked out only by the
+/// server, which runs none of the project's hooks; `claude_layout_worktree` would run them on
+/// files the Lead chose.
+fn fallback_worktree(cwd: &Path, name: &str, lead: bool) -> Result<String, String> {
+    match lead {
+        true => Err(
+            "hyprlayer: the server did not create the Lead's worktree, and a Lead's \
+                     worktree is never made without it; try again once the server answers"
+                .into(),
+        ),
+        false => claude_layout_worktree(cwd, name),
+    }
 }
 
 /// The worktree claude makes with no hook installed: `worktree-<name>` off the origin default.
@@ -1201,6 +1219,35 @@ fn resolve(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn without_the_server_a_leads_worktree_is_refused_and_a_users_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        super::git(repo, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        super::git(
+            repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ]
+            .into_iter()
+            .chain(["commit", "--quiet", "--allow-empty", "--message=base"])
+            .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        let refused = super::fallback_worktree(repo, "lead", true).unwrap_err();
+
+        assert!(refused.contains("Lead's worktree"), "{refused}");
+        assert!(!repo.join(".claude/worktrees/lead").exists());
+        let made = super::fallback_worktree(repo, "user", false).unwrap();
+        assert!(Path::new(&made).join(".git").exists());
+    }
+
     use super::*;
 
     fn no_env(_: &str) -> Option<String> {

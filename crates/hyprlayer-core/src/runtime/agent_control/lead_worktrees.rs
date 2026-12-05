@@ -12,6 +12,7 @@ use crate::claude::memory;
 use crate::error::{CoreError, Result};
 use crate::process::{binaries::BinaryKind, Exec};
 use crate::runtime::lead_dirs;
+use crate::runtime::scripts::StartedBy;
 use crate::runtime::workstreams::{CreateWorkstreamRequest, CreateWorkstreamResult};
 
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -48,7 +49,8 @@ impl AgentControlService<'_> {
             Some(identity) => self.hold_lead_seat(&identity.caller).await?,
             None => None,
         };
-        let created = self.runtime.workstreams().create(request).await?;
+        let by = StartedBy::caller(identity);
+        let created = self.runtime.workstreams().create_by(request, by).await?;
         if let Some(identity) = identity {
             self.record_lead_worktree(identity, &created.item).await?;
         }
