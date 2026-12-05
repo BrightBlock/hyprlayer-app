@@ -164,7 +164,7 @@ impl Translator {
         let Some(launch) = self.tasks.get(session).filter(|_| tool).cloned() else {
             return Vec::new();
         };
-        let mut out = self.content(ev);
+        let mut out = self.child_question(ev).unwrap_or_else(|| self.content(ev));
         for event in &mut out {
             if let SessionEvent::ToolUse { parent_id, .. }
             | SessionEvent::ToolResult { parent_id, .. } = event
@@ -173,6 +173,40 @@ impl Translator {
             }
         }
         out
+    }
+
+    /// A subagent's question keeps its call, which is all that ties the form to the subagent.
+    fn child_question(&mut self, ev: &OcEvent) -> Option<Vec<SessionEvent>> {
+        let id = ev.str("id");
+        self.tool_names.get(id).filter(|name| *name == "question")?;
+        let key = match ev.kind.as_str() {
+            "session.tool.called" => format!("u:{id}"),
+            "session.tool.success" | "session.tool.failed" => format!("o:{id}"),
+            _ => return None,
+        };
+        if !self.shown.insert(key) {
+            return Some(Vec::new());
+        }
+        let event = match ev.kind.as_str() {
+            "session.tool.called" => SessionEvent::ToolUse {
+                id: id.to_string(),
+                name: "AskUserQuestion".into(),
+                input: ev
+                    .data
+                    .get("input")
+                    .cloned()
+                    .unwrap_or(json!({}))
+                    .to_string(),
+                parent_id: None,
+            },
+            kind => SessionEvent::ToolResult {
+                tool_use_id: id.to_string(),
+                content: content_text(ev.data.get("content")),
+                is_error: kind == "session.tool.failed",
+                parent_id: None,
+            },
+        };
+        Some(vec![event])
     }
 
     /// A stored assistant message, as a read-back after a gap in the stream sees it.
@@ -758,6 +792,29 @@ mod tests {
         );
         let text = ev("session.text.ended", json!({ "text": "hidden" }));
         assert!(t.child("ses_child", &text).is_empty());
+    }
+
+    #[test]
+    fn a_subagents_question_is_a_call_under_its_launch() {
+        let mut t = Translator::default();
+        t.note_task("c1", Some(&json!({ "sessionID": "ses_child" })));
+        let mut child = |kind: &str, data: Value| t.child("ses_child", &OcEvent::new(kind, data));
+        child(
+            "session.tool.input.started",
+            json!({ "id": "q1", "name": "question" }),
+        );
+        let asked = child("session.tool.called", json!({ "id": "q1", "input": {} }));
+        assert!(
+            matches!(&asked[..], [SessionEvent::ToolUse { id, name, parent_id, .. }]
+            if id == "q1" && name == "AskUserQuestion" && parent_id.as_deref() == Some("c1")),
+            "{asked:?}"
+        );
+        let answered = child("session.tool.success", json!({ "id": "q1", "content": [] }));
+        assert!(
+            matches!(&answered[..], [SessionEvent::ToolResult { tool_use_id, parent_id, is_error: false, .. }]
+            if tool_use_id == "q1" && parent_id.as_deref() == Some("c1")),
+            "{answered:?}"
+        );
     }
 
     #[test]
