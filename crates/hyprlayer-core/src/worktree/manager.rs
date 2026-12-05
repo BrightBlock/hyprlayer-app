@@ -364,15 +364,8 @@ impl WorktreeManager {
         let (off, no_checkout): (Vec<String>, &[&str]) = match hooks {
             Hooks::Run => (Vec::new(), &[]),
             Hooks::Skip => {
-                let declared = git_in(
-                    git,
-                    project_repo,
-                    &["config", "--null", "--get-regexp", r"^hook\."],
-                    &overlay,
-                )
-                .run_unchecked()
-                .await?;
-                (hooks_off(&declared.stdout), &["--no-checkout"])
+                let declared = config_listing(git, project_repo, r"^hook\.", &overlay).await?;
+                (hooks_off(&declared), &["--no-checkout"])
             }
         };
         let args: Vec<&str> = off
@@ -388,19 +381,15 @@ impl WorktreeManager {
             .run()
             .await?;
         if hooks == Hooks::Skip {
-            let drivers = git_in(
-                git,
-                path,
-                &["config", "--null", "--get-regexp", r"^filter\."],
-                &overlay,
-            )
-            .run_unchecked()
-            .await?;
+            // Listed again here: `includeIf "onbranch:…"` only matches on the new branch.
+            let declared = config_listing(git, path, r"^hook\.", &overlay).await?;
+            let drivers = config_listing(git, path, r"^filter\.", &overlay).await?;
             let unhooked: Vec<String> = off
                 .iter()
                 .cloned()
+                .chain(hooks_off(&declared))
                 .chain(
-                    untrusted_filters(&drivers.stdout)
+                    untrusted_filters(&drivers)
                         .into_iter()
                         .flat_map(|setting| ["-c".to_string(), setting]),
                 )
@@ -764,6 +753,18 @@ pub fn ensure_removable(worktree: &Path, base_branch: &str, branch: &str) -> Res
         });
     }
     Ok(())
+}
+
+/// `git config --null --get-regexp` as `repo` resolves it; empty when nothing matches.
+async fn config_listing(
+    git: &Path,
+    repo: &Path,
+    pattern: &str,
+    overlay: &[(String, String)],
+) -> Result<String> {
+    let args = ["config", "--null", "--get-regexp", pattern];
+    let listed = git_in(git, repo, &args, overlay).run_unchecked().await?;
+    Ok(listed.stdout)
 }
 
 /// `-c` arguments that turn off every hook, from the hooks folder or declared in config, given

@@ -1697,6 +1697,51 @@ async fn a_leads_create_runs_no_checkout_hook_or_filter_and_a_users_runs_them_as
     f.runtime.shutdown().await;
 }
 
+/// `includeIf "onbranch:…"` only matches once the new worktree is on its branch, so the main
+/// checkout never lists such a hook.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_leads_create_runs_no_hook_the_new_branch_includes() {
+    let (f, repo) = fixture(Some(0)).await;
+    let ran = repo.parent().unwrap().join("ran");
+    let included = repo.parent().unwrap().join("onbranch.gitconfig");
+    let command = format!("echo included >> '{}'", ran.display());
+    for (key, value) in [
+        ("hook.onbranch.command", command.as_str()),
+        ("hook.onbranch.event", "post-index-change"),
+        ("hook.onbranch.event", "reference-transaction"),
+    ] {
+        let file = included.to_str().unwrap();
+        sh(&repo, &["config", "--file", file, "--add", key, value]);
+    }
+    sh(
+        &repo,
+        &[
+            "config",
+            "includeIf.onbranch:**/lead-fill*.path",
+            included.to_str().unwrap(),
+        ],
+    );
+
+    let lead = f
+        .runtime
+        .workstreams()
+        .create_by(isolated_request(&repo, "Lead fill"), StartedBy::Lead)
+        .await
+        .unwrap();
+
+    assert!(
+        lead.item.branch.contains("/lead-fill"),
+        "{}",
+        lead.item.branch
+    );
+    assert!(!ran.exists(), "a hook the new branch includes ran");
+    assert!(Path::new(&lead.item.worktree_path)
+        .join("README.md")
+        .is_file());
+    f.runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn archive_drops_the_leads_sandbox_folders_for_that_workstream_only() {
     let (f, repo) = fixture(Some(0)).await;
