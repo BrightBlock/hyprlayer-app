@@ -13,8 +13,8 @@ use gpui::{
     canvas, div, img, relative, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
     Context, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, ScrollEvent, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, WeakEntity,
-    Window,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
+    TextOverflow, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::hover_card::HoverCard;
@@ -1645,8 +1645,15 @@ impl Transcript {
                                 .min_w_0()
                                 .text_color(t.ink_dim)
                                 .child("(")
-                                .child(div().min_w_0().truncate().child(tool.args.clone()))
-                                .child(")"),
+                                // GPUI keeps a cut text's box wider than the text, so ")" rides
+                                // in both the text and the ellipsis to stay against them.
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_overflow(TextOverflow::Truncate("…)".into()))
+                                        .child(format!("{})", tool.args)),
+                                ),
                         )
                     }),
             )
