@@ -59,7 +59,9 @@ pub fn merge_entries(
 
     let mut revisions = 0;
     for entry in &fresh {
-        if !reduce_event(&mut view, &entry.event, Some(entry.seq)) {
+        let changed = reduce_event(&mut view, &entry.event, Some(entry.seq));
+        view.note_time(&entry.event, entry.created_at);
+        if !changed {
             continue;
         }
         if is_commit(&entry.event) {
@@ -111,4 +113,44 @@ pub fn closed_turn_in<'a>(
         }
     }
     closed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyprlayer_core::SessionState;
+
+    #[test]
+    fn a_catch_up_read_times_its_calls() {
+        let entry = |seq: i64, event: SessionEvent| SessionLogEntry {
+            seq,
+            kind: event.kind().into(),
+            event,
+            created_at: seq as f64 * 1_000.,
+        };
+        let entries = [
+            entry(
+                1,
+                SessionEvent::ToolUse {
+                    id: "a".into(),
+                    name: "Agent".into(),
+                    input: "{}".into(),
+                    parent_id: None,
+                },
+            ),
+            entry(
+                2,
+                SessionEvent::BackgroundTaskUpdate {
+                    task_id: "t".into(),
+                    tool_use_id: Some("a".into()),
+                    status: "completed".into(),
+                },
+            ),
+        ];
+        let merged = merge_entries(SessionView::new(SessionState::Running), 0, &entries);
+        assert_eq!(
+            merged.view.call_times.get("a"),
+            Some(&(1_000., Some(2_000.)))
+        );
+    }
 }
