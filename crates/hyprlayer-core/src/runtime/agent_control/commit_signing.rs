@@ -90,7 +90,7 @@ impl Signing {
                         set_outside_the_repository(trusted, key, origin)?;
                         key_command(trusted, value)?
                     }
-                    "user.signingkey" if trusted.from_a_checkout(origin) => {
+                    "user.signingkey" if trusted.set_in_a_checkout(origin) => {
                         return Err(denied(
                             "`user.signingkey` comes from a config file in a checkout, which a \
                              merged change can rewrite; set it in .git/config or ~/.gitconfig",
@@ -298,7 +298,7 @@ impl TrustedGit<'_> {
 
     /// Whether a config entry comes from a file in the main checkout or this worktree, tracked
     /// or not, which a merged change can rewrite.
-    pub(super) fn from_a_checkout(&self, origin: &str) -> bool {
+    pub(super) fn set_in_a_checkout(&self, origin: &str) -> bool {
         self.origin(origin)
             .is_some_and(|path| self.in_a_checkout(&path))
     }
