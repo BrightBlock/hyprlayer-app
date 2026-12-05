@@ -38,7 +38,7 @@ fn snap(at: f32, width: f32, side: f32) -> f32 {
 struct Axis(Vec<(f32, f32)>);
 
 impl Axis {
-    fn new(mut edges: Vec<(f32, f32)>, side: f32) -> Self {
+    fn new(mut edges: Edges, side: f32) -> Self {
         edges.sort_by(|a, b| a.0.total_cmp(&b.0));
         edges.dedup_by(|next, kept| next.0 - kept.0 < SAME);
         let knots = edges
@@ -60,6 +60,9 @@ impl Axis {
         }
     }
 }
+
+/// `(coordinate, stroke width)` pairs along one axis.
+type Edges = Vec<(f32, f32)>;
 
 /// One path in device pixels.
 struct Shape {
@@ -118,9 +121,9 @@ impl Shape {
         })
     }
 
-    /// The `(coordinate, stroke width)` of every vertical edge (`.0`) and horizontal edge (`.1`):
+    /// Every vertical edge (`.0`) and horizontal edge (`.1`):
     /// an end of a segment whose tangent there runs along the other axis, or a dot's centre.
-    fn edges(&self) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+    fn edges(&self) -> (Edges, Edges) {
         let width = self.stroke.as_ref().map_or(0.0, |s| s.width);
         // A dot snaps as one blob, so its parity is that of its inked size, not the stroke's.
         if let Some(dot) = self.dot {
