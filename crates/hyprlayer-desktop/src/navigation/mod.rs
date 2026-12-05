@@ -536,6 +536,8 @@ impl Navigation {
         let nav = cx.weak_entity();
         cx.set_global(subagents::Sources {
             nav,
+            connection: connection.clone(),
+            io: services.io.clone(),
             sessions: sessions.clone(),
             ptys: ptys.clone(),
         });

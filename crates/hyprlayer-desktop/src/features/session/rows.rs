@@ -13,6 +13,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use super::background;
+use super::subagents::Left;
 use super::subagents::Lines;
 use super::tools::{self, Explore, Naming, ResultLine};
 
@@ -93,7 +94,7 @@ pub enum Body {
     },
     /// A finished subagent's one line, which opens on its calls and result.
     Agent {
-        line: String,
+        left: Left,
         tool: Tool,
         children: Vec<Row>,
     },
@@ -328,7 +329,7 @@ impl Row {
             Body::Tool(t) => tool_summary(t),
             Body::Group { label, members, .. } => format!("{label} ({} rows)", members.len()),
             Body::Subagent { tool, tools, .. } => format!("{} · {tools} tools", tool_summary(tool)),
-            Body::Agent { line, .. } => line.clone(),
+            Body::Agent { left, .. } => left.text(),
             Body::Plan(p) => p.title.clone(),
             Body::Permission(p) => format!("{} {} · {:?}", p.label, p.summary, p.ask),
             Body::Error { detail, .. } => detail.clone(),
@@ -532,7 +533,7 @@ impl<'a> Fold<'a> {
         })
     }
 
-    fn agent(&self, tool: &str) -> Option<&Option<String>> {
+    fn agent(&self, tool: &str) -> Option<&Option<Left>> {
         self.ctx.agents.and_then(|lines| lines.get(tool))
     }
 
@@ -805,12 +806,12 @@ impl<'a> Fold<'a> {
                 skill_body,
                 ..
             } => {
-                if let Some(Some(line)) = self.agent(tool_use_id) {
+                if let Some(Some(left)) = self.agent(tool_use_id) {
                     // A backgrounded call's result is only its launch ack.
                     let ack = background::is_spawn(name, input);
                     let tool = self.tool(item)?;
                     Body::Agent {
-                        line: line.clone(),
+                        left: left.clone(),
                         tool: Tool {
                             result: result
                                 .clone()

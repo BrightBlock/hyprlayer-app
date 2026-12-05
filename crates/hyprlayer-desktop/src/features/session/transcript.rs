@@ -45,7 +45,7 @@ use super::rows::{
     Tool, User,
 };
 use super::store::{self, Link, QueuedMessage};
-use super::subagents::{self, Spawned};
+use super::subagents::{self, Left, Spawned};
 use super::sync::SyncPhase;
 use super::tools::{base_name, DiffKind, DiffLine, EditDiff, Naming};
 use crate::connection::Connection;
@@ -142,6 +142,7 @@ pub struct Transcript {
     io: Io,
     /// `None` without a subagent drawer; else the spawned agents it was last built around.
     drawer: Option<Spawned>,
+    history: Option<Entity<drawer::History>>,
     _spawns: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -223,6 +224,7 @@ impl Transcript {
             copied: None,
             previewing: None,
             drawer: None,
+            history: None,
             _spawns: Vec::new(),
             plan_facts: HashMap::new(),
             plan_wide: Rc::default(),
@@ -442,8 +444,12 @@ impl Transcript {
         }
     }
 
-    /// The composer's drawer owns this session's subagents; the Lead's composer has none.
-    pub fn set_drawer(&mut self, drawer: bool, cx: &mut Context<Self>) {
+    /// The composer's drawer owns this session's subagents; `workstream` is `None` for the Lead,
+    /// whose composer has none.
+    pub fn set_drawer(&mut self, workstream: Option<String>, cx: &mut Context<Self>) {
+        let drawer = workstream.is_some();
+        self.history = workstream.and_then(|ws| drawer::history(ws, cx));
+        let history = self.history.clone();
         let sources = drawer
             .then(|| cx.try_global::<drawer::Sources>())
             .flatten()
@@ -457,12 +463,19 @@ impl Transcript {
                 ]
             })
             .collect();
+        if let Some(history) = history {
+            self._spawns
+                .push(cx.observe(&history, |this, _, cx| this.follow_spawned(cx)));
+        }
         self.drawer = drawer.then(|| self.spawned(cx));
         self.rebuild(cx);
     }
 
     fn spawned(&self, cx: &App) -> Spawned {
-        drawer::spawned(self.model.read(cx).id(), cx)
+        let past = (self.history.as_ref())
+            .and_then(|h| h.read(cx).last())
+            .map_or(&[][..], Vec::as_slice);
+        drawer::spawned(self.model.read(cx).id(), past, cx)
     }
 
     fn follow_spawned(&mut self, cx: &mut Context<Self>) {
@@ -863,10 +876,10 @@ impl Transcript {
                 children,
             } => self.subagent(id, tool, *tools, *running, children, cx),
             Body::Agent {
-                line,
+                left,
                 tool,
                 children,
-            } => self.agent_line(id, line, tool, children, cx),
+            } => self.agent_line(id, left, tool, children, cx),
             Body::Plan(plan) => self.plan(plan, cx),
             Body::Permission(permission) => self.permission(permission, cx),
             Body::Error { detail, raw } => self.error(id, detail, raw, cx),
@@ -1860,7 +1873,7 @@ impl Transcript {
     fn agent_line(
         &mut self,
         id: &str,
-        line: &str,
+        left: &Left,
         tool: &Tool,
         children: &[Row],
         cx: &mut Context<Self>,
@@ -1875,9 +1888,17 @@ impl Transcript {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .flex()
+                    .gap(zpx(4.))
                     .text_color(t.ink_dim)
-                    .child(line.to_string()),
+                    .child(div().min_w_0().truncate().child(left.name.clone()))
+                    .child(tracked(
+                        format!("{id}#outcome"),
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .child(format!("· {}", left.outcome)),
+                    )),
             )
             .child(chevron(open, None, cx));
         let mut block = div()

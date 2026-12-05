@@ -2,16 +2,19 @@
 //! per running subagent when expanded, hidden with none. The Lead has its own dock, so none here.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Context, Entity, EventEmitter, Global, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task as GpuiTask, WeakEntity, Window,
+    div, App, AppContext as _, Context, Entity, EventEmitter, Global, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task as GpuiTask, WeakEntity,
+    Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{Harness, PtyAgent, Session, SessionOrigin, SessionState};
+use hyprlayer_server::client::RpcClient;
 use hyprlayer_ui::button::{button, sm, Variant};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -26,11 +29,14 @@ use super::model::SessionModel;
 use super::store;
 use super::subagents::{self, Ask, Spawned};
 use super::tools::Naming;
+use crate::connection::Connection;
+use crate::events::Topic;
 use crate::features::dashboard::fleet;
 use crate::features::session_extras::sessions::session_title;
 use crate::format;
+use crate::io::Io;
 use crate::navigation::Navigation;
-use crate::query::Query;
+use crate::query::{fetch, Query};
 use crate::tabs::tree::{TabSpec, SESSION};
 
 /// The sessions whose drawer is expanded, which the shell seeds from and saves to the host's state.
@@ -56,6 +62,8 @@ fn set_expanded(session: &str, expanded: bool, cx: &mut App) {
 /// The lists the drawer reads the spawned agents from.
 pub struct Sources {
     pub nav: WeakEntity<Navigation>,
+    pub connection: Entity<Connection>,
+    pub io: Io,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub ptys: Entity<Query<(), Vec<PtyAgent>>>,
 }
@@ -103,42 +111,67 @@ fn ptys(cx: &App) -> &[PtyAgent] {
         .map_or(&[][..], Vec::as_slice)
 }
 
+fn is_child(child: &Session, session: &str) -> bool {
+    child.origin == SessionOrigin::Agent && child.parent_session_id.as_deref() == Some(session)
+}
+
 fn spawned_by<'a>(session: &'a str, cx: &'a App) -> impl Iterator<Item = &'a Session> {
-    listed(cx).filter(move |s| {
-        s.origin == SessionOrigin::Agent
-            && s.parent_session_id.as_deref() == Some(session)
-            && s.archived_at.is_none()
-    })
+    listed(cx).filter(move |s| is_child(s, session) && s.archived_at.is_none())
 }
 
 fn busy(session: &Session) -> bool {
     session.working || awaiting(session.state)
 }
 
-/// What the drawer holds of `session`'s spawns, which the transcript leaves to it.
-pub fn spawned(session: &str, cx: &App) -> Spawned {
-    let sessions = spawned_by(session, cx);
-    let (mut running, mut took) = (BTreeSet::new(), BTreeMap::new());
-    for child in sessions {
+/// A workstream's every session, ended ones included.
+pub type History = Query<String, Vec<Session>>;
+
+pub fn history(workstream: String, cx: &mut App) -> Option<Entity<History>> {
+    let (connection, io) = cx
+        .try_global::<Sources>()
+        .map(|s| (s.connection.clone(), s.io.clone()))?;
+    Some(cx.new(|cx| {
+        Query::new(
+            workstream,
+            &[Topic::Sessions, Topic::ActiveSessions],
+            fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await }),
+            connection,
+            io,
+            cx,
+        )
+    }))
+}
+
+/// What the drawer holds of `session`'s spawns, which the transcript leaves to it. `past` knows
+/// the children that left the live list.
+pub fn spawned(session: &str, past: &[Session], cx: &App) -> Spawned {
+    let (mut running, mut ended) = (BTreeSet::new(), BTreeMap::new());
+    let gone = past
+        .iter()
+        .filter(|s| is_child(s, session) && !busy(s))
+        .filter(|s| !listed(cx).any(|live| live.id == s.id));
+    for child in spawned_by(session, cx).chain(gone) {
         match busy(child) {
             true => {
                 running.insert(child.id.clone());
             }
             false => {
-                if let Some(end) = child.ended_at.or(child.last_active_at) {
-                    took.insert(child.id.clone(), end - child.started_at);
-                }
+                let took =
+                    (child.ended_at.or(child.last_active_at)).map(|end| end - child.started_at);
+                let outcome = subagents::ended(child.state);
+                ended.insert(child.id.clone(), subagents::Ended { outcome, took });
             }
         }
     }
     running.extend(subagents::pty_spawned_by(ptys(cx), session).map(|a| a.terminal_id.clone()));
-    Spawned { running, took }
+    Spawned { running, ended }
 }
 
 #[derive(Default)]
 pub struct Drawer {
     model: Option<Entity<SessionModel>>,
-    lead: bool,
+    /// Unknown until the session row is read, and the drawer stays empty until it is.
+    lead: Option<bool>,
     harness: Option<Harness>,
     root: String,
     rows: Vec<Row>,
@@ -148,7 +181,6 @@ pub struct Drawer {
     latest: Option<String>,
     /// The spawned sessions' transcripts, held open while they run.
     spawned: HashMap<String, (Entity<SessionModel>, Subscription)>,
-    seen: HashMap<String, f64>,
     _tick: Option<GpuiTask<()>>,
     _sources: Vec<Subscription>,
     _model: Option<Subscription>,
@@ -192,20 +224,17 @@ impl Drawer {
         self._model = model
             .as_ref()
             .map(|m| cx.observe(m, |this, _, cx| this.refresh(cx)));
-        if model.is_none() {
-            self.lead = false;
-            self.harness = None;
-        }
+        self.lead = None;
+        self.harness = None;
         self.model = model;
         self.spawned.clear();
-        self.seen.clear();
         self.latest = None;
         self.detail = None;
         self.refresh(cx);
     }
 
     pub fn set_session(&mut self, session: &Session, cx: &mut Context<Self>) {
-        self.lead = session.lead;
+        self.lead = Some(session.lead);
         self.harness = Some(session.harness);
         self.refresh(cx);
     }
@@ -230,7 +259,7 @@ impl Drawer {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let session = self.session_id(cx).filter(|_| !self.lead);
+        let session = self.session_id(cx).filter(|_| self.lead == Some(false));
         let rows = match &session {
             Some(session) => {
                 let children = self.hold_spawned(session, cx);
@@ -244,20 +273,6 @@ impl Drawer {
                 Vec::new()
             }
         };
-        let now = format::now_ms();
-        self.seen
-            .retain(|key, _| rows.iter().any(|r| &r.key == key));
-        let rows: Vec<Row> = rows
-            .into_iter()
-            .map(|mut row| {
-                let first = *self.seen.entry(row.key.clone()).or_insert(now);
-                // A PTY agent reports no start, and the first sighting would pass for one.
-                if matches!(row.open, Open::Run(_)) {
-                    row.since = Some(first);
-                }
-                row
-            })
-            .collect();
         let moved = rows
             .iter()
             .rev()
@@ -321,8 +336,8 @@ impl Drawer {
                 title: run.title,
                 harness: harness.unwrap_or_default().as_str().into(),
                 step: run.step,
-                since: None,
-                answer: run.ask.as_ref().map(|(item, _)| item.clone()),
+                since: run.started,
+                answer: run.ask.as_ref().and_then(|(item, _)| item.clone()),
                 ask: run.ask.map(|(_, ask)| ask),
                 open: Open::Run(run.steps),
             })
