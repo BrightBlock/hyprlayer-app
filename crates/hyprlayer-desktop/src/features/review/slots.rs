@@ -288,6 +288,8 @@ fn small(id: String, label: &'static str, cx: &App) -> gpui::Stateful<Div> {
 }
 
 /// `CommentThread`; `embedded` drops the card, for a thread answering a note inside its box.
+// `window` is only for hinting the button icon; the rest is what the card draws.
+#[allow(clippy::too_many_arguments)]
 fn thread_card(
     tab: &ReviewTab,
     weak: &WeakEntity<ReviewTab>,
@@ -500,6 +502,8 @@ fn kind_tag(kind: ReviewNoteKind, t: &Tokens) -> Div {
 
 /// A note and its replies in one box, folded once the note is resolved or outdated. A reply
 /// resolves its note, so the box stays open while the reviewer writes in it.
+// `window` is only for hinting the button icon; the rest is what the card draws.
+#[allow(clippy::too_many_arguments)]
 fn note_conversation(
     tab: &ReviewTab,
     weak: &WeakEntity<ReviewTab>,
