@@ -75,6 +75,13 @@
         },
         {
           "evidence": {
+            "level": true
+          },
+          "guard": "the open panel's top edge tucks under the title bar's, leaving one line",
+          "ok": true
+        },
+        {
+          "evidence": {
             "host": true
           },
           "guard": "the panel shows Running and the host's stats",
