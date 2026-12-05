@@ -41,6 +41,23 @@ function wakeReport(report: string, wakeId: string): IncomingMessage {
   return { kind: "wake", title: `Wake · ${summary}`, body: more.join("\n").trim(), ids, links };
 }
 
+/**
+ * The body as Markdown that keeps its line breaks, since a notice may hold a screen or a list of lines:
+ * each line outside a code fence ends in two spaces, a hard break that Markdown drops at the end of a block.
+ */
+export function keepBreaks(body: string): string {
+  let fenced = false;
+  return body
+    .split(/\r?\n/)
+    .map((line) => {
+      const start = line.trimStart();
+      const fence = start.startsWith("```") || start.startsWith("~~~");
+      if (fence) fenced = !fenced;
+      return fenced || fence || !start ? line : `${line}  `;
+    })
+    .join("\n");
+}
+
 export function parseIncomingMessage(text: string): IncomingMessage | null {
   if (!text.includes("[from ")) return null;
   const { header, rest, trailing } = split(text.trim());

@@ -764,7 +764,8 @@ fn gpui_transcript() {
         ))
         .expect("set_session_title");
     let retitled = listed_title(&mut shell, &scout, "Scout title");
-    let from = format!("[from agent \"Scout\" · {scout}]\nE2E_INCOMING");
+    let report = "## E2E_INCOMING\n\n**Verdict:** pass\nsecond line\n\n| check | result |\n|---|---|\n| fmt | pass |";
+    let from = format!("[from agent \"Scout\" · {scout}]\n{report}");
     let delivered = io
         .handle()
         .block_on(client.send_user_message(showcase.clone(), from, Vec::new(), None, None, None))
@@ -772,7 +773,7 @@ fn gpui_transcript() {
     let (arrived, d) = shell.wait(SETTLE, |d| {
         rows(d)
             .iter()
-            .any(|r| r["kind"] == "user" && r["incoming"].is_object())
+            .any(|r| r["kind"] == "user" && r["incoming"]["body"].is_string())
     });
     let incoming = rows(&d)
         .into_iter()
@@ -798,6 +799,13 @@ fn gpui_transcript() {
             "reached": reached,
             "route": r["shell"]["route"]["workstream"],
         }),
+    );
+    // The rendered text: no `##`, `**` or pipes, and the report's single line break kept.
+    j.guard(
+        "the report under the header renders as Markdown",
+        incoming["incoming"]["body"]
+            == "E2E_INCOMING\nVerdict: pass\nsecond line\ncheck result\nfmt pass",
+        json!({ "body": incoming["incoming"]["body"] }),
     );
     j.guard(
         "the sender's workstream, never opened here, holds only its tab, titled by the server",

@@ -37,6 +37,8 @@ pub fn route(args: &[&str]) -> Route {
         ["ai", "status", "--json"] => Route::Status,
         // Without these the CLI prompts, offering a thoughts repo in the real profile.
         ["thoughts", "init", ..] if !has("--yes") => Route::Refuse,
+        // Switching a profile to git defaults its thoughts repo to the real `~/thoughts`.
+        ["thoughts", "init", ..] if has("--backend") => Route::Refuse,
         ["thoughts", "profile", "create", ..] if !has("--repo") => Route::Refuse,
         ["ai", "versions", ..]
         | ["storage", "info", ..]
@@ -120,6 +122,14 @@ mod tests {
             ),
             (&["thoughts", "profile", "create", "p"], Route::Refuse),
             (&["thoughts", "init"], Route::Refuse),
+            (
+                &["thoughts", "init", "--yes", "--backend", "git"],
+                Route::Refuse,
+            ),
+            (
+                &["thoughts", "init", "--yes", "--backend=git"],
+                Route::Refuse,
+            ),
             (&["ai", "status"], Route::Refuse),
             (&["ai", "reinstall"], Route::Refuse),
             (&["self-update"], Route::Refuse),

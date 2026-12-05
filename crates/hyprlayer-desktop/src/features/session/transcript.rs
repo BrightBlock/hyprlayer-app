@@ -709,6 +709,7 @@ impl Transcript {
                         row["incoming"] = json!({
                             "kind": incoming.kind,
                             "links": incoming.links.iter().map(IncomingLink::label).collect::<Vec<_>>(),
+                            "body": self.store.get(&r.id).map(|s| s.read(cx).rendered_text().as_str().trim_end().to_string()),
                         });
                     }
                     _ => {}
@@ -793,6 +794,18 @@ impl Transcript {
             .flex()
             .flex_col()
             .child(markdown::view(&state, cx).mt(-markdown::lead(text)))
+            .into_any_element()
+    }
+
+    /// An agent's report or a notice: Markdown at the bubble's size, its line breaks kept.
+    fn report(&mut self, key: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.store.sync(key, &markdown::keep_breaks(text), cx);
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(markdown::view_typed(&state, Type::Body, cx).mt(-markdown::lead(text)))
             .into_any_element()
     }
 
@@ -1119,7 +1132,7 @@ impl Transcript {
                     .children(links),
             )
             .when(!incoming.body.is_empty(), |el| {
-                el.child(self.plain(id, &incoming.body, Type::Body, cx))
+                el.child(self.report(id, &incoming.body, cx))
             })
             .into_any_element()
     }

@@ -617,11 +617,15 @@ mod tests {
     use super::super::test_runtime;
     use super::*;
     use crate::agent::Harness;
+    #[cfg(unix)]
     use crate::runtime::script_registry::RunPhase;
+    #[cfg(unix)]
     use crate::runtime::scripts::{RunLifecycleRequest, RunScriptRequest, ScriptRun, StartedBy};
     use crate::runtime::HyprlayerRuntime;
+    #[cfg(unix)]
     use crate::scripts::ScriptKind;
     use crate::store::{NewSession, NewWorkstream};
+    #[cfg(unix)]
     use crate::terminal::TerminalChunk;
 
     struct Project {
@@ -752,7 +756,10 @@ mod tests {
         fn note(&self) {
             std::fs::write(self.worktree.join("note.md"), "note").unwrap();
         }
+    }
 
+    #[cfg(unix)]
+    impl Project {
         fn scripts_into_worktree(&self, script: &str) {
             let line = "sh ./dev.sh";
             std::fs::create_dir_all(self.checkout.join(".hyprlayer")).unwrap();
@@ -804,7 +811,6 @@ mod tests {
 
         /// The main checkout's trusted hook hands off to a script in the worktree, as husky and
         /// pre-commit do, and the Lead has written that script.
-        #[cfg(unix)]
         fn hook_into_worktree(&self, script: &str) {
             use std::os::unix::fs::PermissionsExt;
             let hook = self.checkout.join(".git/hooks/pre-commit");
@@ -815,7 +821,6 @@ mod tests {
         }
 
         /// False, saying why, where this machine's codex can't sandbox.
-        #[cfg(unix)]
         async fn sandboxed(&self) -> bool {
             self.rt.binaries.set_override(BinaryKind::Codex, None).await;
             let worktree = Worktree {
