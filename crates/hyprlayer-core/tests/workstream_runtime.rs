@@ -1702,14 +1702,26 @@ async fn a_leads_create_runs_no_checkout_hook_or_filter_and_a_users_runs_them_as
 #[cfg(unix)]
 #[tokio::test]
 async fn a_leads_create_runs_no_hook_the_new_branch_includes() {
+    a_leads_create_runs_no_hook_included_by("onbranch:**/lead-fill*").await;
+}
+
+/// `includeIf "gitdir:…"` only matches in the new worktree's own Git folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_leads_create_runs_no_hook_the_new_git_folder_includes() {
+    a_leads_create_runs_no_hook_included_by("gitdir:**/.git/worktrees/*lead-fill*").await;
+}
+
+#[cfg(unix)]
+async fn a_leads_create_runs_no_hook_included_by(condition: &str) {
     let (f, repo) = fixture(Some(0)).await;
     let ran = repo.parent().unwrap().join("ran");
-    let included = repo.parent().unwrap().join("onbranch.gitconfig");
+    let included = repo.parent().unwrap().join("included.gitconfig");
     let command = format!("echo included >> '{}'", ran.display());
     for (key, value) in [
-        ("hook.onbranch.command", command.as_str()),
-        ("hook.onbranch.event", "post-index-change"),
-        ("hook.onbranch.event", "reference-transaction"),
+        ("hook.included.command", command.as_str()),
+        ("hook.included.event", "post-index-change"),
+        ("hook.included.event", "reference-transaction"),
     ] {
         let file = included.to_str().unwrap();
         sh(&repo, &["config", "--file", file, "--add", key, value]);
@@ -1718,7 +1730,7 @@ async fn a_leads_create_runs_no_hook_the_new_branch_includes() {
         &repo,
         &[
             "config",
-            "includeIf.onbranch:**/lead-fill*.path",
+            &format!("includeIf.{condition}.path"),
             included.to_str().unwrap(),
         ],
     );
@@ -1735,10 +1747,16 @@ async fn a_leads_create_runs_no_hook_the_new_branch_includes() {
         "{}",
         lead.item.branch
     );
-    assert!(!ran.exists(), "a hook the new branch includes ran");
+    assert!(!ran.exists(), "a hook the condition includes ran");
     assert!(Path::new(&lead.item.worktree_path)
         .join("README.md")
         .is_file());
+    // The condition did match there, so the hook was turned off rather than never listed.
+    let there = git_out(
+        Path::new(&lead.item.worktree_path),
+        &["config", "--get", "hook.included.command"],
+    );
+    assert_eq!(there.trim(), command);
     f.runtime.shutdown().await;
 }
 

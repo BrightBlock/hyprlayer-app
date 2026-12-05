@@ -70,3 +70,8 @@ PASS SessionSync-restart.ReopenShowsTurn
 PASS SessionSync-restart.FollowsTurn
 PASS SessionSync-restart.NoPhantomDevice
 PASS SessionSync-restart.NoLostEvent
+PASS LeadNotices.TypeOK
+PASS LeadNotices.NoLostNotice
+PASS LeadNotices.DroppedOnlyAfterSend
+PASS LeadNotices.NoDoubleDelivery
+PASS LeadNotices.NothingStranded

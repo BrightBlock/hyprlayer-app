@@ -430,7 +430,7 @@ impl SessionTab {
                     ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
                     ComposerEvent::DismissNudge => this.dismiss_nudge(cx),
                     ComposerEvent::ClearAndResume => this.clear_and_resume(window, cx),
-                    ComposerEvent::Sent | ComposerEvent::JumpTo(_) => {}
+                    ComposerEvent::Sent | ComposerEvent::JumpTo(_) | ComposerEvent::ShowAsk(_) => {}
                 },
             ),
         ];

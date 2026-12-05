@@ -14,9 +14,11 @@ use tokio::time::Instant;
 use super::prompts::shown_prompt;
 use super::pty_agents::{asking, PtySnapshot};
 use super::spawn::session_label;
+use crate::claude::SessionEvent;
 use crate::runtime::sessions::wake::open_background_tasks;
 use crate::runtime::shutdown::TrackedTask;
 use crate::runtime::HyprlayerRuntime;
+use crate::store::SessionLogEntry;
 
 /// A wait that just returned already handed its caller the turn's end.
 const WAIT_GRACE: Duration = Duration::from_secs(3);
@@ -142,6 +144,7 @@ async fn on_event(
         RuntimeEvent::SessionRevised {
             session_id,
             working: false,
+            at,
             ..
         } => {
             let ended = children.get_mut(&session_id).is_some_and(|child| {
@@ -151,7 +154,7 @@ async fn on_event(
                 was
             });
             if ended {
-                notice_turn_end(rt, notices, &session_id).await;
+                notice_turn_end(rt, notices, &session_id, at).await;
             }
         }
         _ => {}
@@ -190,7 +193,7 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
     }
 }
 
-async fn notice_turn_end(rt: &HyprlayerRuntime, notices: &ChildNotices, id: &str) {
+async fn notice_turn_end(rt: &HyprlayerRuntime, notices: &ChildNotices, id: &str, at: f64) {
     let Some((spawner, project, label)) = session_spawner(rt, id).await else {
         return;
     };
@@ -199,22 +202,58 @@ async fn notice_turn_end(rt: &HyprlayerRuntime, notices: &ChildNotices, id: &str
     }
     let sessions = rt.sessions();
     let goal_running = matches!(sessions.get(id).await, Ok(Some(s)) if s.goal.as_ref().is_some_and(|g| g.status == GoalStatus::Running));
-    let background = sessions
-        .log(id)
-        .await
-        .map(|log| !open_background_tasks(&log).is_empty())
-        .unwrap_or(false);
-    if goal_running || background {
+    let log = sessions.log(id).await.unwrap_or_else(|e| {
+        tracing::warn!("session {id}: its turn is unreadable: {e}");
+        Vec::new()
+    });
+    if goal_running || !open_background_tasks(&log).is_empty() {
         return;
     }
-    let reply = rt
-        .agent_control()
-        .last_turn(id)
-        .await
-        .ok()
-        .and_then(|t| t.reply);
-    let text = notice(&label, "session", id, &turn_end(reply.as_deref()));
+    let Some(reply) = ended_turn(&log, at) else {
+        return;
+    };
+    let text = notice(&label, "session", id, &turn_end(reply));
     rt.agent_control().notify_spawner(spawner, project, text);
+}
+
+/// The reply of the turn that had ended by `at`: a queued message may have opened the next one
+/// since, and one sent mid-turn splits it. `None` when no turn ran, as claude ends an empty one
+/// while it resumes, before it takes anything in.
+fn ended_turn(log: &[SessionLogEntry], at: f64) -> Option<Option<&str>> {
+    let ends = |entry: &SessionLogEntry| {
+        matches!(
+            entry.event,
+            SessionEvent::TurnDone { .. } | SessionEvent::Exited { .. }
+        )
+    };
+    let Some(end) = log.iter().rposition(|e| e.created_at <= at && ends(e)) else {
+        return Some(None);
+    };
+    let start = log[..end]
+        .iter()
+        .rposition(|e| ends(e) || matches!(e.event, SessionEvent::Relaunched { .. }))
+        .map_or(0, |boundary| boundary + 1);
+    let turn = &log[start..end];
+    let reply = turn.iter().rev().find_map(|entry| match &entry.event {
+        SessionEvent::AssistantText {
+            text,
+            parent_id: None,
+            ..
+        } => Some(text.as_str()),
+        _ => None,
+    });
+    let ran = reply.is_some()
+        || turn
+            .iter()
+            .any(|e| matches!(e.event, SessionEvent::ToolUse { .. }));
+    let empty = matches!(
+        log[end].event,
+        SessionEvent::TurnDone {
+            num_turns: Some(0),
+            ..
+        }
+    );
+    (ran || !empty).then_some(reply)
 }
 
 /// The agent that spawned session `id`, its project, and the child's label.
@@ -397,5 +436,206 @@ fn request_id(prompt: &PendingPrompt) -> &str {
     match prompt {
         PendingPrompt::Permission { request_id, .. }
         | PendingPrompt::Question { request_id, .. } => request_id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hyprlayer_models::{AgentControlLevel, ExitOutcome, Harness, SessionOrigin};
+
+    use super::super::test_runtime_with_path;
+    use super::*;
+    use crate::pipeline::Stage;
+    use crate::store::session_event_codec::encode_raw_event;
+    use crate::store::{now_ms, NewSession, NewWorkstream, WorktreeMode};
+
+    /// A Lead that has exited for good, so each notice to it stays held where a test can read it,
+    /// and a child it spawned.
+    async fn family(root: &std::path::Path) -> Arc<HyprlayerRuntime> {
+        let rt = test_runtime_with_path(root, None).await;
+        rt.settings
+            .update(|s| s.agent_control.level = AgentControlLevel::Full)
+            .await
+            .unwrap();
+        let project = root.display().to_string();
+        let main = rt
+            .db
+            .insert_workstream(NewWorkstream {
+                project_path: project.clone(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: project.clone(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Inplace,
+            })
+            .unwrap()
+            .id;
+        for id in ["lead", "child"] {
+            rt.db
+                .insert_session(NewSession {
+                    id: id.into(),
+                    workstream_id: main.clone(),
+                    stage: Stage::General,
+                    harness: Harness::Claude,
+                    cwd: project.clone(),
+                    first_input: None,
+                })
+                .unwrap();
+            rt.db.settle_session(id).unwrap();
+        }
+        rt.db.mark_session_lead("lead").unwrap();
+        rt.db
+            .set_session_lineage("child", SessionOrigin::Agent, Some("lead"))
+            .unwrap();
+        rt
+    }
+
+    fn log(rt: &HyprlayerRuntime, events: &[SessionEvent]) {
+        for event in events {
+            let seq = rt.db.next_session_seq("child").unwrap();
+            let payload = encode_raw_event(event).unwrap();
+            rt.db
+                .append_session_event("child", seq, event.kind(), &payload)
+                .unwrap();
+        }
+    }
+
+    fn asked(text: &str) -> SessionEvent {
+        SessionEvent::UserMessage {
+            text: text.into(),
+            stage: None,
+            prompt_name: None,
+            client_message_id: None,
+            author: None,
+        }
+    }
+
+    fn said(text: &str) -> SessionEvent {
+        SessionEvent::AssistantText {
+            text: text.into(),
+            parent_id: None,
+            injected: false,
+            auth_required: false,
+        }
+    }
+
+    fn turn_done(num_turns: u32) -> SessionEvent {
+        SessionEvent::TurnDone {
+            cost_usd: None,
+            num_turns: Some(num_turns),
+            context_tokens: None,
+            turn_status: Some("completed".into()),
+            thread_tokens: None,
+        }
+    }
+
+    /// The worker hears of the turn that ended at `at` only now, and the Lead is told what it is told.
+    async fn told(rt: &HyprlayerRuntime, at: f64) -> Vec<String> {
+        let notices = Arc::new(ChildNotices::default());
+        let mut children = HashMap::new();
+        for working in [true, false] {
+            let revised = RuntimeEvent::SessionRevised {
+                session_id: "child".into(),
+                workstream_id: String::new(),
+                rev: 1,
+                turns: Vec::new(),
+                author: None,
+                working,
+                at,
+            };
+            on_event(rt, &notices, &mut children, revised).await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let held = rt.db.held_messages("lead").unwrap();
+            if !held.is_empty() || Instant::now() > deadline {
+                return held.into_iter().map(|h| h.text).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn ended() -> f64 {
+        let at = now_ms();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        at
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_queued_message_landing_first_does_not_hide_the_report() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        log(&rt, &[asked("go"), said("THE REPORT"), turn_done(3)]);
+        let at = ended().await;
+        log(&rt, &[asked("and another thing")]);
+
+        let told = told(&rt, at).await;
+
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("THE REPORT"), "{told:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_steered_into_the_turn_does_not_hide_the_report() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        log(
+            &rt,
+            &[
+                asked("go"),
+                said("THE REPORT"),
+                asked("thanks"),
+                turn_done(3),
+            ],
+        );
+
+        let told = told(&rt, ended().await).await;
+
+        assert!(told[0].contains("THE REPORT"), "{told:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_empty_turn_claude_ends_as_it_resumes_is_no_report() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        let relaunched = SessionEvent::Relaunched {
+            quiet: false,
+            reason: None,
+        };
+        log(
+            &rt,
+            &[
+                asked("go"),
+                said("Waiting on the build."),
+                relaunched,
+                asked("hyprlayer restarted"),
+                turn_done(0),
+            ],
+        );
+
+        assert_eq!(told(&rt, ended().await).await, Vec::<String>::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_cut_off_before_it_said_anything_still_reports_that() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        let killed = SessionEvent::Exited {
+            outcome: ExitOutcome::Killed,
+            code: None,
+            stderr_tail: String::new(),
+        };
+        log(&rt, &[asked("go"), said("first answer"), turn_done(2)]);
+        log(&rt, &[asked("more"), killed]);
+
+        let told = told(&rt, ended().await).await;
+
+        assert!(
+            told[0].ends_with("finished its turn with no reply."),
+            "{told:?}"
+        );
     }
 }

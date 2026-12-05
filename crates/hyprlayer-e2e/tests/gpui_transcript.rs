@@ -159,13 +159,6 @@ fn space_under(shell: &mut Shell, dump: &Value) -> Option<f32> {
     Some(f32::from(list.bottom()) - f32::from(row.bottom()))
 }
 
-fn running(dump: &Value, id: &str) -> Option<bool> {
-    rows(dump)
-        .into_iter()
-        .find(|r| r["id"] == id)
-        .and_then(|r| r["running"].as_bool())
-}
-
 fn open(shell: &mut Shell, ws: &str, session: &str, reply: &str) -> (bool, Value) {
     shell.open_session(ws, session, SETTLE);
     shell.wait(SETTLE, |d| row_id(d, "assistant", reply).is_some())
@@ -269,7 +262,7 @@ fn gpui_transcript() {
         json!({ "feedback": feedback, "reverted": reverted }),
     );
 
-    j.step("a turn of every kind: the subagent runs in the background until its task ends");
+    j.step("a turn of every kind: the subagent runs in the drawer until its task ends");
     goal_stub::control(&sandbox, "script", SHOWCASE);
     let showcase = start(&io, &mut j, &client, &shown, "E2E_SHOWCASE");
     j.alias(&showcase, "$SHOWCASE_SESSION");
@@ -290,8 +283,9 @@ fn gpui_transcript() {
     ));
     let hovered_table = shell.dump()["session"]["markdown"].clone();
     let prose = m["session"]["markdown"].clone();
-    let explore = row_id(&d, "subagent", "Explore").unwrap_or_default();
-    let before = running(&d, &explore);
+    let explore =
+        |d: &Value| row_id(d, "subagent", "Explore").or_else(|| row_id(d, "agent", "Survey"));
+    let absent = explore(&d).is_none();
     // Within this step: a step of its own here would take the Explore guard below as its own.
     let composer = |d: &Value| d["session"]["composer"].clone();
     let (waiting, w) = shell.wait(SETTLE, |d| {
@@ -313,42 +307,28 @@ fn gpui_transcript() {
     let settling = shell.next_frames(20);
     let asked = shell.next_frames(20);
     j.guard(
-        "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
+        "with Explore still running and no turn running, twenty frames ask for no view redraw",
         asked == 0,
         json!({ "settling": settling, "redraws": asked }),
     );
-    let explore_row = format!("row:{explore}");
     let jump = "composer:background:t-task";
-    // A shorter window puts Explore above the tail; failing that, the top of the list leaves it below.
-    shell.resize(1400., 620.);
-    let middle = shell
-        .bounds_of("transcript")
-        .map(|b| b.center())
-        .unwrap_or_default();
-    let hidden = shell
-        .wait(Duration::from_secs(2), |d| !painted(d, &explore_row))
-        .0
-        || {
-            shell.scroll(middle, 400.);
-            shell.wait(SETTLE, |d| !painted(d, &explore_row)).0
-        };
     let listed = shell.click("composer:background") && shell.wait(SETTLE, |d| painted(d, jump)).0;
     let picked = shell.click(jump);
-    let (revealed, r) = shell.wait(SETTLE, |d| painted(d, &explore_row) && !painted(d, jump));
-    shell.resize(1400., 860.);
-    shell.scroll(middle, -4000.);
-    let (following, _) = shell.wait(SETTLE, |d| d["session"]["following"] == true);
+    let (revealed, r) = shell.wait(SETTLE, |d| {
+        painted(d, "drawer:detail:0") && !painted(d, jump)
+    });
     j.guard(
-        "with Explore scrolled out of view, its row in the composer's background list closes the list and brings Explore into view",
-        hidden && listed && picked && revealed && following,
+        "Explore's row in the composer's background list closes the list and opens it in the drawer",
+        listed && picked && revealed,
         json!({
-            "hidden": hidden,
             "listed": listed,
-            "shown": painted(&r, &explore_row),
             "listOpen": painted(&r, jump),
-            "following": following,
+            "drawer": composer(&r)["drawer"]["rows"][0]["title"],
+            "open": composer(&r)["drawer"]["rows"][0]["open"],
         }),
     );
+    shell.click("drawer:minimize");
+    shell.wait(SETTLE, |d| painted(d, "drawer:strip"));
     goal_stub::control_for(
         &sandbox,
         &showcase,
@@ -372,11 +352,14 @@ fn gpui_transcript() {
             None,
         ))
         .is_ok();
-    let (ended, d) = shell.wait(SETTLE, |d| running(d, &explore) == Some(false));
+    let (ended, d) = shell.wait(SETTLE, |d| {
+        composer(d)["drawer"].is_null() && explore(d).is_some()
+    });
+    let left = explore(&d).map(|id| row_of(&d, &id)["kind"].clone());
     j.guard(
-        "the Explore subagent shows running after its launch ack, and stops once its task ends",
-        opened && before == Some(true) && sent && ended,
-        json!({ "before": before, "after": running(&d, &explore) }),
+        "Explore stays out of the transcript while it runs, and leaves one line once its task ends",
+        opened && absent && sent && ended,
+        json!({ "absentWhileRunning": absent, "left": left }),
     );
 
     j.step("an assistant reply's markdown keeps Tauri's .md metrics");

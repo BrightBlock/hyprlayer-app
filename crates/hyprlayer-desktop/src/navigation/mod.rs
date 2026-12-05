@@ -51,6 +51,7 @@ use crate::features::projects::AVATAR_PX;
 use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
+use crate::features::session::drawer as subagents;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tasks;
 use crate::features::session_extras;
@@ -520,6 +521,10 @@ impl Navigation {
                 Notice::Lost => {}
             }),
             cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
+            cx.observe_global::<subagents::Expanded>(|this, cx| {
+                this.state.expanded_drawers = cx.global::<subagents::Expanded>().0.clone();
+                this.save();
+            }),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
                 this.state.tasks_collapsed = tasks::collapsed(cx);
                 this.save();
@@ -527,6 +532,15 @@ impl Navigation {
             }),
         ];
         cx.set_global(tasks::Collapsed(state.tasks_collapsed));
+        cx.set_global(subagents::Expanded(state.expanded_drawers.clone()));
+        let nav = cx.weak_entity();
+        cx.set_global(subagents::Sources {
+            nav,
+            connection: connection.clone(),
+            io: services.io.clone(),
+            sessions: sessions.clone(),
+            ptys: ptys.clone(),
+        });
         let nav = cx.weak_entity();
         cx.set_global(Services {
             nav,

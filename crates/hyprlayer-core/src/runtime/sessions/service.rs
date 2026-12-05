@@ -29,7 +29,9 @@ use crate::runtime::doc_status;
 use crate::runtime::lead_dirs;
 use crate::runtime::HyprlayerRuntime;
 use crate::skills;
-use crate::store::{FirstTurnRecord, LogCursor, NewSession, Session, SessionLogEntry, Workstream};
+use crate::store::{
+    FirstTurnRecord, HeldMessage, LogCursor, NewSession, Session, SessionLogEntry, Workstream,
+};
 use crate::AgentControlEndpoint;
 use hyprlayer_models::{ClientRef, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
@@ -387,6 +389,17 @@ impl SessionService<'_> {
             }
             _ => None,
         };
+        // A relaunch's resend may have given this harness the row first.
+        if let Some(nonce) = held {
+            if !self
+                .runtime
+                .session_registry
+                .claim(session_id, &driver, nonce)
+                .await
+            {
+                return Ok(());
+            }
+        }
         // A failure from here keeps the reservation: the driver broadcast its UserMessage first.
         let sent = driver.send_user_turn(
             &prompt,
@@ -444,6 +457,64 @@ impl SessionService<'_> {
         held: &OpGuard<'_>,
     ) -> Result<()> {
         let driver = self.live_on_current_settings(session_id, held).await?;
+        let nonce = turn.nonce.clone();
+        // The relaunch that may have just happened resends what is held, this turn included.
+        if !self
+            .runtime
+            .session_registry
+            .claim(session_id, &driver, &nonce)
+            .await
+        {
+            return Ok(());
+        }
+        let sent = self.give_turn(session_id, &driver, turn).await;
+        if sent.is_err() {
+            self.runtime
+                .session_registry
+                .unclaim(session_id, &nonce)
+                .await;
+        }
+        sent
+    }
+
+    /// Sends a message already held for the session, unless its live harness has it or it was
+    /// read or moved meanwhile.
+    pub(super) async fn send_held(&self, session_id: &str, message: HeldMessage) -> Result<()> {
+        let op = self.op_lock(session_id).await;
+        let guard = op.lock().await;
+        let (db, sid) = (self.runtime.db.clone(), session_id.to_string());
+        let still_held = blocking(move || db.held_messages(&sid))
+            .await?
+            .iter()
+            .any(|held| held.nonce == message.nonce);
+        if !still_held {
+            return Ok(());
+        }
+        let nonce = message.nonce.clone();
+        let turn = AppTurn {
+            text: &message.text,
+            prompt_name: message.prompt_name.as_deref(),
+            author: message.author,
+            nonce: message.nonce,
+            collab_mode: None,
+        };
+        let sent = self.send_app_turn_held(session_id, turn, &guard).await;
+        if sent.is_err() {
+            // Left reserved, the session would read as busy and a retry would wait it out.
+            self.runtime
+                .session_actors
+                .release_user_turn(session_id, nonce)
+                .await;
+        }
+        sent
+    }
+
+    async fn give_turn(
+        &self,
+        session_id: &str,
+        driver: &Arc<dyn AgentDriver>,
+        turn: AppTurn<'_>,
+    ) -> Result<()> {
         self.runtime
             .session_actors
             .reserve_user_turn(session_id, turn.nonce.clone(), None, turn.author, false)
@@ -2098,7 +2169,7 @@ impl SessionService<'_> {
             token,
         );
         if resume {
-            super::held::resend(self.runtime, &session_id, driver.as_ref()).await;
+            super::held::resend(self.runtime, &session_id, &driver).await;
             let (db, id) = (self.runtime.db.clone(), session_id.clone());
             let _ = blocking(move || db.set_session_person_stopped(&id, false)).await;
         }

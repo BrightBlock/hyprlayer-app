@@ -513,6 +513,8 @@ impl Core {
             _ => {}
         }
         if from != self.root {
+            let content = self.xlate.child(&from, ev);
+            self.emit_all(content);
             if outcome.is_some() {
                 self.decline_owned(&from);
             }

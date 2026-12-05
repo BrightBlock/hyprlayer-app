@@ -338,3 +338,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_plan_library"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_subagents"
+required-features = ["gpui"]
