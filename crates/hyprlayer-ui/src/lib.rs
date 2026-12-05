@@ -16,6 +16,7 @@ pub mod icon;
 pub mod input;
 pub mod markdown;
 pub mod note;
+pub mod picture;
 pub mod popover;
 pub mod rows;
 pub mod scale;
