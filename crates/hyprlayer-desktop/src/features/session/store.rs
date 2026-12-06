@@ -601,6 +601,7 @@ pub fn fold_onto(entry: &SessionEntry, read: &Read, self_id: Option<&str>) -> Op
     view.items.retain(|it| {
         !matches!(&it.kind, ItemKind::Assistant { streaming: true, parent_id, .. } if !truthy(parent_id))
     });
+    view.compacting = false;
     let merged = merge_entries(view, before, &read.entries);
     if merged.reset {
         return None;

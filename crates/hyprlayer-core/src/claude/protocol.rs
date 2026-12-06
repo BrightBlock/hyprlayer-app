@@ -55,6 +55,10 @@ pub enum ParsedLine {
         context_tokens: Option<u32>,
         context_windows: Vec<(String, u32)>,
     },
+    /// A compaction began, or settled: succeeded, failed or cancelled.
+    Compacting {
+        active: bool,
+    },
     CompactBoundary {
         trigger: String,
         pre_tokens: Option<u32>,
@@ -149,6 +153,12 @@ pub fn parse_line(line: &str) -> ParsedLine {
                         subtype: "task_notification".into(),
                     },
                 },
+                "status" if v.get("status").and_then(Value::as_str) == Some("compacting") => {
+                    ParsedLine::Compacting { active: true }
+                }
+                "status" if v.get("compact_result").is_some() => {
+                    ParsedLine::Compacting { active: false }
+                }
                 // Sent on every mode change, including an approved ExitPlanMode.
                 "status" => match v
                     .get("permissionMode")
@@ -529,6 +539,27 @@ mod tests {
             parse_line(line),
             ParsedLine::System { subtype } if subtype == "task_notification"
         ));
+    }
+
+    #[test]
+    fn a_compaction_status_starts_and_settles() {
+        let started = r#"{"type":"system","subtype":"status","status":"compacting","compact_output_chars":0,"session_id":"s"}"#;
+        assert!(matches!(
+            parse_line(started),
+            ParsedLine::Compacting { active: true }
+        ));
+        for settled in [
+            r#"{"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"s"}"#,
+            r#"{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"too_few_groups","session_id":"s"}"#,
+        ] {
+            assert!(matches!(
+                parse_line(settled),
+                ParsedLine::Compacting { active: false }
+            ));
+        }
+        let other =
+            r#"{"type":"system","subtype":"status","status":"requesting","session_id":"s"}"#;
+        assert!(matches!(parse_line(other), ParsedLine::System { .. }));
     }
 
     #[test]

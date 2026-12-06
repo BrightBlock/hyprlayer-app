@@ -258,6 +258,7 @@ impl Transcript {
             },
             harness_label: harness_label(entry.harness),
             auth_open: store::open_auth_prompt(&entry.view),
+            compacting: entry.view.compacting,
             agents: lines.as_ref(),
         };
         let built = rows::build(

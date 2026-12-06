@@ -36,6 +36,8 @@ pub struct Ctx<'a> {
     pub harness_label: &'a str,
     /// The item whose auth prompt is open (`store::open_auth_prompt`).
     pub auth_open: Option<&'a str>,
+    /// A compaction is running: its pending line ends the transcript.
+    pub compacting: bool,
     /// The calls whose subagents the composer's drawer owns.
     pub agents: Option<&'a Lines>,
 }
@@ -440,8 +442,16 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, 
             .collect(),
         ctx,
     };
+    let pending = (fold.ctx.compacting && end == top.len()).then(|| Row {
+        id: "compacting".into(),
+        body: Body::Divider {
+            label: "Compacting…".into(),
+        },
+    });
     Built {
-        rows: fold.list(&top[start..end], false),
+        rows: (fold.list(&top[start..end], false).into_iter())
+            .chain(pending)
+            .collect(),
         start,
         end,
         top_level: top.len(),

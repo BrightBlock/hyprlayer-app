@@ -489,6 +489,7 @@ struct ActorState {
     open_asks: HashSet<String>,
     /// The main-thread text block streamed so far and not yet stored.
     in_flight: InFlightText,
+    compacting: bool,
     /// The next detach is a server relaunch: its exit would end every client's stream.
     keep_streams: bool,
     /// A detach was kept from the streams, which now wait on the relaunch.
@@ -575,6 +576,7 @@ impl ActorState {
             pending_writes: HashMap::new(),
             open_asks: HashSet::new(),
             in_flight: InFlightText::default(),
+            compacting: false,
             keep_streams: false,
             streams_kept: false,
             settle_on_detach: false,
@@ -993,6 +995,7 @@ impl ActorState {
         let ephemeral = matches!(
             event,
             SessionEvent::PartialText { .. }
+                | SessionEvent::Compacting { .. }
                 | SessionEvent::PermissionModeChanged { .. }
                 | SessionEvent::PlanModeChanged { .. }
                 | SessionEvent::Relaunched {
@@ -1134,6 +1137,7 @@ impl ActorState {
         }
 
         self.track_in_flight(&event, &author);
+        self.track_compaction(&event);
         let delivery = SessionDelivery {
             epoch: self.epoch,
             delivery_ordinal: ordinal,
@@ -1321,8 +1325,37 @@ impl ActorState {
         }
     }
 
+    fn track_compaction(&mut self, event: &SessionEvent) {
+        self.compacting = match event {
+            SessionEvent::Compacting { active } => *active,
+            SessionEvent::CompactBoundary { .. }
+            | SessionEvent::TurnDone { .. }
+            | SessionEvent::ProtocolError { .. }
+            | SessionEvent::Relaunched { .. }
+            | SessionEvent::Exited { .. } => false,
+            _ => self.compacting,
+        };
+    }
+
+    /// A compaction is never stored either, so a reader attaching during one is told.
+    fn seed_compacting(&self, attachment: &mut LiveAttachment) {
+        if !self.compacting {
+            return;
+        }
+        attachment.deliver(SessionDelivery {
+            epoch: self.epoch,
+            delivery_ordinal: self.ordinal,
+            persisted_seq: None,
+            created_at: None,
+            rev: self.rev,
+            author: self.current_author(),
+            event: SessionEvent::Compacting { active: true },
+        });
+    }
+
     /// Partial text is never stored, so a reader attaching mid-block would otherwise start mid-sentence.
     fn seed_in_flight(&self, attachment: &mut LiveAttachment) {
+        self.seed_compacting(attachment);
         if self.in_flight.text.is_empty() {
             return;
         }
@@ -1343,6 +1376,7 @@ impl ActorState {
     /// A rewind or restore: every reader reloads, so no earlier commit is anyone's own.
     fn reset(&mut self, rev: u64) {
         self.in_flight = InFlightText::default();
+        self.compacting = false;
         self.rev = rev;
         self.reset_rev = rev;
         self.foreign_floor = rev;

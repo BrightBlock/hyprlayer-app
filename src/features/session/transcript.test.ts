@@ -1756,3 +1756,31 @@ describe("display + actions", () => {
     expect(text).toContain("hello");
   });
 });
+
+describe("a running compaction", () => {
+  const running = () => reduceEvent(initialSessionView("running"), { kind: "compacting", active: true });
+
+  it("is replaced by its collapsed line at the boundary", () => {
+    const view = reduceEvent(running(), { kind: "compactBoundary", trigger: "auto", preTokens: null });
+
+    expect(running().compacting).toBe(true);
+    expect(view.compacting).toBe(false);
+    expect(view.items.map((it) => it.kind)).toEqual(["compact"]);
+  });
+
+  it.each([
+    { kind: "compacting", active: false },
+    { kind: "turnDone", costUsd: null, numTurns: null, contextTokens: null },
+    { kind: "protocolError", detail: "d", raw: "r" },
+    { kind: "relaunched" },
+    { kind: "exited", outcome: "crashed", code: 1, stderrTail: "" },
+  ] as const)("ends at $kind", (event) => {
+    expect(reduceEvent(running(), event).compacting).toBe(false);
+  });
+
+  it("outlasts a message sent during it", () => {
+    const view = reduceEvent(running(), { kind: "userMessage", text: "and then?", stage: null });
+
+    expect(view.compacting).toBe(true);
+  });
+});

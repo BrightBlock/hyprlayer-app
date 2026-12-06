@@ -325,6 +325,9 @@ pub fn status(entry: Option<&SessionEntry>, clock: &Clock, ctx: Ctx) -> Option<A
             None,
         ));
     }
+    if view.compacting {
+        return Some(work("Compacting…", clock.since.or(entry.working_since)));
+    }
     if let Some(device) = other {
         return Some(work(format!("{device} is working…"), None));
     }

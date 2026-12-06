@@ -386,6 +386,33 @@
       "guards": [
         {
           "evidence": {
+            "activity": "Compacting…",
+            "lines": [
+              "Compacting…"
+            ]
+          },
+          "guard": "the working line and the transcript's pending row both read Compacting…",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answered": true,
+            "lines": [
+              "Context compacted · 167.0k before"
+            ],
+            "still": true,
+            "taken": true
+          },
+          "guard": "the composer takes a message mid-compaction, which reaches claude once, and one collapsed line is left",
+          "ok": true
+        }
+      ],
+      "step": "a running compaction shows Compacting… and takes a message, then becomes the collapsed line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "landed": 1,
             "polled": true,
             "queued": []

@@ -1406,6 +1406,7 @@ export function SessionChat({
               sync={transcriptSync}
               ready={readyCard}
               turnOpen={session ? isBusy(session) : false}
+              compacting={session?.compacting}
               goal={transcriptGoal}
               toolNaming={toolNaming}
               queued={session?.queued}
