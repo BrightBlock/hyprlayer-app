@@ -686,7 +686,7 @@ impl Navigation {
                     }))
                     .child(icon(Key::Add, Size::Sm)),
             ))
-            .child(
+            .children((!agents.is_empty()).then(|| {
                 div()
                     .id(SharedString::from(format!("projects-toggle:{path}")))
                     .flex_none()
@@ -698,17 +698,16 @@ impl Navigation {
                     .justify_center()
                     .text_color(t.ink_dim)
                     .hover(move |s| s.text_color(t.ink))
-                    .when(!agents.is_empty(), |el| {
-                        el.on_click(toggle).child(icon(
-                            if collapsed {
-                                Key::ChevronRight
-                            } else {
-                                Key::ChevronDown
-                            },
-                            Size::Xs,
-                        ))
-                    }),
-            )
+                    .on_click(toggle)
+                    .child(icon(
+                        if collapsed {
+                            Key::ChevronRight
+                        } else {
+                            Key::ChevronDown
+                        },
+                        Size::Xs,
+                    ))
+            }))
             .context_menu(move |menu, window, _| {
                 let (open, new, settings, remove) = (
                     menu_nav.clone(),
