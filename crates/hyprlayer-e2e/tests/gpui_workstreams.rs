@@ -520,7 +520,21 @@ fn gpui_workstreams() {
     let left = "tab-scroll-left:1";
     let (overflows, before) = shell.wait(SETTLE, |d| painted(d, left));
     let active = before["shell"]["tabs"]["panes"][0]["active"].clone();
+    let strip = |d: &Value, key: &str| d["shell"]["tabs"]["strips"][0][key].as_f64();
+    // A glide moves a step per frame, so settling delivers frames.
+    let settle = |shell: &mut Shell| {
+        let mut last = None;
+        for _ in 0..100 {
+            shell.next_frames(1);
+            let (_, d) = shell.wait(Duration::from_millis(20), |_| false);
+            if last.replace(strip(&d, "x")) == Some(strip(&d, "x")) {
+                break;
+            }
+        }
+        shell.dump()
+    };
     let nudged = shell.click(left);
+    settle(&mut shell);
     let (scrolled, d) = shell.wait(SETTLE, |d| painted(d, "tab-scroll-right:1"));
     j.guard(
         "the left chevron appears, scrolls back, and does not select the tab under it",
@@ -529,10 +543,6 @@ fn gpui_workstreams() {
         json!({ "active": active, "chevrons": [painted(&d, left), painted(&d, "tab-scroll-right:1")] }),
     );
     // `ScrollableTabs`' `scrollBy({ behavior: "smooth" })`: a glide that ends, not a jump.
-    let strip = |d: &Value, key: &str| d["shell"]["tabs"]["strips"][0][key].as_f64();
-    // The left chevron's own glide settles first.
-    let last = std::cell::Cell::new(None);
-    let (_, d) = shell.wait(SETTLE, |d| last.replace(strip(d, "x")) == strip(d, "x"));
     let from = strip(&d, "x").unwrap_or_default();
     let step = strip(&d, "width").unwrap_or_default() * 0.7;
     let to = (from - step).max(-strip(&d, "max").unwrap_or_default());
@@ -556,12 +566,6 @@ fn gpui_workstreams() {
         json!({ "glided": between >= 2, "landed": landed, "redraws": asked }),
     );
     // `scrollBy` during a smooth scroll steps on from that scroll's target, not from where it is.
-    let settle = |shell: &mut Shell| {
-        let last = std::cell::Cell::new(None);
-        shell
-            .wait(SETTLE, |d| last.replace(strip(d, "x")) == strip(d, "x"))
-            .1
-    };
     let d = settle(&mut shell);
     let (start, max) = (
         strip(&d, "x").unwrap_or_default(),
