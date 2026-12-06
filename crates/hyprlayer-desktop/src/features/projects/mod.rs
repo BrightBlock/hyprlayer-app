@@ -367,11 +367,8 @@ impl Navigation {
             }
             Some(projects) => {
                 body = body.children(self.render_pins(&all, &projects, cx));
-                let mut previous = 0;
                 for project in &projects {
-                    let rows = self.render_project(project, &all, previous != 1, nav.clone(), cx);
-                    previous = rows.len();
-                    body = body.children(rows);
+                    body = body.children(self.render_project(project, &all, nav.clone(), cx));
                 }
             }
         }
@@ -560,7 +557,6 @@ impl Navigation {
         &mut self,
         project: &ProjectView,
         all: &[WorkstreamView],
-        top: bool,
         nav: gpui::Entity<Navigation>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -602,9 +598,6 @@ impl Navigation {
             .pl(zpx(16.0))
             .pr(zpx(14.0))
             .bg(t.panel.blend(t.edge.opacity(0.3)))
-            .border_b_1()
-            .when(top, |el| el.border_t_1())
-            .border_color(t.edge)
             .cursor_pointer()
             .group(row_group.clone())
             .typed(Type::Body)
