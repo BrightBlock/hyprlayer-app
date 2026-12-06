@@ -146,7 +146,7 @@ async fn agent_child_notices() {
     control_for(&sandbox, &child, "ask", "4");
     message(&mut mcp, &child, "E2E_TURN_4").await;
     let asked = format!(
-        "Your agent \"Child\" (session {child}) asks permission to run Bash: echo hi\n\nAnswer with answer_prompt (request_id perm-4)"
+        "Your agent \"Child\" (session {child}) asks permission to run Bash:\n\n```bash\necho hi\n```\n\nAnswer with answer_prompt (request_id perm-4)"
     );
     let heard = turns_with(&c, &lead, &asked, 1).await;
     j.call(

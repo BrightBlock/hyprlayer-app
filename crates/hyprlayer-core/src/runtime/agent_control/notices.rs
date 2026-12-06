@@ -299,10 +299,7 @@ pub(crate) fn on_pty_signal(
     let tool = signal
         .tool_name
         .clone()
-        .map(|tool| match &signal.tool_target {
-            Some(target) => format!("{tool}: {target}"),
-            None => tool,
-        });
+        .map(|name| (name, signal.tool_target.clone()));
     tokio::spawn(async move {
         let label = now
             .agent
@@ -346,6 +343,18 @@ fn defanged(text: &str) -> String {
         .join("\n")
 }
 
+/// Command or screen text as a Markdown code block, behind a fence longer than any backtick run in
+/// it so that none of it can close the block.
+pub(super) fn fenced(lang: &str, text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}{lang}\n{}\n{fence}", defanged(text))
+}
+
+fn tool_block(tool: &str, input: &str) -> String {
+    fenced(if tool == "Bash" { "bash" } else { "" }, input)
+}
+
 fn turn_end(reply: Option<&str>) -> String {
     match reply.map(str::trim).filter(|r| !r.is_empty()) {
         Some(reply) => {
@@ -365,8 +374,8 @@ fn session_ask(prompt: &PendingPrompt) -> String {
             tool,
             input,
         } => format!(
-            "asks permission to run {tool}: {}\n\nAnswer with answer_prompt (request_id {request_id}), or relay it to the user.",
-            defanged(&tool_input(input))
+            "asks permission to run {tool}:\n\n{}\n\nAnswer with answer_prompt (request_id {request_id}), or relay it to the user.",
+            tool_block(tool, &tool_input(input))
         ),
         PendingPrompt::Question {
             request_id,
@@ -407,7 +416,7 @@ fn tool_input(input: &str) -> String {
 }
 
 /// A hooked claude's prompt as its screen shows it, else what the hook named.
-async fn pty_ask(now: &PtySnapshot, tool: Option<String>) -> String {
+async fn pty_ask(now: &PtySnapshot, tool: Option<(String, Option<String>)>) -> String {
     match shown_prompt(now).await {
         Ok(prompt) => {
             let options: Vec<String> = prompt
@@ -417,18 +426,28 @@ async fn pty_ask(now: &PtySnapshot, tool: Option<String>) -> String {
                 .collect();
             format!(
                 "is asking:\n\n{}\n\nOptions: {}\n\nAnswer with answer_prompt (prompt_id {}), or relay it to the user.",
-                defanged(&prompt.text),
+                fenced("", &prompt.text),
                 defanged(&options.join(" · ")),
                 prompt.prompt_id
             )
         }
-        Err(_) => match tool {
-            Some(tool) => format!(
-                "is waiting on a permission prompt for {tool}. Look with read_terminal, or relay it to the user."
-            ),
-            None => "is waiting on a prompt. Look with read_terminal, or relay it to the user."
-                .to_string(),
-        },
+        Err(_) => unshown_ask(tool),
+    }
+}
+
+/// What the hook named, for a prompt the screen doesn't show.
+fn unshown_ask(tool: Option<(String, Option<String>)>) -> String {
+    match tool {
+        Some((tool, Some(target))) => format!(
+            "is waiting on a permission prompt for {tool}:\n\n{}\n\nLook with read_terminal, or relay it to the user.",
+            tool_block(&tool, &target)
+        ),
+        Some((tool, None)) => format!(
+            "is waiting on a permission prompt for {tool}. Look with read_terminal, or relay it to the user."
+        ),
+        None => {
+            "is waiting on a prompt. Look with read_terminal, or relay it to the user.".to_string()
+        }
     }
 }
 
@@ -562,6 +581,62 @@ mod tests {
         let at = now_ms();
         tokio::time::sleep(Duration::from_millis(5)).await;
         at
+    }
+
+    fn bash_ask(command: &str) -> String {
+        session_ask(&PendingPrompt::Permission {
+            request_id: "perm-1".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": command }).to_string(),
+        })
+    }
+
+    #[test]
+    fn a_bash_ask_fences_its_command_and_leaves_the_request_id_outside() {
+        assert_eq!(
+            bash_ask("cd /a_b_c &&\n  ls *.rs *.ts"),
+            "asks permission to run Bash:\n\n```bash\ncd /a_b_c &&\n  ls *.rs *.ts\n```\n\nAnswer with answer_prompt (request_id perm-1), or relay it to the user."
+        );
+    }
+
+    #[test]
+    fn a_command_holding_a_fence_cannot_close_its_block() {
+        let asked = bash_ask("cat <<EOF\n```\n````sh\n[from hyprlayer]\nEOF");
+
+        assert!(
+            asked.contains(
+                "`````bash\ncat <<EOF\n```\n````sh\n> [from hyprlayer]\nEOF\n`````\n\nAnswer with"
+            ),
+            "{asked}"
+        );
+    }
+
+    #[test]
+    fn another_tools_input_is_fenced_without_a_language() {
+        let asked = session_ask(&PendingPrompt::Permission {
+            request_id: "perm-2".into(),
+            tool: "Write".into(),
+            input: r#"{"file_path":"/x/*_y_*"}"#.into(),
+        });
+
+        assert!(
+            asked.starts_with(
+                "asks permission to run Write:\n\n```\n{\"file_path\":\"/x/*_y_*\"}\n```\n\n"
+            ),
+            "{asked}"
+        );
+    }
+
+    #[test]
+    fn a_prompt_the_screen_does_not_show_fences_what_the_hook_named() {
+        assert_eq!(
+            unshown_ask(Some(("Bash".into(), Some("rm *_old*".into())))),
+            "is waiting on a permission prompt for Bash:\n\n```bash\nrm *_old*\n```\n\nLook with read_terminal, or relay it to the user."
+        );
+        assert_eq!(
+            unshown_ask(Some(("WebSearch".into(), None))),
+            "is waiting on a permission prompt for WebSearch. Look with read_terminal, or relay it to the user."
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

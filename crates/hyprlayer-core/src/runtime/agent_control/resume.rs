@@ -11,6 +11,7 @@ use hyprlayer_models::{
 use tokio::time::Instant;
 
 use super::links::AgentLinks;
+use super::notices::fenced;
 use super::spawn::{SPAWN_COLS, SPAWN_ROWS};
 use super::{blocking, denied, AgentControlService};
 use crate::claude::driver::permission_mode_flag;
@@ -371,7 +372,7 @@ impl AgentControlService<'_> {
 
     /// Leaves it exited, says why to its spawner and the desktops, and stops retrying it.
     async fn not_resumed(&self, row: &PtyAgentRow, reason: &str) {
-        report_not_resumed(self.runtime, row, reason).await;
+        report_not_resumed(self.runtime, row, reason, None).await;
         let (db, id) = (self.runtime.db.clone(), row.terminal_id.clone());
         let settled = blocking(move || {
             db.sync_pty_agent(
@@ -389,7 +390,13 @@ impl AgentControlService<'_> {
     }
 }
 
-async fn report_not_resumed(rt: &HyprlayerRuntime, row: &PtyAgentRow, reason: &str) {
+/// `printed` is what the terminal showed last, if that says why.
+async fn report_not_resumed(
+    rt: &HyprlayerRuntime,
+    row: &PtyAgentRow,
+    reason: &str,
+    printed: Option<&str>,
+) {
     let name = row.title.as_deref().unwrap_or(&row.engine_id);
     tracing::warn!(
         "terminal {}: not resumed after the server restart: {reason}",
@@ -399,7 +406,10 @@ async fn report_not_resumed(rt: &HyprlayerRuntime, row: &PtyAgentRow, reason: &s
         request: UiRequest::Notify {
             workstream_id: row.workstream_id.clone(),
             title: format!("{name} was not resumed"),
-            body: format!("It stays exited: {reason}."),
+            body: match printed {
+                Some(printed) => format!("It stays exited: {reason}, printing: {printed}."),
+                None => format!("It stays exited: {reason}."),
+            },
             session_id: None,
             terminal_id: Some(row.terminal_id.clone()),
             from_lead: false,
@@ -415,11 +425,18 @@ async fn report_not_resumed(rt: &HyprlayerRuntime, row: &PtyAgentRow, reason: &s
     rt.agent_control().report_to(
         parent,
         project,
-        format!(
-            "terminal {} ({name}) was not resumed after the hyprlayer server restart: {reason}",
-            row.terminal_id
-        ),
+        not_resumed_report(&row.terminal_id, name, reason, printed),
     );
+}
+
+fn not_resumed_report(id: &str, name: &str, reason: &str, printed: Option<&str>) -> String {
+    let report = format!(
+        "terminal {id} ({name}) was not resumed after the hyprlayer server restart: {reason}"
+    );
+    match printed {
+        Some(printed) => format!("{report}, printing:\n\n{}", fenced("", printed)),
+        None => report,
+    }
 }
 
 /// A resume that dies as it starts (a conversation claude can't load) says so, with its last lines.
@@ -439,11 +456,9 @@ fn watch_start(runtime: Weak<HyprlayerRuntime>, row: PtyAgentRow, session: Arc<P
                     let cols = session.size().1.into();
                     let tail = text::tail(&session.scrollback_bytes(), cols, EXIT_LINES);
                     let tail = tail.trim();
-                    let reason = match tail.is_empty() {
-                        true => "it exited as soon as it was resumed".to_string(),
-                        false => format!("it exited as soon as it was resumed, printing: {tail}"),
-                    };
-                    report_not_resumed(&rt, &row, &reason).await;
+                    let printed = Some(tail).filter(|t| !t.is_empty());
+                    report_not_resumed(&rt, &row, "it exited as soon as it was resumed", printed)
+                        .await;
                     return;
                 }
             }
@@ -514,7 +529,7 @@ pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
             Ok(Resumed::Skipped(Skip::Archived)) => rt.pty_agents.forget(&row.terminal_id),
             Ok(Resumed::Skipped(skip)) => control.not_resumed(&row, &skip.reason()).await,
             // The try is counted, so a resume that keeps failing runs out like one that keeps dying.
-            Err(e) => report_not_resumed(&rt, &row, &format!("its resume failed: {e}")).await,
+            Err(e) => report_not_resumed(&rt, &row, &format!("its resume failed: {e}"), None).await,
         }
     }
     tracing::info!("resumed {resumed} of {due} PTY agent(s) the last server stopped mid-turn");

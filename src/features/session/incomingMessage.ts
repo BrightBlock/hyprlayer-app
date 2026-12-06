@@ -15,6 +15,7 @@ const HYPRLAYER = /^\[from hyprlayer\]$/;
 const AGENT = /^\[from agent "(.*)" · ([^\]\s]+)\]$/;
 const AGENT_REF = /\b(session|terminal) ([0-9a-f][0-9a-f-]{7,})(?: "((?:[^"\\]|\\.)*)")?/g;
 const PR = /^(.*?) — (https?:\/\/\S+)$/;
+const FENCE = /^(`{3,}|~{3,})(.*)$/;
 
 function split(text: string): { header: string; rest: string; trailing: boolean } {
   const first = text.indexOf("\n");
@@ -46,14 +47,16 @@ function wakeReport(report: string, wakeId: string): IncomingMessage {
  * each line outside a code fence ends in two spaces, a hard break that Markdown drops at the end of a block.
  */
 export function keepBreaks(body: string): string {
-  let fenced = false;
+  let open: string | null = null;
   return body
     .split(/\r?\n/)
     .map((line) => {
       const start = line.trimStart();
-      const fence = start.startsWith("```") || start.startsWith("~~~");
-      if (fence) fenced = !fenced;
-      return fenced || fence || !start ? line : `${line}  `;
+      const [, run, rest] = FENCE.exec(start) ?? [];
+      const code = open !== null || run !== undefined;
+      if (open === null) open = run ?? null;
+      else if (run?.startsWith(open) && !rest.trim()) open = null;
+      return code || !start ? line : `${line}  `;
     })
     .join("\n");
 }
