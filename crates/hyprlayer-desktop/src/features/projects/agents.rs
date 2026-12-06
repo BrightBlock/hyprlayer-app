@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::menu::ContextMenuExt as _;
 use hyprlayer_client::session::transcript::is_terminal;
@@ -39,10 +39,6 @@ pub(super) enum Status {
 
 #[derive(Clone)]
 enum Open {
-    Lead {
-        workstream: String,
-        session: String,
-    },
     Session(Box<Session>),
     Pty(Box<PtyAgent>),
     /// A workstream with no live agent, so its row stays reachable.
@@ -55,19 +51,17 @@ pub(super) struct AgentRow {
     workstream: String,
     title: String,
     role: Role,
-    lead: bool,
     pub(super) status: Status,
     meta: String,
     open: Open,
 }
 
-/// The critter's role from the session's stage; the Lead is its own.
-fn role_of(lead: bool, stage: Option<Stage>) -> Role {
-    match (lead, stage) {
-        (true, _) => Role::Lead,
-        (_, Some(Stage::Research)) => Role::Explorer,
-        (_, Some(Stage::Validate)) => Role::Validator,
-        (_, Some(Stage::Revise)) => Role::Reviewer,
+/// The critter's role from the session's stage.
+fn role_of(stage: Option<Stage>) -> Role {
+    match stage {
+        Some(Stage::Research) => Role::Explorer,
+        Some(Stage::Validate) => Role::Validator,
+        Some(Stage::Revise) => Role::Reviewer,
         _ => Role::Implementer,
     }
 }
@@ -115,7 +109,7 @@ fn meta_of(status: Status, ask: Option<String>, plain: String) -> String {
 }
 
 impl Navigation {
-    /// The project's agents in sidebar order: Lead, then needs you, then the rest as listed.
+    /// The project's agents in sidebar order: needs you first, then the rest as listed.
     pub(super) fn agent_rows(
         &self,
         project: &str,
@@ -125,34 +119,22 @@ impl Navigation {
         let sessions = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
         let listed = sessions
             .iter()
-            .filter(|a| a.workstream.project_path == project && a.session.archived_at.is_none())
+            .filter(|a| {
+                a.workstream.project_path == project
+                    && a.session.archived_at.is_none()
+                    && !a.session.lead
+            })
             .map(|a| {
                 let s = &a.session;
                 let status = session_status(s);
-                let plain = if s.lead {
-                    "main checkout".to_string()
-                } else {
-                    branch_line(&a.workstream.branch, a.workstream.pr_number)
-                };
+                let plain = branch_line(&a.workstream.branch, a.workstream.pr_number);
                 let meta = meta_of(status, Some(session_ask(s.state).into()), plain);
-                let open = if s.lead {
-                    Open::Lead {
-                        workstream: s.workstream_id.clone(),
-                        session: s.id.clone(),
-                    }
-                } else {
-                    Open::Session(Box::new(s.clone()))
-                };
+                let open = Open::Session(Box::new(s.clone()));
                 AgentRow {
                     key: s.id.clone(),
                     workstream: s.workstream_id.clone(),
-                    title: if s.lead {
-                        "Lead Engineer".into()
-                    } else {
-                        session_title(s)
-                    },
-                    role: role_of(s.lead, Some(s.stage)),
-                    lead: s.lead,
+                    title: session_title(s),
+                    role: role_of(Some(s.stage)),
                     status,
                     meta,
                     open,
@@ -173,7 +155,6 @@ impl Navigation {
                     workstream: p.workstream_id.clone(),
                     title: p.title.clone().unwrap_or_else(|| p.engine_id.clone()),
                     role: Role::Implementer,
-                    lead: false,
                     status,
                     meta: meta_of(status, ask, plain),
                     open: Open::Pty(Box::new(p.clone())),
@@ -190,18 +171,13 @@ impl Navigation {
                 key: w.item.id.clone(),
                 workstream: w.item.id.clone(),
                 title: w.item.title.clone(),
-                role: role_of(false, Some(w.item.stage)),
-                lead: false,
+                role: role_of(Some(w.item.stage)),
                 status: Status::Dormant,
                 meta: branch_line(&w.item.branch, w.item.pr_number),
                 open: Open::Workstream(w.item.id.clone()),
             })
             .collect();
-        rows.sort_by_key(|r| match (r.lead, r.status == Status::NeedsYou) {
-            (true, _) => 0,
-            (_, true) => 1,
-            _ => 2,
-        });
+        rows.sort_by_key(|r| r.status != Status::NeedsYou);
         rows.extend(idle);
         rows
     }
@@ -225,6 +201,7 @@ impl Navigation {
         &mut self,
         project: &ProjectView,
         row: &AgentRow,
+        last: bool,
         nav: Entity<Navigation>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -237,7 +214,6 @@ impl Navigation {
         let hue = Hue::of(&row.workstream);
         let archiving = self.archiving.contains(&row.workstream);
         let accent = critter_accent(row.role, hue, t);
-        let working = row.status == Status::Working;
         let el = div()
             .id(SharedString::from(key.clone()))
             .relative()
@@ -246,11 +222,11 @@ impl Navigation {
             .flex_none()
             .flex()
             .items_center()
-            .gap(zpx(10.0))
+            .gap(zpx(9.0))
             .pl(zpx(24.0))
-            .pr(zpx(12.0))
-            .border_b_1()
-            .border_color(t.edge_2)
+            .pr(zpx(14.0))
+            .bg(t.panel)
+            .when(!last, |el| el.border_b_1().border_color(t.edge_2))
             .cursor_pointer()
             .when_else(
                 selected,
@@ -265,7 +241,7 @@ impl Navigation {
                             .bg(accent),
                     )
                 },
-                |el| el.hover(move |s| s.bg(t.edge.opacity(0.5))),
+                |el| el.hover(move |s| s.bg(t.accent_soft)),
             )
             .when(archiving, |el| el.opacity(0.5))
             .on_click(cx.listener({
@@ -291,7 +267,8 @@ impl Navigation {
                                     .min_w_0()
                                     .truncate()
                                     .typed(Type::Body)
-                                    .text_color(if selected || working { t.ink } else { t.ink_2 })
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.ink)
                                     .child(row.title.clone()),
                             )
                             .children(status_badge(row.status, t)),
@@ -301,11 +278,15 @@ impl Navigation {
                             .min_w_0()
                             .truncate()
                             .typed(Type::Meta)
-                            .text_color(if row.status == Status::NeedsYou {
-                                t.warn_ink
-                            } else {
-                                t.ink_dim
-                            })
+                            .text_size(zpx(10.5))
+                            .when_else(
+                                row.status == Status::NeedsYou,
+                                |el| {
+                                    el.text_color(t.tints.q_label)
+                                        .font_weight(FontWeight::MEDIUM)
+                                },
+                                |el| el.text_color(t.ink_dim),
+                            )
                             .child(row.meta.clone()),
                     ),
             )
@@ -326,7 +307,7 @@ impl Navigation {
         &mut Context<gpui_component::menu::PopupMenu>,
     ) -> gpui_component::menu::PopupMenu
            + 'static {
-        let (open, lead, id) = (row.open.clone(), row.lead, row.workstream.clone());
+        let (open, id) = (row.open.clone(), row.workstream.clone());
         let view = self.workstream(&id, cx);
         let pinned = self.state.pins.contains(&id);
         let title = view
@@ -350,9 +331,6 @@ impl Navigation {
             let menu = sized_menu(menu, window).item(menu_item("menu:open", "Open").on_click(
                 move |_, _, cx| opener.update(cx, |n, cx| n.open_agent(&project, &open, cx)),
             ));
-            if lead {
-                return menu;
-            }
             menu.item(
                 menu_item(
                     "menu:pin",
@@ -385,13 +363,6 @@ impl Navigation {
 
     fn open_agent(&mut self, project: &str, open: &Open, cx: &mut Context<Self>) {
         match open {
-            Open::Lead {
-                workstream,
-                session,
-            } => {
-                self.go(Route::workstream(project, workstream), cx);
-                self.select_agent_tab(workstream, session, "Lead Engineer", cx);
-            }
             Open::Session(session) => {
                 self.go(Route::workstream(project, &session.workstream_id), cx);
                 self.select_session_tab(&session.workstream_id, &session.id, session.stage, cx);
@@ -414,25 +385,25 @@ fn critter_accent(role: Role, hue: Hue, t: Tokens) -> Hsla {
 
 /// A compact status pill: WORKING, NEEDS YOU (amber), IDLE or FINISHED.
 fn status_badge(status: Status, t: Tokens) -> Option<Div> {
-    let (label, fg, bg, dot) = match status {
+    let (label, fg, bg) = match status {
         Status::Dormant => return None,
-        Status::Working => ("WORKING", t.ink, t.accent_soft, Some(t.ink)),
-        Status::NeedsYou => ("NEEDS YOU", t.warn_ink, t.warn.opacity(0.14), Some(t.warn)),
-        Status::Idle => ("IDLE", t.ok, t.ok.opacity(0.14), Some(t.ok)),
-        Status::Finished => ("FINISHED", t.ink_dim, t.edge.opacity(0.6), None),
+        Status::Working => ("WORKING", t.ink, t.accent_soft),
+        Status::NeedsYou => ("NEEDS YOU", t.tints.q_label, t.warn.opacity(0.14)),
+        Status::Idle => ("IDLE", t.ink_dim, t.panel_2),
+        Status::Finished => ("FINISHED", t.tints.diff_add, t.ok.opacity(0.14)),
     };
     div()
         .flex_none()
-        .h(zpx(16.0))
+        .h(zpx(17.0))
         .px(zpx(5.0))
         .rounded(zpx(3.0))
         .flex()
         .items_center()
-        .gap(zpx(4.0))
         .bg(bg)
-        .typed(Type::Tag)
+        .typed(Type::UiSm)
+        .text_size(zpx(9.5))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
-        .children(dot.map(|c| div().size(zpx(5.0)).rounded_full().bg(c)))
         .child(label)
         .into()
 }

@@ -20,6 +20,7 @@ pub mod markdown;
 pub mod note;
 pub mod picture;
 pub mod popover;
+pub mod ring;
 pub mod rows;
 pub mod scale;
 pub mod segmented;

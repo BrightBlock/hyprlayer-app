@@ -17,6 +17,7 @@ use hyprlayer_models::PtyAgentState;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::picture::picture;
+use hyprlayer_ui::ring::ring;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tip, tracked};
@@ -292,7 +293,9 @@ impl Navigation {
                         })
                     }
                 },
-            ));
+            ))
+            .child(div().flex_1())
+            .child(div().flex().flex_col().children(server_buttons(self, cx)));
         let panel = self.sidebar_width().map(|w| {
             let handle = (!self.narrow()).then(|| self.sidebar_handle(w, cx));
             div()
@@ -364,12 +367,12 @@ impl Navigation {
             }
             Some(projects) => {
                 body = body.children(self.render_pins(&all, &projects, cx));
-                for project in &projects {
-                    body = body.children(self.render_project(project, &all, nav.clone(), cx));
+                for (at, project) in projects.iter().enumerate() {
+                    let last = at + 1 == projects.len();
+                    body = body.children(self.render_project(project, &all, last, nav.clone(), cx));
                 }
             }
         }
-        let servers = self.render_servers(cx);
         tracked(
             "projects",
             div()
@@ -382,7 +385,6 @@ impl Navigation {
                 .bg(t.panel)
                 .child(header)
                 .child(body)
-                .child(servers)
                 // The aside's `border-r` draws over its content, which keeps the full width.
                 .child(
                     div()
@@ -556,6 +558,7 @@ impl Navigation {
         &mut self,
         project: &ProjectView,
         all: &[WorkstreamView],
+        last: bool,
         nav: gpui::Entity<Navigation>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -593,12 +596,13 @@ impl Navigation {
             .flex_none()
             .flex()
             .items_center()
-            .gap(zpx(10.0))
+            .gap(zpx(9.0))
             .pl(zpx(16.0))
-            .pr(zpx(12.0))
-            .bg(t.panel_2)
-            .border_y_1()
-            .border_color(t.edge)
+            .pr(zpx(14.0))
+            .bg(t.panel.blend(t.panel_2.opacity(0.6)))
+            .when(!(last && (collapsed || agents.is_empty())), |el| {
+                el.border_b_1().border_color(t.edge)
+            })
             .cursor_pointer()
             .group(row_group.clone())
             .typed(Type::Body)
@@ -615,7 +619,7 @@ impl Navigation {
                             .bg(t.accent),
                     )
                 },
-                |el| el.hover(move |s| s.bg(t.edge.opacity(0.5))),
+                |el| el.hover(move |s| s.bg(t.panel_2)),
             )
             .on_click(cx.listener({
                 let path = path.clone();
@@ -649,7 +653,7 @@ impl Navigation {
                     .flex_none()
                     .typed(Type::Ui)
                     .tabular()
-                    .text_color(t.ink_dim.opacity(0.6))
+                    .text_color(t.ink_4)
                     .child(agents.len().to_string()),
             )
             .child(div().flex_1())
@@ -753,97 +757,12 @@ impl Navigation {
             });
         let mut out = vec![tracked(key, head).into_any_element()];
         if !collapsed {
-            for row in &agents {
-                out.push(self.render_agent_row(project, row, nav.clone(), cx));
+            for (at, row) in agents.iter().enumerate() {
+                let end = last && at + 1 == agents.len();
+                out.push(self.render_agent_row(project, row, end, nav.clone(), cx));
             }
         }
         out
-    }
-
-    /// The connected servers, pinned under the project list: a colour dot, the name, the agents
-    /// it runs and, for the one this app is connected to, its CPU load.
-    fn render_servers(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
-        let hosts = self.hosts.clone();
-        let stats = self.host_stats(cx);
-        let agents = self.sessions.read(cx).last().map_or(0, |s| {
-            s.iter().filter(|a| a.session.archived_at.is_none()).count()
-        }) + dashboard::ptys(self, cx)
-            .iter()
-            .filter(|p| p.state != PtyAgentState::Exited)
-            .count();
-        let (rows, hosts_file) = {
-            let h = hosts.read(cx);
-            (
-                server_rows(&h.file, h.link(cx).as_ref(), &h.checks),
-                h.file.clone(),
-            )
-        };
-        let items = rows.into_iter().map(|row| {
-            let id = SharedString::from(format!("servers:{}", row.key));
-            let can = !row.is_connected && row.state != RowState::Unreachable;
-            let load = row
-                .is_connected
-                .then(|| stats.as_ref().and_then(|s| s.cpu_percent))
-                .flatten();
-            let hot = load.is_some_and(|l| l >= 80.0);
-            let active = row.host.as_ref().map(|h| h.destination.clone());
-            let (hosts, file) = (hosts.clone(), hosts_file.clone());
-            let el = div()
-                .id(id.clone())
-                .relative()
-                .w_full()
-                .h(zpx(28.0))
-                .px(zpx(16.0))
-                .flex()
-                .items_center()
-                .gap(zpx(8.0))
-                .typed(Type::Ui)
-                .text_color(if row.is_connected { t.ink } else { t.ink_dim })
-                .child(
-                    div()
-                        .flex_none()
-                        .size(zpx(8.0))
-                        .rounded_full()
-                        .bg(server_colour(&row.key)),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
-                .children(load.map(|l| load_bar(l, hot, t)))
-                .children(row.is_connected.then(|| {
-                    div()
-                        .flex_none()
-                        .typed(Type::Meta)
-                        .tabular()
-                        .text_color(t.ink_dim)
-                        .child(agents.to_string())
-                }))
-                .when(can, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
-                        .on_click(move |_, _, cx| {
-                            let file = HostsFile {
-                                active: active.clone(),
-                                local_profile: None,
-                                ..file.clone()
-                            };
-                            hosts.update(cx, |h, cx| h.request_switch(file, cx))
-                        })
-                });
-            tracked(id, el)
-        });
-        tracked(
-            "servers",
-            div()
-                .id("servers")
-                .flex_none()
-                .flex()
-                .flex_col()
-                .py(zpx(4.0))
-                .border_t_1()
-                .border_color(t.edge)
-                .children(items),
-        )
-        .into_any_element()
     }
 
     pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -957,20 +876,139 @@ fn server_colour(key: &str) -> Hsla {
     gpui::rgb(DOTS[hash as usize % DOTS.len()]).into()
 }
 
-/// A thin CPU bar, in the warn colour once the host runs hot.
-fn load_bar(percent: f32, hot: bool, t: Tokens) -> Div {
-    let width = 28.0;
-    div()
-        .flex_none()
-        .w(zpx(width))
-        .h(zpx(3.0))
-        .rounded_full()
-        .bg(t.edge)
-        .child(
-            div()
-                .h_full()
-                .w(zpx((width * percent.clamp(0.0, 100.0) / 100.0).round()))
-                .rounded_full()
-                .bg(if hot { t.warn } else { t.ink_dim }),
+/// The rail's servers (the mock's `.rbtn` and `.ring`): a monogram in the server's colour inside
+/// a CPU ring, its agent count in a pill, and a tooltip with the load. Only the connected server
+/// reports stats; the rest show a dim empty ring and no count.
+pub(crate) fn server_buttons(
+    nav: &mut Navigation,
+    cx: &mut Context<Navigation>,
+) -> Vec<AnyElement> {
+    let t = tokens(cx);
+    let hosts = nav.hosts.clone();
+    let stats = nav.host_stats(cx);
+    let agents = nav.sessions.read(cx).last().map_or(0, |s| {
+        s.iter().filter(|a| a.session.archived_at.is_none()).count()
+    }) + dashboard::ptys(nav, cx)
+        .iter()
+        .filter(|p| p.state != PtyAgentState::Exited)
+        .count();
+    let (rows, file) = {
+        let h = hosts.read(cx);
+        (
+            server_rows(&h.file, h.link(cx).as_ref(), &h.checks),
+            h.file.clone(),
         )
+    };
+    rows.into_iter()
+        .map(|row| {
+            let id = SharedString::from(format!("servers:{}", row.key));
+            let colour = server_colour(&row.key);
+            let monogram = row
+                .name
+                .chars()
+                .next()
+                .map_or("?".to_string(), |c| c.to_uppercase().to_string());
+            let cpu = row
+                .is_connected
+                .then(|| stats.as_ref().and_then(|s| s.cpu_percent))
+                .flatten();
+            let memory = row
+                .is_connected
+                .then(|| {
+                    stats
+                        .as_ref()
+                        .filter(|s| s.memory_total > 0.0)
+                        .map(|s| s.memory_used / s.memory_total * 100.0)
+                })
+                .flatten();
+            let hot = cpu.is_some_and(|c| c >= 80.0);
+            let tooltip = match (row.is_connected, cpu) {
+                (true, Some(c)) => format!(
+                    "{} · {:.0}% cpu{} · {agents} agents",
+                    row.name,
+                    c,
+                    memory.map_or(String::new(), |m| format!(" · {m:.0}% mem"))
+                ),
+                (true, None) => format!("{} · {agents} agents", row.name),
+                _ => row.name.clone(),
+            };
+            let can = !row.is_connected && row.state != RowState::Unreachable;
+            let active = row.host.as_ref().map(|h| h.destination.clone());
+            let (hosts, file) = (hosts.clone(), file.clone());
+            let el = div()
+                .id(id.clone())
+                .relative()
+                .flex_none()
+                .size(zpx(44.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(tip(tooltip))
+                .when_else(
+                    row.is_connected,
+                    |el| {
+                        el.bg(t.panel_2).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(zpx(2.0))
+                                .bg(t.ink),
+                        )
+                    },
+                    |el| el.hover(move |s| s.bg(t.accent_soft)),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .size(zpx(34.0))
+                        .child(ring(
+                            34.0,
+                            3.0,
+                            cpu.map_or(0.0, |c| c / 100.0),
+                            t.edge,
+                            if hot { t.warn } else { t.ink_dim },
+                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(zpx(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(colour)
+                                .child(monogram),
+                        )
+                        .children(row.is_connected.then(|| {
+                            div()
+                                .absolute()
+                                .right(zpx(-3.0))
+                                .bottom(zpx(-3.0))
+                                .px(zpx(3.0))
+                                .rounded(zpx(6.0))
+                                .border_1()
+                                .border_color(t.line_strong)
+                                .bg(t.surface)
+                                .typed(Type::Meta)
+                                .text_size(zpx(8.5))
+                                .text_color(t.ink_dim)
+                                .child(agents.to_string())
+                        })),
+                )
+                .when(can, |el| {
+                    el.cursor_pointer().on_click(move |_, _, cx| {
+                        let file = HostsFile {
+                            active: active.clone(),
+                            local_profile: None,
+                            ..file.clone()
+                        };
+                        hosts.update(cx, |h, cx| h.request_switch(file, cx))
+                    })
+                });
+            tracked(id, el).into_any_element()
+        })
+        .collect()
 }
