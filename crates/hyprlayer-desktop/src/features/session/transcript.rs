@@ -1050,12 +1050,15 @@ impl Transcript {
             );
         }
         let group = SharedString::from(format!("user:{id}"));
+        // The bubble shrinks to its text as a row item: GPUI's layout settles a row item's width
+        // before its height, while a shrink-to-fit column item keeps a height measured wider than
+        // it paints (a Markdown list with inline code then spills out below it).
+        let row = div().flex().justify_end().child(bubble);
         div()
             .group(group.clone())
             .flex()
             .flex_col()
-            .items_end()
-            .child(bubble)
+            .child(row)
             .child(self.user_toolbar(id, &user.text, created_at, group, cx))
             .into_any_element()
     }

@@ -280,6 +280,18 @@ fn reveal_offset(handle: &gpui::ScrollHandle, at: usize, count: usize) -> Option
     Some(to.clamp(-f32::from(handle.max_offset().x), 0.0))
 }
 
+/// `strip_button` as a `Button`, which a dropdown menu needs. A `Button` with a child pads its
+/// sides at any size and clips the child to what is left, so this one takes no padding.
+fn strip_menu_button(id: String, key: Key, t: Tokens) -> Button {
+    Button::new(SharedString::from(id))
+        .ghost()
+        .size(zpx(32.0))
+        .p_0()
+        .rounded(gpui::px(3.0))
+        .text_color(t.ink_dim)
+        .child(icon(key, Size::Md))
+}
+
 /// `IconButton`.
 fn strip_button(id: String, t: Tokens) -> Stateful<Div> {
     div()
@@ -422,13 +434,9 @@ impl Navigation {
             .or_else(|| m.engines.first())
             .map(|e| e.id.clone());
         let id = format!("tab-new:{pane}");
-        let button = Button::new(SharedString::from(id.clone()))
-            .ghost()
-            .size(zpx(32.0))
-            .rounded(gpui::px(3.0))
-            .text_color(t.ink_dim)
-            .child(icon(Key::Add, Size::Md))
-            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, window, _| {
+        let button = strip_menu_button(id.clone(), Key::Add, t).dropdown_menu_with_anchor(
+            gpui::Anchor::TopLeft,
+            move |menu, window, _| {
                 let spawn = |engine: Option<String>| {
                     let (nav, ws) = (nav.clone(), ws.clone());
                     move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -515,7 +523,8 @@ impl Navigation {
                             },
                         ),
                     )
-            });
+            },
+        );
         tracked(id, div().relative().child(button)).into_any_element()
     }
 
@@ -1024,12 +1033,7 @@ impl Navigation {
         let split = tracked(
             split_id.clone(),
             div().relative().child(
-                Button::new(SharedString::from(split_id))
-                    .ghost()
-                    .size(zpx(32.0))
-                    .rounded(gpui::px(3.0))
-                    .text_color(t.ink_dim)
-                    .child(icon(Key::Split, Size::Md))
+                strip_menu_button(split_id, Key::Split, t)
                     .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, menu.clone()),
             ),
         );
