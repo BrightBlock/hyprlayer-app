@@ -548,6 +548,11 @@ impl Transcript {
     }
 
     /// Follows the tail again, as a send does.
+    #[cfg(feature = "perf-probe")]
+    pub fn perf_scroll(&self) -> ScrollHandle {
+        self.scroll.clone()
+    }
+
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.stuck = true;
         self.away = None;

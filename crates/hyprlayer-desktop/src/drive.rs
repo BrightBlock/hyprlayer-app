@@ -507,6 +507,15 @@ fn answer(
             .detach();
             json!({ "ok": true })
         }
+        #[cfg(feature = "perf-probe")]
+        op if op.starts_with("perf-") => match crate::perf::op(op, request, window, desktop, cx) {
+            crate::perf::Reply::Now(value) => value,
+            crate::perf::Reply::Later(rx) => {
+                return Answer::Later(Box::pin(async move {
+                    rx.await.unwrap_or_else(|_| failed("the probe dropped its reply"))
+                }))
+            }
+        },
         other => failed(&format!(
             "unknown op {other:?}; ops: ids, find, click, right_click, hover, drop, key, pick, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, fail, quit"
         )),

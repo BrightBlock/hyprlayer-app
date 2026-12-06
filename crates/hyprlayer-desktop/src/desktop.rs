@@ -516,6 +516,11 @@ fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        #[cfg(feature = "perf-probe")]
+        crate::perf::rendered(
+            window,
+            self.project_rows(cx).is_some_and(|rows| !rows.is_empty()),
+        );
         Tracker::clear(cx);
         Composers::clear(cx);
         let appearance = &self.navigation.read(cx).appearance;

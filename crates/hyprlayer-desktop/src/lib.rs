@@ -19,6 +19,8 @@ pub mod logging;
 pub mod navigation;
 pub mod notify;
 pub mod omarchy;
+#[cfg(feature = "perf-probe")]
+pub mod perf;
 pub mod persist;
 pub mod query;
 pub mod relaunch;

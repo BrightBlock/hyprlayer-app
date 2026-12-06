@@ -650,6 +650,8 @@ impl TerminalView {
                 let bytes = B64.decode(data).unwrap_or_default();
                 self.screen.write(&bytes);
                 self.frames += 1;
+                #[cfg(feature = "perf-probe")]
+                crate::perf::terminal_frame(&bytes);
                 self.read_state(&bytes, cx);
                 if let Some(seq) = frame {
                     self.link.history = offset;
