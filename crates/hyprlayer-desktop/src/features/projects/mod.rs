@@ -599,7 +599,7 @@ impl Navigation {
             .gap(zpx(9.0))
             .pl(zpx(16.0))
             .pr(zpx(14.0))
-            .bg(t.panel.blend(t.panel_2.opacity(0.6)))
+            .bg(t.panel.blend(t.edge.opacity(0.3)))
             .when(!(last && (collapsed || agents.is_empty())), |el| {
                 el.border_b_1().border_color(t.edge)
             })
