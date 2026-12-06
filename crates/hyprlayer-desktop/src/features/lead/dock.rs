@@ -1157,7 +1157,7 @@ impl Navigation {
     }
 
     /// `useHostStats`: read every 3 s while the Host section shows.
-    pub(super) fn host_stats(&mut self, cx: &mut Context<Self>) -> Option<HostStats> {
+    pub(crate) fn host_stats(&mut self, cx: &mut Context<Self>) -> Option<HostStats> {
         if self.lead.host.is_none() {
             let (connection, io) = (self.connection.clone(), self.io.clone());
             let read = fetch(

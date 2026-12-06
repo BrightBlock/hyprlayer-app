@@ -6,6 +6,7 @@ pub mod button;
 pub mod checkbox;
 pub mod code;
 pub mod copy;
+pub mod critter;
 pub mod dialog;
 pub mod diff;
 pub mod drop;
