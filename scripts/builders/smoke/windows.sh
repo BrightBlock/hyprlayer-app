@@ -2,13 +2,14 @@
 # Installs a Windows build on a real Windows host, launches it in the logged-on
 # session on a fresh profile, uninstalls it, and puts back whatever Hyprlayer
 # install and profile were there:
-#   scripts/builders/smoke/windows.sh <setup.exe> <hyprlayer-server.exe> [out-dir]
+#   scripts/builders/smoke/windows.sh [--desktop] [--signed] <setup.exe> <hyprlayer-server.exe> [out-dir]
+# --desktop tests the GPUI desktop's installer; --signed also requires valid, timestamped Authenticode.
 # With --check it only confirms the host is reachable and idle, touching nothing.
 set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
 
-USAGE="usage: windows.sh <setup.exe> <hyprlayer-server.exe> [out-dir], or windows.sh --check"
+USAGE="usage: windows.sh [--desktop] [--signed] <setup.exe> <hyprlayer-server.exe> [out-dir], or windows.sh --check"
 . scripts/hosts.sh
 HOST="${HYPRLAYER_WIN_TEST_HOST:-${HL_WINDOWS_HOST:-}}"
 [[ -n $HOST ]] || { hl_need HL_WINDOWS_HOST; exit 1; }
@@ -34,6 +35,16 @@ if [[ "${1:-}" == "--check" ]]; then
   esac
 fi
 
+CLIENT=''
+SIGNED=''
+while [[ ${1:-} == --* ]]; do
+  case $1 in
+    --desktop) CLIENT=' -Desktop' ;;
+    --signed) SIGNED=' -Signed' ;;
+    *) die "$USAGE" ;;
+  esac
+  shift
+done
 SETUP="${1:?$USAGE}"
 SERVER="${2:?$USAGE}"
 OUT="${3:-target/smoke/windows}"
@@ -46,7 +57,7 @@ REPORT="$OUT/report.txt"
 phase() {
   say "$1"
   ssh -o BatchMode=yes "$HOST" \
-    "powershell -NoProfile -ExecutionPolicy Bypass -File $REMOTE\\windows-host.ps1 -Phase $*" 2>&1 | tee -a "$REPORT"
+    "powershell -NoProfile -ExecutionPolicy Bypass -File $REMOTE\\windows-host.ps1 -Phase $*$CLIENT$SIGNED" 2>&1 | tee -a "$REPORT"
   return "${PIPESTATUS[0]}"
 }
 
