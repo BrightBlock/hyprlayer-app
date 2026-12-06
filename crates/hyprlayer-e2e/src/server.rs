@@ -142,7 +142,8 @@ impl Server {
 }
 
 /// `kill_on_drop` signals the server alone, and `opencode serve` runs in a process group of its
-/// own, so a test that ends or panics without a shutdown would leave it behind.
+/// own, so a test that ends or panics without a shutdown would leave it behind. The rest of what
+/// the server started is swept by `Sandbox`'s drop (`reap_sandbox`).
 impl Drop for Server {
     fn drop(&mut self) {
         if !matches!(self.child.try_wait(), Ok(None)) {
@@ -151,6 +152,117 @@ impl Drop for Server {
         let _ = self.child.start_kill();
         hyprlayer_core::process::orphan::reap_now(&self.opencode_pid);
     }
+}
+
+/// Ends everything that names a sandbox root, and what runs under it: a harness (a codex
+/// app-server, a claude stand-in) leads a process group of its own, so a server that was killed
+/// or dropped leaves it behind. Panics when something survives the SIGKILL, so a scenario cannot
+/// leave a process behind unnoticed.
+pub(crate) fn reap_sandbox(roots: &[String]) {
+    let left = reap(roots, survivors(roots));
+    if !left.is_empty() && !std::thread::panicking() {
+        panic!("the scenario left live processes after teardown: {left:?}");
+    }
+}
+
+/// `(pid, command)` of every process whose command line names a sandbox root, plus the
+/// descendants of those. This test process is never among them.
+fn survivors(roots: &[String]) -> Vec<(u32, String)> {
+    let table = process_table();
+    let named = |command: &str| roots.iter().any(|root| command.contains(root.as_str()));
+    let mut found: Vec<u32> = table
+        .iter()
+        .filter(|(_, _, command)| named(command))
+        .map(|(pid, _, _)| *pid)
+        .collect();
+    let mut grown = true;
+    while grown {
+        grown = false;
+        for (pid, parent, _) in &table {
+            if found.contains(parent) && !found.contains(pid) {
+                found.push(*pid);
+                grown = true;
+            }
+        }
+    }
+    table
+        .into_iter()
+        .filter(|(pid, _, _)| found.contains(pid) && *pid != std::process::id())
+        .map(|(pid, _, command)| (pid, command.chars().take(160).collect()))
+        .collect()
+}
+
+#[cfg(unix)]
+fn process_table() -> Vec<(u32, u32, String)> {
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid=,command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse().ok()?;
+            let ppid = parts.next()?.parse().ok()?;
+            Some((pid, ppid, parts.collect::<Vec<_>>().join(" ")))
+        })
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn process_table() -> Vec<(u32, u32, String)> {
+    Vec::new()
+}
+
+/// SIGKILLs `doomed` (each one's group too, as the harnesses lead their own) and waits for
+/// them to go; returns whoever is still alive.
+#[cfg(unix)]
+fn reap(roots: &[String], doomed: Vec<(u32, String)>) -> Vec<(u32, String)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        for (pid, _) in &doomed {
+            unsafe {
+                libc::kill(-(*pid as i32), libc::SIGKILL);
+                libc::kill(*pid as i32, libc::SIGKILL);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let alive: Vec<_> = survivors(roots)
+            .into_iter()
+            .chain(
+                doomed
+                    .iter()
+                    .filter(|(pid, _)| {
+                        hyprlayer_core::process::orphan::alive(*pid) && !is_zombie(*pid)
+                    })
+                    .cloned(),
+            )
+            .collect();
+        if alive.is_empty() || Instant::now() > deadline {
+            return alive;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn reap(_: &[String], _: Vec<(u32, String)>) -> Vec<(u32, String)> {
+    Vec::new()
+}
+
+/// A killed child nobody has waited for still answers `kill(pid, 0)`.
+#[cfg(unix)]
+fn is_zombie(pid: u32) -> bool {
+    std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .trim_start()
+                .starts_with('Z')
+        })
+        .unwrap_or(true)
 }
 
 /// The binary every `Server` runs; agents reach it as `HYPRLAYER_CTL`.
@@ -225,4 +337,24 @@ fn run_copy(run: &str) -> PathBuf {
         std::fs::write(&marker, run).expect("record the run");
     }
     copy
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reap_kills_what_names_the_sandbox_and_what_runs_under_it() {
+        let root = format!("/tmp/hl-e2e-reap-test-{}/", std::process::id());
+        let parent = std::process::Command::new("sh")
+            .args(["-c", "sleep 600 & wait", &root])
+            .spawn()
+            .expect("spawn a stand-in harness");
+        let roots = vec![root];
+        std::thread::sleep(Duration::from_millis(300));
+        let doomed = survivors(&roots);
+        assert!(doomed.len() >= 2, "the shell and its sleep: {doomed:?}");
+        assert!(reap(&roots, doomed).is_empty());
+        drop(parent);
+    }
 }
