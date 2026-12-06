@@ -201,7 +201,6 @@ impl Navigation {
         &mut self,
         project: &ProjectView,
         row: &AgentRow,
-        last: bool,
         nav: Entity<Navigation>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -226,7 +225,6 @@ impl Navigation {
             .pl(zpx(24.0))
             .pr(zpx(14.0))
             .bg(t.panel)
-            .when(!last, |el| el.border_b_1().border_color(t.edge_2))
             .cursor_pointer()
             .when_else(
                 selected,

@@ -367,9 +367,11 @@ impl Navigation {
             }
             Some(projects) => {
                 body = body.children(self.render_pins(&all, &projects, cx));
-                for (at, project) in projects.iter().enumerate() {
-                    let last = at + 1 == projects.len();
-                    body = body.children(self.render_project(project, &all, last, nav.clone(), cx));
+                let mut previous = 0;
+                for project in &projects {
+                    let rows = self.render_project(project, &all, previous != 1, nav.clone(), cx);
+                    previous = rows.len();
+                    body = body.children(rows);
                 }
             }
         }
@@ -558,7 +560,7 @@ impl Navigation {
         &mut self,
         project: &ProjectView,
         all: &[WorkstreamView],
-        last: bool,
+        top: bool,
         nav: gpui::Entity<Navigation>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -600,9 +602,9 @@ impl Navigation {
             .pl(zpx(16.0))
             .pr(zpx(14.0))
             .bg(t.panel.blend(t.edge.opacity(0.3)))
-            .when(!(last && (collapsed || agents.is_empty())), |el| {
-                el.border_b_1().border_color(t.edge)
-            })
+            .border_b_1()
+            .when(top, |el| el.border_t_1())
+            .border_color(t.edge)
             .cursor_pointer()
             .group(row_group.clone())
             .typed(Type::Body)
@@ -757,9 +759,8 @@ impl Navigation {
             });
         let mut out = vec![tracked(key, head).into_any_element()];
         if !collapsed {
-            for (at, row) in agents.iter().enumerate() {
-                let end = last && at + 1 == agents.len();
-                out.push(self.render_agent_row(project, row, end, nav.clone(), cx));
+            for row in &agents {
+                out.push(self.render_agent_row(project, row, nav.clone(), cx));
             }
         }
         out
