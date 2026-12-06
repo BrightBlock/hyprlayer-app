@@ -113,6 +113,7 @@ async function clickWhenPainted(id, ms = 30_000) {
 }
 
 async function openTranscript() {
+  await ask({ op: "resize", width: 1500, height: 900 });
   await clickWhenPainted(`workstreams:${fixture.workstreamId}`);
   await clickWhenPainted("status-sessions");
   await clickWhenPainted(`sessions:${fixture.sessionId}`);
@@ -197,18 +198,24 @@ async function run() {
           break;
         case "scroll":
           await showTab("session");
+          await phase("scroll_begin");
           record("m3.scroll", await frames({ mode: "scroll", secs: num(step, "secs", 10), pxPerSec: num(step, "pxPerSec", 1500) }));
+          await phase("scroll_end");
           break;
         case "resize_drag":
           await showTab("session");
+          await phase("resize_drag_begin");
           record(
             "m3.resize",
             await frames({ mode: "resize", secs: num(step, "secs", 10), minWidth: num(step, "minWidth", 1100), maxWidth: num(step, "maxWidth", 1500), height: num(step, "height", 900) }),
           );
+          await phase("resize_drag_end");
           break;
         case "token_stream":
           await showTab("session");
+          await phase("token_stream_begin");
           record("m3.stream", await tokenStream(num(step, "secs", 10)));
+          await phase("token_stream_end");
           break;
         case "terminal": {
           await showTab("terminal");
@@ -254,6 +261,15 @@ async function run() {
           }
           proof["soak.rounds"] = rounds;
           await phase("soaked");
+          break;
+        }
+        case "home_frames": {
+          await clickWhenPainted("rail-home");
+          await sleep(500);
+          await phase("home_frames_begin");
+          const f = await frames({ mode: "none", secs: num(step, "secs", 10) });
+          await phase("home_frames_end");
+          record("home.frames", f);
           break;
         }
         case "idle_frames": {

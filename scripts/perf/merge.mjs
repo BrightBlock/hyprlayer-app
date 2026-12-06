@@ -30,15 +30,16 @@ if (soaked?.pssKb != null) {
   metrics["m2.gpu_soaked_mb"] = mb(soaked.gpuKb ?? 0);
   if (settled?.pssKb) metrics["m2.growth_pct"] = Math.round(((soaked.pssKb - settled.pssKb) / settled.pssKb) * 1000) / 10;
 }
-for (const name of ["seq", "cat"]) {
+for (const name of ["seq", "cat", "scroll", "resize_drag", "token_stream", "home_frames"]) {
   const a = sample(`${name}_begin`);
   const b = sample(`${name}_end`);
-  if (a?.cpuMs != null && b?.cpuMs != null) metrics[`m4.${name}.cpu_ms`] = Math.round(b.cpuMs - a.cpuMs);
+  const id = name === "seq" || name === "cat" ? `m4.${name}` : `m3cpu.${name}`;
+  if (a?.cpuMs != null && b?.cpuMs != null) metrics[`${id}.cpu_ms`] = Math.round(b.cpuMs - a.cpuMs);
 }
 
 // Per-thread CPU over each terminal run: what the limiter claim reads.
 const limiters = {};
-for (const name of ["seq", "cat"]) {
+for (const name of ["seq", "cat", "scroll", "resize_drag", "token_stream", "home_frames"]) {
   const a = sample(`${name}_begin`)?.threads ?? [];
   const b = sample(`${name}_end`)?.threads ?? [];
   const before = new Map(a.map((t) => [`${t.pid}:${t.tid}`, t.cpuMs]));
