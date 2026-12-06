@@ -210,19 +210,31 @@ pub fn plain(text: &str) -> String {
 /// drops at the end of a block.
 pub fn keep_breaks(text: &str) -> String {
     text.lines()
-        .scan(false, |fenced, line| {
+        .scan(None::<(char, usize)>, |open, line| {
             let start = line.trim_start();
-            let fence = start.starts_with("```") || start.starts_with("~~~");
-            *fenced ^= fence;
-            let hard = !(*fenced || fence || start.is_empty());
-            Some(if hard {
-                format!("{line}  ")
-            } else {
+            let fence = fence_of(start);
+            let code = open.is_some() || fence.is_some();
+            *open = match (*open, fence) {
+                (None, fence) => fence.map(|(mark, run, _)| (mark, run)),
+                (Some((mark, run)), Some((m, r, bare))) if bare && m == mark && r >= run => None,
+                (open, _) => open,
+            };
+            Some(if code || start.is_empty() {
                 line.to_string()
+            } else {
+                format!("{line}  ")
             })
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A line that can fence code: its mark, the mark's run, and whether nothing follows the run.
+fn fence_of(line: &str) -> Option<(char, usize, bool)> {
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = line.trim_start_matches(mark);
+    let run = line.len() - rest.len();
+    (run >= 3).then(|| (mark, run, rest.trim().is_empty()))
 }
 
 fn openable(url: &str) -> bool {

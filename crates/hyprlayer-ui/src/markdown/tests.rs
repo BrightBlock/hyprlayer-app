@@ -271,6 +271,14 @@ fn plain_text_ending_in_line_breaks_ends_without_a_hard_break() {
 }
 
 #[test]
+fn keep_breaks_holds_a_fence_open_past_shorter_ones_inside_it() {
+    assert_eq!(
+        keep_breaks("````bash\n```\n~~~~\n````sh\nls\n````\ndone"),
+        "````bash\n```\n~~~~\n````sh\nls\n````\ndone  "
+    );
+}
+
+#[test]
 fn keep_breaks_ends_prose_lines_and_leaves_blanks_and_fences() {
     assert_eq!(
         keep_breaks("## Title\nBash command\n\n```sh\nls  -a\n```\ndone"),

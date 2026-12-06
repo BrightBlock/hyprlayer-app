@@ -8,6 +8,12 @@ import { keepBreaks, parseIncomingMessage } from "./incomingMessage";
 afterEach(cleanup);
 
 describe("keepBreaks", () => {
+  it("holds a fence open past shorter ones inside it", () => {
+    expect(keepBreaks("````bash\n```\n~~~~\n````sh\nls\n````\ndone")).toBe(
+      "````bash\n```\n~~~~\n````sh\nls\n````\ndone  ",
+    );
+  });
+
   it("ends prose lines in a hard break and leaves blank lines and fences", () => {
     expect(keepBreaks("## Title\nBash command\n\n```sh\nls  -a\n```\ndone")).toBe(
       "## Title  \nBash command  \n\n```sh\nls  -a\n```\ndone  ",
