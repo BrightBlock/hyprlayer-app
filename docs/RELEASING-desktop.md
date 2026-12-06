@@ -106,6 +106,7 @@ It needs Docker, gh signed in, the AUR ssh key loaded, and:
 | `APPLE_SIGNING_IDENTITY` | the Developer ID Application identity `release-local.sh` uses |
 | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH` | the notary API key |
 | `TAURI_SIGNING_PRIVATE_KEY_PATH` | the updater key, `~/.tauri/hyprlayer_updater.key` by default |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `HYPRLAYER_SIGNING_ENDPOINT`, `HYPRLAYER_SIGNING_ACCOUNT`, `HYPRLAYER_SIGNING_PROFILE` | optional: all six Authenticode-sign the Windows build, none leaves it unsigned with a warning ([setup](RELEASING.md#windows-authenticode-through-azure-artifact-signing)) |
 
 Each step leaves a target that is already current alone. A build is reused while
 `target/desktop-release/<platform>/.source` matches the version, tree, features and signing (`--rebuild`
@@ -124,7 +125,8 @@ Tauri builds read `latest.json` until their users move over.
 scripts/desktop/publish.sh --dry-run [--fixtures <dir>] [--sign-key <throwaway key>]
 ```
 
-A dry run needs no tag, credentials or network. It builds HEAD (ad hoc on macOS; on Linux it needs a
+A dry run needs no tag, release credentials or network (with the Windows signing variables set, it does
+sign the Windows build). It builds HEAD (ad hoc on macOS; on Linux it needs a
 macOS build of the same tree already in `target/desktop-release/macos`) and runs every step against
 scratch copies of the website, tap and AUR repos under `target/desktop-release/publish/`, printing each
 push, upload and URL check it skips. Each copy is a git repo whose last commit is what a real run would

@@ -35,19 +35,33 @@ step "Compiling the desktop $VERSION (features: ${FEATURES:-none}) and hyprlayer
 scripts/desktop/compile.sh "$TRIPLE" "$FEATURES"
 BIN="$CARGO_TARGET_DIR/$TRIPLE/release"
 
-step "makensis"
+SIGNING="$(scripts/desktop/windows-signing.sh)"
 STAGE="$(mktemp -d)"
 cp "$BIN/hyprlayer-native.exe" "$STAGE/$WINDOWS_EXE"
 cp "$BIN/hyprlayer-server.exe" "$STAGE/"
 cp src-tauri/icons/icon.ico "$STAGE/$PRODUCT_NAME.ico"
+NSIS_FLAGS=(-V2 -WX)
+if [[ $SIGNING == signed ]]; then
+  step "Authenticode-signing the binaries"
+  scripts/desktop/sign-windows.sh "$STAGE/$WINDOWS_EXE" "$STAGE/hyprlayer-server.exe"
+  NSIS_FLAGS+=("-DSIGN_SCRIPT=$PWD/scripts/desktop/sign-windows.sh")
+else
+  step "WARNING: no Windows signing credentials, so this build is not Authenticode-signed (docs/RELEASING.md)"
+fi
+step "makensis"
 SETUP="$(scripts/desktop/version.sh asset setup "$VERSION")"
 rm -f "$OUT/$ASSET_PREFIX"_*-setup.exe
 scripts/desktop/render.sh packaging/desktop/windows/installer.nsi VERSION="$VERSION" \
   VIVERSION="$(scripts/desktop/version.sh numeric "$VERSION").0" SRCDIR="$STAGE" OUTFILE="$OUT/$SETUP" \
   >"$STAGE/installer.nsi"
-makensis -V2 -WX "$STAGE/installer.nsi"
+makensis "${NSIS_FLAGS[@]}" "$STAGE/installer.nsi"
+if [[ $SIGNING == signed ]]; then
+  step "Authenticode-signing the installer"
+  scripts/desktop/sign-windows.sh "$OUT/$SETUP"
+fi
 
-cp "$BIN/hyprlayer-server.exe" "$OUT/hyprlayer-server-$TRIPLE.exe"
+# The release's server asset is the signed file the installer carries.
+cp "$STAGE/hyprlayer-server.exe" "$OUT/hyprlayer-server-$TRIPLE.exe"
 # Owned by whoever owns /out, so a Linux Docker host's caller can replace it.
 chown "$(stat -c '%u:%g' "$OUT")" "$OUT/$SETUP" "$OUT/hyprlayer-server-$TRIPLE.exe"
 echo ""

@@ -52,6 +52,12 @@ case "$MODE" in
   --desktop) RUN=(--entrypoint bash "$IMAGE" /usr/local/bin/hyprlayer-build-desktop) ;;
   *) RUN=("$IMAGE") ;;
 esac
+# Only the build that signs gets the signing credentials, by name, so they stay out of every argument list
+# and image.
+if [[ $PLATFORM == windows && $MODE == --desktop ]]; then
+  RUN=(--env AZURE_TENANT_ID --env AZURE_CLIENT_ID --env AZURE_CLIENT_SECRET --env HYPRLAYER_SIGNING_ENDPOINT
+    --env HYPRLAYER_SIGNING_ACCOUNT --env HYPRLAYER_SIGNING_PROFILE "${RUN[@]}")
+fi
 # A variable unset here passes nothing, so each builder keeps its default.
 docker run --rm --init --env TINI_KILL_PROCESS_GROUP=1 --label "$RUN_LABEL" --platform "$BUILDER_PLATFORM" \
   --env HYPRLAYER_DESKTOP_FEATURES --env CARGO_BUILD_JOBS \

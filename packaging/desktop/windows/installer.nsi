@@ -6,6 +6,10 @@ Unicode true
 ManifestDPIAware true
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
+; makensis writes the uninstaller itself, so only it can hand it to the signer before packing it.
+!ifdef SIGN_SCRIPT
+  !uninstfinalize 'bash "${SIGN_SCRIPT}" "%1"' = 0
+!endif
 
 !include MUI2.nsh
 !include FileFunc.nsh

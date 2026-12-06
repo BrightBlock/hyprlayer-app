@@ -9,7 +9,9 @@
 #
 # A real publish runs on the Mac. It takes APPLE_SIGNING_IDENTITY, APPLE_API_KEY, APPLE_API_ISSUER and
 # APPLE_API_KEY_PATH, and the updater key at TAURI_SIGNING_PRIVATE_KEY_PATH (~/.tauri/hyprlayer_updater.key).
-# --dry-run needs no tag, credentials or network. It builds HEAD (ad hoc on macOS; elsewhere it reuses a
+# The Windows build is Authenticode-signed when its six signing variables are set (docs/RELEASING.md), in a
+# dry run too, and left unsigned with a warning when none is.
+# --dry-run needs no tag, release credentials or network. It builds HEAD (ad hoc on macOS; elsewhere it reuses a
 # macOS build) and works on scratch copies of the targets under target/desktop-release/publish/, printing
 # each push and upload it skips. --fixtures <dir> seeds those copies from <dir>/site, <dir>/tap and
 # <dir>/aur/<package>, and the published server sums from <dir>/server-sums.txt. --sign-key signs with a
@@ -90,6 +92,15 @@ else
 fi
 CL_TOP="$(node -p 'JSON.parse(require("fs").readFileSync("changelog.json", "utf8")).versions[0].version' 2>/dev/null || true)"
 [[ $CL_TOP == "$VERSION" ]] || die "changelog.json's top entry is '$CL_TOP', not $VERSION"
+WINDOWS_SIGNING="$(scripts/desktop/windows-signing.sh)"
+# Part of what makes a cached Windows build current: new credentials rebuild an unsigned one.
+if [[ $WINDOWS_SIGNING == signed ]]; then
+  say "The Windows build will be Authenticode-signed"
+  WINDOWS_SIGNING="signed by $HYPRLAYER_SIGNING_ACCOUNT/$HYPRLAYER_SIGNING_PROFILE"
+else
+  warn "no Windows signing credentials: Windows ships unsigned, so SmartScreen warns of an unknown publisher (docs/RELEASING.md)"
+  WINDOWS_SIGNING="no Authenticode"
+fi
 
 SERVER_VERSION="$(sed -nE 's/^version = "(.*)"$/\1/p' crates/hyprlayer-server/Cargo.toml)"
 SERVER_TAG="server-v$SERVER_VERSION"
@@ -122,7 +133,7 @@ leg() {
   echo "$source" >"$dir/.source"
 }
 leg Linux "$LINUX_OUT" "$SOURCE" scripts/desktop/build-linux.sh --features "$FEATURES" --out "$LINUX_OUT"
-leg Windows "$WIN_OUT" "$SOURCE" scripts/desktop/build-windows.sh --features "$FEATURES" --out "$WIN_OUT"
+leg Windows "$WIN_OUT" "$SOURCE $WINDOWS_SIGNING" scripts/desktop/build-windows.sh --features "$FEATURES" --out "$WIN_OUT"
 if [[ "$(uname -s)" == Darwin ]]; then
   MAC_ARGS=(--features "$FEATURES" --out "$MAC_OUT")
   ((DRY_RUN == 0)) || MAC_ARGS+=(--adhoc)
@@ -178,6 +189,7 @@ if ((DRY_RUN == 0 && ASSUME_YES == 0)); then
   echo ""
   echo "About to publish $TAG: push main and the tags, the GitHub release$( ((SHIP_SERVER)) && echo "s ($TAG, $SERVER_TAG)"),"
   echo "updates/$( ((IS_RC)) && echo rc.json || echo "latest.json, the cask") and the AUR (${AUR_PACKAGES[*]})."
+  echo "Windows: $WINDOWS_SIGNING."
   read -r -p "Proceed? [y/N] " reply
   [[ $reply == [yY] ]] || die "stopped before publishing anything; the builds stay under $OUT"
 fi

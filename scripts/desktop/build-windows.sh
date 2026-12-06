@@ -2,8 +2,8 @@
 # Builds the GPUI desktop's Windows installer and bare server from a git ref in the windows builder
 # container (cargo-xwin and makensis), under <out>.
 #   scripts/desktop/build-windows.sh [--ref <rev>] [--features <list>] [--out <dir>]
-# Defaults: HEAD, the packaged feature, target/desktop-release/windows. The setup exe is unsigned;
-# publish.sh minisigns it for the updater.
+# Defaults: HEAD, the packaged feature, target/desktop-release/windows. The builds are Authenticode-signed
+# when the signing variables are set (docs/RELEASING.md); publish.sh minisigns the setup exe for the updater.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
