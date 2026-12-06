@@ -109,7 +109,7 @@ webkit_pids() { pgrep -f 'com.apple.WebKit' 2>/dev/null | tr '\n' ',' || true; }
 launch_app() {
   local dir="$1" scenario="$2" report="$3" fx="$4"
   APP_ARGS=""
-  [ "${PERF_CLIENT:-tauri}" = gpui ] && APP_ARGS="--profile-dir $GPUI_PROFILE --attach $(fixture_field "$fx" appData)"
+  [ "${PERF_CLIENT:-tauri}" = gpui ] && APP_ARGS="--identifier $IDENTIFIER --profile-dir $GPUI_PROFILE --attach $(fixture_field "$fx" appData)"
   rm -rf "$dir"/phase-* "$dir"/ack-* "$report"
   local exclude=""
   [ "$(uname)" = Darwin ] && exclude="$(webkit_pids)"
@@ -124,7 +124,7 @@ os.execv(sys.argv[1], sys.argv[1:])' "$APP_BIN" $APP_ARGS >"$dir/app.log" 2>&1 &
   if [ "${PERF_CLIENT:-tauri}" = gpui ]; then
     HYPRLAYER_PERF_SCENARIO="$scenario" HYPRLAYER_PERF_REPORT="$report" HYPRLAYER_PERF_PHASE_DIR="$dir" \
       HYPRLAYER_PERF_BIGFILE="$(fixture_field "$fx" bigFile)" HYPRLAYER_PERF_TERMINALS="$(fixture_field "$fx" terminals)" \
-      PERF_DATA_DIR="$GPUI_PROFILE/data" PERF_FIXTURE="$fx" node "$PERF_DIR/gpui-driver.mjs" >"$dir/driver.log" 2>&1 &
+      PERF_DATA_DIR="$GPUI_PROFILE/data" PERF_FIXTURE="$fx" PERF_APP_PID="$APP_PID" node "$PERF_DIR/gpui-driver.mjs" >"$dir/driver.log" 2>&1 &
     DRIVER_PID=$!
   fi
   watch_phases "$dir" "$exclude" &

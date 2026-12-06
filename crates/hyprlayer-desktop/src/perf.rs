@@ -25,6 +25,20 @@ static FRAMES_ACKED: AtomicU64 = AtomicU64::new(0);
 static BYTES_ACKED: AtomicU64 = AtomicU64::new(0);
 static WAIT: Mutex<Option<Wait>> = Mutex::new(None);
 
+/// Main-thread time inside one terminal output event, by part, in ns; `perf-stats` reports them.
+pub static NS_DECODE: AtomicU64 = AtomicU64::new(0);
+pub static NS_WRITE: AtomicU64 = AtomicU64::new(0);
+pub static NS_STATE: AtomicU64 = AtomicU64::new(0);
+pub static NS_ACK: AtomicU64 = AtomicU64::new(0);
+pub static EVENTS: AtomicU64 = AtomicU64::new(0);
+
+pub fn timed<T>(slot: &AtomicU64, work: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let out = work();
+    slot.fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+    out
+}
+
 struct Wait {
     id: u64,
     needle: String,
@@ -93,6 +107,13 @@ pub fn op(
             "t0Ns": std::env::var("HYPRLAYER_PERF_T0_NS").ok().and_then(|v| v.parse::<u64>().ok()),
             "framesAcked": FRAMES_ACKED.load(Relaxed),
             "bytesAcked": BYTES_ACKED.load(Relaxed),
+            "ns": {
+                "decode": NS_DECODE.load(Relaxed),
+                "write": NS_WRITE.load(Relaxed),
+                "state": NS_STATE.load(Relaxed),
+                "ack": NS_ACK.load(Relaxed),
+                "events": EVENTS.load(Relaxed),
+            },
         })),
         "perf-type" => type_and_wait(request, desktop, cx),
         "perf-frames" => frames(request, window, desktop, cx),
@@ -253,6 +274,7 @@ fn tick(run: Rc<RefCell<Run>>, window: &mut Window, cx: &mut App) {
         "p99": round(q(0.99)),
         "max": round(sorted.last().copied().unwrap_or(0.0)),
         "over33Pct": round(over / n * 100.0),
+        "over6p5Pct": round(sorted.iter().filter(|d| **d > 6.5).count() as f64 / n * 100.0),
         "scrollTravelPx": r.travel.round(),
         "window": { "w": f32::from(window.bounds().size.width), "h": f32::from(window.bounds().size.height) },
     });

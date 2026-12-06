@@ -1,0 +1,11 @@
+{
+  "name": "refresh",
+  "version": 1,
+  "steps": [
+    { "do": "first_interactive" },
+    { "do": "open_transcript" },
+    { "do": "wait_go", "secs": 900 },
+    { "do": "settle", "secs": 2, "phase": "settled" },
+    { "do": "scroll", "secs": 20, "pxPerSec": 1500 }
+  ]
+}

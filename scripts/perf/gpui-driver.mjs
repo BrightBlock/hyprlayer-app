@@ -17,6 +17,13 @@ const bigFile = env.HYPRLAYER_PERF_BIGFILE ?? "";
 const terminals = (env.HYPRLAYER_PERF_TERMINALS ?? "").split(",").filter(Boolean);
 const dataDir = env.PERF_DATA_DIR;
 const fixture = JSON.parse(readFileSync(env.PERF_FIXTURE, "utf8").split("\n").find((l) => l.startsWith("{")));
+const readText = (p) => {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return "";
+  }
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const round = (n) => Math.round(n * 100) / 100;
 const metrics = {};
@@ -258,6 +265,8 @@ async function run() {
             await showTab("terminal");
             await terminalRun("seq 1 100000; printf 'PERF_%s\\n' SOAK_END", "PERF_SOAK_END", 90_000);
             rounds += 1;
+            const pss = Number(readText(`/proc/${env.PERF_APP_PID}/smaps_rollup`).match(/^Pss:\s+(\d+)/m)?.[1] ?? 0);
+            (proof.soakPss ??= []).push({ round: rounds, pssMb: Math.round(pss / 102.4) / 10 });
           }
           proof["soak.rounds"] = rounds;
           await phase("soaked");
@@ -270,6 +279,11 @@ async function run() {
           const f = await frames({ mode: "none", secs: num(step, "secs", 10) });
           await phase("home_frames_end");
           record("home.frames", f);
+          break;
+        }
+        case "wait_go": {
+          const go = join(phaseDir, "go");
+          await until("go", async () => existsSync(go), num(step, "secs", 900) * 1000);
           break;
         }
         case "idle_frames": {
