@@ -237,8 +237,8 @@ mod imp {
         }
         let mut toast = notify_rust::Notification::new();
         toast.summary(title).body(body);
-        // Windows drops a toast whose AUMID nothing registered, so until G13's installer
-        // registers ours, notify-rust's default (PowerShell's) carries it.
+        // Windows drops a toast whose AUMID nothing registered, so a build no installer
+        // registered sends it as notify-rust's default (PowerShell's).
         let registered = windows_registry::CLASSES_ROOT
             .open(format!(r"AppUserModelId\{identifier}"))
             .is_ok();

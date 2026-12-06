@@ -169,9 +169,9 @@ or a protocol mismatch halts the retries until the user acts. ssh's questions ar
 window, through this binary as `SSH_ASKPASS` (`main` answers before GPUI starts). A host switch
 relaunches with the same `--identifier` and `--profile-dir`, never `--attach`; the new process
 waits up to 10 s for this one's instance lock (`HYPRLAYER_NATIVE_RELAUNCH`). The idle server
-auto-update runs only with `HYPRLAYER_AUTO_UPDATE_SERVER` set until G13, and never for another
-profile's server: a debug build reads every rebuild as outdated, and a drive-bridge exe would
-restart whatever server it was pointed at.
+auto-update runs only in a `packaged` build or with `HYPRLAYER_AUTO_UPDATE_SERVER` set, and never
+for another profile's server: a debug build reads every rebuild as outdated, and a drive-bridge
+exe would restart whatever server it was pointed at.
 
 ### Quitting
 
@@ -190,9 +190,9 @@ otherwise silences.
 On Windows the toast's AUMID is the identifier when `HKCR\AppUserModelId\<identifier>` exists,
 and PowerShell's (`notify-rust`'s default) otherwise. Windows shows nothing at all for an AUMID
 nothing registered, while PowerShell's toast shows, labelled "Windows PowerShell". Registering
-belongs to G13's installer: it writes `HKCU\Software\Classes\AppUserModelId\<identifier>`
-(`DisplayName`, `IconUri`), which this check reads, and a Start-menu shortcut carrying the same
-AUMID so a click reaches the app. A shortcut alone, as Tauri's installer makes, isn't seen. The
+is the installer's: it writes `HKCU\Software\Classes\AppUserModelId\<identifier>`
+(`DisplayName`, `IconUri`), which this check reads, and puts the same AUMID on the Start-menu
+shortcut so a click reaches the app. A shortcut alone, as Tauri's installer makes, isn't seen. The
 shell keeps the label an AUMID's first toast showed, so the key must exist before that toast.
 
 ### The release gate
@@ -293,7 +293,7 @@ ctrl+_ for zoom. `terminal.open` opens a shell tab and `scripts.run` starts or s
 - The Tauri app's quit confirmation (`settings.quit.confirm`) is not built yet.
 - Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
   after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows
-  toasts read "Windows PowerShell" until G13's installer registers the AUMID.
+  toasts from a build no installer registered read "Windows PowerShell".
 - On Wayland, `visible` stays true while the output is off.
 - Tauri's Appearance alternates (Geist, Geist Mono, IBM Plex Sans, Fira Code) are not embedded.
 - On macOS a volatile `AppleFontSmoothing = 0` stops GPUI's glyph dilation, but CoreGraphics' own
