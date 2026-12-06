@@ -245,8 +245,8 @@ fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     }
 }
 
-/// The Tauri menu's items that have a feature behind them yet; Save and Check for Updates arrive
-/// with theirs. Quit and the logs' items are `features::system`'s, which binds the quit chord.
+/// The Tauri menu's items that have a feature behind them yet; Save arrives with its own. Quit and
+/// the logs' items are `features::system`'s, which binds the quit chord.
 fn bind(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -265,6 +265,7 @@ fn bind(cx: &mut App) {
     use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     cx.set_menus([
         Menu::new("Hyprlayer").items([
+            MenuItem::action("Check for Updates…", crate::update::CheckForUpdates),
             MenuItem::action("Settings", crate::keymap::OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),

@@ -482,8 +482,9 @@ impl Navigation {
             }),
             cx.subscribe(
                 &updates,
-                |this, _, event: &crate::update::UpdateEvent, cx| {
-                    this.show_toast(crate::update::toast(event, cx.weak_entity()), cx);
+                |this, updates, event: &crate::update::UpdateEvent, cx| {
+                    let toast = crate::update::toast(event, &updates, cx.weak_entity(), cx);
+                    this.show_toast(toast, cx);
                 },
             ),
             cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| match event {

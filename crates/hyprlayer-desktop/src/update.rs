@@ -1,11 +1,12 @@
 //! The desktop's own updates (`hyprlayer_client::update`): this device's channel, a check at launch
 //! and every 3 h, the offer, and the self-update on macOS and Windows. Settings › General's Updates
-//! card draws it, and the shell toasts each newly offered version once.
+//! card draws it, the shell toasts each newly offered version once, and Check for Updates answers
+//! with a toast.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{App, Context, EventEmitter, Task, WeakEntity};
+use gpui::{actions, App, Context, Entity, EventEmitter, Global, Task, WeakEntity};
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::update::{
     self, channel, install_macos, install_windows, Action, Checked, InstallSource, Offer,
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::UiError;
-use crate::features::settings::Section;
+use crate::features::settings::{updates as card, Section};
 use crate::format::now_ms;
 use crate::io::Io;
 use crate::navigation::toast::{Toast, Tone};
@@ -24,6 +25,21 @@ use crate::navigation::Navigation;
 
 const EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 const LOG_FILE: &str = "hyprlayer-native.log";
+
+actions!(hyprlayer, [CheckForUpdates]);
+
+/// The live `Updates`, for the app-wide action.
+struct Installed(WeakEntity<Updates>);
+
+impl Global for Installed {}
+
+pub fn register(cx: &mut App) {
+    cx.on_action(|_: &CheckForUpdates, cx| {
+        if let Some(updates) = cx.try_global::<Installed>().and_then(|i| i.0.upgrade()) {
+            updates.update(cx, Updates::ask);
+        }
+    });
+}
 
 pub fn running() -> Version {
     Version::parse(crate::features::tour::APP_VERSION).expect("the crate's version is semver")
@@ -88,11 +104,20 @@ pub enum Install {
     Failed(UiError),
 }
 
-/// What the shell toasts: a version offered for the first time, or a Windows install that failed
-/// before this launch.
+/// What the shell toasts: a version offered for the first time, a Windows install that failed
+/// before this launch, or what Check for Updates found.
 pub enum UpdateEvent {
     Offered(Offer),
     InstallFailed,
+    Answered(Answer),
+}
+
+pub enum Answer {
+    /// A dev build, which never checks.
+    NoSource,
+    UpToDate,
+    Available(Offer),
+    Failed(UiError),
 }
 
 pub struct Updates {
@@ -105,6 +130,8 @@ pub struct Updates {
     pub last_check: Option<LastCheck>,
     /// The channel of the check in flight.
     checking: Option<ReleaseChannel>,
+    /// Check for Updates is waiting on the next result for this device's channel.
+    asked: bool,
     pub offer: Option<Offer>,
     pub latest_stable: Option<Version>,
     pub install: Install,
@@ -141,6 +168,8 @@ impl Updates {
                 }
             })
         });
+        let this = cx.weak_entity();
+        cx.set_global(Installed(this));
         Self {
             channel: cfg
                 .source
@@ -153,6 +182,7 @@ impl Updates {
             io,
             last_check: None,
             checking: None,
+            asked: false,
             offer: None,
             latest_stable: None,
             install,
@@ -196,6 +226,23 @@ impl Updates {
         cx.notify();
     }
 
+    /// Check for Updates: every call ends in an `Answered`. An install already under way answers
+    /// with its offer, since a new check could replace it.
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        let now = match &self.offer {
+            _ if self.cfg.source.is_none() => Some(Answer::NoSource),
+            Some(offer) if self.busy() => Some(Answer::Available(offer.clone())),
+            _ => None,
+        };
+        match now {
+            Some(answer) => cx.emit(UpdateEvent::Answered(answer)),
+            None => {
+                self.asked = true;
+                self.check(cx);
+            }
+        }
+    }
+
     /// A result for a channel the user has since left is dropped.
     fn checked(
         &mut self,
@@ -221,6 +268,11 @@ impl Updates {
                 Err(UiError::from(AppError::from(e)))
             }
         };
+        let answer = std::mem::take(&mut self.asked).then(|| match (&result, &self.offer) {
+            (Err(e), _) => Answer::Failed(e.clone()),
+            (Ok(()), Some(offer)) => Answer::Available(offer.clone()),
+            (Ok(()), None) => Answer::UpToDate,
+        });
         self.last_check = Some(LastCheck {
             at,
             channel,
@@ -231,9 +283,16 @@ impl Updates {
             .offer
             .clone()
             .filter(|o| self.memory.announced.as_deref() != Some(&o.version.to_string()));
-        if let Some(offer) = fresh {
+        if let Some(offer) = &fresh {
             self.memory.announced = Some(offer.version.to_string());
-            cx.emit(UpdateEvent::Offered(offer));
+        }
+        match answer {
+            Some(answer) => cx.emit(UpdateEvent::Answered(answer)),
+            None => {
+                if let Some(offer) = fresh {
+                    cx.emit(UpdateEvent::Offered(offer));
+                }
+            }
         }
         cx.notify();
     }
@@ -261,11 +320,16 @@ impl Updates {
 
     /// Update & restart: download and verify, then the platform's install, then a relaunch.
     pub fn install(&mut self, cx: &mut Context<Self>) {
+        self.start_install(cx).detach();
+    }
+
+    /// The task ends once the install has failed or the app is on its way out.
+    fn start_install(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let Some(Action::SelfUpdate(asset)) = self.offer.as_ref().map(|o| o.action.clone()) else {
-            return;
+            return Task::ready(());
         };
         let Some(source) = self.cfg.source.filter(|_| !self.busy()) else {
-            return;
+            return Task::ready(());
         };
         self.install = Install::Downloading;
         let (cfg, dir) = (self.cfg.clone(), self.downloads.clone());
@@ -275,6 +339,7 @@ impl Updates {
             update::download(&cfg, &asset, &dir).await
         });
         let io = self.io.clone();
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let file = match downloaded.await {
                 Ok(Ok(file)) => file,
@@ -295,8 +360,6 @@ impl Updates {
                 Err(_) => {}
             });
         })
-        .detach();
-        cx.notify();
     }
 
     fn failed(&mut self, e: UpdateError, cx: &mut Context<Self>) {
@@ -339,18 +402,81 @@ impl Updates {
     }
 }
 
-/// Each opens Settings › General, where the Updates card is.
-pub fn toast(event: &UpdateEvent, nav: WeakEntity<Navigation>) -> Toast {
-    let toast = match event {
-        UpdateEvent::Offered(offer) => Toast::new(
-            format!("Hyprlayer {} is available", offer.version),
-            Tone::Ok,
-        ),
-        UpdateEvent::InstallFailed => Toast::new("The last update didn’t install", Tone::Bad),
+pub fn toast(
+    event: &UpdateEvent,
+    updates: &Entity<Updates>,
+    nav: WeakEntity<Navigation>,
+    cx: &App,
+) -> Toast {
+    match event {
+        UpdateEvent::Offered(offer) => open_settings(available(offer), nav),
+        UpdateEvent::InstallFailed => {
+            open_settings(Toast::new("The last update didn’t install", Tone::Bad), nav)
+        }
+        UpdateEvent::Answered(answer) => match answer {
+            Answer::NoSource => Toast::new("This build doesn’t check for updates", Tone::Ok),
+            Answer::UpToDate => {
+                let u = updates.read(cx);
+                let body = card::ahead(u).unwrap_or_else(|| {
+                    format!(
+                        "You’re running the latest version of Hyprlayer ({}).",
+                        u.cfg.current
+                    )
+                });
+                Toast::new("You’re up to date", Tone::Ok).body(body)
+            }
+            Answer::Available(offer) => match offer.action {
+                Action::SelfUpdate(_) => restart_to_update(available(offer), updates.clone(), nav),
+                Action::Command { .. } => open_settings(
+                    available(offer).body("Settings has the command that installs it."),
+                    nav,
+                ),
+            },
+            Answer::Failed(e) => open_settings(failure("Couldn’t check for updates", e), nav),
+        },
+    }
+}
+
+fn available(offer: &Offer) -> Toast {
+    Toast::new(
+        format!("Hyprlayer {} is available", offer.version),
+        Tone::Ok,
+    )
+}
+
+fn failure(title: &'static str, e: &UiError) -> Toast {
+    let body = match &e.remedy {
+        Some(remedy) => format!("{} {remedy}", e.message),
+        None => e.message.clone(),
     };
+    Toast::new(title, Tone::Bad).body(body)
+}
+
+/// Settings › General, where the Updates card is.
+fn open_settings(toast: Toast, nav: WeakEntity<Navigation>) -> Toast {
     toast.action("Open Settings", move |_, cx| {
         let _ = nav.update(cx, |n, cx| n.open_settings(Section::General, None, cx));
     })
+}
+
+/// The button waits on the install; a failure replaces the toast with what went wrong.
+fn restart_to_update(toast: Toast, updates: Entity<Updates>, nav: WeakEntity<Navigation>) -> Toast {
+    toast
+        .awaited_action("Restart to update", move |_, cx| {
+            let installing = updates.update(cx, |u, cx| u.start_install(cx));
+            let (updates, nav) = (updates.clone(), nav.clone());
+            cx.spawn(async move |cx| {
+                installing.await;
+                cx.update(|cx| {
+                    let Install::Failed(e) = &updates.read(cx).install else {
+                        return;
+                    };
+                    let toast = open_settings(failure("The update didn’t install", e), nav.clone());
+                    let _ = nav.update(cx, |n, cx| n.show_toast(toast, cx));
+                });
+            })
+        })
+        .busy_label("Updating…")
 }
 
 pub fn source_id(source: InstallSource) -> &'static str {
