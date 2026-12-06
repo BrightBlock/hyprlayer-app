@@ -589,6 +589,7 @@ impl Navigation {
         let head = div()
             .id(SharedString::from(key.clone()))
             .relative()
+            .mt(zpx(1.0))
             .w_full()
             .h(zpx(agents::ROW_H))
             .flex_none()
@@ -951,7 +952,7 @@ pub(crate) fn server_buttons(
                                 .bg(t.ink),
                         )
                     },
-                    |el| el.hover(move |s| s.bg(t.accent_soft)),
+                    |el| el.hover(move |s| s.bg(t.ink.opacity(0.06))),
                 )
                 .child(
                     div()

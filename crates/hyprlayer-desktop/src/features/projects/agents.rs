@@ -239,7 +239,7 @@ impl Navigation {
                             .bg(accent),
                     )
                 },
-                |el| el.hover(move |s| s.bg(t.accent_soft)),
+                |el| el.hover(move |s| s.bg(t.ink.opacity(0.06))),
             )
             .when(archiving, |el| el.opacity(0.5))
             .on_click(cx.listener({
@@ -385,7 +385,7 @@ fn critter_accent(role: Role, hue: Hue, t: Tokens) -> Hsla {
 fn status_badge(status: Status, t: Tokens) -> Option<Div> {
     let (label, fg, bg) = match status {
         Status::Dormant => return None,
-        Status::Working => ("WORKING", t.ink, t.accent_soft),
+        Status::Working => ("WORKING", t.ink, t.ink.opacity(0.10)),
         Status::NeedsYou => ("NEEDS YOU", t.tints.q_label, t.warn.opacity(0.14)),
         Status::Idle => ("IDLE", t.ink_dim, t.panel_2),
         Status::Finished => ("FINISHED", t.tints.diff_add, t.ok.opacity(0.14)),
