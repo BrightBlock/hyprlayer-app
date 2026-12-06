@@ -37,6 +37,8 @@ pub struct SpawnConfig {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub chrome: bool,
+    /// `--autocompact`; `None`, or a claude that predates the flag, leaves claude's own window.
+    pub auto_compact_window: Option<u32>,
     pub agent: Option<crate::pipeline::SessionAgent>,
     pub append_system_prompt: Option<String>,
     pub env: Vec<(String, String)>,
@@ -52,6 +54,8 @@ pub struct SpawnConfig {
 
 /// The first claude that reads `--agents` from a file.
 const AGENTS_FILE_MIN: [u64; 3] = [2, 1, 281];
+/// The first claude that takes `--autocompact`.
+const AUTOCOMPACT_FLAG_MIN: [u64; 3] = [2, 1, 221];
 /// Leaves room under cmd.exe's cap for the other args and batch quoting.
 const INLINE_AGENTS_MAX: usize = 4096;
 
@@ -235,6 +239,13 @@ impl ClaudeDriver {
         }
         if config.chrome {
             cmd.arg("--chrome");
+        }
+        if let Some(window) = config.auto_compact_window.filter(|_| {
+            config
+                .claude_version
+                .is_none_or(|v| v >= AUTOCOMPACT_FLAG_MIN)
+        }) {
+            cmd.args(["--autocompact", &window.to_string()]);
         }
         if let Some(agent) = &config.agent {
             let mut def = serde_json::json!({
@@ -1533,6 +1544,62 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn the_auto_compact_window_reaches_only_a_claude_that_takes_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("claude");
+        std::fs::write(&script, "#!/bin/sh\necho \"$*\" > argv\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cases = [
+            (Some(400_000), Some([2, 1, 221]), true),
+            (Some(400_000), None, true),
+            (Some(400_000), Some([2, 1, 220]), false),
+            (None, Some([2, 1, 337]), false),
+        ];
+        for (auto_compact_window, claude_version, passed) in cases {
+            let (_driver, mut events) = ClaudeDriver::spawn(SpawnConfig {
+                claude_bin: script.clone(),
+                cwd: dir.path().to_path_buf(),
+                session_id: "s".into(),
+                permission_mode: PermissionMode::Default,
+                allowed_tools: vec![],
+                disallowed_tools: vec![],
+                add_dirs: vec![],
+                resume: None,
+                fork: false,
+                max_budget_usd: None,
+                model: None,
+                effort: None,
+                chrome: false,
+                auto_compact_window,
+                agent: None,
+                append_system_prompt: None,
+                env: std::env::vars().collect(),
+                claude_config_dir: None,
+                mcp_config: None,
+                plugin_dir: None,
+                launch_dir: dir.path().join("launch"),
+                claude_version,
+            })
+            .unwrap();
+            loop {
+                match tokio::time::timeout(Duration::from_secs(10), events.recv()).await {
+                    Ok(Ok(SessionEvent::Exited { .. })) => break,
+                    Ok(Ok(_)) => {}
+                    other => panic!("no exit: {other:?}"),
+                }
+            }
+            let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
+            assert_eq!(
+                argv.contains("--autocompact 400000"),
+                passed,
+                "{claude_version:?}: {argv}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn an_ask_answered_elsewhere_is_resolved_once() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1568,6 +1635,7 @@ mod tests {
             model: None,
             effort: None,
             chrome: false,
+            auto_compact_window: None,
             agent: None,
             append_system_prompt: None,
             env: std::env::vars().collect(),

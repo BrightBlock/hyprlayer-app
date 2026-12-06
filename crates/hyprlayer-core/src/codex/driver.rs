@@ -59,6 +59,10 @@ pub(crate) fn initialize_params() -> Value {
     })
 }
 
+// Under codex's own 90% mid-turn limit, so a Lead compacts as it goes idle first. A codex without
+// the key only warns.
+const LEAD_POST_TURN_COMPACT_PERCENT: u8 = 85;
+
 /// A project's Lead: a read-only filesystem with network, and its guard on every shell call and patch.
 #[derive(Debug, Clone)]
 pub struct LeadSandbox {
@@ -844,6 +848,7 @@ impl LeadSandbox {
             "features.multi_agent=false".to_string(),
             "features.multi_agent_v2=false".to_string(),
             "features.request_permissions_tool=false".to_string(),
+            format!("model_post_turn_compact_threshold_percent={LEAD_POST_TURN_COMPACT_PERCENT}"),
             format!(
                 "hooks.PreToolUse=[{{matcher='{LEAD_HOOK_MATCHER}',hooks=[{{type='command',command={},timeout=5,onFailure='block'}}]}}]",
                 toml::Value::String(self.guard.clone())
@@ -1638,6 +1643,19 @@ mod tests {
             ..spawn_config(PermissionMode::Plan, Some("t1"), None)
         };
         assert!(thread_params(&resume).1.get("ephemeral").is_none());
+    }
+
+    #[test]
+    fn a_lead_compacts_as_a_turn_ends_before_codex_compacts_mid_turn() {
+        let lead = LeadSandbox {
+            guard: "guard".into(),
+            writable: vec!["/scratch".into()],
+        };
+        let args = lead.config_args();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-c", "model_post_turn_compact_threshold_percent=85"]));
+        assert!(!APP_SERVER_ARGS.iter().any(|arg| arg.contains("compact")));
     }
 
     #[test]

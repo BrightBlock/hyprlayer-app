@@ -38,7 +38,8 @@
             "profile": true,
             "projectUntrusted": true,
             "rootReadOnly": true,
-            "sandboxParam": false
+            "sandboxParam": false,
+            "turnEndCompaction": true
           },
           "guard": "codex starts read-only with network and no approvals, trusting only the guard's hash, on its own home holding just the sign-in, writing the owned worktree and not the delegated one",
           "ok": true

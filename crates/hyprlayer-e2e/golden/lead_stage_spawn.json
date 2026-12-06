@@ -13,6 +13,13 @@
         },
         {
           "evidence": {
+            "autocompact": "400000"
+          },
+          "guard": "the Lead pins claude's auto-compact window",
+          "ok": true
+        },
+        {
+          "evidence": {
             "permissionMode": "auto"
           },
           "guard": "whoami reports a General Lead in auto",
@@ -27,6 +34,7 @@
           "evidence": {
             "children": [
               {
+                "autocompact": "",
                 "firstLine": "/research_codebase E2E_RESEARCH",
                 "permissionMode": "auto",
                 "spawn": "ok",
@@ -35,6 +43,7 @@
                 "stageDenied": true
               },
               {
+                "autocompact": "",
                 "firstLine": "/create_plan E2E_PLAN",
                 "permissionMode": "auto",
                 "spawn": "ok",
@@ -43,6 +52,7 @@
                 "stageDenied": true
               },
               {
+                "autocompact": "",
                 "firstLine": "/implement_plan E2E_IMPLEMENT",
                 "permissionMode": "auto",
                 "spawn": "ok",
@@ -51,6 +61,7 @@
                 "stageDenied": true
               },
               {
+                "autocompact": "",
                 "firstLine": "/validate_plan E2E_VALIDATE",
                 "permissionMode": "auto",
                 "spawn": "ok",
@@ -59,6 +70,7 @@
                 "stageDenied": true
               },
               {
+                "autocompact": "",
                 "firstLine": "/commit",
                 "permissionMode": "auto",
                 "spawn": "ok",
@@ -67,6 +79,7 @@
                 "stageDenied": true
               },
               {
+                "autocompact": "",
                 "firstLine": "/commit",
                 "permissionMode": "auto",
                 "spawn": "ok",
@@ -75,6 +88,7 @@
                 "stageDenied": true
               },
               {
+                "autocompact": "",
                 "firstLine": "[from agent \"Lead Engineer\" · $LEAD]",
                 "permissionMode": "auto",
                 "spawn": "ok",
@@ -83,6 +97,7 @@
                 "stageDenied": true
               },
               {
+                "autocompact": "",
                 "firstLine": "[from agent \"Lead Engineer\" · $LEAD]",
                 "permissionMode": "auto",
                 "spawn": "ok",

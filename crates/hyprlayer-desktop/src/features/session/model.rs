@@ -340,6 +340,10 @@ impl SessionModel {
         }
     }
 
+    pub fn is_lead(&self) -> bool {
+        self.lead
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

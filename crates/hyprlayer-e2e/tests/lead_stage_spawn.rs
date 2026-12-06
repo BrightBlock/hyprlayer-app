@@ -86,6 +86,12 @@ async fn lead_stage_spawn() {
         launch.len() < ARGV_BOUND && agents.contains("You are the Lead Engineer"),
         json!({ "underBound": launch.len() < ARGV_BOUND, "promptInFile": agents.contains("You are the Lead Engineer") }),
     );
+    let window = flag(&launch, "--autocompact");
+    j.guard(
+        "the Lead pins claude's auto-compact window",
+        window == "400000",
+        json!({ "autocompact": window }),
+    );
     let mut mcp = McpDriver::start(&lead_env, false);
     mcp.initialize("2025-06-18").await;
     let who = parsed(&mcp.call("whoami", json!({})).await);
@@ -129,6 +135,7 @@ async fn lead_stage_spawn() {
             "stageAllowed": policy.allowed_tools.iter().all(|t| allowed.contains(t.as_str())),
             "stageDenied": policy.disallowed_tools.iter().all(|t| denied.contains(t.as_str())),
             "firstLine": turn.lines().next().unwrap_or_default(),
+            "autocompact": flag(&launch, "--autocompact"),
         }));
     }
     j.guard(
@@ -142,6 +149,7 @@ async fn lead_stage_spawn() {
                 && child["permissionMode"] == json!("auto")
                 && child["stageAllowed"] == json!(true)
                 && child["stageDenied"] == json!(true)
+                && child["autocompact"] == json!("")
                 && text(child, "/firstLine").starts_with(opens)
         }),
         json!({ "children": children }),
