@@ -1,13 +1,21 @@
 //! This app's own updates. Stable reads `tauri.conf.json`'s endpoint; Dev (`rc`) also reads
 //! `rc.json`, which carries the GPUI client's pre-releases, and takes the greater of the two. The
 //! channel file is the GPUI client's, so the choice carries over when it replaces this app.
+//!
+//! `HYPRLAYER_UPDATE_BASE` points both manifests and the changelog at a staging server, in
+//! release builds too, so a shipped build's upgrade path can be tested. Only the address moves:
+//! the plugin still checks every download against `tauri.conf.json`'s minisign key, so a redirect
+//! cannot make this app install anything we did not sign. A Linux package command is not covered,
+//! as the user runs it and no signature is read.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use hyprlayer_core::models::ReleaseNotes;
+use hyprlayer_core::runtime::release_notes;
 use semver::Version;
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::error::{AppError, CmdResult};
@@ -133,25 +141,61 @@ pub async fn install_update(pending: State<'_, PendingUpdate>, version: String) 
 }
 
 fn updates_config(current: Version) -> UpdateConfig {
-    UpdateConfig::for_launch(current, None, cfg!(debug_assertions))
+    let cfg = UpdateConfig::new(current, None);
+    match update::base_override() {
+        Some(base) => UpdateConfig { base, ..cfg },
+        None => cfg,
+    }
+}
+
+/// The plugin refuses a plain-http endpoint in release builds. `base_override` allows http only
+/// to this machine, so the plugin's flag is set for a loopback staging server and nothing else.
+pub(crate) fn allow_loopback_staging(config: &mut tauri::Config, staging: Option<&Url>) {
+    if staging.is_none_or(|base| base.scheme() != "http") {
+        return;
+    }
+    if let Some(updater) = config
+        .plugins
+        .0
+        .get_mut("updater")
+        .and_then(|v| v.as_object_mut())
+    {
+        updater.insert("dangerousInsecureTransportProtocol".into(), true.into());
+    }
+}
+
+/// The staging changelog, read here because the server fetches only the published one.
+pub(crate) async fn staging_notes(base: &Url) -> CmdResult<Vec<ReleaseNotes>> {
+    let unreachable = |e: String| failed("update_staging_unreachable", e);
+    let body = update::changelog(base)
+        .await
+        .map_err(|e| unreachable(e.to_string()))?;
+    release_notes::parse(&String::from_utf8_lossy(&body)).map_err(unreachable)
+}
+
+/// `endpoint` of `None` is `tauri.conf.json`'s.
+async fn read(
+    app: &AppHandle,
+    endpoint: Option<Url>,
+) -> Result<Option<Update>, tauri_plugin_updater::Error> {
+    let mut builder = app.updater_builder();
+    if let Some(endpoint) = endpoint {
+        builder = builder.endpoints(vec![endpoint])?;
+    }
+    builder.build()?.check().await
 }
 
 async fn newest(
     app: &AppHandle,
     followed: ReleaseChannel,
 ) -> Result<Option<Update>, tauri_plugin_updater::Error> {
-    let stable = app.updater()?.check().await?;
+    let cfg = updates_config(app.package_info().version.clone());
+    let staging = update::base_override().map(|_| cfg.manifest_url(ReleaseChannel::Stable));
+    let stable = read(app, staging).await?;
     if followed == ReleaseChannel::Stable {
         return Ok(stable);
     }
-    let rc_url = updates_config(app.package_info().version.clone()).manifest_url(followed);
-    let rc = match app
-        .updater_builder()
-        .endpoints(vec![rc_url])?
-        .build()?
-        .check()
-        .await
-    {
+    let rc = match read(app, Some(cfg.manifest_url(followed))).await {
         // No `rc.json` yet: the plugin reports any non-success status this way.
         Err(tauri_plugin_updater::Error::ReleaseNotFound) => None,
         found => found?,
@@ -265,6 +309,21 @@ mod tests {
             .await
             .unwrap()
             .map(|found| (found.version, found.packages.unwrap().deb.unwrap()))
+    }
+
+    #[test]
+    fn only_a_loopback_staging_server_unlocks_plain_http() {
+        let insecure = |staging: Option<&str>| {
+            let mut config: tauri::Config =
+                serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+            let staging = staging.map(|raw| update::parse_base(raw).unwrap());
+            allow_loopback_staging(&mut config, staging.as_ref());
+            config.plugins.0["updater"]["dangerousInsecureTransportProtocol"] == true
+        };
+        assert!(!insecure(None));
+        assert!(!insecure(Some("https://staging.example.com/updates")));
+        assert!(insecure(Some("http://127.0.0.1:8123/updates")));
+        assert!(update::parse_base("http://staging.example.com/updates").is_err());
     }
 
     #[tokio::test]

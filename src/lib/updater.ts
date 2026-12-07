@@ -94,6 +94,8 @@ async function refreshChangelog(set: Set): Promise<void> {
 async function fromServer(): Promise<ReleaseNotes[] | null> {
   try {
     const res = await commands.getReleaseNotes();
+    // A staging run must never read the published changelog in its place.
+    if (res.status === "error" && res.error.code === "update_staging_unreachable") return [];
     return res.status === "ok" && res.data.length ? res.data : null;
   } catch (e) {
     log.warn("updater", "server changelog read failed", e);

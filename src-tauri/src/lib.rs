@@ -470,7 +470,11 @@ pub fn run() {
     let builder = specta_builder();
     // Bound before the builder so the identifier is readable: the profile id
     // has to be injected into the webview before any script runs.
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    commands::updates::allow_loopback_staging(
+        context.config_mut(),
+        hyprlayer_client::update::base_override().as_ref(),
+    );
     #[cfg(target_os = "linux")]
     window_class::apply(&context.config().identifier);
     let profile = dirs::config_dir()
