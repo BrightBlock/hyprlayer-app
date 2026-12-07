@@ -249,9 +249,11 @@ export AZURE_CLIENT_SECRET="$(security find-generic-password -s hyprlayer-window
 export HYPRLAYER_SIGNING_ENDPOINT=<region>.codesigning.azure.net
 export HYPRLAYER_SIGNING_ACCOUNT=<account name>
 export HYPRLAYER_SIGNING_PROFILE=<certificate profile name>
+# For --smoke: the validated organization name, exactly as the certificate's CN shows it.
+export HYPRLAYER_SIGNING_PUBLISHER=<publisher name>
 ```
 
-With none set, a publish builds Windows unsigned and says so. With only some set it
+With none of the first six set, a publish builds Windows unsigned and says so. With only some set it
 stops before building.
 
 **What gets signed** (`scripts/builders/windows/package-desktop.sh`, with `jsign` in

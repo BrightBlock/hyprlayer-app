@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Publishes the desktop release tagged at HEAD (scripts/desktop/release.sh cuts it):
-#   scripts/desktop/publish.sh [--yes] [--rebuild] [--dry-run [--fixtures <dir>] [--sign-key <file>]]
+#   scripts/desktop/publish.sh [--yes] [--rebuild] [--smoke] [--dry-run [--fixtures <dir>] [--sign-key <file>]]
+# --smoke install-tests the Linux packages in distro containers and the Windows installer on the Windows test
+# host before anything is published; a failure stops there and the re-run reuses the builds.
 # Builds all three platforms, minisigns the updater artifacts, pushes main and the tags, makes the GitHub
 # releases, then moves the update manifest, the cask, the AUR packages and, on a stable release whose
 # server is newer than theirs, the server's formula and AUR package. A step whose target is already
@@ -32,12 +34,13 @@ ok() { printf '\033[1;32m✓ %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m! %s\033[0m\n' "$*" >&2; }
 die() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
-DRY_RUN=0 REBUILD=0 ASSUME_YES=0 FIXTURES='' SIGN_KEY=''
+DRY_RUN=0 REBUILD=0 ASSUME_YES=0 SMOKE=0 FIXTURES='' SIGN_KEY=''
 while (($#)); do
   case $1 in
     --dry-run) DRY_RUN=1; shift ;;
     -y | --yes) ASSUME_YES=1; shift ;;
     --rebuild) REBUILD=1; shift ;;
+    --smoke) SMOKE=1; shift ;;
     --fixtures) FIXTURES="$(cd "${2:?}" && pwd)"; shift 2 ;;
     --sign-key) SIGN_KEY="$(cd "$(dirname "${2:?}")" && pwd)/$(basename "$2")"; shift 2 ;;
     *) sed -n '3p' "$0" >&2; exit 2 ;;
@@ -100,6 +103,14 @@ if [[ $WINDOWS_SIGNING == signed ]]; then
 else
   warn "no Windows signing credentials: Windows ships unsigned, so SmartScreen warns of an unknown publisher (docs/RELEASING.md)"
   WINDOWS_SIGNING="no Authenticode"
+fi
+# Before anything builds: a stopped or busy Windows host would fail the release after the builds.
+if ((SMOKE)); then
+  [[ $WINDOWS_SIGNING != signed* || -n ${HYPRLAYER_SIGNING_PUBLISHER:-} ]] \
+    || die "--smoke checks who signed the Windows build: set HYPRLAYER_SIGNING_PUBLISHER (docs/RELEASING.md)"
+  say "Checking the Windows smoke-test host is up and idle"
+  scripts/builders/smoke/windows.sh --check \
+    || die "the Windows smoke test cannot run (see above): start or free its host, or drop --smoke"
 fi
 
 SERVER_VERSION="$(sed -nE 's/^version = "(.*)"$/\1/p' crates/hyprlayer-server/Cargo.toml)"
@@ -184,6 +195,17 @@ ASSETS=("$DMG" "$TARBALL" "$SETUP" "$DEB" "$RPM")
 for file in "${ASSETS[@]}"; do
   [[ "$(basename "$file")" =~ ^[A-Za-z0-9._+-]+$ ]] || die "$(basename "$file") is no plain ASCII asset name"
 done
+
+if ((SMOKE)); then
+  say "Smoke-testing the Linux packages"
+  scripts/desktop/smoke-linux.sh "$LINUX_OUT" || die "the Linux smoke test failed: nothing was published"
+  say "Smoke-testing the Windows installer"
+  WIN_SMOKE=(--desktop)
+  [[ $WINDOWS_SIGNING != signed* ]] || WIN_SMOKE+=(--signed)
+  scripts/builders/smoke/windows.sh "${WIN_SMOKE[@]}" "$SETUP" "${SERVER_BINS[2]}" target/smoke/desktop-windows \
+    || die "the Windows smoke test failed, or its host was unreachable or busy: nothing was published"
+  ok "Smoke tests passed"
+fi
 
 if ((DRY_RUN == 0 && ASSUME_YES == 0)); then
   echo ""

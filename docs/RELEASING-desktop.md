@@ -135,6 +135,21 @@ server's published checksums from `<dir>/server-sums.txt`. `--sign-key` signs wi
 (`pnpm exec tauri signer generate`); without it the manifest says `unsigned dry run`. A dry run never
 reads the release key.
 
+### Smoke tests
+
+`scripts/desktop/publish.sh --smoke` install-tests what it built before it asks to publish; with
+`--dry-run` it tests without publishing. The Windows test host is checked before anything builds.
+
+- **Linux** (`scripts/desktop/smoke-linux.sh`, Docker only): installs the deb on Ubuntu 24.04 and
+  Debian 13, the rpm on Fedora and the rc AUR package on Arch, and checks the `/usr/bin` links, the
+  libraries, the server and `install-source`. On Arch it also launches the app under Xvfb with software
+  Vulkan until it reaches its server.
+- **Windows** (`scripts/builders/smoke/windows.sh --desktop`, on `HL_WINDOWS_HOST`): installs, launches,
+  checks the toast AUMID and the server connection, uninstalls, and puts back the host's install and
+  profile, as [RELEASING.md](RELEASING.md#smoke-tests---smoke) describes. A signed build must also show a
+  valid, timestamped signature on the setup exe, the app, the server and the uninstaller, from a
+  certificate named `HYPRLAYER_SIGNING_PUBLISHER`.
+
 ## The switch from Tauri
 
 What each Tauri install does at the first desktop stable:

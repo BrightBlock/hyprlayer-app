@@ -3,7 +3,10 @@
 param(
   [Parameter(Mandatory = $true)][string]$Phase,
   [string]$Setup = '',
-  [string]$ServerSha = ''
+  [string]$ServerSha = '',
+  [switch]$Desktop,
+  # Set for a signed build: the name its certificate must carry, as base64 UTF-8.
+  [string]$PublisherB64 = ''
 )
 $ErrorActionPreference = 'Stop'
 $Work      = Join-Path $env:LOCALAPPDATA 'Temp\hl-smoke'
@@ -13,6 +16,8 @@ $InstDir   = Join-Path $env:LOCALAPPDATA 'Hyprlayer'
 $AppExe    = Join-Path $InstDir 'Hyprlayer.exe'
 $UninstKey = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hyprlayer'
 $UninstPs  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hyprlayer'
+# The desktop's toast identity, which its uninstaller removes.
+$AumidKey  = 'HKCU\Software\Classes\AppUserModelId\ai.brightblock.hyprlayer'
 $Shortcuts = @{
   'start.lnk'   = (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Hyprlayer.lnk')
   'desktop.lnk' = (Join-Path $env:USERPROFILE 'Desktop\Hyprlayer.lnk')
@@ -70,6 +75,9 @@ switch ($Phase) {
     if (Test-Path $InstDir) {
       Copy-Item (Join-Path $InstDir '*') (Join-Path $Backup 'files') -Force
       Reg ('export "' + $UninstKey + '" "' + (Join-Path $Backup 'uninstall.reg') + '" /y')
+      if (Test-Path ('Registry::HKEY_CURRENT_USER' + $AumidKey.Substring(4))) {
+        Reg ('export "' + $AumidKey + '" "' + (Join-Path $Backup 'aumid.reg') + '" /y')
+      }
       foreach ($k in $Shortcuts.Keys) { if (Test-Path $Shortcuts[$k]) { Copy-Item $Shortcuts[$k] (Join-Path $Backup $k) } }
       Write-Host ("backed up " + (Get-ChildItem $InstDir -File).Count + " files from " + $InstDir)
     } else {
@@ -104,11 +112,29 @@ switch ($Phase) {
     Check (Test-Path $AppExe) "Hyprlayer.exe installed"
     $server = Join-Path $InstDir 'hyprlayer-server.exe'
     Check ((Get-FileHash $server).Hash -eq $ServerSha.ToUpper()) "installed server matches the release asset"
-    Write-Host ("server --version: " + (& $server --version))
+    $version = & $server --version
+    Check ($LASTEXITCODE -eq 0) ("the installed server runs: " + $version)
     $reg = Get-ItemProperty $UninstPs -ErrorAction SilentlyContinue
-    Check ($reg.DisplayName -eq 'Hyprlayer Desktop') "POSTINSTALL hook retitled the uninstall entry"
+    Check ($reg.DisplayName -eq 'Hyprlayer Desktop') "the uninstall entry reads Hyprlayer Desktop"
     Write-Host ("DisplayVersion: " + $reg.DisplayVersion + "  FileVersion: " + (Get-Item $AppExe).VersionInfo.FileVersion)
-    foreach ($k in $Shortcuts.Keys) { Check (Test-Path $Shortcuts[$k]) ($k + " created") }
+    if ($Desktop) {
+      # A fresh install adds only the Start menu shortcut.
+      Check (Test-Path $Shortcuts['start.lnk']) "start.lnk created"
+      Check (Test-Path ('Registry::HKEY_CURRENT_USER' + $AumidKey.Substring(4))) "toast AUMID registered"
+      Check ((Get-Content (Join-Path $InstDir 'install-source')) -eq 'nsis') "install-source reads nsis"
+    } else {
+      foreach ($k in $Shortcuts.Keys) { Check (Test-Path $Shortcuts[$k]) ($k + " created") }
+    }
+    if ($PublisherB64) {
+      $publisher = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($PublisherB64))
+      foreach ($f in @($Setup, $AppExe, $server, (Join-Path $InstDir 'uninstall.exe'))) {
+        $leaf = Split-Path $f -Leaf
+        $s = Get-AuthenticodeSignature $f
+        Check (($s.Status -eq 'Valid') -and ($null -ne $s.TimeStamperCertificate)) ($leaf + " is signed and timestamped (" + $s.Status + ")")
+        $signer = if ($s.SignerCertificate) { $s.SignerCertificate.GetNameInfo('SimpleName', $false) } else { '' }
+        Check ($signer -ceq $publisher) ($leaf + " is signed by " + $publisher + " (got '" + $signer + "')")
+      }
+    }
   }
   'launch' {
     Interactive 'explorer.exe' ('"' + $AppExe + '"')
@@ -122,9 +148,15 @@ switch ($Phase) {
     $window = Get-Content (Join-Path $out 'window.txt')
     Write-Host ("window: " + $window)
     Check ($window -match "title='Hyprlayer' responding=True") "main window is up and responding"
-    $kids = (Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -in (Get-Process -Name Hyprlayer).Id } | ForEach-Object { $_.Name }) -join ','
-    Write-Host ("children: " + $kids)
-    Check ($kids -match 'msedgewebview2') "WebView2 started"
+    if ($Desktop) {
+      $log = Join-Path $env:LOCALAPPDATA 'ai.brightblock.hyprlayer\logs\hyprlayer-native.log'
+      $connected = Wait-Until { (Test-Path $log) -and (Select-String -Path $log -Pattern 'connected to this machine' -Quiet) } 60
+      Check $connected "the app started its server and connected"
+    } else {
+      $kids = (Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -in (Get-Process -Name Hyprlayer).Id } | ForEach-Object { $_.Name }) -join ','
+      Write-Host ("children: " + $kids)
+      Check ($kids -match 'msedgewebview2') "WebView2 started"
+    }
   }
   'probe' {
     # Runs inside the user's session; window titles and the screen are only visible there.
@@ -188,6 +220,7 @@ switch ($Phase) {
       New-Item -ItemType Directory -Force -Path $InstDir | Out-Null
       Copy-Item (Join-Path $Backup 'files\*') $InstDir -Force
       Reg ('import "' + (Join-Path $Backup 'uninstall.reg') + '"')
+      if (Test-Path (Join-Path $Backup 'aumid.reg')) { Reg ('import "' + (Join-Path $Backup 'aumid.reg') + '"') }
       foreach ($k in $Shortcuts.Keys) { if (Test-Path (Join-Path $Backup $k)) { Copy-Item (Join-Path $Backup $k) $Shortcuts[$k] -Force } }
       Check ($null -eq (Compare-Object (Sums (Join-Path $Backup 'files')) (Sums $InstDir))) "previous install restored byte for byte"
       Check (Test-Path $UninstPs) "uninstall entry restored"
