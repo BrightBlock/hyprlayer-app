@@ -392,6 +392,8 @@ fn gpui_updates() {
     shell.wait(SETTLE, |d| {
         checked(d, "rc") && !updates(d)["offer"].is_null()
     });
+    // The launch check's toast has the same title, with Open Settings as its action.
+    shell.click("toast:dismiss");
     ask(&mut shell, "Hyprlayer 0.10.0-rc.2 is available");
     let clicked = shell.click("toast:action");
     let (downloading, _) = shell.wait(SETTLE, |d| updates(d)["install"] == json!("downloading"));
