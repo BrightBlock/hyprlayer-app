@@ -3,7 +3,9 @@
 The GPUI desktop (`crates/hyprlayer-desktop`) replaces the Tauri app under the Tauri app's names: the same
 bundle id, install dirs, Linux package, AUR package, cask and `updates/latest.json`. Its first stable
 release is the switch. Tauri users update to it through their own updater or package manager, with no
-bridge release. Every user-facing name lives in `packaging/desktop/names.env`.
+bridge release. Tauri 0.9.4 adds the way to try its release candidates early: the Dev channel in its
+settings reads `rc.json`, so publish 0.9.4 before the first rc. Every user-facing name lives in
+`packaging/desktop/names.env`.
 
 Two scripts do the work, both from the release Mac:
 

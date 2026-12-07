@@ -1,6 +1,22 @@
 {
   "versions": [
     {
+      "version": "0.9.4",
+      "date": "2026-12-07",
+      "summary": "Adds a Dev release channel, a codex Lead Engineer and Lead fixes.",
+      "notes": [
+        "Settings > General > Updates has a new Release channel picker: Stable or Dev. Dev builds come first and may have rough edges. Leaving Dev never installs an older version.",
+        "The Dev builds are the new native Hyprlayer app, and installing one replaces this app. Projects, chats and remote hosts carry over; theme, zoom and window layout start from their defaults.",
+        "The Lead Engineer can run on codex as well as Claude. Choose its engine in Settings > Agent control > Lead Engineer.",
+        "The Lead Engineer can make small changes in worktrees it creates, and push and merge them. A Claude Lead can no longer write to your main checkout, and a Lead's commits and project scripts run sandboxed.",
+        "Fixed the Lead Engineer losing a child agent's report, or saying there was no reply when there was one. A chat you stop is no longer restarted by its child agents.",
+        "Drop files on a terminal to paste their paths, and drag the projects sidebar to resize it.",
+        "Chats show Compacting… while the harness compacts, codex and OpenCode sub-agents appear in the transcript, and Antigravity terminal agents report their state.",
+        "Fixed sign-ins, API keys and upgraded tools going unnoticed until a server restart, and clone names for Windows repository paths. Heavy terminal output keeps up better.",
+        "This version moves hyprlayer-server to 0.9.6. Hyprlayer updates the server once it is idle, which closes open terminals. Servers from 0.9.2 on keep working until then."
+      ]
+    },
+    {
       "version": "0.9.3",
       "date": "2026-12-03",
       "summary": "Fixes Lead Engineer chats crashing on Windows.",
