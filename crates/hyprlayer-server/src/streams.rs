@@ -594,7 +594,7 @@ pub(crate) enum StreamSource {
     Terminal(RingReader),
     Frames {
         live: RingReader,
-        frames: Frames,
+        frames: Box<Frames>,
         acks: FrameAcks,
     },
     Session {
@@ -643,6 +643,7 @@ fn terminal_source(
     }
     let (frames, resumed) = live.screen().frames(resume);
     let acks = server.streams().frame_acks(stream_id);
+    let frames = Box::new(frames);
     (StreamSource::Frames { live, frames, acks }, resumed)
 }
 
@@ -1335,7 +1336,7 @@ async fn forward_terminal(stream_id: u64, mut live: RingReader, tx: &StreamTx) -
 async fn forward_frames(
     stream_id: u64,
     mut live: RingReader,
-    mut frames: Frames,
+    mut frames: Box<Frames>,
     mut acks: FrameAcks,
     tx: &StreamTx,
 ) -> &'static str {
