@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use super::followup::{self, Followup, FollowupTurn};
 use super::goal_loop::is_idle;
 use super::recap;
+use super::wake::open_background_tasks;
 use super::workflow_bridge::{self, WorkflowChannel};
 use super::SessionAttachment;
 
@@ -232,6 +233,9 @@ pub struct RewindSessionOutcome {
 pub struct ActiveSession {
     pub session: Session,
     pub workstream: Workstream,
+    /// Between turns with a background task still open. A server before 0.9.6 never says so.
+    #[serde(default)]
+    pub background_pending: bool,
 }
 
 /// What a send is checked against and attributed to; the check counts only other authors' turns.
@@ -930,7 +934,7 @@ impl SessionService<'_> {
             return Ok(Vec::new());
         }
         let db = self.runtime.db.clone();
-        blocking(move || {
+        let mut active = blocking(move || {
             let mut out = Vec::new();
             for id in ids {
                 let Some(session) = db.get_session(&id)? else {
@@ -942,6 +946,7 @@ impl SessionService<'_> {
                 out.push(ActiveSession {
                     session,
                     workstream,
+                    background_pending: false,
                 });
             }
             out.sort_by(|a, b| {
@@ -952,7 +957,24 @@ impl SessionService<'_> {
             });
             Ok(out)
         })
-        .await
+        .await?;
+        for a in active.iter_mut().filter(|a| !a.session.working) {
+            a.background_pending = self.background_pending(&a.session.id).await?;
+        }
+        Ok(active)
+    }
+
+    /// Read from the whole log, so only again once the log has grown.
+    async fn background_pending(&self, session_id: &str) -> Result<bool> {
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        let seq = blocking(move || db.next_session_seq(&id)).await?;
+        let registry = &self.runtime.session_registry;
+        if let Some(known) = registry.background(session_id, seq).await {
+            return Ok(known);
+        }
+        let pending = !open_background_tasks(&self.log(session_id).await?).is_empty();
+        registry.set_background(session_id, seq, pending).await;
+        Ok(pending)
     }
 
     pub async fn attach(

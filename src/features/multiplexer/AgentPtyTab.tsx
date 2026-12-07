@@ -153,7 +153,6 @@ export function AgentPtyTab({
       () => {
         if (idRef.current) showExited(idRef.current);
       },
-      undefined,
       setSizeOwner,
     );
     feed.next = spare?.next;

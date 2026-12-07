@@ -32,7 +32,6 @@ export class TerminalFeed {
   constructor(
     private screen: Screen,
     private onExited: (code: number | null) => void,
-    private onOutput?: () => void,
     private onOwner?: (owner: boolean) => void,
   ) {}
 
@@ -85,7 +84,6 @@ export class TerminalFeed {
         this.screen.write(bytes);
       }
       first = false;
-      this.onOutput?.();
     };
     this.channels.push(channel);
     return channel;

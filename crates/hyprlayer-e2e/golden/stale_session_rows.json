@@ -20,6 +20,14 @@
         },
         {
           "evidence": {
+            "background": true,
+            "idle": false
+          },
+          "guard": "only the session with an open background task reads as waiting on one",
+          "ok": true
+        },
+        {
+          "evidence": {
             "hung": true
           },
           "guard": "a stub that never answers holds a turn open",

@@ -115,6 +115,21 @@ async fn stale_session_rows() {
     let (idle, mut idle_events) = start_session(&mut j, &client, &ws, "hello").await;
     j.alias(&idle, "$IDLE");
     recv_until(&mut idle_events, is_turn_done).await;
+    let active = j
+        .call(&client, Request::ListActiveSessions {})
+        .await
+        .expect("list_active_sessions");
+    let waiting = |id: &str| {
+        active
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| text(r, "/session/id") == id))
+            .and_then(|r| r["background_pending"].as_bool())
+    };
+    j.guard(
+        "only the session with an open background task reads as waiting on one",
+        waiting(&background) == Some(true) && waiting(&idle) == Some(false),
+        json!({ "background": waiting(&background), "idle": waiting(&idle) }),
+    );
     let (looping, mut loop_events) = start_session(&mut j, &client, &ws, "hello").await;
     j.alias(&looping, "$LOOP");
     recv_until(&mut loop_events, is_turn_done).await;

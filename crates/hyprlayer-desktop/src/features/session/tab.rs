@@ -734,6 +734,7 @@ impl SessionTab {
                         ActiveSession {
                             session,
                             workstream,
+                            background_pending: false,
                         },
                         focus,
                         window,

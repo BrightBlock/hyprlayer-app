@@ -4,23 +4,20 @@ import { getVersion } from "@tauri-apps/api/app";
 
 import { commands, type ConnectionStatus, type Host, type Session } from "@/lib/bindings";
 import type { PtyAgent, PtyAgentState } from "@/lib/domain/agentControl";
+import type { Goal } from "@/lib/domain/goals";
 import { hostName } from "@/lib/domain/hosts";
 import { onServerReconnected } from "@/lib/events";
-import { unwrap } from "@/lib/ipc";
+import { errorMessage, unwrap } from "@/lib/ipc";
 import { log } from "@/lib/log";
 import { useToast } from "@/lib/toast";
-import type { AgentState } from "@/features/multiplexer/engineState";
-import { useMultiplexerStore } from "@/features/multiplexer/multiplexerStore";
 import { cancelPlannedRestart, planRestart } from "./plannedRestart";
 import { retryConnection } from "./reconnect";
 import { useReconnectStore, type ReconnectSnapshot } from "./reconnectState";
-import { runUpdate, SERVER_OUTDATED } from "./serverInstall";
+import { runProvision, runUpdate, SERVER_OUTDATED } from "./serverInstall";
 
-export const IDLE_MS = 2 * 60_000;
-const POLL_MS = 60_000;
-// Untouched since launch, nobody is working yet; a lull need only outlast a gap between turns.
-// Local only: a host's download and upload outlast that moment.
-export const LAUNCH_SETTLE_MS = 2_000;
+export const POLL_MS = 3_000;
+// A refused host is read over a fresh ssh run each time.
+export const REFUSED_POLL_MS = 30_000;
 // A server that comes back still outdated must not be restarted every poll.
 const RETRY_MS = 30 * 60_000;
 // A server not back by then is an outage, and the bar and toast say so.
@@ -41,14 +38,7 @@ export function setServerAutoUpdate(enabled: boolean): void {
   useServerAutoUpdate.setState({ enabled });
 }
 
-export type IdleInputs = {
-  sessions: Session[];
-  runningScripts: number;
-  agents: AgentState[];
-  /** From the server: `agents` only holds the tabs this launch has mounted. */
-  ptyAgents: PtyAgent[];
-  quietMs: number;
-};
+export type AgentActivity = { sessions: Session[]; ptyAgents: PtyAgent[]; goals: Goal[] };
 
 // The awaiting states hold a prompt the restart would drop.
 const HELD_STATES = new Set<Session["state"]>(["starting", "awaiting_permission", "awaiting_question"]);
@@ -57,19 +47,12 @@ const HELD_STATES = new Set<Session["state"]>(["starting", "awaiting_permission"
 // can kill it mid-task; one an agent spawned stays `starting` and holds the update until it exits.
 const QUIET_PTY_STATES = new Set<PtyAgentState>(["idle", "exited"]);
 
-export function isServerIdle({
-  sessions,
-  runningScripts,
-  agents,
-  ptyAgents,
-  quietMs,
-}: IdleInputs): boolean {
+/** No agent in progress on the server; scripts, plain terminals and the user's own input don't count. */
+export function isServerIdle({ sessions, ptyAgents, goals }: AgentActivity): boolean {
   return (
-    quietMs >= IDLE_MS &&
-    runningScripts === 0 &&
-    !agents.some((a) => a === "working" || a === "blocked") &&
+    !sessions.some((s) => s.working === true || HELD_STATES.has(s.state)) &&
     ptyAgents.every((a) => QUIET_PTY_STATES.has(a.state)) &&
-    !sessions.some((s) => s.working === true || HELD_STATES.has(s.state))
+    !goals.some((g) => g.status === "running")
   );
 }
 
@@ -79,18 +62,8 @@ export function isReleasePair(serverRelease: string | null, appVersion: string):
   return !serverRelease.includes("+") && !appVersion.includes("+");
 }
 
-let lastActivityAt = Date.now();
-let activeSinceLaunch = false;
-
-/** User input or shell output: the only signal for a command running in a plain terminal. */
-export function noteActivity(): void {
-  lastActivityAt = Date.now();
-  activeSinceLaunch = true;
-}
-
-let idleSince: number | null = null;
-let lastTickAt = Date.now();
 let retryAfter = 0;
+let refusedCheckAfter = 0;
 let announce: string | null = null;
 let appVersion = "";
 
@@ -100,67 +73,54 @@ onServerReconnected(() => {
   announce = null;
 });
 
-async function idleNow(fresh: boolean): Promise<boolean> {
-  const [active, scripts, ptyAgents] = await Promise.all([
+async function connectedServerIdle(): Promise<boolean> {
+  const [active, ptyAgents, goals] = await Promise.all([
     unwrap(commands.listActiveSessions()),
-    unwrap(commands.listRunningScripts()),
     unwrap(commands.listPtyAgents(null)),
+    unwrap(commands.listGoals(null, true)),
   ]);
-  return isServerIdle({
-    sessions: active.map((a) => a.session),
-    runningScripts: scripts.length,
-    agents: Object.values(useMultiplexerStore.getState().agents).map((a) => a.state),
-    ptyAgents,
-    quietMs: fresh ? IDLE_MS : Date.now() - lastActivityAt,
+  // Only a 0.9.6 server says a session between turns is waiting on a background task.
+  const sessions = active.map((a) => ({ ...a.session, working: a.session.working || a.backgroundPending }));
+  return isServerIdle({ sessions, ptyAgents, goals });
+}
+
+/**
+ * A host's download and upload take long enough for an agent to start, and leave its running
+ * server alone, so they go first and the check repeats before anything is stopped.
+ */
+async function idleAfterInstall(host: Host, idle: () => Promise<boolean>): Promise<boolean> {
+  const { state } = await unwrap(commands.inspectHostProvisioning(host));
+  if (state === "ready") return true;
+  await runProvision(host, () => {}).catch((e) => {
+    retryAfter = Date.now() + RETRY_MS;
+    throw e;
   });
+  return (await idle()) && useServerAutoUpdate.getState().enabled;
 }
 
 async function tick(): Promise<void> {
+  const { enabled, updating } = useServerAutoUpdate.getState();
   const reconnect = useReconnectStore.getState();
-  // Intervals stall while the machine sleeps; a lull spanning that gap was never observed.
-  if (Date.now() - lastTickAt > 2 * POLL_MS) idleSince = null;
-  lastTickAt = Date.now();
-  if (useServerAutoUpdate.getState().updating || Date.now() < retryAfter) return;
-  if (!useServerAutoUpdate.getState().enabled || reconnect.lostAt !== null || reconnect.attempting) {
-    idleSince = null;
-    return;
-  }
+  if (!enabled || updating || Date.now() < retryAfter) return;
+  if (reconnect.lostAt !== null || reconnect.attempting) return;
   const status = await unwrap(commands.connectionStatus());
   if (status.state !== "connected") return updateRefusedHost(status);
-  const fresh = !activeSinceLaunch && status.host === null;
-  if (
-    !status.serverOutdated ||
-    !isReleasePair(status.serverRelease, appVersion) ||
-    !(await idleNow(fresh))
-  ) {
-    idleSince = null;
-    return;
-  }
-  idleSince ??= Date.now();
-  // A session between turns reads idle for a moment; only a sustained lull counts.
-  const settle = fresh ? LAUNCH_SETTLE_MS : POLL_MS / 2;
-  if (Date.now() - idleSince < settle) {
-    if (fresh) window.setTimeout(run, settle);
-    return;
-  }
-  log.info("server-auto-update", fresh ? "the server is idle at launch" : "the server is idle");
+  if (!status.serverOutdated || !isReleasePair(status.serverRelease, appVersion)) return;
+  if (!(await connectedServerIdle())) return;
+  if (status.host && !(await idleAfterInstall(status.host, connectedServerIdle))) return;
+  log.info("server-auto-update", "no agent is in progress");
   await updateServer(status.host, status.serverRelease).catch(() => {});
 }
 
-/** A host below this app's minimum leaves the app unusable, so it updates as soon as it idles. */
-async function updateRefusedHost(status: ConnectionStatus): Promise<void> {
-  if (!status.host || status.error?.code !== SERVER_OUTDATED) return;
-  const activity = await unwrap(commands.inspectOutdatedHost(status.host));
-  if (!isReleasePair(activity.serverRelease, appVersion)) return;
-  const idle = isServerIdle({
-    sessions: activity.sessions,
-    runningScripts: activity.runningScripts.length,
-    // Never connected, so nothing on this client can be busy.
-    agents: [],
-    ptyAgents: activity.ptyAgents,
-    quietMs: IDLE_MS,
-  });
-  if (idle) await updateServer(status.host, activity.serverRelease, false).catch(() => {});
+/** A host below this app's minimum leaves the app unusable until it is updated. */
+async function updateRefusedHost({ host, error }: ConnectionStatus): Promise<void> {
+  if (!host || error?.code !== SERVER_OUTDATED || Date.now() < refusedCheckAfter) return;
+  refusedCheckAfter = Date.now() + REFUSED_POLL_MS;
+  const inspect = () => unwrap(commands.inspectOutdatedHost(host));
+  const activity = await inspect();
+  if (!isReleasePair(activity.serverRelease, appVersion) || !isServerIdle(activity)) return;
+  if (!(await idleAfterInstall(host, async () => isServerIdle(await inspect())))) return;
+  await updateServer(host, activity.serverRelease, false).catch(() => {});
 }
 
 /**
@@ -218,27 +178,29 @@ export async function updateServer(
   } finally {
     unwatch();
     useServerAutoUpdate.setState({ updating: false });
-    idleSince = null;
   }
 }
 
+let checking = false;
+let lastFailure = "";
+
 function run(): void {
-  tick().catch((e) => {
-    idleSince = null;
-    log.info("server-auto-update", "idle check failed", e);
-  });
+  if (checking) return;
+  checking = true;
+  tick()
+    .catch((e) => {
+      if (errorMessage(e) !== lastFailure) log.info("server-auto-update", "idle check failed", e);
+      lastFailure = errorMessage(e);
+    })
+    .finally(() => {
+      checking = false;
+    });
 }
 
-/**
- * Updates an outdated server once nothing is running on it, at launch before anyone starts
- * working, or later once the user has stepped away.
- */
+/** Updates an outdated server at the first check that finds no agent in progress on it. */
 export async function startServerAutoUpdate(): Promise<void> {
   // Debug builds flag the server outdated on every rebuild; restarting it would kill the dev server.
   if (import.meta.env.DEV && !import.meta.env.VITE_AUTO_UPDATE_SERVER) return;
-  for (const type of ["keydown", "pointerdown", "wheel"]) {
-    window.addEventListener(type, noteActivity, { capture: true, passive: true });
-  }
   appVersion = await getVersion().catch(() => "");
   run();
   window.setInterval(run, POLL_MS);

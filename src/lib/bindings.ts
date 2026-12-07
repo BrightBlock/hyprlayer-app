@@ -438,6 +438,7 @@ export type ActiveSessionView = {
 	session: Session,
 	workstreamTitle: string,
 	projectPath: string,
+	backgroundPending: boolean,
 };
 
 export type AddReviewCommentRequest = {
@@ -1328,6 +1329,7 @@ export type HostActivity = {
 	sessions: Session[],
 	runningScripts: string[],
 	ptyAgents: PtyAgent[],
+	goals: Goal[],
 };
 
 export type HostProbe = {
