@@ -46,6 +46,7 @@ const session = (stage: StageKey, working: boolean, workstreamId = WS): ActiveSe
   session: { id: `${stage}-${workstreamId}`, workstreamId, stage, state: "running", working } as Session,
   workstreamTitle: "Stack",
   projectPath: "/repo",
+  backgroundPending: false,
 });
 
 const PLAN = 0;

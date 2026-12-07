@@ -18,7 +18,6 @@ import {
 import { useTerminalDrop } from "@/lib/terminal/terminalDrop";
 import { createTerminalEngine, type TerminalEngine } from "@/lib/terminal/terminalEngine";
 import { xtermThemeFromCss } from "@/lib/terminal/terminalTheme";
-import { noteActivity } from "@/features/hosts/serverAutoUpdate";
 
 export function TerminalTab({
   workstreamId,
@@ -67,7 +66,7 @@ export function TerminalTab({
       engine.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
     };
     // Tauri Channels are single-use, including failed attach attempts.
-    const feed = new TerminalFeed(engine, exited, noteActivity, setSizeOwner);
+    const feed = new TerminalFeed(engine, exited, setSizeOwner);
 
     let disposed = false;
     let startFailed = false;
