@@ -159,10 +159,11 @@ kept at `target/linux-release/aur/` — clone the AUR repo and push them by hand
 ## Code signing
 
 **macOS builds are Developer ID–signed and notarized** by `release-local.sh`, so
-first-launch users get no Gatekeeper warning. **Windows is still unsigned**, so
-SmartScreen shows an "unknown publisher" prompt (*More info → Run anyway*). The
-in-app updater is independent of OS code signing — it verifies the separate
-ed25519 signature baked into the app, regardless of Developer ID status.
+first-launch users get no Gatekeeper warning. **Windows is unsigned until the
+signing setup below is done**, so SmartScreen shows an "unknown publisher" prompt
+(*More info → Run anyway*). The in-app updater is independent of OS code signing:
+it verifies the separate ed25519 signature baked into the app, regardless of
+Developer ID status.
 
 ### macOS (Developer ID + notarization)
 
@@ -199,11 +200,73 @@ signs. Verify a cut build with `spctl -a -vvv -t install <app>` and
 > **Back up** both the Developer ID `.p12` (export from Keychain Access) and the
 > notary `.p8` — the `.p8` can only be downloaded once.
 
-### Windows (not yet signed)
+### Windows (Authenticode through Azure Artifact Signing)
 
-Still unsigned. To drop the SmartScreen prompt, add an Authenticode step with an
-EV/OV (or Azure Trusted Signing) certificate to the Windows container leg
-(`scripts/builders/windows/build.sh`), through `osslsigncode` or `jsign`.
+Desktop releases (`scripts/desktop/publish.sh`, see
+[RELEASING-desktop.md](RELEASING-desktop.md)) sign the Windows build with Azure
+Artifact Signing, which Microsoft called Trusted Signing before. Microsoft holds
+the key and issues certificates that last three days, so there is no `.pfx` or USB
+token. `release-local.sh`, the Tauri app's publisher, does not sign.
+
+**One-time Azure setup.** Identity validation takes 1 to 30 business days, so start
+early. The portal steps are Microsoft's
+[quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart).
+
+1. Use a paid Azure subscription (free, trial and sponsored ones are refused).
+   Under *Subscriptions → Resource providers*, register `Microsoft.CodeSigning`.
+2. Create an **Artifact Signing account** (Basic SKU, about $10 a month, billed from
+   creation). Note its region's endpoint, for example
+   `eus.codesigning.azure.net` for East US.
+3. On the account, give yourself the **Artifact Signing Identity Verifier** role.
+4. Under the account's *Identity validation*, request a **Public** validation for
+   BrightBlock and complete it. It asks for a business identifier, a website, two
+   addresses on the company domain and the representative's own ID. Public Trust is
+   open to organizations in the US, Canada, the EU, the UK and a few other
+   countries.
+5. Create a **certificate profile** of type **Public Trust** from that validation
+   (not *Public Trust Test*, which Windows does not trust).
+6. In *Microsoft Entra ID → App registrations*, register an app (for example
+   `hyprlayer-release-signing`), then *Certificates & secrets → New client secret*.
+   The value is shown once. Note the **tenant ID** and **client ID** too, and when
+   the secret expires.
+7. On the certificate profile, give that app the **Artifact Signing Certificate
+   Profile Signer** role.
+
+**On the release Mac.** Store the client secret in the keychain (it prompts for the
+value):
+
+```sh
+security add-generic-password -a "$USER" -s hyprlayer-windows-signing -w
+```
+
+Then export the six variables in the shell that publishes. The secret stays out of
+the repo, the builder image and every command line:
+
+```sh
+export AZURE_TENANT_ID=<tenant id>
+export AZURE_CLIENT_ID=<client id>
+export AZURE_CLIENT_SECRET="$(security find-generic-password -s hyprlayer-windows-signing -w)"
+export HYPRLAYER_SIGNING_ENDPOINT=<region>.codesigning.azure.net
+export HYPRLAYER_SIGNING_ACCOUNT=<account name>
+export HYPRLAYER_SIGNING_PROFILE=<certificate profile name>
+```
+
+With none set, a publish builds Windows unsigned and says so. With only some set it
+stops before building.
+
+**What gets signed** (`scripts/builders/windows/package-desktop.sh`, with `jsign` in
+a builder container of its own, the only one that gets these variables): `Hyprlayer.exe` and `hyprlayer-server.exe` first, then the
+uninstaller as `makensis` writes it, then the setup exe. The release's standalone
+Windows server is the same signed file. The updater's ed25519 signature is made
+afterwards, over the signed setup exe. Every signature carries an RFC 3161
+timestamp, so it outlives its certificate.
+
+**Test it before a release** with `scripts/desktop/publish.sh --dry-run` and the
+variables set: the rehearsal signs and publishes nothing. On a Windows machine,
+`Get-AuthenticodeSignature <setup.exe>` should report `Valid`.
+
+Signing does not clear SmartScreen at once. Microsoft builds reputation from
+downloads, which can take several weeks.
 
 ### Linux (no OS signing)
 

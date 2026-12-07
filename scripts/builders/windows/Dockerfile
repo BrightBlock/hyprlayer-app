@@ -8,13 +8,19 @@ ARG LLVM_VERSION=19
 ARG NODE_VERSION=24.21.0
 ARG PNPM_VERSION=12.26.0
 ARG CARGO_XWIN_VERSION=0.23.1
+ARG JSIGN_VERSION=7.6
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" nsis curl xz-utils \
+      "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" nsis curl xz-utils default-jre-headless \
  && rm -rf /var/lib/apt/lists/*
 # The unversioned clang-cl, lld-link, llvm-rc and llvm-lib exist only here.
 ENV PATH=/usr/lib/llvm-$LLVM_VERSION/bin:$PATH
+
+# Authenticode for the desktop installer (scripts/desktop/sign-windows.sh); signtool runs only on Windows.
+RUN curl -fsSL -o /opt/jsign.jar \
+      "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar" \
+ && echo "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5  /opt/jsign.jar" | sha256sum -c -
 
 RUN arch="$(dpkg --print-architecture | sed 's/amd64/x64/')" \
  && file="node-v$NODE_VERSION-linux-$arch.tar.xz" \
@@ -54,4 +60,5 @@ ENV PATH=/opt/zig:$PATH
 
 COPY build.sh /usr/local/bin/hyprlayer-build
 COPY build-desktop.sh /usr/local/bin/hyprlayer-build-desktop
+COPY package-desktop.sh /usr/local/bin/hyprlayer-package-desktop
 ENTRYPOINT ["bash", "/usr/local/bin/hyprlayer-build"]
