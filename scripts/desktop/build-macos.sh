@@ -83,12 +83,16 @@ codesign --force "${SIGN[@]}" "$APP/Contents/MacOS/hyprlayer-server"
 codesign --force "${SIGN[@]}" "$APP"
 codesign --verify --deep --strict "$APP"
 
+notarize() {
+  xcrun notarytool submit "$1" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
+    --issuer "$APPLE_API_ISSUER" --wait
+}
+
 if [[ $NOTARIZE == 1 ]]; then
   step "Notarizing (several minutes)"
   ZIP="$(mktemp -d)/app.zip"
   ditto -c -k --keepParent "$APP" "$ZIP"
-  xcrun notarytool submit "$ZIP" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
-    --issuer "$APPLE_API_ISSUER" --wait
+  notarize "$ZIP"
   xcrun stapler staple "$APP"
   rm -rf "$(dirname "$ZIP")"
 fi
@@ -115,6 +119,14 @@ ln -s /Applications "$STAGE/Applications"
 hdiutil create -quiet -volname "$PRODUCT_NAME" -srcfolder "$STAGE" -ov -format UDZO "$OUT/$DMG"
 rm -rf "$STAGE"
 [[ $ADHOC == 1 ]] || codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$OUT/$DMG"
+# The dmg needs a ticket of its own: the app's does not cover the file a user downloads.
+if [[ $NOTARIZE == 1 ]]; then
+  step "Notarizing the disk image (several minutes)"
+  notarize "$OUT/$DMG"
+  xcrun stapler staple "$OUT/$DMG"
+  xcrun stapler validate "$OUT/$DMG"
+  spctl -a -vv -t open --context context:primary-signature "$OUT/$DMG"
+fi
 
 # The bundle's own signed copy is the published server asset: byte-identical to what the app runs.
 cp "$APP/Contents/MacOS/hyprlayer-server" "$OUT/hyprlayer-server-$TRIPLE"
