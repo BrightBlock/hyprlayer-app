@@ -190,19 +190,18 @@ fn gpui_updates() {
     let opened = open_settings(&mut shell);
     let d = shell.dump();
     j.guard(
-        "General's Updates card says what is running, that it is up to date, and why stable waits",
+        "General’s Updates card says it is up to date, and why stable waits",
         opened
-            && card(&d)["running"] == json!(format!("Running {RUNNING} (Dev)"))
             && card(&d)["status"] == json!("Up to date")
             && card(&d)["ahead"] == json!(ahead)
             && painted(&d, "settings:updates:ahead")
-            && painted(&d, "settings:updates:channel:stable")
+            && painted(&d, "settings:updates:channel")
             && !painted(&d, "settings:updates:offer"),
         json!({ "card": card(&d) }),
     );
 
     j.step("switching to the Dev channel saves it and offers rc.2");
-    let clicked = shell.click("settings:updates:channel:rc");
+    let clicked = choose(&mut shell, "rc");
     let (offered, d) = shell.wait(SETTLE, |d| {
         checked(d, "rc") && updates(d)["offer"]["version"] == json!("0.10.0-rc.2")
     });
@@ -238,7 +237,7 @@ fn gpui_updates() {
     shell.click("toast:dismiss");
 
     j.step("back on stable there is no offer, and the Dev build stays installed");
-    let clicked = shell.click("settings:updates:channel:stable");
+    let clicked = choose(&mut shell, "stable");
     let (back, d) = shell.wait(SETTLE, |d| checked(d, "stable"));
     let file = channel_file(&shell, "stable");
     j.guard(
@@ -253,7 +252,7 @@ fn gpui_updates() {
     );
 
     j.step("a relaunch keeps the channel and does not announce rc.2 again");
-    shell.click("settings:updates:channel:rc");
+    choose(&mut shell, "rc");
     let (rc, _) = shell.wait(SETTLE, |d| checked(d, "rc"));
     let saved = channel_file(&shell, "rc") == json!({ "channel": "rc" });
     let mut shell = shell.reopen_as(
@@ -317,7 +316,7 @@ fn gpui_updates() {
             && card(&d)["package"]
                 == json!({ "name": "hyprlayer-desktop-rc-bin", "switch": "paru -S hyprlayer-desktop-bin" })
             && painted(&d, "settings:updates:switch")
-            && !painted(&d, "settings:updates:channel:rc"),
+            && !painted(&d, "settings:updates:channel"),
         json!({ "package": card(&d)["package"] }),
     );
     j.guard(
@@ -357,7 +356,7 @@ fn gpui_updates() {
 
     j.step("on the Dev channel it offers the update, and installs it from the toast");
     open_settings(&mut shell);
-    shell.click("settings:updates:channel:rc");
+    choose(&mut shell, "rc");
     shell.wait(SETTLE, |d| {
         checked(d, "rc") && !updates(d)["offer"].is_null()
     });
@@ -437,4 +436,12 @@ fn ask(shell: &mut Shell, title: &str) -> (bool, Value) {
     let sent = shell.action("hyprlayer::CheckForUpdates");
     let (shown, d) = shell.wait(SETTLE, |d| d["shell"]["toast"]["message"] == json!(title));
     (sent && shown, d)
+}
+
+/// Opens the channel dropdown and picks `channel`.
+fn choose(shell: &mut Shell, channel: &str) -> bool {
+    let option = format!("settings:updates:channel:{channel}");
+    shell.click("settings:updates:channel")
+        && shell.wait(SETTLE, |d| painted(d, &option)).0
+        && shell.click(&option)
 }

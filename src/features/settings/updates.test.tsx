@@ -49,23 +49,27 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const dev = () => screen.getByRole("radio", { name: "Dev" });
-const stable = () => screen.getByRole("radio", { name: "Stable" });
+const picker = () => screen.getByRole("button", { name: "Release channel" });
+
+function choose(name: "Stable" | "Dev") {
+  fireEvent.click(picker());
+  fireEvent.click(screen.getByRole("option", { name }));
+}
 
 describe("the update channel picker", () => {
   it("saves Dev as rc and offers what the check then finds", async () => {
     m.checkForUpdate.mockResolvedValue(ok({ version: "0.10.0-rc.1", packages: null }));
     render(<UpdatesCard />);
-    fireEvent.click(dev());
+    choose("Dev");
     await screen.findByText("0.10.0-rc.1 available");
     expect(m.setReleaseChannel).toHaveBeenCalledWith("rc");
-    expect(dev().getAttribute("aria-checked")).toBe("true");
+    expect(picker().textContent).toContain("Dev");
   });
 
   it("drops the Dev offer on the way back to Stable", async () => {
     useUpdate.setState({ channel: "rc", pendingVersion: "0.10.0-rc.1" });
     render(<UpdatesCard />);
-    fireEvent.click(stable());
+    choose("Stable");
     await screen.findByText(/Up to date/);
     expect(useUpdate.getState().pendingVersion).toBeNull();
     await useUpdate.getState().install();

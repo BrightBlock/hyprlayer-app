@@ -278,6 +278,16 @@ pub async fn list_pty_agents(
         .map_err(AppError::from)
 }
 
+/// Restarts the agents a server swap ended while idle; returns the ones that came back.
+#[tauri::command]
+#[specta::specta]
+pub async fn resume_pty_agents(
+    state: State<'_, AppState>,
+    before: Vec<PtyAgent>,
+) -> CmdResult<Vec<String>> {
+    crate::supervisor::resume_swapped_agents(&*state.client()?, &before).await
+}
+
 /// Restarts another session's agent in place; `false` when the server can't.
 #[tauri::command]
 #[specta::specta]
