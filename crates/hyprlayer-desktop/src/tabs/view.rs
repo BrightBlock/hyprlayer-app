@@ -237,7 +237,6 @@ pub(crate) struct SplitFrom {
 }
 
 const GLIDE: Duration = Duration::from_millis(300);
-const FRAME: Duration = Duration::from_millis(16);
 
 /// A tab strip's scroll in flight, as `scrollBy` and `scrollIntoView` glide it.
 #[derive(Clone, Copy)]
@@ -358,38 +357,37 @@ impl Navigation {
         }
     }
 
-    /// Steps every gliding strip on a frame timer, on the executor's clock; it ends with them.
-    pub(crate) fn drive_glides(&mut self, cx: &mut Context<Self>) {
-        if self.tab_glides.is_some() {
+    /// Steps every gliding strip once per frame, so a 165 Hz display glides at 165 Hz; it ends with them.
+    pub(crate) fn drive_glides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_glides {
             return;
         }
-        self.tab_glides = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(FRAME).await;
+        self.tab_glides = true;
+        self.glide_frame(window, cx);
+    }
+
+    fn glide_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |this, window, cx| {
             let now = cx.background_executor().now();
             // Steps the offsets here, not in render, which a clamped offset would loop.
-            let going = this.update(cx, |this, cx| {
-                let going = (this.tab_scroll.values_mut()).fold(false, |going, s| {
-                    let Some(glide) = s.glide else {
-                        return going;
-                    };
-                    let (x, arrived) = glide.at(now);
-                    let y = s.handle.offset().y;
-                    s.handle.set_offset(gpui::point(gpui::px(x), y));
-                    if arrived {
-                        s.glide = None;
-                    }
-                    going || !arrived
-                });
-                if !going {
-                    this.tab_glides = None;
+            let going = (this.tab_scroll.values_mut()).fold(false, |going, s| {
+                let Some(glide) = s.glide else {
+                    return going;
+                };
+                let (x, arrived) = glide.at(now);
+                let y = s.handle.offset().y;
+                s.handle.set_offset(gpui::point(gpui::px(x), y));
+                if arrived {
+                    s.glide = None;
                 }
-                cx.notify();
-                going
+                going || !arrived
             });
-            if !going.unwrap_or(false) {
-                break;
+            match going {
+                true => this.glide_frame(window, cx),
+                false => this.tab_glides = false,
             }
-        }));
+            cx.notify();
+        });
     }
 
     /// `addShellToPane`: a new agent tab in `pane`, a PTY of `engine`'s or else a native chat.
@@ -838,7 +836,7 @@ impl Navigation {
             }
             let handle = scroller.handle.clone();
             if glides {
-                self.drive_glides(cx);
+                self.drive_glides(window, cx);
             }
             handle
         };
@@ -1007,7 +1005,7 @@ impl Navigation {
                         .hover(move |s| s.text_color(t.ink))
                         // It sits over the pills, which must not take the click as a select.
                         .occlude()
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             let start = cx.background_executor().now();
                             let Some(s) = this.tab_scroll.get_mut(&at) else {
@@ -1021,7 +1019,7 @@ impl Navigation {
                             let to = (base + if back { step } else { -step })
                                 .clamp(-f32::from(h.max_offset().x), 0.0);
                             s.glide = Some(Glide { from, to, start });
-                            this.drive_glides(cx);
+                            this.drive_glides(window, cx);
                         }))
                         .child(icon(key, Size::Md)),
                 )

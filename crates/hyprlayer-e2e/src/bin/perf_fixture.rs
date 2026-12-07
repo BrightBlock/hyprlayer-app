@@ -18,6 +18,7 @@ mod fixture {
     use hyprlayer_core::{Harness, SessionEvent, Stage};
     use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
     use hyprlayer_e2e::{json, text, Journey, Sandbox, Server};
+    use hyprlayer_proto::Features;
     use hyprlayer_server::streams::{
         SessionEvents, SessionFrame, StreamRequest, StreamResponse, StreamStartOpts,
     };
@@ -25,6 +26,10 @@ mod fixture {
     const IO: Duration = Duration::from_secs(120);
     const STEPS_PER_TURN: usize = 125;
     const TERMINALS: usize = 4;
+    const RAW: Features = Features {
+        screen_frames: false,
+        ..Features::ALL
+    };
 
     /// Replays `<sandbox>/turn.jsonl` for every message it reads; PERF_STREAM paces text deltas instead.
     const FAKE_CLAUDE: &str = r#"#!/bin/sh
@@ -175,10 +180,12 @@ done
             }
         }
 
-        // Held open: a terminal's stream is what keeps its end of the pty attached.
+        // Opened on a raw connection and held without reading: the server stops at the stream's
+        // window, so the fixture is never a second viewer whose frames the measured client pays for.
+        let opener = server.connect_announcing(RAW).await;
         let mut terminals = Vec::new();
         for _ in 0..TERMINALS {
-            let (id, _, stream) = desktop
+            let (id, _, stream) = opener
                 .terminal_open_stream(ws.clone(), 200, 50)
                 .await
                 .expect("terminal_open");
@@ -199,10 +206,6 @@ done
             "terminals": terminals.iter().map(|(id, _)| id).collect::<Vec<_>>(),
         });
         println!("{report}");
-        // Drain the terminals so their rings don't back up while the clients measure.
-        for (_, mut stream) in terminals {
-            tokio::spawn(async move { while stream.recv().await.is_some() {} });
-        }
         // The harness ends the fixture by creating this file, so the server stops with it.
         let stop = sandbox.root.join("stop");
         while !stop.exists() {

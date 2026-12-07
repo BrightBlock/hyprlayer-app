@@ -1,0 +1,13 @@
+{
+  "name": "cat",
+  "version": 1,
+  "steps": [
+    { "do": "first_interactive" },
+    { "do": "open_transcript" },
+    { "do": "open_terminal" },
+    { "do": "settle", "secs": 5, "phase": "settled" },
+    { "do": "rpc", "samples": 200 },
+    { "do": "terminal", "name": "seq", "command": "seq 1 3000000" },
+    { "do": "terminal", "name": "cat", "command": "cat $BIGFILE" }
+  ]
+}
