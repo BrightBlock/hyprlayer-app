@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Failure modes of a quiet server update, written before the code (1-6 and 19-22 here;
+// Failure modes of a quiet server update, written before the code (1-6 and 19-25 here;
 // 7-8 and 15 in HostsDialog.test.tsx; 9-10 in statusBarState.test.ts; 10-12 and 16 in
 // StatusBar.test.tsx; 13-14 in hosts.test.ts and ServersSettings.test.tsx; 17-18 in
 // ServerDisconnectedNotice.test.tsx):
@@ -26,9 +26,13 @@
 // 20. The launch path skips its re-check and restarts a session caught between two queued turns.
 // 21. The launch path outlives input or terminal output, restarting under someone already working.
 // 22. The launch path updates a remote host, whose install outlasts the moment nobody is working.
+// 23. A terminal agent whose tab this launch has not mounted is working, and the restart kills it.
+// 24. The server's agents cannot be read, and the update goes ahead as if there were none.
+// 25. A refused host's working terminal agent is killed by its unattended update.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppError, Session } from "@/lib/bindings";
+import type { PtyAgent, PtyAgentState } from "@/lib/domain/agentControl";
 import { IDLE_MS, isReleasePair, isServerIdle, type IdleInputs } from "./serverAutoUpdate";
 
 const b = vi.hoisted(() => ({
@@ -36,6 +40,8 @@ const b = vi.hoisted(() => ({
   connectionStatus: vi.fn(),
   listActiveSessions: vi.fn(),
   listRunningScripts: vi.fn(),
+  listPtyAgents: vi.fn(),
+  inspectOutdatedHost: vi.fn(),
 }));
 vi.mock("@/lib/bindings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/bindings")>();
@@ -66,7 +72,18 @@ const session = (patch: Partial<Session>): Session => ({
   ...patch,
 });
 
-const QUIET: IdleInputs = { sessions: [], runningScripts: 0, agents: [], quietMs: IDLE_MS };
+const ptyAgent = (state: PtyAgentState): PtyAgent => ({
+  terminalId: "t",
+  workstreamId: "w",
+  engineId: "claude",
+  state,
+  providerSessionId: null,
+  activity: null,
+  lastReply: null,
+  hooked: true,
+});
+
+const QUIET: IdleInputs = { sessions: [], runningScripts: 0, agents: [], ptyAgents: [], quietMs: IDLE_MS };
 
 describe("isServerIdle", () => {
   it("is idle with nothing running and no recent input", () => {
@@ -94,6 +111,17 @@ describe("isServerIdle", () => {
 
   it.each(["working", "blocked"] as const)("is busy while a terminal agent is %s", (state) => {
     expect(isServerIdle({ ...QUIET, agents: ["idle", state] })).toBe(false);
+  });
+
+  it.each(["starting", "working", "awaiting_permission", "awaiting_question"] as const)(
+    "is busy while the server has a %s agent no tab here is bound to",
+    (state) => {
+      expect(isServerIdle({ ...QUIET, ptyAgents: [ptyAgent("idle"), ptyAgent(state)] })).toBe(false);
+    },
+  );
+
+  it.each(["idle", "exited"] as const)("is idle with only an %s terminal agent on the server", (state) => {
+    expect(isServerIdle({ ...QUIET, ptyAgents: [ptyAgent(state)] })).toBe(true);
   });
 
   it("is busy while the user has touched the app recently", () => {
@@ -252,7 +280,44 @@ describe("startServerAutoUpdate", () => {
     b.connectionStatus.mockResolvedValue(ok(outdated));
     b.listActiveSessions.mockResolvedValue(ok([]));
     b.listRunningScripts.mockResolvedValue(ok([]));
+    b.listPtyAgents.mockResolvedValue(ok([]));
     b.restartServer.mockResolvedValue(ok(null));
+  });
+
+  it("spares a working terminal agent this launch has not mounted", async () => {
+    b.listPtyAgents.mockResolvedValue(ok([ptyAgent("working")]));
+    await update.startServerAutoUpdate();
+    await vi.advanceTimersByTimeAsync(update.LAUNCH_SETTLE_MS * 5);
+    expect(b.listPtyAgents).toHaveBeenCalledWith(null);
+    expect(b.restartServer).not.toHaveBeenCalled();
+  });
+
+  it("skips the update when the server's agents cannot be read", async () => {
+    b.listPtyAgents.mockResolvedValue({
+      status: "error",
+      error: { code: "server_unavailable", message: "No answer.", remedy: null },
+    });
+    await update.startServerAutoUpdate();
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+    expect(b.listPtyAgents).toHaveBeenCalled();
+    expect(b.restartServer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["working", 0],
+    ["idle", 1],
+  ] as const)("updates a refused host with a %s terminal agent %i times", async (state, updates) => {
+    const host = { destination: "buildbox", label: "Buildbox" };
+    b.connectionStatus.mockResolvedValue(
+      ok({ ...outdated, state: "disconnected", host, error: { code: "remote_server_outdated", message: "", remedy: null } }),
+    );
+    b.inspectOutdatedHost.mockResolvedValue(
+      ok({ serverRelease: "0.8.10", sessions: [], runningScripts: [], ptyAgents: [ptyAgent(state)] }),
+    );
+    await update.startServerAutoUpdate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.inspectOutdatedHost).toHaveBeenCalled();
+    expect(install.runUpdate).toHaveBeenCalledTimes(updates);
   });
 
   afterEach(() => {
