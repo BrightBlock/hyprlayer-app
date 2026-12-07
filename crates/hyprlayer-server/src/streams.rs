@@ -1346,7 +1346,7 @@ async fn forward_frames(
     loop {
         // History still owed follows as fast as the link takes it, as raw output would.
         if let Some(at) = sent_at.filter(|_| !owed) {
-            if !live.changed().await {
+            if !frames.holding() && !live.changed().await {
                 return "the terminal closed";
             }
             tokio::time::sleep_until(at + FRAME_INTERVAL).await;
@@ -1415,7 +1415,7 @@ async fn forward_frames(
         if rendered.is_some() {
             frames.commit();
         }
-        owed = rendered.is_some() && frames.catching_up();
+        owed = rendered.is_some() && frames.catching_up() && !frames.holding();
         sent_at = Some(Instant::now());
         if exited.is_some() {
             return "the terminal exited";
