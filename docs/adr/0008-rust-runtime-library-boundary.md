@@ -343,7 +343,7 @@ own updater, fetches the release manifests and the installer by shelling out to 
 provisioning does. It updates the client, not the server, so it belongs to no core service and
 cannot go through `ProviderHttp`: the server may be remote, and a client that needs its server
 to update itself cannot recover from a broken server. It takes https only, plus http to a
-loopback test server when a debug or `drive-bridge` build points it at one, and it trusts
+loopback test server when `HYPRLAYER_UPDATE_BASE` points it at one, and it trusts
 nothing it downloads until `minisign-verify` checks it against the Tauri updater's key.)*
 
 **Core.** No `tauri::` or `tauri_specta::` imports in `hyprlayer-core` or

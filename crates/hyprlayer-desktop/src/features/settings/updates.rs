@@ -139,10 +139,7 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
         };
         ui::segmented_with(
             &format!("{ID}:channel"),
-            &[
-                ("stable", "Stable", busy),
-                ("rc", "Dev", busy),
-            ],
+            &[("stable", "Stable", busy), ("rc", "Dev", busy)],
             value,
             pick(move |v, _, cx| {
                 let channel = match v {

@@ -459,9 +459,8 @@ ever installs an older version.
 
 From 0.9.4 a release build reads `HYPRLAYER_UPDATE_BASE`: a folder holding
 `latest.json`, `rc.json` and `changelog.json`, over https, or over http on this
-machine only. Downloads are still checked against the built-in minisign key. The
-desktop client reads the same variable only in debug and `drive-bridge`
-builds.
+machine only. The desktop client reads the same variable, packaged builds
+included. Downloads are still checked against the built-in minisign key.
 
 Consequence for the 0.5.6–0.5.7 AppImage users: they'll stop being offered
 updates and need to reinstall from a package once. That's the whole migration.
