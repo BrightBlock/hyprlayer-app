@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 use gpui::{
     canvas, fill, font, linear_color_stop, linear_gradient, point, quad, size, App, Background,
     BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, CursorStyle, DispatchPhase,
-    Edges, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Render, RenderImage,
-    Rgba, ScrollEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun,
-    WeakEntity, Window,
+    Edges, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Render, RenderImage, Rgba,
+    ScrollEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun, WeakEntity,
+    Window,
 };
 use hyprlayer_ui::fonts::SANS;
 use hyprlayer_ui::theme::{tokens, Nebula, Tokens};
@@ -25,14 +25,13 @@ use serde_json::{json, Value};
 
 use super::graph::{self, clamp_to_stage, control, Fit, Layout, Point, Tone, View};
 use super::model::Graph;
+use crate::idle;
 use crate::navigation::Navigation;
 
 const FADE: Duration = Duration::from_millis(160);
 const PULSE: Duration = Duration::from_millis(2800);
 /// The hub's pulse frames, capped as layer 1's dots are.
 const PULSE_FPS: f32 = 30.0;
-/// How long the hub keeps pulsing after the last key or pointer input.
-const PULSE_IDLE: Duration = Duration::from_secs(10);
 /// WebKit's pixels per wheel line.
 const WHEEL_LINE: f32 = 40.0;
 /// `kgf-bg` reaches the surface at 0.42: the ellipse it paints, in stage units.
@@ -70,7 +69,7 @@ enum Ring {
 /// When the ring rests: at the end of the loop running as input or focus stopped, where it has
 /// faded out, so stopping never snaps. A loop that starts after that still runs once.
 fn rests_at(origin: Instant, last_input: Instant, blurred: Option<Instant>) -> Instant {
-    let idle = last_input + PULSE_IDLE;
+    let idle = last_input + idle::AFTER;
     let quiet = blurred.map_or(idle, |at| at.min(idle));
     let loops = quiet.saturating_duration_since(origin).as_nanos() / PULSE.as_nanos() + 1;
     origin + PULSE * u32::try_from(loops).unwrap_or(u32::MAX)
@@ -842,9 +841,10 @@ impl Frame {
     }
 
     fn listen(self, g: Geom, hitbox: &Hitbox, targets: Arc<Vec<Target>>, window: &mut Window) {
-        wake_on::<MouseMoveEvent>(&self.this, window);
-        wake_on::<MouseDownEvent>(&self.this, window);
-        wake_on::<ScrollEvent>(&self.this, window);
+        let this = self.this.clone();
+        idle::on_pointer(window, move |cx| {
+            let _ = this.update(cx, |k, cx| k.wake(cx));
+        });
         let over = {
             let hitbox = hitbox.clone();
             move |p: gpui::Point<Pixels>, window: &Window| hitbox.is_hovered_at(p, window)
@@ -899,16 +899,6 @@ impl Frame {
             }
         });
     }
-}
-
-/// Pointer input anywhere in the window keeps the hub pulsing, even where something else takes it.
-fn wake_on<E: MouseEvent>(this: &WeakEntity<KnowledgeGraph>, window: &mut Window) {
-    let this = this.clone();
-    window.on_mouse_event(move |_: &E, phase, window, cx| {
-        if phase == DispatchPhase::Capture && window.is_window_active() {
-            let _ = this.update(cx, |k, cx| k.wake(cx));
-        }
-    });
 }
 
 const EDGE_PIECES: u32 = 12;

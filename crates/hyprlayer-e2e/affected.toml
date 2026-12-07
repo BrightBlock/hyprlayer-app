@@ -15,6 +15,7 @@
 "crates/hyprlayer-desktop/src/shell.rs" = ["@gpui"]
 "crates/hyprlayer-desktop/src/keymap.rs" = ["@gpui"]
 "crates/hyprlayer-desktop/src/lib.rs" = ["@gpui"]
+"crates/hyprlayer-desktop/src/idle.rs" = ["@gpui"]
 "crates/hyprlayer-desktop/Cargo.toml" = ["@gpui"]
 "crates/hyprlayer-desktop/src/desktop.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/navigation/*" = ["@window"]

@@ -54,6 +54,7 @@ pub fn init(cx: &mut App) {
         log::error!("could not register the embedded fonts: {e}");
     }
     gpui_component::init(cx);
+    crate::idle::init(cx);
     cx.set_global(hyprlayer_ui::copy::Copier(std::rc::Rc::new(|text, cx| {
         crate::effects::run(crate::effects::Effect::Copy { text }, cx)
     })));

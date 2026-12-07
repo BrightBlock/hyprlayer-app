@@ -251,6 +251,7 @@ impl Desktop {
                 crate::features::system::notifications::set_window_active(active, cx);
                 if active {
                     crate::notify::window_focused();
+                    crate::idle::wake_caret(cx);
                 }
                 this.connection.update(cx, |c, cx| {
                     c.set_foreground(active);
@@ -472,6 +473,7 @@ impl Desktop {
             "watches": self.watch.read(cx).sends(),
             "painted": painted,
             "renders": self.renders,
+            "caretBlinks": !gpui_component::Theme::global(cx).cursor_blink.is_steady(),
             "effects": crate::effects::dump(cx),
             "shell": self.navigation.read(cx).dump(cx),
             "tour": self.tour.read(cx).dump(cx),
@@ -516,6 +518,7 @@ fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
         .bg(t.surface)
         .text_color(t.ink)
         .typed(Type::Body)
+        .child(crate::idle::caret_watch())
 }
 
 impl Render for Desktop {

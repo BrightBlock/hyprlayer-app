@@ -91,6 +91,20 @@
       "guards": [
         {
           "evidence": {
+            "key": true,
+            "pointer": true,
+            "rested": true
+          },
+          "guard": "the idle caret holds steady, and the pointer and a key each set it blinking",
+          "ok": true
+        }
+      ],
+      "step": "ten seconds without input and the composer's caret stops blinking; the pointer or a key sets it blinking again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "redraws": 0,
             "rows": 4,
             "spinner": true,
