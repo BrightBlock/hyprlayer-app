@@ -160,6 +160,33 @@ export function onAgentTerminalBack(
   return listen(backListeners, workstreamId, shellId, listener);
 }
 
+const heldExits = new Set<string>();
+
+/** A server swap will end these terminals and bring them back, so their tabs say nothing yet. */
+export function holdExits(terminalIds: string[]): void {
+  for (const id of terminalIds) heldExits.add(id);
+}
+
+export function isExitHeld(terminalId: string): boolean {
+  return heldExits.has(terminalId);
+}
+
+/** The swap is over: a resumed terminal's tab starts over, and any other that ended says so. */
+export function releaseExits(resumed: string[]): void {
+  const held = new Set(heldExits);
+  heldExits.clear();
+  for (const rt of runtimes.values()) {
+    const id = rt.terminalId;
+    if (!id || !held.has(id)) continue;
+    if (resumed.includes(id)) {
+      rt.exited = false;
+      backListeners.get(rt.key)?.forEach((fn) => fn(id));
+    } else if (rt.exited) {
+      goneListeners.get(rt.key)?.forEach((fn) => fn(id));
+    }
+  }
+}
+
 /** A hooked agent holds no stream, so its exit arrives as a state; `/clear` reports `exited`, then a live one. */
 export function onPtyAgentChanged(a: PtyAgent): void {
   for (const rt of runtimes.values()) {
