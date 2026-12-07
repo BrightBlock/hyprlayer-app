@@ -151,6 +151,105 @@
         }
       ],
       "step": "an AUR release candidate install shows its package as the channel"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "toast": "This build doesn’t check for updates"
+          },
+          "guard": "the toast says so, and no manifest is read",
+          "ok": true
+        }
+      ],
+      "step": "Check for Updates on a build with no install source says it never checks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "toast": {
+              "action": null,
+              "bad": false,
+              "body": "Stable is 0.9.4. You’ll move to stable at the first stable release above 0.10.0-rc.1. Nothing was uninstalled.",
+              "left": 5,
+              "message": "You’re up to date",
+              "tone": "ok"
+            }
+          },
+          "guard": "a fresh read of latest.json answers",
+          "ok": true
+        }
+      ],
+      "step": "Check for Updates on stable says it is up to date, and why stable waits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "toast": {
+              "action": "Restart to update",
+              "bad": false,
+              "body": "",
+              "left": null,
+              "message": "Hyprlayer 0.10.0-rc.2 is available",
+              "tone": "ok"
+            }
+          },
+          "guard": "the menu answers again for a version already announced, with Restart to update",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "install": {
+              "failed": "update_install_failed"
+            },
+            "toast": {
+              "action": "Open Settings",
+              "bad": true,
+              "body": "The update could not be installed: this copy is not running from an app bundle",
+              "left": null,
+              "message": "The update didn’t install",
+              "tone": "bad"
+            }
+          },
+          "guard": "a copy outside an app bundle cannot swap itself, and the toast says why",
+          "ok": true
+        }
+      ],
+      "step": "on the release candidate channel it offers the update, and installs it from the toast"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "install": "downloading",
+            "toast": {
+              "action": "Open Settings",
+              "bad": false,
+              "body": "It restarts when the update is installed.",
+              "left": null,
+              "message": "Hyprlayer is updating",
+              "tone": "ok"
+            }
+          },
+          "guard": "no second Restart to update, and no new check",
+          "ok": true
+        }
+      ],
+      "step": "Check for Updates during an install says it is updating"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "action": "Open Settings"
+          },
+          "guard": "the error carries its remedy and a way to Settings",
+          "ok": true
+        }
+      ],
+      "step": "a check that cannot reach the site says what to do"
     }
   ]
 }

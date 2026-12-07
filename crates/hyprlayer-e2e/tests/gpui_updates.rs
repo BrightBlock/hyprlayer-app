@@ -70,6 +70,10 @@ async fn site() -> (String, Served) {
                 let head = String::from_utf8_lossy(&buf[..read]);
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
                 *counts.lock().unwrap().entry(path.clone()).or_default() += 1;
+                // A download that never answers holds the install under way.
+                if path.starts_with("/updates/assets/") {
+                    std::future::pending::<()>().await;
+                }
                 let response = match routes.get(path.as_str()) {
                     Some(body) => format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -323,6 +327,114 @@ fn gpui_updates() {
     );
     shell.quit();
 
+    j.step("Check for Updates on a build with no install source says it never checks");
+    let before = reads(&served, "latest.json");
+    let mut shell = Shell::open_as(&io, &sandbox, "dev", |c| c);
+    let (said, d) = ask(&mut shell, "This build doesn’t check for updates");
+    j.guard(
+        "the toast says so, and no manifest is read",
+        said && reads(&served, "latest.json") == before,
+        json!({ "toast": d["shell"]["toast"]["message"] }),
+    );
+    shell.quit();
+
+    j.step("Check for Updates on stable says it is up to date, and why stable waits");
+    let mut shell = Shell::open_as(
+        &io,
+        &sandbox,
+        "menu",
+        installed(&base, InstallSource::MacApp),
+    );
+    shell.wait(SETTLE, |d| checked(d, "stable"));
+    let before = reads(&served, "latest.json");
+    let (said, d) = ask(&mut shell, "You’re up to date");
+    j.guard(
+        "a fresh read of latest.json answers",
+        said && d["shell"]["toast"]["body"] == json!(ahead)
+            && reads(&served, "latest.json") == before + 1,
+        json!({ "toast": d["shell"]["toast"] }),
+    );
+
+    j.step("on the release candidate channel it offers the update, and installs it from the toast");
+    open_settings(&mut shell);
+    shell.click("settings:updates:channel:rc");
+    shell.wait(SETTLE, |d| {
+        checked(d, "rc") && !updates(d)["offer"].is_null()
+    });
+    shell.click("toast:dismiss");
+    let (said, d) = ask(&mut shell, "Hyprlayer 0.10.0-rc.2 is available");
+    j.guard(
+        "the menu answers again for a version already announced, with Restart to update",
+        said && d["shell"]["toast"]["action"] == json!("Restart to update"),
+        json!({ "toast": d["shell"]["toast"] }),
+    );
+    let clicked = shell.click("toast:action");
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["toast"]["message"] == json!("The update didn’t install")
+    });
+    j.guard(
+        "a copy outside an app bundle cannot swap itself, and the toast says why",
+        clicked
+            && failed
+            && d["shell"]["toast"]["body"]
+                == json!("The update could not be installed: this copy is not running from an app bundle")
+            && updates(&d)["install"] == json!({ "failed": "update_install_failed" }),
+        json!({ "toast": d["shell"]["toast"], "install": updates(&d)["install"] }),
+    );
+    shell.quit();
+
+    j.step("Check for Updates during an install says it is updating");
+    let nsis = installed(&base, InstallSource::Nsis);
+    let mut shell = Shell::open_as(&io, &sandbox, "nsis", |c| {
+        update::channel::save(&c.paths.config, ReleaseChannel::Rc).expect("save the channel");
+        nsis(c)
+    });
+    shell.wait(SETTLE, |d| {
+        checked(d, "rc") && !updates(d)["offer"].is_null()
+    });
+    // The launch check's toast has the same title, with Open Settings as its action.
+    shell.click("toast:dismiss");
+    ask(&mut shell, "Hyprlayer 0.10.0-rc.2 is available");
+    let clicked = shell.click("toast:action");
+    let (downloading, _) = shell.wait(SETTLE, |d| updates(d)["install"] == json!("downloading"));
+    let before = reads(&served, "latest.json");
+    let (said, d) = ask(&mut shell, "Hyprlayer is updating");
+    j.guard(
+        "no second Restart to update, and no new check",
+        clicked
+            && downloading
+            && said
+            && d["shell"]["toast"]["action"] == json!("Open Settings")
+            && reads(&served, "latest.json") == before,
+        json!({ "toast": d["shell"]["toast"], "install": updates(&d)["install"] }),
+    );
+    shell.quit();
+
+    j.step("a check that cannot reach the site says what to do");
+    let mut shell = Shell::open_as(
+        &io,
+        &sandbox,
+        "offline",
+        installed("http://127.0.0.1:1/updates/", InstallSource::MacApp),
+    );
+    let (said, d) = ask(&mut shell, "Couldn’t check for updates");
+    let body = d["shell"]["toast"]["body"].as_str().unwrap_or_default();
+    j.guard(
+        "the error carries its remedy and a way to Settings",
+        said && body.starts_with("Could not reach http://127.0.0.1:1/updates/latest.json")
+            && body.ends_with("Check your connection, then try again.")
+            && d["shell"]["toast"]["action"] == json!("Open Settings"),
+        json!({ "action": d["shell"]["toast"]["action"] }),
+    );
+    shell.quit();
+
     drop(server);
     j.finish();
+}
+
+/// The app menu's Check for Updates, until its toast is `title`.
+fn ask(shell: &mut Shell, title: &str) -> (bool, Value) {
+    let sent = shell.action("hyprlayer::CheckForUpdates");
+    let (shown, d) = shell.wait(SETTLE, |d| d["shell"]["toast"]["message"] == json!(title));
+    (sent && shown, d)
 }
