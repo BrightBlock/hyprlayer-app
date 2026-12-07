@@ -65,8 +65,17 @@ sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum 
 send() {
   if ((DRY_RUN)); then printf '  \033[2mdry run, skipped:%s\033[0m\n' "$(printf ' %q' "$@")"; else "$@"; fi
 }
-COMMIT_ID=()
-((DRY_RUN == 0)) || COMMIT_ID=(-c user.name="publish.sh dry run" -c user.email=dry-run@invalid)
+# A dry run commits under a stand-in identity. This is not an optional argument array: macOS's bash 3.2
+# treats expanding an empty one as unbound under set -u.
+git_commit() {
+  local dir=$1
+  shift
+  if ((DRY_RUN)); then
+    git -c user.name="publish.sh dry run" -c user.email=dry-run@invalid -C "$dir" commit "$@"
+  else
+    git -C "$dir" commit "$@"
+  fi
+}
 
 say "Publishing $PRODUCT_NAME $TAG$( ((IS_RC)) && echo " (release candidate)")$( ((DRY_RUN)) && echo ", dry run")"
 TOOLS=(git docker node pnpm)
@@ -281,7 +290,7 @@ checkout() {
   [[ -z $FIXTURES || ! -d $FIXTURES/$1 ]] || cp -R "$FIXTURES/$1/." "$dir/"
   git -c init.defaultBranch=master -C "$dir" init -q
   git -C "$dir" add -A
-  git "${COMMIT_ID[@]}" -C "$dir" commit -q --allow-empty -m "as published before $TAG"
+  git_commit "$dir" -q --allow-empty -m "as published before $TAG"
 }
 # commit_push <dir> <message> <push args…>: commits what changed in <dir> and pushes it; no change, no push.
 commit_push() {
@@ -289,7 +298,7 @@ commit_push() {
   shift 2
   git -C "$dir" add -A
   if git -C "$dir" diff --cached --quiet; then ok "${dir#"$WORK"/} is already current"; return; fi
-  git "${COMMIT_ID[@]}" -C "$dir" commit -q -m "$message"
+  git_commit "$dir" -q -m "$message"
   ((DRY_RUN == 0)) || git -C "$dir" show --stat --format='  %s' HEAD | sed '/^$/d'
   send git -C "$dir" push -q "$@"
 }
