@@ -66,7 +66,8 @@ newest rc's summary and every rc's notes, oldest first. Edit them into the relea
 
 Then it runs `check-server-compat.mjs` and the gate, `scripts/desktop/gate.sh`: `cargo fmt --check`,
 clippy and nextest for `hyprlayer-client`, `hyprlayer-ui` and `hyprlayer-desktop`, a `packaged` build check,
-and the GPUI E2E scenarios. On the Mac the gate runs on the Linux test host (`GATE_HOST=local` runs it
+the GPUI E2E scenarios, and `scripts/gate-tests.sh`, the Tauri gate's Rust tests (server, core, the rest of
+the workspace and the container tier, so it needs Docker). On the Mac the gate runs on the Linux test host (`GATE_HOST=local` runs it
 here). `RELEASE_SKIP_CHECKS=1` skips the gate but not the compat check.
 
 Last, it sets the version in `crates/hyprlayer-desktop/Cargo.toml` and `Cargo.lock`, commits
@@ -89,7 +90,8 @@ build at hand, so a stable release whose server first shipped in an rc points at
 `scripts/desktop/publish.sh` publishes the release tagged at HEAD, in this order:
 
 1. builds the Linux and Windows legs in their containers from `git archive HEAD`, and the macOS leg here,
-   Developer ID signed and notarized (`scripts/desktop/build-{linux,windows,macos}.sh`);
+   Developer ID signed, with the app and the dmg each notarized and stapled
+   (`scripts/desktop/build-{linux,windows,macos}.sh`);
 2. minisigns the updater tarball and the setup exe with `pnpm exec tauri signer sign`;
 3. pushes main, the tag and a new `server-v` tag;
 4. creates the GitHub release (`--prerelease` for an rc), and the server's when it is new;

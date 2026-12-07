@@ -162,6 +162,7 @@
 "scripts/gpui-fonts.py" = ["gpui_fonts"]
 "scripts/perf/*" = []
 "scripts/release*" = []
+"scripts/desktop/*" = []
 "scripts/dev-install*" = []
 "scripts/check-server-compat*" = []
 "scripts/test-server-compat.sh" = []
