@@ -20,7 +20,7 @@ pub fn running(u: &Updates) -> String {
     let current = &u.cfg.current;
     match current.pre.is_empty() {
         true => format!("Running {current}"),
-        false => format!("Running {current} (release candidate)"),
+        false => format!("Running {current} (Dev)"),
     }
 }
 
@@ -141,7 +141,7 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
             &format!("{ID}:channel"),
             &[
                 ("stable", "Stable", busy),
-                ("rc", "Release candidate", busy),
+                ("rc", "Dev", busy),
             ],
             value,
             pick(move |v, _, cx| {
@@ -158,7 +158,7 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
         (true, _) => Some(
             ui::row(
                 "Release channel",
-                Some("Release candidates come first and may have rough edges. Saved for this device."),
+                Some("Dev builds come first and may have rough edges. Saved for this device."),
                 channel,
                 cx,
             )

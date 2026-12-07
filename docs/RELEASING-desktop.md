@@ -32,12 +32,12 @@ Tags are `v<version>`, shared with the Tauri line's past tags, and the newest on
 `scripts/desktop/version.sh` owns these spellings and the asset names; `version.test.sh` checks them.
 
 A stable release writes `updates/latest.json`; a release candidate writes `updates/rc.json`. The app on
-the rc channel reads both and offers the greater, so stable never has to touch `rc.json`. A manifest never
+the rc channel (Dev in the app) reads both and offers the greater, so stable never has to touch `rc.json`. A manifest never
 goes down: publishing refuses a version below the live one, and the same version again is a re-run.
 
 | Install | Stable | Release candidates |
 | --- | --- | --- |
-| macOS, Windows | updates in the app | the rc channel in Settings → General → Updates |
+| macOS, Windows | updates in the app | the Dev channel in Settings → General → Updates |
 | AUR | `hyprlayer-desktop-bin` | `hyprlayer-desktop-rc-bin`, which also gets every stable |
 | deb, rpm | the release's package | the prerelease's package |
 | Homebrew | `hyprlayer-desktop` cask | none |
