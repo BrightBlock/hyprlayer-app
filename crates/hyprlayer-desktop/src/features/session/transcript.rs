@@ -547,12 +547,12 @@ impl Transcript {
             .is_some_and(|e| e.link == Link::Resuming)
     }
 
-    /// Follows the tail again, as a send does.
     #[cfg(feature = "perf-probe")]
     pub fn perf_scroll(&self) -> ScrollHandle {
         self.scroll.clone()
     }
 
+    /// Follows the tail again, as a send does.
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.stuck = true;
         self.away = None;

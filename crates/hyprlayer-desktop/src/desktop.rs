@@ -94,6 +94,11 @@ fn list<T: Send + 'static>(
 }
 
 impl Desktop {
+    #[cfg(feature = "perf-probe")]
+    pub(crate) fn perf_services(&self) -> Services {
+        self.services.clone()
+    }
+
     pub fn new(config: Config, io: Io, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let os = Mode::from_appearance(window.appearance());
         let omarchy_dir = config.omarchy.clone();

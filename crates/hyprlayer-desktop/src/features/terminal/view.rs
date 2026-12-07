@@ -661,7 +661,10 @@ impl TerminalView {
                 frame,
             } => {
                 #[cfg(feature = "perf-probe")]
-                crate::perf::EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                {
+                    crate::perf::EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    crate::perf::handled();
+                }
                 let bytes = probe!(NS_DECODE, B64.decode(data).unwrap_or_default());
                 probe!(NS_WRITE, self.screen.write(&bytes));
                 self.frames += 1;
@@ -1603,6 +1606,10 @@ async fn open(
 
 async fn relay(tx: &UnboundedSender<Msg>, generation: u64, mut events: TerminalStream) {
     while let Some(event) = events.recv().await {
+        #[cfg(feature = "perf-probe")]
+        if matches!(event, TerminalEvent::Output { .. }) {
+            crate::perf::arrived();
+        }
         if tx.send(Msg::Event(generation, event)).is_err() {
             return;
         }
