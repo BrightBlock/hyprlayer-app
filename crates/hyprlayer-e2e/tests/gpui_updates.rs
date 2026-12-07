@@ -70,6 +70,10 @@ async fn site() -> (String, Served) {
                 let head = String::from_utf8_lossy(&buf[..read]);
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
                 *counts.lock().unwrap().entry(path.clone()).or_default() += 1;
+                // A download that never answers holds the install under way.
+                if path.starts_with("/updates/assets/") {
+                    std::future::pending::<()>().await;
+                }
                 let response = match routes.get(path.as_str()) {
                     Some(body) => format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -375,6 +379,31 @@ fn gpui_updates() {
             && d["shell"]["toast"]["body"]
                 == json!("The update could not be installed: this copy is not running from an app bundle")
             && updates(&d)["install"] == json!({ "failed": "update_install_failed" }),
+        json!({ "toast": d["shell"]["toast"], "install": updates(&d)["install"] }),
+    );
+    shell.quit();
+
+    j.step("Check for Updates during an install says it is updating");
+    let nsis = installed(&base, InstallSource::Nsis);
+    let mut shell = Shell::open_as(&io, &sandbox, "nsis", |c| {
+        update::channel::save(&c.paths.config, ReleaseChannel::Rc).expect("save the channel");
+        nsis(c)
+    });
+    shell.wait(SETTLE, |d| {
+        checked(d, "rc") && !updates(d)["offer"].is_null()
+    });
+    ask(&mut shell, "Hyprlayer 0.10.0-rc.2 is available");
+    let clicked = shell.click("toast:action");
+    let (downloading, _) = shell.wait(SETTLE, |d| updates(d)["install"] == json!("downloading"));
+    let before = reads(&served, "latest.json");
+    let (said, d) = ask(&mut shell, "Hyprlayer is updating");
+    j.guard(
+        "no second Restart to update, and no new check",
+        clicked
+            && downloading
+            && said
+            && d["shell"]["toast"]["action"] == json!("Open Settings")
+            && reads(&served, "latest.json") == before,
         json!({ "toast": d["shell"]["toast"], "install": updates(&d)["install"] }),
     );
     shell.quit();

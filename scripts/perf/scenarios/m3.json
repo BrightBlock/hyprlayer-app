@@ -1,0 +1,13 @@
+{
+  "name": "m3",
+  "version": 1,
+  "steps": [
+    { "do": "first_interactive" },
+    { "do": "open_transcript" },
+    { "do": "open_terminal" },
+    { "do": "settle", "secs": 5, "phase": "settled" },
+    { "do": "scroll", "secs": 10, "pxPerSec": 1500 },
+    { "do": "resize_drag", "secs": 10, "minWidth": 1100, "maxWidth": 1500, "height": 900 },
+    { "do": "token_stream", "secs": 10 }
+  ]
+}

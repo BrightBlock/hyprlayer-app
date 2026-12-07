@@ -547,7 +547,7 @@
           "evidence": {
             "active": 12,
             "chevrons": [
-              true,
+              false,
               true
             ]
           },
