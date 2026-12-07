@@ -37,6 +37,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch};
 
 use super::detect::{self, AgentState, Tail};
+use super::swap::Swap;
 use crate::connection::{Connection, Notice};
 use crate::effects::{self, Effect};
 use crate::features::system::notifications;
@@ -243,6 +244,8 @@ pub struct TerminalView {
     closed: watch::Sender<bool>,
     owner: Option<bool>,
     exited: Option<Option<i32>>,
+    /// A server swap holds this PTY's exit until it knows whether the agent came back.
+    swapping: bool,
     error: Option<String>,
     started: bool,
     focus: FocusHandle,
@@ -340,6 +343,7 @@ impl TerminalView {
                 Notice::Lost => {}
             }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
+            cx.observe_global::<Swap>(Self::follow_swap),
             cx.on_focus_in(&focus, window, |this, _, cx| {
                 this.claim(cx);
                 this.report_focus(FocusEvent::Gained);
@@ -373,6 +377,7 @@ impl TerminalView {
             closed: watch::Sender::new(false),
             owner: None,
             exited: None,
+            swapping: false,
             error: None,
             started: false,
             focus,
@@ -702,9 +707,34 @@ impl TerminalView {
                         cx.emit(Detected);
                     }
                 }
-                self.screen.write(exit_notice(&self.kind));
+                if (self.terminal.as_deref()).is_some_and(|t| Swap::holds(t, cx)) {
+                    self.swapping = true;
+                } else {
+                    self.screen.write(exit_notice(&self.kind));
+                }
                 cx.emit(Lifecycle::Exited);
             }
+        }
+    }
+
+    /// `releaseExits`: a restarted agent keeps its terminal id, so its view reattaches from the start.
+    fn follow_swap(&mut self, cx: &mut Context<Self>) {
+        let Some(terminal) = self.terminal.as_deref() else {
+            return;
+        };
+        if Swap::holds(terminal, cx) {
+            self.swapping = true;
+            return;
+        }
+        let resumed = Swap::resumed(terminal, cx);
+        if !std::mem::take(&mut self.swapping) || *self.closed.borrow() {
+            return;
+        }
+        if resumed {
+            self.attach_relaunched(cx);
+        } else if self.exited.is_some() {
+            self.screen.write(exit_notice(&self.kind));
+            cx.notify();
         }
     }
 

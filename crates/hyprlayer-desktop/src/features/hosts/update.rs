@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, Task};
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::error::AppError;
 use hyprlayer_client::hosts::{Host, Target};
 use hyprlayer_client::provision::{self, HostServerState};
 use hyprlayer_client::ssh::Ssh;
@@ -14,6 +15,7 @@ use hyprlayer_models::{Goal, GoalStatus, PtyAgent, PtyAgentState, Session, Sessi
 
 use super::domain::{LinkState, SERVER_OUTDATED};
 use super::Hosts;
+use crate::features::terminal;
 
 /// How soon after its agents finish an outdated server is found idle.
 const POLL: Duration = Duration::from_secs(3);
@@ -82,21 +84,26 @@ enum Probe {
 }
 
 impl Probe {
-    /// A read that fails says nothing about what runs, so it counts as busy.
-    async fn idle(&self, data: &Path, ssh: &Ssh) -> bool {
+    /// The server's terminal agents if it is idle. A read that fails says nothing about what
+    /// runs, so it counts as busy.
+    async fn idle(&self, data: &Path, ssh: &Ssh) -> Option<Vec<PtyAgent>> {
         match self {
-            Probe::Connected(client) => connected_idle(client).await.unwrap_or(false),
+            Probe::Connected(client) => connected_idle(client).await.ok().flatten(),
             Probe::Refused(host) => supervisor::outdated_host_activity(host, data, ssh)
                 .await
-                .is_ok_and(|a| {
+                .ok()
+                .filter(|a| {
                     is_release_pair(a.server_release.as_deref())
                         && is_idle(&a.sessions, &a.pty_agents, &a.goals)
-                }),
+                })
+                .map(|a| a.pty_agents),
         }
     }
 }
 
-async fn connected_idle(client: &RpcClient) -> Result<bool, hyprlayer_proto::WireError> {
+async fn connected_idle(
+    client: &RpcClient,
+) -> Result<Option<Vec<PtyAgent>>, hyprlayer_proto::WireError> {
     // Only a 0.9.6 server says a session between turns is waiting on a background task.
     let sessions: Vec<Session> = (client.list_active_sessions().await?)
         .into_iter()
@@ -107,7 +114,15 @@ async fn connected_idle(client: &RpcClient) -> Result<bool, hyprlayer_proto::Wir
         .collect();
     let agents = client.list_pty_agents(None).await?;
     let goals = client.list_goals(None, true).await?;
-    Ok(is_idle(&sessions, &agents, &goals))
+    Ok(is_idle(&sessions, &agents, &goals).then_some(agents))
+}
+
+/// The new server resumes the agents it cut off mid-turn; the idle ones are this app's to restart.
+fn to_resume(agents: Vec<PtyAgent>) -> Vec<PtyAgent> {
+    agents
+        .into_iter()
+        .filter(|a| a.hooked && a.state == PtyAgentState::Idle)
+        .collect()
 }
 
 pub fn start(cx: &mut Context<Hosts>) -> Task<()> {
@@ -163,19 +178,19 @@ impl Hosts {
         let target = host.clone();
         let check = self.io.spawn(async move {
             let batch = ssh.batch();
-            if !probe.idle(&data, &batch).await {
-                return Ok(false);
-            }
+            let Some(agents) = probe.idle(&data, &batch).await else {
+                return Ok(None);
+            };
             let Some(host) = target else {
-                return Ok(true);
+                return Ok(Some(agents));
             };
             match provision::readiness(&host, &data, &batch).await {
-                Ok(found) if found.state == HostServerState::Ready => Ok(true),
+                Ok(found) if found.state == HostServerState::Ready => Ok(Some(agents)),
                 Ok(_) => {
                     provision::provision(&host, &data, |_| {}, &ssh).await?;
-                    Ok::<_, hyprlayer_client::error::AppError>(probe.idle(&data, &batch).await)
+                    Ok::<_, AppError>(probe.idle(&data, &batch).await)
                 }
-                Err(_) => Ok(false),
+                Err(_) => Ok(None),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -185,9 +200,9 @@ impl Hosts {
                 // The user may have moved to another server while this one was being read.
                 let same = this.link(cx).is_some_and(|l| l.host == host);
                 match checked {
-                    Ok(Ok(true)) if same && this.auto.enabled => {
+                    Ok(Ok(Some(agents))) if same && this.auto.enabled => {
                         log::info!("no agent is in progress; updating the server");
-                        this.update_server(false, cx);
+                        this.swap_server(false, Some(agents), cx);
                     }
                     Ok(Err(e)) => {
                         log::warn!("could not install the new server: {}", e.message);
@@ -198,6 +213,43 @@ impl Hosts {
             });
         })
         .detach();
+    }
+
+    pub(super) fn hold_agents(&mut self, agents: Vec<PtyAgent>, cx: &mut Context<Self>) {
+        self.swapped = to_resume(agents);
+        terminal::hold_exits(self.swapped.iter().map(|a| a.terminal_id.clone()), cx);
+    }
+
+    /// Called on every connect; there is something to do only on the one after a swap.
+    pub(super) fn resume_agents(&mut self, cx: &mut Context<Self>) {
+        if self.swapped.is_empty() {
+            return;
+        }
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        let before = std::mem::take(&mut self.swapped);
+        let done = self
+            .io
+            .spawn(async move { supervisor::resume_swapped_agents(&client, &before).await });
+        cx.spawn(async move |_, cx| {
+            let resumed = match done.await {
+                Ok(Ok(resumed)) => resumed,
+                Ok(Err(e)) => {
+                    log::warn!("terminal agents were not resumed: {}", e.message);
+                    Vec::new()
+                }
+                Err(_) => Vec::new(),
+            };
+            cx.update(|cx| terminal::release_exits(resumed, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn give_up_agents(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.swapped).is_empty() {
+            terminal::release_exits(Vec::new(), cx);
+        }
     }
 }
 
@@ -286,6 +338,21 @@ mod tests {
         ] {
             assert!(!is_idle(&[session(state, working)], &[], &[]), "{state}");
         }
+    }
+
+    #[test]
+    fn only_idle_hooked_agents_are_resumed_after_the_swap() {
+        let unhooked = PtyAgent {
+            hooked: false,
+            ..agent("idle")
+        };
+        let resumed = to_resume(vec![
+            agent("idle"),
+            agent("working"),
+            agent("exited"),
+            unhooked,
+        ]);
+        assert_eq!(resumed, [agent("idle")]);
     }
 
     #[test]
