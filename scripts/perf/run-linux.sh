@@ -26,7 +26,7 @@ if [ "$SESSION" = x11 ]; then
   [ -n "${DISPLAY:-}" ] || export DISPLAY=:0
 fi
 
-hypr() { command -v hyprctl >/dev/null && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; }
+hypr() { [ -z "${PERF_NO_HYPR:-}" ] && command -v hyprctl >/dev/null && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; }
 # Hyprland 0.56 takes Lua for dispatch and config; older builds take the classic syntax.
 hdispatch() { hyprctl dispatch "$1" 2>&1 | grep -q '^ok' || hyprctl dispatch $2 >/dev/null 2>&1 || true; }
 hset_animations() {

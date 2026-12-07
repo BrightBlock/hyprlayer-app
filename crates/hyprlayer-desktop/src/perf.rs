@@ -4,6 +4,7 @@
 //! that shows a marker). The driver owns the scenario; this file owns what only the process can see.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -31,6 +32,21 @@ pub static NS_WRITE: AtomicU64 = AtomicU64::new(0);
 pub static NS_STATE: AtomicU64 = AtomicU64::new(0);
 pub static NS_ACK: AtomicU64 = AtomicU64::new(0);
 pub static EVENTS: AtomicU64 = AtomicU64::new(0);
+/// Socket task to UI thread, summed over output events; one terminal streams during a measured run.
+static NS_HOP: AtomicU64 = AtomicU64::new(0);
+static ARRIVED: Mutex<VecDeque<Instant>> = Mutex::new(VecDeque::new());
+
+pub fn arrived() {
+    if let Ok(mut queue) = ARRIVED.lock() {
+        queue.push_back(Instant::now());
+    }
+}
+
+pub fn handled() {
+    if let Some(at) = ARRIVED.lock().ok().and_then(|mut q| q.pop_front()) {
+        NS_HOP.fetch_add(at.elapsed().as_nanos() as u64, Relaxed);
+    }
+}
 
 pub fn timed<T>(slot: &AtomicU64, work: impl FnOnce() -> T) -> T {
     let started = Instant::now();
@@ -113,9 +129,11 @@ pub fn op(
                 "state": NS_STATE.load(Relaxed),
                 "ack": NS_ACK.load(Relaxed),
                 "events": EVENTS.load(Relaxed),
+                "hop": NS_HOP.load(Relaxed),
             },
         })),
         "perf-type" => type_and_wait(request, desktop, cx),
+        "perf-rpc" => rpc_latency(request, desktop, cx),
         "perf-frames" => frames(request, window, desktop, cx),
         other => Reply::Now(json!({ "ok": false, "error": format!("unknown perf op {other:?}") })),
     }
@@ -123,6 +141,59 @@ pub fn op(
 
 fn number(request: &Value, key: &str, fallback: f64) -> f64 {
     request.get(key).and_then(Value::as_f64).unwrap_or(fallback)
+}
+
+/// Back-to-back round trips on the socket runtime, so the UI thread is not in the figure.
+fn rpc_latency(request: &Value, desktop: &Entity<Desktop>, cx: &mut App) -> Reply {
+    let services = desktop.read(cx).perf_services();
+    let Some(client) = services.connection.read(cx).client() else {
+        return Reply::Now(json!({ "ok": false, "error": "not connected" }));
+    };
+    let samples = number(request, "samples", 200.0) as usize;
+    let project = request
+        .get("projectPath")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let (tx, rx) = oneshot::channel();
+    services.io.handle().spawn(async move {
+        let mut agents = Vec::with_capacity(samples);
+        let mut workstreams = Vec::with_capacity(samples);
+        for _ in 0..samples {
+            let started = Instant::now();
+            let listed = client.list_pty_agents(None).await.is_ok();
+            agents.push((listed, started.elapsed()));
+            let started = Instant::now();
+            let listed = client
+                .list_workstreams(project.clone(), false)
+                .await
+                .is_ok();
+            workstreams.push((listed, started.elapsed()));
+        }
+        let _ = tx.send(json!({
+            "ok": true,
+            "listPtyAgents": spread(&agents),
+            "listWorkstreams": spread(&workstreams),
+        }));
+    });
+    Reply::Later(rx)
+}
+
+fn spread(samples: &[(bool, Duration)]) -> Value {
+    let mut ms: Vec<f64> = samples.iter().map(|(_, d)| d.as_secs_f64() * 1e3).collect();
+    ms.sort_by(f64::total_cmp);
+    let at = |q: f64| {
+        let index = ((ms.len() as f64 * q) as usize).min(ms.len().saturating_sub(1));
+        ms.get(index).copied().unwrap_or(0.0)
+    };
+    json!({
+        "samples": ms.len(),
+        "errors": samples.iter().filter(|(ok, _)| !ok).count(),
+        "p50Ms": at(0.5),
+        "p95Ms": at(0.95),
+        "p99Ms": at(0.99),
+        "maxMs": at(1.0),
+    })
 }
 
 fn type_and_wait(request: &Value, desktop: &Entity<Desktop>, cx: &mut App) -> Reply {

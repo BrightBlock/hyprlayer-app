@@ -230,12 +230,21 @@ async function run() {
           const command = String(step.command).replace("$BIGFILE", bigFile);
           const marker = `PERF_${name.toUpperCase()}_END`;
           await phase(`${name}_begin`);
-          const before = (await stats()).bytesAcked;
+          const before = await stats();
+          const startedUs = Date.now() * 1000;
           const wall = await terminalRun(`${command}; printf 'PERF_%s\\n' ${name.toUpperCase()}_END`, marker, 180_000);
+          const after = await stats();
           await phase(`${name}_end`);
           metrics[`m4.${name}.wall_ms`] = wall;
-          proof[`m4.${name}.bytes_acked`] = (await stats()).bytesAcked - before;
+          proof[`m4.${name}.bytes_acked`] = after.bytesAcked - before.bytesAcked;
+          proof[`m4.${name}.started_us`] = startedUs;
+          proof[`m4.${name}.frames_acked`] = after.framesAcked - before.framesAcked;
+          proof[`m4.${name}.client_ns`] = Object.fromEntries(Object.entries(after.ns).map(([k, v]) => [k, v - before.ns[k]]));
           proof[`m4.${name}.marker_seen`] = true;
+          break;
+        }
+        case "rpc": {
+          proof.rpc = await ask({ op: "perf-rpc", samples: num(step, "samples", 200), projectPath: fixture.project.path ?? fixture.project });
           break;
         }
         case "echo_latency": {
