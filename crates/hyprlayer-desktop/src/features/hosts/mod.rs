@@ -682,7 +682,6 @@ impl Hosts {
     fn settled(&mut self, cx: &mut Context<Self>) {
         self.settle = None;
         self.updating = false;
-        self.auto.idle_since = None;
         // A server not back by then is an outage; the bar and toast say so.
         if self.connection.read(cx).client().is_none() {
             self.planned_restart = false;
