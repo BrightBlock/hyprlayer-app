@@ -195,6 +195,18 @@ export const commands = {
 	 *  the webview then fetches it itself.
 	 */
 	getReleaseNotes: () => typedError<ReleaseNotes[], AppError>(__TAURI_INVOKE("get_release_notes")),
+	getReleaseChannel: () => typedError<ReleaseChannel, AppError>(__TAURI_INVOKE("get_release_channel")),
+	setReleaseChannel: (channel: ReleaseChannel) => typedError<null, AppError>(__TAURI_INVOKE("set_release_channel", { channel })),
+	/**
+	 *  A Linux `None` also leaves Stable to the changelog, which is all a Tauri release reaches
+	 *  Linux through.
+	 */
+	checkForUpdate: () => typedError<{
+	version: string,
+	/**  Linux only: the commands that install it. Elsewhere the app installs it itself. */
+	packages: PackageCommands | null,
+} | null, AppError>(__TAURI_INVOKE("check_for_update")),
+	installUpdate: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("install_update", { version })),
 	setTrafficLightInset: (x: number | null, y: number | null) => typedError<null, AppError>(__TAURI_INVOKE("set_traffic_light_inset", { x, y })),
 	redetectBinaries: () => typedError<BinaryStatus[], AppError>(__TAURI_INVOKE("redetect_binaries")),
 	detectCliInstallMethods: () => typedError<CliInstallMethod[], AppError>(__TAURI_INVOKE("detect_cli_install_methods")),
@@ -640,6 +652,12 @@ export type ArchivedWorkstreamView = {
 };
 
 export type Area = { kind: "user"; name: string } | { kind: "shared" } | { kind: "other" };
+
+export type AvailableUpdate = {
+	version: string,
+	/**  Linux only: the commands that install it. Elsewhere the app installs it itself. */
+	packages: PackageCommands | null,
+};
 
 export type BinariesChanged = null;
 
@@ -1581,6 +1599,12 @@ export type OpencodeSignInMethod = {
 
 export type OpencodeSignInStatus = { state: "pending" } | { state: "complete" } | { state: "failed"; message: string };
 
+export type PackageCommands = {
+	aur: string,
+	deb: string | null,
+	rpm: string | null,
+};
+
 export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "dontAsk" | "bypassPermissions";
 
 export type PrCheck = {
@@ -1906,6 +1930,8 @@ export type RelatedLink = {
 export type RelatedTarget = { kind: "doc"; id: string; title: string; docType: string | null; relPath: string } | { kind: "external"; url: string } | { kind: "unresolved"; ambiguous: boolean };
 
 export type RelaunchReason = "providerSettings";
+
+export type ReleaseChannel = "stable" | "rc";
 
 /**  One release's entry in the published `changelog.json`. */
 export type ReleaseNotes = {

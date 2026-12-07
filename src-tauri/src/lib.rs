@@ -175,6 +175,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::attachments::read_attachment,
             commands::system::set_binary_override,
             commands::system::get_release_notes,
+            commands::updates::get_release_channel,
+            commands::updates::set_release_channel,
+            commands::updates::check_for_update,
+            commands::updates::install_update,
             commands::system::set_traffic_light_inset,
             commands::system::redetect_binaries,
             commands::system::detect_cli_install_methods,
@@ -575,6 +579,7 @@ pub fn run() {
                 client_identity::TAURI_CLIENT_ID,
             ));
             app.manage(commands::terminal::TerminalColors::default());
+            app.manage(commands::updates::PendingUpdate::default());
             app.manage(hyprlayer_client::account::SignInFlight::default());
             let ssh = ssh::Ssh::new(ssh::SshSetup::for_app(&app_data_dir));
             forward_ssh_prompts(app.handle().clone(), &ssh);

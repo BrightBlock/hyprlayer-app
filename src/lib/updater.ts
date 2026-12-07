@@ -1,12 +1,18 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
 
-import { commands, type ReleaseNotes } from "./bindings";
+import {
+  commands,
+  type AvailableUpdate,
+  type PackageCommands,
+  type ReleaseChannel,
+  type ReleaseNotes,
+} from "./bindings";
 import { openSettings } from "./appNav";
+import { unwrap } from "./ipc";
 import { log } from "./log";
 import { flushPersistedWrites } from "./persistedStorage";
 import { IS_LINUX } from "./platform";
@@ -18,8 +24,6 @@ const CHANGELOG_TIMEOUT_MS = 10_000;
 const CHECK_INTERVAL_MS = 3 * 60 * 60 * 1000;
 
 type Installing = "downloading" | "installing" | null;
-
-let pendingUpdate: Update | null = null;
 
 export const CAN_SELF_INSTALL = !IS_LINUX;
 
@@ -37,6 +41,9 @@ export function isNewerVersion(a: string, b: string): boolean {
 interface UpdateState {
   currentVersion: string;
   pendingVersion: string | null;
+  /** Linux: the install commands, when a manifest named the packages. */
+  packages: PackageCommands | null;
+  channel: ReleaseChannel;
   changelog: ReleaseNotes[] | null;
   installing: Installing;
   dismissedVersion: string;
@@ -45,27 +52,38 @@ interface UpdateState {
   init: () => void;
   checkNow: () => Promise<"available" | "uptodate" | "error">;
   install: () => Promise<void>;
+  setChannel: (channel: ReleaseChannel) => Promise<void>;
   dismissUpdate: () => void;
 }
 
 let _initialized = false;
 let toastedVersion: string | null = null;
+// Bumped by a channel switch, so a check already in flight is dropped.
+let generation = 0;
 
 type Set = (p: Partial<UpdateState>) => void;
 type Get = () => UpdateState;
 
-async function findPending(set: Set, get: Get): Promise<string | null> {
+async function findPending(set: Set, get: Get): Promise<AvailableUpdate | null> {
   const changelog = refreshChangelog(set);
-  if (!IS_LINUX) {
-    pendingUpdate = await check();
-    // The toast reads the changelog, so it has to land before the version does.
-    await changelog;
-    return pendingUpdate?.version ?? null;
-  }
+  const found = await unwrap(commands.checkForUpdate());
+  // The toast reads the changelog, so it has to land before the version does.
   await changelog;
+  if (found || !IS_LINUX) return found;
   const current = await getVersion().catch(() => "");
-  const latest = get().changelog?.[0]?.version;
-  return current && latest && isNewerVersion(latest, current) ? latest : null;
+  // A Dev pre-release can head the shared changelog above the newest stable.
+  const latest = get().changelog?.find((e) => !e.version.includes("-"))?.version;
+  return current && latest && isNewerVersion(latest, current) ? { version: latest, packages: null } : null;
+}
+
+/** `null` when a channel switch overtook the check. */
+async function runCheck(set: Set, get: Get): Promise<{ version: string | null } | null> {
+  const started = generation;
+  const found = await findPending(set, get);
+  if (started !== generation) return null;
+  const version = found?.version ?? null;
+  set({ pendingVersion: version, packages: found?.packages ?? null, lastChecked: Date.now() });
+  return { version };
 }
 
 async function refreshChangelog(set: Set): Promise<void> {
@@ -112,6 +130,8 @@ export const useUpdate = create<UpdateState>()(
     (set, get) => ({
       currentVersion: "",
       pendingVersion: null,
+      packages: null,
+      channel: "stable",
       changelog: null,
       installing: null,
       dismissedVersion: "",
@@ -125,6 +145,9 @@ export const useUpdate = create<UpdateState>()(
           .then((v) => set({ currentVersion: v }))
           .catch(() => {
           });
+        unwrap(commands.getReleaseChannel())
+          .then((channel) => set({ channel }))
+          .catch((e) => log.warn("updater", "release channel read failed", e));
 
         if (import.meta.env.DEV) {
           if (import.meta.env.VITE_MOCK_UPDATE) {
@@ -153,8 +176,7 @@ export const useUpdate = create<UpdateState>()(
 
         const probe = async () => {
           try {
-            const v = await findPending(set, get);
-            set({ pendingVersion: v, lastChecked: Date.now() });
+            const v = (await runCheck(set, get))?.version;
             if (v && v !== toastedVersion && v !== get().dismissedVersion) {
               toastedVersion = v;
               log.info("updater", `version ${v} is available`);
@@ -178,9 +200,8 @@ export const useUpdate = create<UpdateState>()(
           return "uptodate";
         }
         try {
-          const v = await findPending(set, get);
-          set({ pendingVersion: v, lastChecked: Date.now() });
-          return v ? "available" : "uptodate";
+          const checked = await runCheck(set, get);
+          return checked?.version ? "available" : "uptodate";
         } catch (e) {
           log.warn("updater", "manual check failed", e);
           return "error";
@@ -188,19 +209,30 @@ export const useUpdate = create<UpdateState>()(
       },
 
       install: async () => {
-        if (!CAN_SELF_INSTALL || !pendingUpdate || get().installing) return;
+        const version = get().pendingVersion;
+        if (!CAN_SELF_INSTALL || !version || get().installing) return;
         set({ installing: "downloading" });
-        log.info("updater", `installing ${pendingUpdate.version}`);
+        log.info("updater", `installing ${version}`);
         try {
-          await pendingUpdate.downloadAndInstall();
+          // The Windows installer ends the process from inside the install.
+          flushPersistedWrites();
+          await unwrap(commands.installUpdate(version));
           set({ installing: "installing" });
           flushPersistedWrites();
           log.info("updater", "installed; relaunching");
           await relaunch();
         } catch (e) {
-          log.error("updater", `installing ${pendingUpdate.version} failed`, e);
+          log.error("updater", `installing ${version} failed`, e);
           set({ installing: null });
         }
+      },
+
+      setChannel: async (channel) => {
+        if (get().installing) return;
+        await unwrap(commands.setReleaseChannel(channel));
+        generation += 1;
+        toastedVersion = null;
+        set({ channel, pendingVersion: null, packages: null, lastChecked: null });
       },
 
       dismissUpdate: () => {

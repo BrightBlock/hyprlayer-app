@@ -2,15 +2,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
-  check: vi.fn(),
+  checkForUpdate: vi.fn(),
   getReleaseNotes: vi.fn(),
   getVersion: vi.fn(),
 }));
 
-vi.mock("@tauri-apps/plugin-updater", () => ({ check: m.check }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: m.getVersion }));
-vi.mock("@/lib/bindings", () => ({ commands: { getReleaseNotes: m.getReleaseNotes } }));
+vi.mock("@/lib/bindings", () => ({
+  commands: { getReleaseNotes: m.getReleaseNotes, checkForUpdate: m.checkForUpdate },
+}));
 vi.mock("./platform", () => ({ IS_LINUX: false }));
 
 import { CHANGELOG_FALLBACK_URL, showUpdateToast, useUpdate } from "./updater";
@@ -30,7 +31,7 @@ beforeEach(() => {
   useUpdate.setState({ changelog: null, pendingVersion: null });
   useToast.setState({ visible: false, message: "", link: null });
   m.getVersion.mockResolvedValue("0.9.2");
-  m.check.mockResolvedValue({ version: "0.9.3" });
+  m.checkForUpdate.mockResolvedValue(ok({ version: "0.9.3", packages: null }));
 });
 
 afterEach(() => {

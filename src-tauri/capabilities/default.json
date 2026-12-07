@@ -34,7 +34,6 @@
     "clipboard-manager:allow-write-text",
     "log:default",
     "window-state:default",
-    "updater:default",
     "process:default",
     "mcp-bridge:default",
     "notification:default"
