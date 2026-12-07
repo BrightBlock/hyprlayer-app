@@ -73,7 +73,7 @@ describe("TerminalFeed sizes", () => {
   it("tells the view whether this desktop owns the size, when the server says", () => {
     const s = screen();
     const owners: boolean[] = [];
-    const send = sender(new TerminalFeed(s, () => {}, undefined, (owner) => owners.push(owner)).channel());
+    const send = sender(new TerminalFeed(s, () => {}, (owner) => owners.push(owner)).channel());
     send({ kind: "resized", cols: 120, rows: 40 });
     send({ kind: "resized", cols: 120, rows: 40, owner: false });
     send({ kind: "resized", cols: 80, rows: 24, owner: true });

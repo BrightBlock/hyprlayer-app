@@ -84,7 +84,6 @@ export function ScriptRunView({
         engine.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n\x1b[?25l");
         onExitRef.current?.();
       },
-      undefined,
       setSizeOwner,
     );
 
