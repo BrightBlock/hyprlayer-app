@@ -33,6 +33,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppError, Session } from "@/lib/bindings";
 import type { PtyAgent, PtyAgentState } from "@/lib/domain/agentControl";
+import type { Goal, GoalStatus } from "@/lib/domain/goals";
 import { isReleasePair, isServerIdle, type AgentActivity } from "./serverAutoUpdate";
 
 const b = vi.hoisted(() => ({
@@ -42,6 +43,7 @@ const b = vi.hoisted(() => ({
   inspectHostProvisioning: vi.fn(),
   listPtyAgents: vi.fn(),
   inspectOutdatedHost: vi.fn(),
+  listGoals: vi.fn(),
 }));
 vi.mock("@/lib/bindings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/bindings")>();
@@ -87,7 +89,9 @@ const ptyAgent = (state: PtyAgentState): PtyAgent => ({
   hooked: true,
 });
 
-const QUIET: AgentActivity = { sessions: [], ptyAgents: [] };
+const goal = (status: GoalStatus) => ({ status }) as Goal;
+
+const QUIET: AgentActivity = { sessions: [], ptyAgents: [], goals: [] };
 
 describe("isServerIdle", () => {
   it("is idle with no agent at all", () => {
@@ -115,6 +119,11 @@ describe("isServerIdle", () => {
       expect(isServerIdle({ ...QUIET, ptyAgents: [ptyAgent("idle"), ptyAgent(state)] })).toBe(false);
     },
   );
+
+  it("is busy while a goal runs, even between its turns", () => {
+    expect(isServerIdle({ ...QUIET, goals: [goal("paused"), goal("running")] })).toBe(false);
+    expect(isServerIdle({ ...QUIET, goals: [goal("paused")] })).toBe(true);
+  });
 
   it.each(["idle", "exited"] as const)("is idle with only an %s terminal agent on the server", (state) => {
     expect(isServerIdle({ ...QUIET, ptyAgents: [ptyAgent(state)] })).toBe(true);
@@ -275,7 +284,7 @@ describe("startServerAutoUpdate", () => {
     error: { code: "remote_server_outdated", message: "", remedy: null },
   };
   const hostActivity = (...ptyAgents: PtyAgent[]) =>
-    ok({ serverRelease: "0.8.10", sessions: [], runningScripts: [], ptyAgents });
+    ok({ serverRelease: "0.8.10", sessions: [], runningScripts: [], ptyAgents, goals: [] });
   const start = async () => {
     await update.startServerAutoUpdate();
     await vi.advanceTimersByTimeAsync(0);
@@ -290,6 +299,7 @@ describe("startServerAutoUpdate", () => {
     b.connectionStatus.mockResolvedValue(ok(outdated));
     b.listActiveSessions.mockResolvedValue(ok([]));
     b.listPtyAgents.mockResolvedValue(ok([]));
+    b.listGoals.mockResolvedValue(ok([]));
     b.restartServer.mockResolvedValue(ok(null));
     b.inspectHostProvisioning.mockResolvedValue(ok({ state: "ready" }));
   });
@@ -321,6 +331,22 @@ describe("startServerAutoUpdate", () => {
     await start();
     await poll();
     expect(b.listPtyAgents).toHaveBeenCalledWith(null);
+    expect(b.restartServer).not.toHaveBeenCalled();
+  });
+
+  it("holds off while a session between turns waits on a background task", async () => {
+    b.listActiveSessions.mockResolvedValue(ok([{ session: session({}), backgroundPending: true }]));
+    await start();
+    expect(b.restartServer).not.toHaveBeenCalled();
+    b.listActiveSessions.mockResolvedValue(ok([{ session: session({}), backgroundPending: false }]));
+    await poll();
+    expect(b.restartServer).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds off while a goal is running", async () => {
+    b.listGoals.mockResolvedValue(ok([goal("running")]));
+    await start();
+    expect(b.listGoals).toHaveBeenCalledWith(null, true);
     expect(b.restartServer).not.toHaveBeenCalled();
   });
 

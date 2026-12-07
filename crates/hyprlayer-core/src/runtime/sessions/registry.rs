@@ -11,6 +11,8 @@ struct LiveSession {
     permission_mode: Option<PermissionMode>,
     /// Nonces of the held messages this harness has been given.
     handed: HashSet<String>,
+    /// Whether a background task was open when the log ended at this sequence.
+    background: Option<(i64, bool)>,
 }
 
 #[derive(Default)]
@@ -36,8 +38,20 @@ impl SessionRegistry {
                 driver,
                 permission_mode,
                 handed: HashSet::new(),
+                background: None,
             },
         );
+    }
+
+    pub(crate) async fn background(&self, id: &str, seq: i64) -> Option<bool> {
+        let known = self.live.lock().await.get(id)?.background?;
+        (known.0 == seq).then_some(known.1)
+    }
+
+    pub(crate) async fn set_background(&self, id: &str, seq: i64, pending: bool) {
+        if let Some(session) = self.live.lock().await.get_mut(id) {
+            session.background = Some((seq, pending));
+        }
     }
 
     pub async fn op_lock(&self, id: &str) -> Arc<Mutex<()>> {

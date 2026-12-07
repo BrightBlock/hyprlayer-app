@@ -2640,5 +2640,6 @@ async fn start(
     Ok(ActiveSession {
         session,
         workstream,
+        background_pending: false,
     })
 }

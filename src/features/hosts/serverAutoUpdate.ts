@@ -4,6 +4,7 @@ import { getVersion } from "@tauri-apps/api/app";
 
 import { commands, type ConnectionStatus, type Host, type Session } from "@/lib/bindings";
 import type { PtyAgent, PtyAgentState } from "@/lib/domain/agentControl";
+import type { Goal } from "@/lib/domain/goals";
 import { hostName } from "@/lib/domain/hosts";
 import { onServerReconnected } from "@/lib/events";
 import { errorMessage, unwrap } from "@/lib/ipc";
@@ -16,7 +17,7 @@ import { runProvision, runUpdate, SERVER_OUTDATED } from "./serverInstall";
 
 export const POLL_MS = 3_000;
 // A refused host is read over a fresh ssh run each time.
-export const REFUSED_POLL_MS = 10_000;
+export const REFUSED_POLL_MS = 30_000;
 // A server that comes back still outdated must not be restarted every poll.
 const RETRY_MS = 30 * 60_000;
 // A server not back by then is an outage, and the bar and toast say so.
@@ -37,7 +38,7 @@ export function setServerAutoUpdate(enabled: boolean): void {
   useServerAutoUpdate.setState({ enabled });
 }
 
-export type AgentActivity = { sessions: Session[]; ptyAgents: PtyAgent[] };
+export type AgentActivity = { sessions: Session[]; ptyAgents: PtyAgent[]; goals: Goal[] };
 
 // The awaiting states hold a prompt the restart would drop.
 const HELD_STATES = new Set<Session["state"]>(["starting", "awaiting_permission", "awaiting_question"]);
@@ -47,10 +48,11 @@ const HELD_STATES = new Set<Session["state"]>(["starting", "awaiting_permission"
 const QUIET_PTY_STATES = new Set<PtyAgentState>(["idle", "exited"]);
 
 /** No agent in progress on the server; scripts, plain terminals and the user's own input don't count. */
-export function isServerIdle({ sessions, ptyAgents }: AgentActivity): boolean {
+export function isServerIdle({ sessions, ptyAgents, goals }: AgentActivity): boolean {
   return (
     !sessions.some((s) => s.working === true || HELD_STATES.has(s.state)) &&
-    ptyAgents.every((a) => QUIET_PTY_STATES.has(a.state))
+    ptyAgents.every((a) => QUIET_PTY_STATES.has(a.state)) &&
+    !goals.some((g) => g.status === "running")
   );
 }
 
@@ -72,11 +74,14 @@ onServerReconnected(() => {
 });
 
 async function connectedServerIdle(): Promise<boolean> {
-  const [active, ptyAgents] = await Promise.all([
+  const [active, ptyAgents, goals] = await Promise.all([
     unwrap(commands.listActiveSessions()),
     unwrap(commands.listPtyAgents(null)),
+    unwrap(commands.listGoals(null, true)),
   ]);
-  return isServerIdle({ sessions: active.map((a) => a.session), ptyAgents });
+  // Only a 0.9.6 server says a session between turns is waiting on a background task.
+  const sessions = active.map((a) => ({ ...a.session, working: a.session.working || a.backgroundPending }));
+  return isServerIdle({ sessions, ptyAgents, goals });
 }
 
 /**
