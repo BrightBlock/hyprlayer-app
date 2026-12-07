@@ -104,7 +104,13 @@ impl UpdateConfig {
     }
 }
 
-/// `HYPRLAYER_UPDATE_BASE`, when it is set to an address [`parse_base`] allows.
+/// `HYPRLAYER_UPDATE_BASE`, when it is set to an address [`parse_base`] allows. It moves only the
+/// address: downloads are still checked against the built-in minisign key, so a redirect cannot
+/// install anything we did not sign. Two things that check does not cover, accepted because setting
+/// the variable already takes local access:
+/// - a Linux package command is run by the user, and no signature is read;
+/// - the manifest's version is not signed, so a redirected one can pass an older signed build off
+///   as newer.
 pub fn base_override() -> Option<Url> {
     std::env::var(BASE_VAR).ok().and_then(|raw| {
         parse_base(&raw)

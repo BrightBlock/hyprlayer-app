@@ -3,10 +3,8 @@
 //! channel file is the GPUI client's, so the choice carries over when it replaces this app.
 //!
 //! `HYPRLAYER_UPDATE_BASE` points both manifests and the changelog at a staging server, in
-//! release builds too, so a shipped build's upgrade path can be tested. Only the address moves:
-//! the plugin still checks every download against `tauri.conf.json`'s minisign key, so a redirect
-//! cannot make this app install anything we did not sign. A Linux package command is not covered,
-//! as the user runs it and no signature is read.
+//! release builds too, so a shipped build's upgrade path can be tested. The plugin checks every
+//! download against `tauri.conf.json`'s minisign key, with the limits `base_override` lists.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
