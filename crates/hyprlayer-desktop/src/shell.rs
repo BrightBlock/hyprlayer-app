@@ -131,6 +131,9 @@ pub fn open(
         app_id: Some(app_id(&config.identifier)),
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui::WindowDecorations::Client),
+        // The harness window is not focused; an inactive window would be held to 30 fps.
+        #[cfg(feature = "perf-probe")]
+        inactive_frame_interval: None,
         ..TitleBar::window_options()
     };
     let mut desktop = None;

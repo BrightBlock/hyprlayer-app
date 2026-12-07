@@ -36,7 +36,7 @@ hset_animations() {
 ANIMATIONS=""
 
 # Compositor animations off for the run, restored after; a tiled window would also ignore the resize drag.
-if hypr; then
+if hypr && [ -z "${PERF_KEEP_ANIMATIONS:-}" ]; then
   ANIMATIONS="$(hyprctl getoption animations:enabled -j | node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(o.bool ?? (o.int ? true : false))')"
   hset_animations false
 fi

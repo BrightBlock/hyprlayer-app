@@ -45,6 +45,19 @@ use crate::keymap::COMMANDS;
 use crate::navigation::{Services, Toast, Tone};
 use crate::tabs::kinds::{self, Change, TabPlace, TabUpdate};
 
+#[cfg(feature = "perf-probe")]
+macro_rules! probe {
+    ($slot:ident, $work:expr) => {
+        crate::perf::timed(&crate::perf::$slot, || $work)
+    };
+}
+#[cfg(not(feature = "perf-probe"))]
+macro_rules! probe {
+    ($slot:ident, $work:expr) => {
+        $work
+    };
+}
+
 /// The browsers' transient-activation window `terminalEngine.ts` gates a program's copy by.
 const USER_GESTURE: Duration = Duration::from_secs(5);
 /// Set by a test so a gesture never goes stale: a copy then needs a press, not a quick host.
@@ -647,16 +660,22 @@ impl TerminalView {
                 offset,
                 frame,
             } => {
-                let bytes = B64.decode(data).unwrap_or_default();
-                self.screen.write(&bytes);
+                #[cfg(feature = "perf-probe")]
+                crate::perf::EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let bytes = probe!(NS_DECODE, B64.decode(data).unwrap_or_default());
+                probe!(NS_WRITE, self.screen.write(&bytes));
                 self.frames += 1;
-                self.read_state(&bytes, cx);
+                #[cfg(feature = "perf-probe")]
+                crate::perf::terminal_frame(&bytes);
+                probe!(NS_STATE, self.read_state(&bytes, cx));
                 if let Some(seq) = frame {
                     self.link.history = offset;
                     if let (Some(stream), Some(client)) = (self.link.stream, self.client(cx)) {
                         self.acked = seq;
-                        self.io.handle().spawn(async move {
-                            let _ = client.terminal_frame_ack(stream, seq).await;
+                        probe!(NS_ACK, {
+                            self.io.handle().spawn(async move {
+                                let _ = client.terminal_frame_ack(stream, seq).await;
+                            })
                         });
                     }
                 }

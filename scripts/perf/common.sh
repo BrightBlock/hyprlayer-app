@@ -10,7 +10,7 @@ TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 OUT="${PERF_OUT:-$TARGET/perf}/${PERF_CLIENT:-tauri}"
 SERVER_BIN="${HYPRLAYER_E2E_SERVER_BIN:-$TARGET/release/hyprlayer-server}"
 FIXTURE_BIN="${PERF_FIXTURE_BIN:-$TARGET/release/perf_fixture}"
-APP_BIN="${PERF_APP:-$TARGET/release/Hyprlayer}"
+APP_BIN="${PERF_APP:-$TARGET/release/$([ "${PERF_CLIENT:-tauri}" = gpui ] && echo hyprlayer-native || echo Hyprlayer)}"
 IDENTIFIER="ai.brightblock.hyprlayer.perf"
 RUNS="${PERF_RUNS:-7}"
 SCENARIO="${PERF_SCENARIO:-$PERF_DIR/scenarios/baseline.json}"
@@ -40,6 +40,12 @@ config_dir() {
 }
 
 reset_profile() {
+  if [ "${PERF_CLIENT:-tauri}" = gpui ]; then
+    GPUI_PROFILE="$TARGET/perf/gpui-profile"
+    rm -rf "$GPUI_PROFILE"
+    mkdir -p "$GPUI_PROFILE"
+    return 0
+  fi
   local d
   while IFS= read -r d; do rm -rf "$d"; done < <(profile_dirs)
   mkdir -p "$(config_dir)"
@@ -102,6 +108,8 @@ webkit_pids() { pgrep -f 'com.apple.WebKit' 2>/dev/null | tr '\n' ',' || true; }
 # $1 run dir, $2 scenario, $3 report path, $4 fixture json
 launch_app() {
   local dir="$1" scenario="$2" report="$3" fx="$4"
+  APP_ARGS=""
+  [ "${PERF_CLIENT:-tauri}" = gpui ] && APP_ARGS="--identifier $IDENTIFIER --profile-dir $GPUI_PROFILE --attach $(fixture_field "$fx" appData)"
   rm -rf "$dir"/phase-* "$dir"/ack-* "$report"
   local exclude=""
   [ "$(uname)" = Darwin ] && exclude="$(webkit_pids)"
@@ -111,8 +119,14 @@ launch_app() {
     python3 -c '
 import os, sys, time
 os.environ["HYPRLAYER_PERF_T0_NS"] = str(time.time_ns())
-os.execv(sys.argv[1], [sys.argv[1]])' "$APP_BIN" >"$dir/app.log" 2>&1 &
+os.execv(sys.argv[1], sys.argv[1:])' "$APP_BIN" $APP_ARGS >"$dir/app.log" 2>&1 &
   APP_PID=$!
+  if [ "${PERF_CLIENT:-tauri}" = gpui ]; then
+    HYPRLAYER_PERF_SCENARIO="$scenario" HYPRLAYER_PERF_REPORT="$report" HYPRLAYER_PERF_PHASE_DIR="$dir" \
+      HYPRLAYER_PERF_BIGFILE="$(fixture_field "$fx" bigFile)" HYPRLAYER_PERF_TERMINALS="$(fixture_field "$fx" terminals)" \
+      PERF_DATA_DIR="$GPUI_PROFILE/data" PERF_FIXTURE="$fx" PERF_APP_PID="$APP_PID" node "$PERF_DIR/gpui-driver.mjs" >"$dir/driver.log" 2>&1 &
+    DRIVER_PID=$!
+  fi
   watch_phases "$dir" "$exclude" &
   WATCHER_PID=$!
   post_launch "$dir"
@@ -132,6 +146,8 @@ wait_report() {
 }
 
 kill_app() {
+  [ -n "${DRIVER_PID:-}" ] && kill "$DRIVER_PID" 2>/dev/null || true
+  DRIVER_PID=""
   [ -n "$WATCHER_PID" ] && kill "$WATCHER_PID" 2>/dev/null || true
   if [ -n "$APP_PID" ]; then
     kill "$APP_PID" 2>/dev/null || true
