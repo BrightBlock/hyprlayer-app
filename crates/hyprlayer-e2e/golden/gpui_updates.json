@@ -223,6 +223,26 @@
       "guards": [
         {
           "evidence": {
+            "install": "downloading",
+            "toast": {
+              "action": "Open Settings",
+              "bad": false,
+              "body": "It restarts when the update is installed.",
+              "left": null,
+              "message": "Hyprlayer is updating",
+              "tone": "ok"
+            }
+          },
+          "guard": "no second Restart to update, and no new check",
+          "ok": true
+        }
+      ],
+      "step": "Check for Updates during an install says it is updating"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "action": "Open Settings"
           },
           "guard": "the error carries its remedy and a way to Settings",
