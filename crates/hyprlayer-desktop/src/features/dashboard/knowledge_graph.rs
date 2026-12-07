@@ -3,7 +3,7 @@
 //! per graph on the background executor. Frames come only from input, a new graph, the 160 ms hover
 //! fade and the hub's `kg-pulse`, which runs as Tauri's does: while the window is active.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
@@ -13,8 +13,9 @@ use gpui::{
     canvas, fill, font, linear_color_stop, linear_gradient, point, quad, size, App, Background,
     BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, CursorStyle, DispatchPhase,
     Edges, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Render, RenderImage, Rgba, ScrollEvent,
-    SharedString, Styled as _, Subscription, Task, TextAlign, TextRun, WeakEntity, Window,
+    MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Render, RenderImage, Rgba,
+    ScrollEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun, WeakEntity,
+    Window,
 };
 use hyprlayer_ui::fonts::SANS;
 use hyprlayer_ui::theme::{tokens, Nebula, Tokens};
@@ -83,8 +84,9 @@ pub struct KnowledgeGraph {
     pulses: u64,
     /// What the last frame did with the pulse: `running`, `paused` or `still`.
     pulse_state: &'static str,
-    /// The strongest alpha any edge stop painted last frame, for the dump.
+    /// The strongest alpha of any edge stop as last stroked, for the dump.
     edge_peak: Rc<Cell<f32>>,
+    strokes: Rc<RefCell<Option<Strokes>>>,
     opened: Option<String>,
     backdrop: Option<([Hsla; 3], Arc<RenderImage>)>,
     _layout: Task<()>,
@@ -109,6 +111,7 @@ impl KnowledgeGraph {
             pulse_frozen: None,
             pulses: 0,
             edge_peak: Rc::default(),
+            strokes: Rc::default(),
             pulse_state: "paused",
             opened: None,
             backdrop: None,
@@ -407,6 +410,7 @@ impl Render for KnowledgeGraph {
             t,
             this: cx.weak_entity(),
             edge_peak: self.edge_peak.clone(),
+            strokes: self.strokes.clone(),
         };
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -489,6 +493,24 @@ struct Frame {
     t: Tokens,
     this: WeakEntity<KnowledgeGraph>,
     edge_peak: Rc<Cell<f32>>,
+    strokes: Rc<RefCell<Option<Strokes>>>,
+}
+
+/// Everything the edges' paths and colours come from.
+#[derive(PartialEq)]
+struct StrokeKey {
+    layout: Arc<Layout>,
+    at: Vec<Point>,
+    alpha: Vec<f64>,
+    view: View,
+    bounds: Bounds<Pixels>,
+    inks: [Hsla; 5],
+    hues: [Hsla; 5],
+}
+
+struct Strokes {
+    key: StrokeKey,
+    paths: Vec<(Path, Background)>,
 }
 
 fn tone(tone: Tone, t: &Tokens) -> Hsla {
@@ -549,8 +571,8 @@ impl Frame {
             0,
             false,
         );
-        let targets = self.layout.as_deref().map_or_else(Vec::new, |layout| {
-            self.paint_edges(layout, g, window);
+        let targets = self.layout.as_ref().map_or_else(Vec::new, |layout| {
+            self.paint_edges(layout, bounds, window);
             self.paint_nodes(layout, g, window, cx)
         });
         paint_grain(corners(GRAIN), bounds, window);
@@ -565,8 +587,40 @@ impl Frame {
         self.listen(g, hitbox, Arc::new(targets), window);
     }
 
-    fn paint_edges(&self, layout: &Layout, g: Geom, window: &mut Window) {
+    /// Tessellating the edges is most of a frame, so a frame that only pulses repaints the last.
+    fn paint_edges(&self, layout: &Arc<Layout>, bounds: Bounds<Pixels>, window: &mut Window) {
+        let t = &self.t;
+        let key = StrokeKey {
+            layout: layout.clone(),
+            at: self.at.clone(),
+            alpha: self.alpha[layout.nodes.len()..].to_vec(),
+            view: self.view,
+            bounds,
+            inks: [
+                t.stages.research,
+                t.stages.plan,
+                t.stages.ship,
+                t.stages.commit,
+                t.handoff,
+            ],
+            hues: t.nebula.hues,
+        };
+        let mut kept = self.strokes.borrow_mut();
+        let strokes = match &mut *kept {
+            Some(strokes) if strokes.key == key => strokes,
+            stale => stale.insert(Strokes {
+                paths: self.stroke_edges(layout, Geom::new(bounds)),
+                key,
+            }),
+        };
+        for (path, ink) in &strokes.paths {
+            window.paint_path(path.clone(), *ink);
+        }
+    }
+
+    fn stroke_edges(&self, layout: &Layout, g: Geom) -> Vec<(Path, Background)> {
         let offset = layout.nodes.len();
+        let mut strokes = Vec::with_capacity(layout.edges.len() * EDGE_PIECES as usize);
         self.edge_peak.set(0.0);
         for (i, e) in layout.edges.iter().enumerate() {
             let (a, b) = (self.at[e.a], self.at[e.b]);
@@ -599,10 +653,11 @@ impl Frame {
                     let (c0, c1) = (ink(p0), ink(p1));
                     self.edge_peak.set(self.edge_peak.get().max(c0.a).max(c1.a));
                     let bounds = curve_bounds(s0, sc, s1).dilate(width / 2.0);
-                    window.paint_path(path, along(s0, s1, bounds, c0, c1));
+                    strokes.push((path, along(s0, s1, bounds, c0, c1)));
                 }
             }
         }
+        strokes
     }
 
     fn paint_nodes(
