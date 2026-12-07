@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import { getVersion } from "@tauri-apps/api/app";
 
 import { commands, type ConnectionStatus, type Host, type Session } from "@/lib/bindings";
+import type { PtyAgent, PtyAgentState } from "@/lib/domain/agentControl";
 import { hostName } from "@/lib/domain/hosts";
 import { onServerReconnected } from "@/lib/events";
 import { unwrap } from "@/lib/ipc";
@@ -44,17 +45,30 @@ export type IdleInputs = {
   sessions: Session[];
   runningScripts: number;
   agents: AgentState[];
+  /** From the server: `agents` only holds the tabs this launch has mounted. */
+  ptyAgents: PtyAgent[];
   quietMs: number;
 };
 
 // The awaiting states hold a prompt the restart would drop.
 const HELD_STATES = new Set<Session["state"]>(["starting", "awaiting_permission", "awaiting_question"]);
 
-export function isServerIdle({ sessions, runningScripts, agents, quietMs }: IdleInputs): boolean {
+// An engine with no hooks reports no state. One the user launched is not listed, so a restart
+// can kill it mid-task; one an agent spawned stays `starting` and holds the update until it exits.
+const QUIET_PTY_STATES = new Set<PtyAgentState>(["idle", "exited"]);
+
+export function isServerIdle({
+  sessions,
+  runningScripts,
+  agents,
+  ptyAgents,
+  quietMs,
+}: IdleInputs): boolean {
   return (
     quietMs >= IDLE_MS &&
     runningScripts === 0 &&
     !agents.some((a) => a === "working" || a === "blocked") &&
+    ptyAgents.every((a) => QUIET_PTY_STATES.has(a.state)) &&
     !sessions.some((s) => s.working === true || HELD_STATES.has(s.state))
   );
 }
@@ -87,14 +101,16 @@ onServerReconnected(() => {
 });
 
 async function idleNow(fresh: boolean): Promise<boolean> {
-  const [active, scripts] = await Promise.all([
+  const [active, scripts, ptyAgents] = await Promise.all([
     unwrap(commands.listActiveSessions()),
     unwrap(commands.listRunningScripts()),
+    unwrap(commands.listPtyAgents(null)),
   ]);
   return isServerIdle({
     sessions: active.map((a) => a.session),
     runningScripts: scripts.length,
     agents: Object.values(useMultiplexerStore.getState().agents).map((a) => a.state),
+    ptyAgents,
     quietMs: fresh ? IDLE_MS : Date.now() - lastActivityAt,
   });
 }
@@ -141,6 +157,7 @@ async function updateRefusedHost(status: ConnectionStatus): Promise<void> {
     runningScripts: activity.runningScripts.length,
     // Never connected, so nothing on this client can be busy.
     agents: [],
+    ptyAgents: activity.ptyAgents,
     quietMs: IDLE_MS,
   });
   if (idle) await updateServer(status.host, activity.serverRelease, false).catch(() => {});

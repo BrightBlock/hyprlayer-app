@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use hyprlayer_core::models::PtyAgent;
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
 use hyprlayer_core::CoreError;
 use hyprlayer_core::{Session, SessionState};
@@ -873,6 +874,7 @@ pub struct HostActivity {
     pub server_release: Option<String>,
     pub sessions: Vec<Session>,
     pub running_scripts: Vec<String>,
+    pub pty_agents: Vec<PtyAgent>,
 }
 
 /// What runs on a host whose server this app refuses, so the frontend can
@@ -887,12 +889,14 @@ pub async fn outdated_host_activity(
         let server_release = client.server_semver().map(str::to_string);
         let read = async {
             let active = client.list_active_sessions().await?;
-            Ok::<_, WireError>((active, client.list_running_scripts().await?))
+            let scripts = client.list_running_scripts().await?;
+            // A server too old to list them fails the whole read, so it is never updated unasked.
+            Ok::<_, WireError>((active, scripts, client.list_pty_agents(None).await?))
         }
         .await;
         drop(client);
         let _ = relay.child.kill().await;
-        let (active, running_scripts) = read.map_err(AppError::from)?;
+        let (active, running_scripts, pty_agents) = read.map_err(AppError::from)?;
         let guess_working = !reports_working(server_release.as_deref());
         let sessions = active
             .into_iter()
@@ -907,6 +911,7 @@ pub async fn outdated_host_activity(
             server_release,
             sessions,
             running_scripts,
+            pty_agents,
         })
     };
     tokio::time::timeout(REMOTE_CONNECT_DEADLINE, read)
