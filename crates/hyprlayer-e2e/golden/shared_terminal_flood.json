@@ -1,0 +1,63 @@
+{
+  "scenario": "shared_terminal_flood",
+  "steps": [
+    {
+      "guards": [],
+      "step": "A and B watch a terminal that floods, and B drops its stream part way"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "done": true,
+            "half": true,
+            "still_flooding": true
+          },
+          "guard": "C joined a running flood",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "last_lines_held_in_order": true
+          },
+          "guard": "A, attached throughout, ends with the flood's last lines in order",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "held_back": true
+          },
+          "guard": "A was not sent the flood's history as it printed",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "last_lines_held_in_order": true
+          },
+          "guard": "C, attached mid-flood, ends with the flood's last lines in order",
+          "ok": true
+        }
+      ],
+      "step": "C attaches while the flood runs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "last_lines_held_in_order": true
+          },
+          "guard": "B, reattached after the flood, holds its last lines in order",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "last_lines_held_in_order": true
+          },
+          "guard": "D, new after the flood, holds its last lines in order",
+          "ok": true
+        }
+      ],
+      "step": "B reattaches from its history count, and D attaches fresh"
+    }
+  ]
+}
