@@ -1,0 +1,13 @@
+{
+  "name": "m4",
+  "version": 1,
+  "steps": [
+    { "do": "first_interactive" },
+    { "do": "open_transcript" },
+    { "do": "open_terminal" },
+    { "do": "settle", "secs": 20, "phase": "settled" },
+    { "do": "terminal", "name": "seq", "command": "seq 1 3000000" },
+    { "do": "terminal", "name": "cat", "command": "cat $BIGFILE" },
+    { "do": "echo_latency", "samples": 30 }
+  ]
+}
