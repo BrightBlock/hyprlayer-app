@@ -1,4 +1,5 @@
 use std::io::Write as _;
+use std::time::{Duration, Instant};
 
 use ghostty_vt::{ActiveScreen, CellColor, CellRead, CellStyle, CellWide, Error, RowAt, Terminal};
 
@@ -8,6 +9,11 @@ const CATCH_UP_ROWS: u64 = 5000;
 /// History text one frame carries; the rest goes in the frames after it. A flood then still
 /// crosses a 16 KiB/s link a frame every 3 s or so.
 const FRAME_HISTORY_BYTES: usize = 48 * 1024;
+/// More rows than this within `FLOOD_GAP` of the last render is a flood. History waits it out:
+/// rendering it holds the lock the PTY's output is parsed under, and most of it scrolls past
+/// `CATCH_UP_ROWS`. A slow link renders further apart than the gap, so it never waits.
+const FLOOD_ROWS: u64 = 1000;
+const FLOOD_GAP: Duration = Duration::from_millis(100);
 
 /// Modes xterm encodes keys, mouse, focus and paste by, and reverse video. All are off by default.
 const MODES: [u16; 12] = [
@@ -27,6 +33,9 @@ pub struct Frame {
 pub struct Frames {
     client: Client,
     next: Option<Client>,
+    /// The history count at the last render, and when that was.
+    seen: Option<(u64, Instant)>,
+    holding: bool,
 }
 
 impl Frames {
@@ -42,7 +51,13 @@ impl Frames {
             cleared: t.history_cleared().unwrap_or(0),
             ..Client::default()
         };
-        (Self { client, next: None }, resumed)
+        let frames = Self {
+            client,
+            next: None,
+            seen: None,
+            holding: false,
+        };
+        (frames, resumed)
     }
 
     pub fn commit(&mut self) {
@@ -54,7 +69,13 @@ impl Frames {
     /// After the latest frame, history is still owed and the main screen is up to take it.
     pub fn catching_up(&self) -> bool {
         let client = self.next.as_ref().unwrap_or(&self.client);
-        client.backlog > 0 && client.alt == Some(false)
+        self.holding || (client.backlog > 0 && client.alt == Some(false))
+    }
+
+    /// The latest render held history back for a flood: render again after a pause, output or
+    /// not, so what is owed follows once the flood ends.
+    pub fn holding(&self) -> bool {
+        self.holding
     }
 
     pub fn render(&mut self, t: &Terminal) -> Option<Frame> {
@@ -64,6 +85,15 @@ impl Frames {
             None => 0,
             Some(_) => FRAME_HISTORY_BYTES,
         };
+        let flood = self
+            .seen
+            .replace((model.pushed, Instant::now()))
+            .is_some_and(|(pushed, at)| {
+                model.pushed.saturating_sub(pushed) > FLOOD_ROWS && at.elapsed() < FLOOD_GAP
+            });
+        let resized = self.client.size != Some((model.rows, model.cols));
+        // A resize or a cleared history can't wait: both change which rows are still owed.
+        self.holding = flood && !model.alt && !resized && model.cleared == self.client.cleared;
         let mut out = Out {
             bytes: Vec::new(),
             client: self.client.clone(),
@@ -71,8 +101,8 @@ impl Frames {
             height: model.rows,
             changed: false,
             history_bytes,
+            hold_history: self.holding,
         };
-        let resized = out.client.size != Some((model.rows, model.cols));
         out.render(t, &model);
         let history = out.client.history.saturating_sub(out.client.backlog);
         self.next = Some(out.client);
@@ -372,6 +402,7 @@ struct Out {
     height: u16,
     changed: bool,
     history_bytes: usize,
+    hold_history: bool,
 }
 
 impl Out {
@@ -417,6 +448,8 @@ impl Out {
         // waits while the model shows the alternate screen.
         if !model.alt {
             self.alt(false);
+        }
+        if !model.alt && !self.hold_history {
             if rewind {
                 self.pen(Style::default());
                 self.bytes.extend_from_slice(b"\x1b[3J");
@@ -628,6 +661,7 @@ impl Out {
             height: self.height,
             changed: true,
             history_bytes: self.history_bytes,
+            hold_history: self.hold_history,
         }
     }
 
@@ -797,6 +831,34 @@ impl Out {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flood_holds_history_until_it_ends() {
+        let mut model = Terminal::new(40, 5, 4 * 1024 * 1024).unwrap();
+        let mut client = Terminal::new(40, 5, 4 * 1024 * 1024).unwrap();
+        let (mut frames, _) = Frames::new(&model, None);
+        let mut show = |frames: &mut Frames, model: &Terminal| {
+            let frame = frames.render(model);
+            if let Some(frame) = &frame {
+                client.write(&frame.bytes);
+                frames.commit();
+            }
+            client.scrollback_rows().unwrap()
+        };
+        show(&mut frames, &model);
+
+        let lines: String = (0..3000).map(|n| format!("line {n}\r\n")).collect();
+        model.write(lines.as_bytes());
+        assert_eq!(show(&mut frames, &model), 0);
+        assert!(frames.holding() && frames.catching_up());
+
+        let mut held = show(&mut frames, &model);
+        assert!(!frames.holding());
+        while frames.catching_up() {
+            held = show(&mut frames, &model);
+        }
+        assert_eq!(held, model.scrollback_rows().unwrap());
+    }
 
     #[test]
     fn viewport_continues_the_last_history_row() {

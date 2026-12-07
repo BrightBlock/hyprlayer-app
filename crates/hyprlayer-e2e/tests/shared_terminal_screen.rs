@@ -1346,6 +1346,117 @@ fn save_frame_cpu(cpu: &Value) {
     eprintln!("frame cpu: {cpu}");
 }
 
+/// Bursts of 2000 numbered lines about every 10 ms, so each frame is a render behind a flood.
+const BURSTS: u64 = 300;
+const FLOOD_LINES: u64 = BURSTS * 2000;
+
+fn flood_command(sandbox: &Sandbox) -> String {
+    let flag = |name: &str| sandbox.root.join(name).display().to_string();
+    format!(
+        "read go; i=0; while [ $i -lt {BURSTS} ]; do \
+         seq -f 'flood line %.0f' $((i * 2000)) $((i * 2000 + 1999)); sleep 0.01; i=$((i + 1)); \
+         [ $i = {half} ] && touch '{}'; done; echo '(flood done)'; touch '{}'; exec sleep 600",
+        flag("flood-half"),
+        flag("flood-done"),
+        half = BURSTS / 3,
+    )
+}
+
+/// How many consecutive flood lines, ending at the last one printed, the client holds.
+fn flood_tail(view: &Value) -> u64 {
+    let history = view["history"].as_array().into_iter().flatten();
+    let held: Vec<String> = history
+        .filter_map(|line| line.as_str().map(str::to_string))
+        .chain(lines(view))
+        .collect();
+    held.iter()
+        .rev()
+        .filter_map(|line| line.strip_prefix("flood line ")?.parse::<u64>().ok())
+        .zip((0..FLOOD_LINES).rev())
+        .take_while(|(shown, expected)| shown == expected)
+        .count() as u64
+}
+
+async fn caught_up(desktop: &FrameDesktop, at_least: u64) -> Value {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let tail = flood_tail(&desktop.xterm.dump().await);
+        if tail >= at_least || Instant::now() >= deadline {
+            return json!({ "last_lines_held_in_order": tail >= at_least });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shared_terminal_flood() {
+    // The server keeps at least this much history at 120 columns, and sends a new client this much.
+    const KEPT: u64 = 1000;
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("shared_terminal_flood", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let flag = |name: &str| sandbox.root.join(name);
+
+    j.step("A and B watch a terminal that floods, and B drops its stream part way");
+    let (terminal, a_stream, opened) = server
+        .client()
+        .spawn_shell_terminal_stream(flood_command(&sandbox), 120, 40)
+        .await
+        .expect("spawn the flood");
+    let a = FrameDesktop::new(server.client(), &terminal);
+    a.watch(a_stream, opened);
+    let b = FrameDesktop::new(server.client(), &terminal);
+    let (b_stream, _) = b.attach(None).await;
+    a.send("go\r").await;
+    let half = eventually(WAIT, || flag("flood-half").exists()).await;
+    let b_from = b.leave(b_stream).await;
+
+    j.step("C attaches while the flood runs");
+    let c = FrameDesktop::new(server.client(), &terminal);
+    c.attach(None).await;
+    let still_flooding = !flag("flood-done").exists();
+    let done = eventually(WAIT, || flag("flood-done").exists()).await;
+    j.guard(
+        "C joined a running flood",
+        half && still_flooding && done,
+        json!({ "half": half, "still_flooding": still_flooding, "done": done }),
+    );
+
+    let evidence = caught_up(&a, KEPT).await;
+    j.guard(
+        "A, attached throughout, ends with the flood's last lines in order",
+        evidence["last_lines_held_in_order"] == json!(true),
+        evidence,
+    );
+    // Rows of 15 characters: far fewer bytes than the flood printed means history was held back.
+    let held_back = a.log.lock().unwrap().bytes < (FLOOD_LINES * 15 / 4) as usize;
+    j.guard(
+        "A was not sent the flood's history as it printed",
+        held_back,
+        json!({ "held_back": held_back }),
+    );
+    let evidence = caught_up(&c, KEPT).await;
+    j.guard(
+        "C, attached mid-flood, ends with the flood's last lines in order",
+        evidence["last_lines_held_in_order"] == json!(true),
+        evidence,
+    );
+
+    j.step("B reattaches from its history count, and D attaches fresh");
+    b.attach(b_from).await;
+    let d = FrameDesktop::new(server.client(), &terminal);
+    d.attach(None).await;
+    for (who, desktop) in [("B, reattached", &b), ("D, new", &d)] {
+        let evidence = caught_up(desktop, KEPT).await;
+        j.guard(
+            &format!("{who} after the flood, holds its last lines in order"),
+            evidence["last_lines_held_in_order"] == json!(true),
+            evidence,
+        );
+    }
+    j.finish();
+}
+
 #[cfg(target_os = "linux")]
 mod baseline {
     use super::*;
