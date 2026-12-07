@@ -3,7 +3,8 @@
 # session on a fresh profile, uninstalls it, and puts back whatever Hyprlayer
 # install and profile were there:
 #   scripts/builders/smoke/windows.sh [--desktop] [--signed] <setup.exe> <hyprlayer-server.exe> [out-dir]
-# --desktop tests the GPUI desktop's installer; --signed also requires valid, timestamped Authenticode.
+# --desktop tests the GPUI desktop's installer; --signed also requires valid, timestamped Authenticode whose
+# certificate names HYPRLAYER_SIGNING_PUBLISHER.
 # With --check it only confirms the host is reachable and idle, touching nothing.
 set -euo pipefail
 
@@ -40,7 +41,10 @@ SIGNED=''
 while [[ ${1:-} == --* ]]; do
   case $1 in
     --desktop) CLIENT=' -Desktop' ;;
-    --signed) SIGNED=' -Signed' ;;
+    --signed)
+      publisher="${HYPRLAYER_SIGNING_PUBLISHER:?--signed needs HYPRLAYER_SIGNING_PUBLISHER, the certificate\'s name}"
+      # Base64, so no space, comma or ampersand in the name meets cmd.exe.
+      SIGNED=" -PublisherB64 $(printf %s "$publisher" | base64 | tr -d '\n')" ;;
     *) die "$USAGE" ;;
   esac
   shift

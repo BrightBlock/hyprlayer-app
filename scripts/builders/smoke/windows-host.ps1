@@ -5,7 +5,8 @@ param(
   [string]$Setup = '',
   [string]$ServerSha = '',
   [switch]$Desktop,
-  [switch]$Signed
+  # Set for a signed build: the name its certificate must carry, as base64 UTF-8.
+  [string]$PublisherB64 = ''
 )
 $ErrorActionPreference = 'Stop'
 $Work      = Join-Path $env:LOCALAPPDATA 'Temp\hl-smoke'
@@ -111,7 +112,8 @@ switch ($Phase) {
     Check (Test-Path $AppExe) "Hyprlayer.exe installed"
     $server = Join-Path $InstDir 'hyprlayer-server.exe'
     Check ((Get-FileHash $server).Hash -eq $ServerSha.ToUpper()) "installed server matches the release asset"
-    Write-Host ("server --version: " + (& $server --version))
+    $version = & $server --version
+    Check ($LASTEXITCODE -eq 0) ("the installed server runs: " + $version)
     $reg = Get-ItemProperty $UninstPs -ErrorAction SilentlyContinue
     Check ($reg.DisplayName -eq 'Hyprlayer Desktop') "the uninstall entry reads Hyprlayer Desktop"
     Write-Host ("DisplayVersion: " + $reg.DisplayVersion + "  FileVersion: " + (Get-Item $AppExe).VersionInfo.FileVersion)
@@ -123,10 +125,14 @@ switch ($Phase) {
     } else {
       foreach ($k in $Shortcuts.Keys) { Check (Test-Path $Shortcuts[$k]) ($k + " created") }
     }
-    if ($Signed) {
+    if ($PublisherB64) {
+      $publisher = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($PublisherB64))
       foreach ($f in @($Setup, $AppExe, $server, (Join-Path $InstDir 'uninstall.exe'))) {
+        $leaf = Split-Path $f -Leaf
         $s = Get-AuthenticodeSignature $f
-        Check (($s.Status -eq 'Valid') -and ($null -ne $s.TimeStamperCertificate)) ((Split-Path $f -Leaf) + " is signed and timestamped (" + $s.Status + ", " + $s.SignerCertificate.Subject + ")")
+        Check (($s.Status -eq 'Valid') -and ($null -ne $s.TimeStamperCertificate)) ($leaf + " is signed and timestamped (" + $s.Status + ")")
+        $signer = if ($s.SignerCertificate) { $s.SignerCertificate.GetNameInfo('SimpleName', $false) } else { '' }
+        Check ($signer -ceq $publisher) ($leaf + " is signed by " + $publisher + " (got '" + $signer + "')")
       }
     }
   }

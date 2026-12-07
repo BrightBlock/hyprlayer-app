@@ -8,7 +8,8 @@ fail() { echo "FAIL $*"; exit 1; }
 
 # check_installed <install-source>
 check_installed() {
-  echo "server --version: $("$LIB_DIR/hyprlayer-server" --version)"
+  version="$("$LIB_DIR/hyprlayer-server" --version)" || fail "the installed server does not run"
+  echo "server --version: $version"
   for link in "/usr/bin/$BIN" "/usr/bin/$COMPAT_BIN"; do
     [ "$(readlink -f "$link")" = "$LIB_DIR/$BIN" ] || fail "$link does not lead to $LIB_DIR/$BIN"
   done

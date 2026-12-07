@@ -106,6 +106,8 @@ else
 fi
 # Before anything builds: a stopped or busy Windows host would fail the release after the builds.
 if ((SMOKE)); then
+  [[ $WINDOWS_SIGNING != signed* || -n ${HYPRLAYER_SIGNING_PUBLISHER:-} ]] \
+    || die "--smoke checks who signed the Windows build: set HYPRLAYER_SIGNING_PUBLISHER (docs/RELEASING.md)"
   say "Checking the Windows smoke-test host is up and idle"
   scripts/builders/smoke/windows.sh --check \
     || die "the Windows smoke test cannot run (see above): start or free its host, or drop --smoke"

@@ -147,7 +147,8 @@ reads the release key.
 - **Windows** (`scripts/builders/smoke/windows.sh --desktop`, on `HL_WINDOWS_HOST`): installs, launches,
   checks the toast AUMID and the server connection, uninstalls, and puts back the host's install and
   profile, as [RELEASING.md](RELEASING.md#smoke-tests---smoke) describes. A signed build must also show a
-  valid, timestamped signature on the setup exe, the app, the server and the uninstaller.
+  valid, timestamped signature on the setup exe, the app, the server and the uninstaller, from a
+  certificate named `HYPRLAYER_SIGNING_PUBLISHER`.
 
 ## The switch from Tauri
 
