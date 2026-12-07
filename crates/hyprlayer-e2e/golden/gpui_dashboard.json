@@ -290,6 +290,27 @@
       "guards": [
         {
           "evidence": {
+            "pulse": "paused",
+            "untickedFrames": 0
+          },
+          "guard": "the pulse rests though the window is active, and every frame drawn is a tick's",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "key": true,
+            "pointer": true
+          },
+          "guard": "the pointer and a key each start it again",
+          "ok": true
+        }
+      ],
+      "step": "ten seconds without input and the ring finishes its loop and rests; the pointer or a key starts it again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "opened": true
           },
           "guard": "a click opens search and Escape closes it",

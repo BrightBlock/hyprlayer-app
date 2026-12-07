@@ -1,0 +1,11 @@
+{
+  "name": "soak40",
+  "version": 1,
+  "steps": [
+    { "do": "first_interactive" },
+    { "do": "open_transcript" },
+    { "do": "open_terminal" },
+    { "do": "settle", "secs": 60, "phase": "settled" },
+    { "do": "soak", "secs": 2400 }
+  ]
+}

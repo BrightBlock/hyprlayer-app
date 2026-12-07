@@ -199,6 +199,30 @@ async function run() {
         case "open_terminal":
           await openTerminal(terminal);
           break;
+        case "terminal_memory": {
+          // PSS after each of the fixture's terminals gets a view with a full scrollback.
+          const pss = () => Number(readText(`/proc/${env.PERF_APP_PID}/smaps_rollup`).match(/^Pss:\s+(\d+)/m)?.[1] ?? 0) / 1024;
+          const held = [Math.round(pss() * 10) / 10];
+          for (const [i, id] of terminals.entries()) {
+            await openTerminal(id);
+            await sleep(1000);
+            await terminalRun(`seq 1 6000; printf 'PERF_%s\\n' VIEW_${i}_END`, `PERF_VIEW_${i}_END`, 60_000);
+            await sleep(3000);
+            held.push(Math.round(pss() * 10) / 10);
+          }
+          proof.terminalViewPssMb = held;
+          break;
+        }
+        case "graph_state": {
+          const graph = (await state()).shell.dashboard?.graph;
+          proof.graph = graph ? { hub: graph.hub, pulse: graph.pulse, pulses: graph.pulses, nodes: graph.nodes?.length ?? graph.nodes } : null;
+          break;
+        }
+        case "steady_cursor": {
+          const r = await ask({ op: "perf-steady-cursor" });
+          if (!r.ok) throw new Error(r.error);
+          break;
+        }
         case "settle":
           await sleep(num(step, "secs", 60) * 1000);
           await phase(String(step.phase ?? "settled"));

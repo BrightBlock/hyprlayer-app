@@ -1,0 +1,12 @@
+{
+  "name": "home",
+  "version": 1,
+  "steps": [
+    { "do": "first_interactive" },
+    { "do": "settle", "secs": 20, "phase": "settled" },
+    { "do": "graph_state" },
+    { "do": "idle_frames", "secs": 20, "name": "home" },
+    { "do": "settle", "secs": 0, "phase": "idle_end" },
+    { "do": "home_frames", "secs": 10 }
+  ]
+}

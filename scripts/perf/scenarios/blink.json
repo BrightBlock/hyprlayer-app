@@ -1,0 +1,13 @@
+{
+  "name": "blink",
+  "version": 1,
+  "steps": [
+    { "do": "first_interactive" },
+    { "do": "open_transcript" },
+    { "do": "settle", "secs": 20, "phase": "settled" },
+    { "do": "idle_frames", "secs": 20, "name": "session" },
+    { "do": "steady_cursor" },
+    { "do": "settle", "secs": 3, "phase": "steady" },
+    { "do": "idle_frames", "secs": 20, "name": "session_steady" }
+  ]
+}
