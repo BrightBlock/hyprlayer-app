@@ -1,7 +1,8 @@
 //! `KnowledgeGraph.tsx`: the nebula backdrop, the docs with their glow, the hub's pulse and hover
 //! labels, then hover, drag, pan, wheel zoom and a click that opens the doc. The layout runs once
 //! per graph on the background executor. Frames come only from input, a new graph, the 160 ms hover
-//! fade and the hub's `kg-pulse`, which runs as Tauri's does: while the window is active.
+//! fade and the hub's `kg-pulse`, which rests after ten seconds without input or in an inactive
+//! window (Tauri's runs for as long as the window is active).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -12,10 +13,10 @@ use std::time::{Duration, Instant};
 use gpui::{
     canvas, fill, font, linear_color_stop, linear_gradient, point, quad, size, App, Background,
     BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, CursorStyle, DispatchPhase,
-    Edges, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Render, RenderImage, Rgba,
-    ScrollEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun, WeakEntity,
-    Window,
+    Edges, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Render, RenderImage,
+    Rgba, ScrollEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun,
+    WeakEntity, Window,
 };
 use hyprlayer_ui::fonts::SANS;
 use hyprlayer_ui::theme::{tokens, Nebula, Tokens};
@@ -30,6 +31,8 @@ const FADE: Duration = Duration::from_millis(160);
 const PULSE: Duration = Duration::from_millis(2800);
 /// The hub's pulse frames, capped as layer 1's dots are.
 const PULSE_FPS: f32 = 30.0;
+/// How long the hub keeps pulsing after the last key or pointer input.
+const PULSE_IDLE: Duration = Duration::from_secs(10);
 /// WebKit's pixels per wheel line.
 const WHEEL_LINE: f32 = 40.0;
 /// `kgf-bg` reaches the surface at 0.42: the ellipse it paints, in stage units.
@@ -60,8 +63,17 @@ struct Fade {
 enum Ring {
     /// Reduced motion: `kg-pulse` is off and the ring sits at 0.3.
     Still,
-    /// Through the 2.8 s loop, frozen while the window is inactive.
+    /// Through the 2.8 s loop.
     Phase(f64),
+}
+
+/// When the ring rests: at the end of the loop running as input or focus stopped, where it has
+/// faded out, so stopping never snaps. A loop that starts after that still runs once.
+fn rests_at(origin: Instant, last_input: Instant, blurred: Option<Instant>) -> Instant {
+    let idle = last_input + PULSE_IDLE;
+    let quiet = blurred.map_or(idle, |at| at.min(idle));
+    let loops = quiet.saturating_duration_since(origin).as_nanos() / PULSE.as_nanos() + 1;
+    origin + PULSE * u32::try_from(loops).unwrap_or(u32::MAX)
 }
 
 pub struct KnowledgeGraph {
@@ -78,8 +90,9 @@ pub struct KnowledgeGraph {
     pulse_hub: Option<String>,
     /// When this view was made; the dump measures `pulse_origin` from it.
     born: Instant,
-    /// The phase the pulse paused at when the window went inactive.
-    pulse_frozen: Option<f64>,
+    last_input: Instant,
+    /// Since when the window has been inactive.
+    blurred: Option<Instant>,
     /// Frames the pulse asked for, so a test can tell them from the slow clock's.
     pulses: u64,
     /// What the last frame did with the pulse: `running`, `paused` or `still`.
@@ -92,6 +105,7 @@ pub struct KnowledgeGraph {
     _layout: Task<()>,
     _pulse: Option<Task<()>>,
     _activation: Option<Subscription>,
+    _keys: Option<Subscription>,
 }
 
 impl KnowledgeGraph {
@@ -108,7 +122,8 @@ impl KnowledgeGraph {
             pulse_origin: cx.background_executor().now(),
             pulse_hub: None,
             born: cx.background_executor().now(),
-            pulse_frozen: None,
+            last_input: cx.background_executor().now(),
+            blurred: None,
             pulses: 0,
             edge_peak: Rc::default(),
             strokes: Rc::default(),
@@ -118,6 +133,7 @@ impl KnowledgeGraph {
             _layout: Task::ready(()),
             _pulse: None,
             _activation: None,
+            _keys: None,
         }
     }
 
@@ -143,7 +159,6 @@ impl KnowledgeGraph {
                 let hub = layout.hub.map(|i| layout.nodes[i].id.clone());
                 if hub != this.pulse_hub {
                     this.pulse_origin = cx.background_executor().now();
-                    this.pulse_frozen = this.pulse_frozen.map(|_| 0.0);
                     this.pulse_hub = hub;
                 }
                 this.layout = Some(Arc::new(layout));
@@ -161,6 +176,7 @@ impl KnowledgeGraph {
         self.gesture = Gesture::Idle;
         self.fade = None;
         self.pulse_origin = cx.background_executor().now();
+        self.last_input = self.pulse_origin;
     }
 
     fn at(&self, layout: &Layout, node: usize) -> Point {
@@ -267,42 +283,55 @@ impl KnowledgeGraph {
         let _ = self.nav.update(cx, |nav, cx| super::open_doc(nav, &id, cx));
     }
 
-    /// Tauri drops a drag on blur; the next frame pauses or resumes the pulse.
+    /// Tauri drops a drag on blur. Coming back counts as input.
     fn activation(&mut self, active: bool, cx: &mut Context<Self>) {
-        if !active {
+        if active {
+            self.wake(cx);
+            self.blurred = None;
+        } else {
             self.gesture = Gesture::Idle;
+            self.blurred = Some(cx.background_executor().now());
         }
         cx.notify();
     }
 
-    fn phase(&self, now: Instant) -> f64 {
-        self.pulse_frozen.unwrap_or_else(|| {
-            (now.saturating_duration_since(self.pulse_origin)
-                .as_secs_f64()
-                / PULSE.as_secs_f64())
-            .fract()
-        })
+    fn pulsing(&self, now: Instant) -> bool {
+        now < rests_at(self.pulse_origin, self.last_input, self.blurred)
     }
 
-    /// The hub ring this frame, scheduling the pulse's next frame while it runs. An inactive
-    /// window pauses it where it stands, as `data-window-blurred` pauses `kg-pulse`.
+    /// Input keeps a running pulse going as it is, and starts a resting one on a new loop.
+    fn wake(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if !self.pulsing(now) {
+            self.pulse_origin = now;
+            cx.notify();
+        }
+        self.last_input = now;
+    }
+
+    fn phase(&self, now: Instant) -> f64 {
+        (now.saturating_duration_since(self.pulse_origin)
+            .as_secs_f64()
+            / PULSE.as_secs_f64())
+        .fract()
+    }
+
+    /// The hub ring this frame, if one shows, scheduling the pulse's next frame while it runs.
     fn ring(&mut self, window: &Window, now: Instant, cx: &mut Context<Self>) -> Option<Ring> {
         self.layout.as_ref()?.hub?;
         if cx.reduce_motion() {
             self.pulse_state = "still";
             return Some(Ring::Still);
         }
-        let active = window.is_window_active();
-        match (active, self.pulse_frozen) {
-            (false, None) => self.pulse_frozen = Some(self.phase(now)),
-            (true, Some(phase)) => {
-                self.pulse_origin = now - PULSE.mul_f64(phase);
-                self.pulse_frozen = None;
-            }
-            _ => {}
+        if !window.is_window_active() {
+            self.blurred.get_or_insert(now);
         }
-        self.pulse_state = if active { "running" } else { "paused" };
-        if active && self._pulse.is_none() {
+        if !self.pulsing(now) {
+            self.pulse_state = "paused";
+            return None;
+        }
+        self.pulse_state = "running";
+        if self._pulse.is_none() {
             self._pulse = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_secs_f32(1.0 / PULSE_FPS))
@@ -377,6 +406,14 @@ impl Render for KnowledgeGraph {
         if self._activation.is_none() {
             self._activation = Some(cx.observe_window_activation(window, |this, window, cx| {
                 this.activation(window.is_window_active(), cx)
+            }));
+        }
+        if self._keys.is_none() {
+            let this = cx.weak_entity();
+            self._keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
+                if window.is_window_active() {
+                    let _ = this.update(cx, |k, cx| k.wake(cx));
+                }
             }));
         }
         let now = cx.background_executor().now();
@@ -805,6 +842,9 @@ impl Frame {
     }
 
     fn listen(self, g: Geom, hitbox: &Hitbox, targets: Arc<Vec<Target>>, window: &mut Window) {
+        wake_on::<MouseMoveEvent>(&self.this, window);
+        wake_on::<MouseDownEvent>(&self.this, window);
+        wake_on::<ScrollEvent>(&self.this, window);
         let over = {
             let hitbox = hitbox.clone();
             move |p: gpui::Point<Pixels>, window: &Window| hitbox.is_hovered_at(p, window)
@@ -859,6 +899,16 @@ impl Frame {
             }
         });
     }
+}
+
+/// Pointer input anywhere in the window keeps the hub pulsing, even where something else takes it.
+fn wake_on<E: MouseEvent>(this: &WeakEntity<KnowledgeGraph>, window: &mut Window) {
+    let this = this.clone();
+    window.on_mouse_event(move |_: &E, phase, window, cx| {
+        if phase == DispatchPhase::Capture && window.is_window_active() {
+            let _ = this.update(cx, |k, cx| k.wake(cx));
+        }
+    });
 }
 
 const EDGE_PIECES: u32 = 12;

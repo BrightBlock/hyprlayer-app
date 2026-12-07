@@ -2,7 +2,8 @@
 //! status line, the stat pills from linked docs, the knowledge graph's layout, hover, drag, pan,
 //! zoom and doc click, Latest activity with a merged PR's archive, its View all and row clicks, an
 //! agent waiting on a permission going live and ending in review, and an idle Home drawing no
-//! frames but its slow clock's and, while the window is active, the hub's pulse. Needs `--features gpui`.
+//! frames but its slow clock's and the hub's pulse, which rests after ten seconds without input or
+//! in an inactive window. Needs `--features gpui`.
 // windows: the agent is a `#!/bin/sh` stub.
 #![cfg(unix)]
 
@@ -563,6 +564,26 @@ fn gpui_dashboard() {
         "the note becomes the hub, and its pulse starts later than the old hub's",
         moved && before.is_some() && after > before,
         json!({ "hub": graph(&d)["hub"], "restarted": after > before }),
+    );
+
+    j.step("ten seconds without input and the ring finishes its loop and rests; the pointer or a key starts it again");
+    settle(&mut shell);
+    let (drawn, ticked, pulsed) = frames(&mut shell, IDLE);
+    let d = shell.dump();
+    j.guard(
+        "the pulse rests though the window is active, and every frame drawn is a tick's",
+        graph(&d)["pulse"] == json!("paused") && pulsed == 0 && drawn == ticked,
+        json!({ "pulse": graph(&d)["pulse"], "untickedFrames": drawn.saturating_sub(ticked) }),
+    );
+    shell.move_to(corner);
+    let (_, _, moved) = frames(&mut shell, QUIET);
+    settle(&mut shell);
+    shell.key("f12");
+    let (_, _, keyed) = frames(&mut shell, QUIET);
+    j.guard(
+        "the pointer and a key each start it again",
+        moved > 0 && keyed > 0,
+        json!({ "pointer": moved > 0, "key": keyed > 0 }),
     );
     // The fleet's own frames are measured below with the pulse paused.
     shell.set_active(false);
