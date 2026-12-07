@@ -164,7 +164,10 @@ fn rpc_latency(request: &Value, desktop: &Entity<Desktop>, cx: &mut App) -> Repl
             let listed = client.list_pty_agents(None).await.is_ok();
             agents.push((listed, started.elapsed()));
             let started = Instant::now();
-            let listed = client.list_workstreams(project.clone(), false).await.is_ok();
+            let listed = client
+                .list_workstreams(project.clone(), false)
+                .await
+                .is_ok();
             workstreams.push((listed, started.elapsed()));
         }
         let _ = tx.send(json!({
