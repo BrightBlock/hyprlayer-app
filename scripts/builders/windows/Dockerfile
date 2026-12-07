@@ -60,4 +60,5 @@ ENV PATH=/opt/zig:$PATH
 
 COPY build.sh /usr/local/bin/hyprlayer-build
 COPY build-desktop.sh /usr/local/bin/hyprlayer-build-desktop
+COPY package-desktop.sh /usr/local/bin/hyprlayer-package-desktop
 ENTRYPOINT ["bash", "/usr/local/bin/hyprlayer-build"]

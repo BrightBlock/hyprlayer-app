@@ -117,6 +117,8 @@ pub enum Answer {
     NoSource,
     UpToDate,
     Available(Offer),
+    /// An install is already under way.
+    Installing,
     Failed(UiError),
 }
 
@@ -226,13 +228,12 @@ impl Updates {
         cx.notify();
     }
 
-    /// Check for Updates: every call ends in an `Answered`. An install already under way answers
-    /// with its offer, since a new check could replace it.
+    /// Check for Updates: every call ends in an `Answered`. An install already under way is the
+    /// answer, since a new check could replace its offer.
     fn ask(&mut self, cx: &mut Context<Self>) {
-        let now = match &self.offer {
-            _ if self.cfg.source.is_none() => Some(Answer::NoSource),
-            Some(offer) if self.busy() => Some(Answer::Available(offer.clone())),
-            _ => None,
+        let now = match self.cfg.source {
+            None => Some(Answer::NoSource),
+            Some(_) => self.busy().then_some(Answer::Installing),
         };
         match now {
             Some(answer) => cx.emit(UpdateEvent::Answered(answer)),
@@ -269,6 +270,7 @@ impl Updates {
             }
         };
         let answer = std::mem::take(&mut self.asked).then(|| match (&result, &self.offer) {
+            _ if self.busy() => Answer::Installing,
             (Err(e), _) => Answer::Failed(e.clone()),
             (Ok(()), Some(offer)) => Answer::Available(offer.clone()),
             (Ok(()), None) => Answer::UpToDate,
@@ -432,6 +434,11 @@ pub fn toast(
                     nav,
                 ),
             },
+            Answer::Installing => open_settings(
+                Toast::new("Hyprlayer is updating", Tone::Ok)
+                    .body("It restarts when the update is installed."),
+                nav,
+            ),
             Answer::Failed(e) => open_settings(failure("Couldn’t check for updates", e), nav),
         },
     }

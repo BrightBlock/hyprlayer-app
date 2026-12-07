@@ -296,7 +296,7 @@ pub struct Navigation {
     /// What each open agent tab's pill last painted, so only a change re-renders the shell.
     tab_pills: HashMap<(String, u32), Pill>,
     /// Repaints the tab strips while one glides.
-    pub(crate) tab_glides: Option<Task<()>>,
+    pub(crate) tab_glides: bool,
     /// The status bar's session controls.
     pub controls: crate::features::statusbar::ControlsState,
     pub toast: Option<toast::Shown>,
@@ -632,7 +632,7 @@ impl Navigation {
             pane_sizes: Default::default(),
             split_from: None,
             tab_pills: HashMap::new(),
-            tab_glides: None,
+            tab_glides: false,
             avatars: HashMap::new(),
             controls: Default::default(),
             toast: None,

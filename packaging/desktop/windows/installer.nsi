@@ -1,7 +1,7 @@
 ; The GPUI desktop's per-user installer. It takes over the Tauri app's install: the same dir, uninstall key and
 ; updater arguments, so Tauri's updater and the GPUI updater both run it as `setup.exe /P /R /UPDATE [/ARGS ...]`.
 ;   /P passive (progress only), /R relaunch when done (with /P or /S), /UPDATE an update; /ARGS is ignored.
-; scripts/builders/windows/build-desktop.sh fills the placeholders through scripts/desktop/render.sh.
+; scripts/builders/windows/package-desktop.sh fills the placeholders through scripts/desktop/render.sh.
 Unicode true
 ManifestDPIAware true
 SetCompressor /SOLID lzma

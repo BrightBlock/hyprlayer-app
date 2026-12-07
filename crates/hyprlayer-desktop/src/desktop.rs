@@ -94,6 +94,11 @@ fn list<T: Send + 'static>(
 }
 
 impl Desktop {
+    #[cfg(feature = "perf-probe")]
+    pub(crate) fn perf_services(&self) -> Services {
+        self.services.clone()
+    }
+
     pub fn new(config: Config, io: Io, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let os = Mode::from_appearance(window.appearance());
         let omarchy_dir = config.omarchy.clone();
@@ -516,6 +521,11 @@ fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        #[cfg(feature = "perf-probe")]
+        crate::perf::rendered(
+            window,
+            self.project_rows(cx).is_some_and(|rows| !rows.is_empty()),
+        );
         Tracker::clear(cx);
         Composers::clear(cx);
         let appearance = &self.navigation.read(cx).appearance;

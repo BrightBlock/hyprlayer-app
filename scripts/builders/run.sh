@@ -52,14 +52,18 @@ case "$MODE" in
   --desktop) RUN=(--entrypoint bash "$IMAGE" /usr/local/bin/hyprlayer-build-desktop) ;;
   *) RUN=("$IMAGE") ;;
 esac
-# Only the build that signs gets the signing credentials, by name, so they stay out of every argument list
-# and image.
+CONTAINER=(docker run --rm --init --env TINI_KILL_PROCESS_GROUP=1 --label "$RUN_LABEL" --platform "$BUILDER_PLATFORM")
+# The Windows desktop is compiled into $STAGE, then signed and packed by a second container.
+STAGE=
 if [[ $PLATFORM == windows && $MODE == --desktop ]]; then
-  RUN=(--env AZURE_TENANT_ID --env AZURE_CLIENT_ID --env AZURE_CLIENT_SECRET --env HYPRLAYER_SIGNING_ENDPOINT
-    --env HYPRLAYER_SIGNING_ACCOUNT --env HYPRLAYER_SIGNING_PROFILE "${RUN[@]}")
+  # A half-configured signing setup fails here rather than after the compile.
+  scripts/desktop/windows-signing.sh >/dev/null
+  STAGE="$(mktemp -d)"
+  trap 'rm -rf "$IN" "$STAGE"' EXIT
+  RUN=(--volume "$STAGE:/stage" "${RUN[@]}")
 fi
 # A variable unset here passes nothing, so each builder keeps its default.
-docker run --rm --init --env TINI_KILL_PROCESS_GROUP=1 --label "$RUN_LABEL" --platform "$BUILDER_PLATFORM" \
+"${CONTAINER[@]}" \
   --env HYPRLAYER_DESKTOP_FEATURES --env CARGO_BUILD_JOBS \
   --volume "$IN:/in:ro" \
   --volume "$OUT:/out" \
@@ -68,6 +72,16 @@ docker run --rm --init --env TINI_KILL_PROCESS_GROUP=1 --label "$RUN_LABEL" --pl
   --volume "hyprlayer-builder-$PLATFORM-pnpm:/pnpm-store" \
   --volume "hyprlayer-builder-$PLATFORM-cache:/root/.cache" \
   "${RUN[@]}"
+
+if [[ -n $STAGE ]]; then
+  # Only this container gets the signing credentials, by name, so they stay out of every argument list and
+  # image, and out of reach of the compile's build scripts. It mounts none of the compile's volumes.
+  "${CONTAINER[@]}" \
+    --env AZURE_TENANT_ID --env AZURE_CLIENT_ID --env AZURE_CLIENT_SECRET \
+    --env HYPRLAYER_SIGNING_ENDPOINT --env HYPRLAYER_SIGNING_ACCOUNT --env HYPRLAYER_SIGNING_PROFILE \
+    --volume "$IN:/in:ro" --volume "$STAGE:/stage:ro" --volume "$OUT:/out" \
+    --entrypoint bash "$IMAGE" /usr/local/bin/hyprlayer-package-desktop
+fi
 
 if [[ "$PLATFORM" == "linux" && "$MODE" != "--server-only" ]]; then
   if [[ "$MODE" == "--desktop" ]]; then
