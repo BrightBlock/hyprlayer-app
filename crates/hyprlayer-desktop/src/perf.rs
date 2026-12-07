@@ -135,6 +135,13 @@ pub fn op(
         "perf-type" => type_and_wait(request, desktop, cx),
         "perf-rpc" => rpc_latency(request, desktop, cx),
         "perf-frames" => frames(request, window, desktop, cx),
+        // Stops every text cursor blinking, to tell its redraws from other idle ones.
+        "perf-steady-cursor" => {
+            gpui_component::Theme::update(cx, |theme| {
+                theme.cursor_blink = gpui_component::input::CursorBlink::steady();
+            });
+            Reply::Now(json!({ "ok": true }))
+        }
         other => Reply::Now(json!({ "ok": false, "error": format!("unknown perf op {other:?}") })),
     }
 }

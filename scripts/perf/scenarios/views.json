@@ -1,0 +1,10 @@
+{
+  "name": "views",
+  "version": 1,
+  "steps": [
+    { "do": "first_interactive" },
+    { "do": "open_transcript" },
+    { "do": "settle", "secs": 10, "phase": "settled" },
+    { "do": "terminal_memory" }
+  ]
+}

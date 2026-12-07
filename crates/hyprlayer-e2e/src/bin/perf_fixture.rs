@@ -17,6 +17,7 @@ mod fixture {
 
     use hyprlayer_core::{Harness, SessionEvent, Stage};
     use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+    use hyprlayer_e2e::plans::shared_thoughts;
     use hyprlayer_e2e::{json, text, Journey, Sandbox, Server};
     use hyprlayer_proto::Features;
     use hyprlayer_server::streams::{
@@ -177,6 +178,22 @@ done
                     n += 1;
                 }
                 out.flush().expect("flush big.txt");
+            }
+        }
+
+        // Linked documents give Home's knowledge graph a hub; off by default to keep the G0 state.
+        if let Some(docs) = std::env::var("PERF_DOCS")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            let shared = shared_thoughts(&mut j, &desktop, &project).await;
+            let notes = shared.join("notes");
+            std::fs::create_dir_all(&notes).expect("create the notes dir");
+            for i in 0..docs {
+                let body = format!(
+                    "---\ntitle: Perf doc {i}\ntype: note\nrelated:\n  - Perf doc 0\n---\n\n# Note\n"
+                );
+                std::fs::write(notes.join(format!("perf-{i}.md")), body).expect("write a doc");
             }
         }
 

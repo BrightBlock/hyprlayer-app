@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs a command inside a private headless sway, so perf windows never reach the logged-in screen.
-# Env: PERF_MODE (default 2560x1440@60Hz).
+# Env: PERF_MODE (default 2560x1440@60Hz), PERF_ACTIVE=1 to give the window focus (needs wtype).
+#   Home with its hub pulsing: PERF_ACTIVE=1 PERF_DOCS=200 PERF_SCENARIO=$PWD/scripts/perf/scenarios/home.json ...
 #   scripts/perf/headless.sh env PERF_CLIENT=gpui scripts/perf/run-linux.sh
 set -euo pipefail
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -24,4 +25,10 @@ done
 export WAYLAND_DISPLAY="$(cat "$DIR/display")" PERF_NO_HYPR=1
 unset HYPRLAND_INSTANCE_SIGNATURE DISPLAY
 echo "[headless] $WAYLAND_DISPLAY at $MODE" >&2
+# Headless sway activates no window without a keyboard, and Home's animations pause while inactive.
+if [ "${PERF_ACTIVE:-}" = 1 ]; then
+  wtype -s 3600000 -k Shift_L &
+  KEYBOARD=$!
+  trap 'kill "$KEYBOARD" "$SWAY" 2>/dev/null || true; wait "$SWAY" 2>/dev/null || true; rm -rf "$DIR"' EXIT
+fi
 "$@"
