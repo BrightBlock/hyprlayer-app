@@ -1327,6 +1327,7 @@ export type HostActivity = {
 	serverRelease: string | null,
 	sessions: Session[],
 	runningScripts: string[],
+	ptyAgents: PtyAgent[],
 };
 
 export type HostProbe = {
