@@ -44,6 +44,7 @@ const b = vi.hoisted(() => ({
   listPtyAgents: vi.fn(),
   inspectOutdatedHost: vi.fn(),
   listGoals: vi.fn(),
+  resumePtyAgents: vi.fn(),
 }));
 vi.mock("@/lib/bindings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/bindings")>();
@@ -59,6 +60,8 @@ vi.mock("./serverInstall", async (importOriginal) => ({
   runProvision: install.runProvision,
 }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: () => Promise.resolve("0.8.12") }));
+const tabs = vi.hoisted(() => ({ holdExits: vi.fn(), releaseExits: vi.fn() }));
+vi.mock("@/features/multiplexer/agentRuntime", () => tabs);
 
 const session = (patch: Partial<Session>): Session => ({
   id: "s",
@@ -173,6 +176,8 @@ describe("updateServer", () => {
     reconnect = (await import("./reconnectState")).useReconnectStore;
     ({ notifyServerReconnected } = await import("@/lib/events"));
     b.restartServer.mockResolvedValue({ status: "ok", data: null });
+    b.listPtyAgents.mockResolvedValue({ status: "ok", data: [] });
+    b.resumePtyAgents.mockResolvedValue({ status: "ok", data: [] });
   });
 
   afterEach(() => {
@@ -250,9 +255,38 @@ describe("updateServer", () => {
     expect(updating()).toBe(false);
   });
 
+  it("restarts the agents that were idle once the new server is up, and no others", async () => {
+    const idle = { ...ptyAgent("idle"), terminalId: "idle" };
+    const unhooked = { ...ptyAgent("idle"), terminalId: "plain", hooked: false };
+    const exited = { ...ptyAgent("exited"), terminalId: "gone" };
+    b.listPtyAgents.mockResolvedValue({ status: "ok", data: [idle, unhooked, exited] });
+    b.resumePtyAgents.mockResolvedValue({ status: "ok", data: ["idle"] });
+    const run = update.updateServer(null, "0.8.10");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tabs.holdExits).toHaveBeenCalledWith(["idle"]);
+    drop();
+    expect(b.resumePtyAgents).not.toHaveBeenCalled();
+    refetched();
+    await run;
+    expect(b.resumePtyAgents).toHaveBeenCalledWith([idle]);
+    expect(tabs.releaseExits).toHaveBeenCalledWith(["idle"]);
+  });
+
+  it("lets the tabs report their exits when the restart fails", async () => {
+    b.listPtyAgents.mockResolvedValue({ status: "ok", data: [ptyAgent("idle")] });
+    b.restartServer.mockResolvedValue({
+      status: "error",
+      error: { code: "server_unavailable", message: "The server would not stop.", remedy: null },
+    });
+    await expect(update.updateServer(null, "0.8.10")).rejects.toBeDefined();
+    expect(b.resumePtyAgents).not.toHaveBeenCalled();
+    expect(tabs.releaseExits).toHaveBeenCalledWith([]);
+  });
+
   it("never starts a second update while one runs", async () => {
     const first = update.updateServer(null, "0.8.10");
     await update.updateServer(null, "0.8.10");
+    await vi.advanceTimersByTimeAsync(0);
     expect(b.restartServer).toHaveBeenCalledTimes(1);
     drop();
     refetched();

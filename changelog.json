@@ -13,7 +13,7 @@
         "Drop files on a terminal to paste their paths, and drag the projects sidebar to resize it.",
         "Chats show Compacting… while the harness compacts, codex and OpenCode sub-agents appear in the transcript, and Antigravity terminal agents report their state.",
         "Fixed sign-ins, API keys and upgraded tools going unnoticed until a server restart, and clone names for Windows repository paths. Heavy terminal output keeps up better.",
-        "This version moves hyprlayer-server to 0.9.6. Hyprlayer updates the server as soon as no chat or terminal agent is working or waiting on you and no goal is running. The update closes open terminals and running scripts, including an agent whose status Hyprlayer can't read. Servers from 0.9.2 on keep working until then."
+        "This version moves hyprlayer-server to 0.9.6. Hyprlayer updates the server as soon as no chat or terminal agent is working or waiting on you and no goal is running. The update closes open terminals and running scripts, including an agent whose status Hyprlayer can't read. Terminal agents that were idle come back in their tabs on the same conversation. Servers from 0.9.2 on keep working until then."
       ]
     },
     {

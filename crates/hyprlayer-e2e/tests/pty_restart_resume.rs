@@ -1,6 +1,7 @@
 //! A PTY agent cut off mid-turn by a server restart comes back in its own tab: the next server
 //! relaunches it under the same terminal id on `--resume` of its own conversation, and nudges it
-//! to carry on. An idle one stays exited, listed as stopped for its spawner to resume.
+//! to carry on. An idle one stays exited, listed as stopped, until the desktop that swapped the
+//! server restarts it.
 //!
 //! The harness is `agent_stub`'s PTY claude; nothing here covers the real binary.
 #![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts in a PTY
@@ -9,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hyprlayer_client::supervisor::resume_swapped_agents;
 use hyprlayer_core::claude::memory::project_key;
 use hyprlayer_core::models::PtyAgentState;
 use hyprlayer_e2e::agent_stub::{
@@ -47,6 +49,7 @@ async fn pty_restart_resume() {
     })
     .await
         && wait_state(&client, &busy.terminal, PtyAgentState::Working).await;
+    let before = client.list_pty_agents(None).await.expect("list_pty_agents");
     let stopped = server.shutdown(&client).await;
     j.guard(
         "the busy agent reports working, then the server stops cleanly",
@@ -102,6 +105,31 @@ async fn pty_restart_resume() {
         }),
     );
 
+    j.step("the desktop that swapped the server restarts what was idle");
+    let resumed = resume_swapped_agents(&client, &before)
+        .await
+        .expect("resume_swapped_agents");
+    let back = wait_listed(&client, &idle.terminal).await;
+    let idle_log = launch_log(&sandbox, &idle.terminal);
+    let on_resume = lines(&idle_log.join("argv"))
+        .windows(2)
+        .any(|w| w[0] == "--resume" && w[1] == idle.session);
+    let nudged = lines(&idle_log.join("stdin.log"))
+        .iter()
+        .any(|l| l.contains(NUDGE));
+    let busy_processes = holders(&busy.session);
+    j.guard(
+        "only the idle agent is restarted, on its conversation, with nothing typed into it",
+        resumed == [idle.terminal.clone()] && back && on_resume && !nudged && busy_processes == 1,
+        json!({
+            "resumed": resumed.len(),
+            "live": back,
+            "onResume": on_resume,
+            "nudged": nudged,
+            "busyProcesses": busy_processes,
+        }),
+    );
+
     j.step("closing the idle agent's tab drops it for good");
     client
         .terminal_close(idle.terminal.clone())
@@ -117,6 +145,14 @@ async fn pty_restart_resume() {
         "a closed tab's agent is no longer listed as stopped",
         gone,
         json!({ "gone": gone }),
+    );
+    let revived = resume_swapped_agents(&client, &before)
+        .await
+        .expect("resume_swapped_agents");
+    j.guard(
+        "a swap does not bring a closed tab's agent back",
+        revived.is_empty(),
+        json!({ "revived": revived.len() }),
     );
 
     j.step("a second restart before the nudged turn ends resumes it once more, not twice");

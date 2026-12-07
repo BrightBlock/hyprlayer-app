@@ -55,9 +55,32 @@
       "guards": [
         {
           "evidence": {
+            "busyProcesses": 1,
+            "live": true,
+            "nudged": false,
+            "onResume": true,
+            "resumed": 1
+          },
+          "guard": "only the idle agent is restarted, on its conversation, with nothing typed into it",
+          "ok": true
+        }
+      ],
+      "step": "the desktop that swapped the server restarts what was idle"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "gone": true
           },
           "guard": "a closed tab's agent is no longer listed as stopped",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "revived": 0
+          },
+          "guard": "a swap does not bring a closed tab's agent back",
           "ok": true
         }
       ],

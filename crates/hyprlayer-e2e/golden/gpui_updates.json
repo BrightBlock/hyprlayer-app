@@ -16,11 +16,10 @@
             "card": {
               "ahead": "Stable is 0.9.4. You’ll move to stable at the first stable release above 0.10.0-rc.1. Nothing was uninstalled.",
               "package": null,
-              "running": "Running 0.10.0-rc.1 (Dev)",
               "status": "Up to date"
             }
           },
-          "guard": "General's Updates card says what is running, that it is up to date, and why stable waits",
+          "guard": "General’s Updates card says it is up to date, and why stable waits",
           "ok": true
         }
       ],
@@ -84,7 +83,6 @@
             "card": {
               "ahead": "Stable is 0.9.4. You’ll move to stable at the first stable release above 0.10.0-rc.1. Nothing was uninstalled.",
               "package": null,
-              "running": "Running 0.10.0-rc.1 (Dev)",
               "status": "Up to date"
             },
             "file": {

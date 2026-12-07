@@ -287,7 +287,7 @@ impl Render for General {
             .gap(zpx(14.0))
             .when_some(error, |el, e| el.child(ui::note(e.message, true, cx)))
             .children(notes.map(|e| notes_card(&e, cx)))
-            .child(updates::card(&self.ctx.updates, cx))
+            .child(updates::card(&self.ctx.updates, &self.ctx.menus, cx))
             .child(self.hyprlayer.clone())
             .child(
                 ui::card(cx)

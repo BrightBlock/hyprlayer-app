@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use hyprlayer_core::models::goal::Goal;
-use hyprlayer_core::models::PtyAgent;
+use hyprlayer_core::models::{PtyAgent, PtyAgentState};
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
 use hyprlayer_core::CoreError;
 use hyprlayer_core::{Session, SessionState};
@@ -931,6 +931,35 @@ pub async fn outdated_host_activity(
                 ),
             ))
         })
+}
+
+/// Restarts, on the server that replaced theirs, the agents that were idle in `before`, and
+/// returns their terminal ids. Mid-turn ones the new server resumes itself. One a person closed
+/// or that exited kept no conversation row, so the server refuses it and it stays stopped.
+pub async fn resume_swapped_agents(
+    client: &RpcClient,
+    before: &[PtyAgent],
+) -> Result<Vec<String>, AppError> {
+    if !client.server_features().pty_restart {
+        return Ok(Vec::new());
+    }
+    // A restart ends a running agent first, so one that is already back is left alone.
+    let live = client.list_pty_agents(None).await.map_err(AppError::from)?;
+    let ended = before.iter().filter(|a| {
+        a.hooked
+            && a.state == PtyAgentState::Idle
+            && live.iter().all(|now| now.terminal_id != a.terminal_id)
+    });
+    let mut resumed = Vec::new();
+    for agent in ended {
+        let id = agent.terminal_id.clone();
+        // server-compat: gated on pty_restart
+        match client.restart_pty_agent(id.clone()).await {
+            Ok(()) => resumed.push(id),
+            Err(e) => log::warn!("terminal {id}: not resumed after the server swap: {e:?}"),
+        }
+    }
+    Ok(resumed)
 }
 
 /// Servers before 0.8.5 send no `working`, so their idle live harness is
