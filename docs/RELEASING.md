@@ -254,8 +254,8 @@ export HYPRLAYER_SIGNING_PROFILE=<certificate profile name>
 With none set, a publish builds Windows unsigned and says so. With only some set it
 stops before building.
 
-**What gets signed** (`scripts/builders/windows/build-desktop.sh`, with `jsign` in
-the builder container): `Hyprlayer.exe` and `hyprlayer-server.exe` first, then the
+**What gets signed** (`scripts/builders/windows/package-desktop.sh`, with `jsign` in
+a builder container of its own, the only one that gets these variables): `Hyprlayer.exe` and `hyprlayer-server.exe` first, then the
 uninstaller as `makensis` writes it, then the setup exe. The release's standalone
 Windows server is the same signed file. The updater's ed25519 signature is made
 afterwards, over the signed setup exe. Every signature carries an RFC 3161

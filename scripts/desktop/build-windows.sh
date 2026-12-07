@@ -22,4 +22,6 @@ done
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 git archive --format=tar.gz -o "$TMP/hyprlayer-src.tgz" "$REF"
+# publish.sh's record of what <out> holds, which this build replaces; publish.sh writes it again itself.
+rm -f "$OUT/.source"
 HYPRLAYER_DESKTOP_FEATURES="$FEATURES" scripts/builders/run.sh windows "$TMP/hyprlayer-src.tgz" "$OUT" --desktop
