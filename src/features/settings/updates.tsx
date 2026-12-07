@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { CAN_SELF_INSTALL, useUpdate } from "@/lib/updater";
 import { SETTINGS_CARD_DESCRIPTION, SettingsCardTitle } from "@/components/SettingsCard";
-import { Button, Card, cx, ErrorNote, SegmentedControl, SettingRow } from "@/components/ui";
+import { Button, Card, cx, DropdownSelect, ErrorNote, SettingRow } from "@/components/ui";
 import { formatRelativeTime } from "@/lib/format";
 import { bundledReleaseNotes } from "@/lib/releaseNotes";
 import { compareVersions } from "@/lib/version";
@@ -22,7 +22,7 @@ function fallbackCommands(version: string): string[][] {
   ];
 }
 
-const CHANNELS: ReadonlyArray<{ value: ReleaseChannel; label: string }> = [
+const CHANNELS: { value: ReleaseChannel; label: string }[] = [
   { value: "stable", label: "Stable" },
   { value: "rc", label: "Dev" },
 ];
@@ -112,17 +112,19 @@ export function UpdatesCard() {
         <SettingRow
           title="Release channel"
           control={
-            <SegmentedControl
+            <DropdownSelect
               aria-label="Release channel"
+              className="min-w-32"
               value={channel}
               options={CHANNELS}
               disabled={busy}
-              onChange={(next) => void onChannel(next)}
+              onChange={(v) => {
+                const next = CHANNELS.find((c) => c.value === v);
+                if (next && next.value !== channel) void onChannel(next.value);
+              }}
             />
           }
-        >
-          Dev builds come first and may have rough edges. Saved for this device.
-        </SettingRow>
+        />
       </div>
 
       {pendingVersion && (

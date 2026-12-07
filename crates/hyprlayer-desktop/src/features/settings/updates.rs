@@ -16,14 +16,6 @@ use crate::update::{Install, Updates};
 
 const ID: &str = "settings:updates";
 
-pub fn running(u: &Updates) -> String {
-    let current = &u.cfg.current;
-    match current.pre.is_empty() {
-        true => format!("Running {current}"),
-        false => format!("Running {current} (Dev)"),
-    }
-}
-
 pub fn status(u: &Updates) -> String {
     let text = match (&u.last_check, &u.offer) {
         _ if u.cfg.source.is_none() => "This build doesn’t check for updates.",
@@ -56,7 +48,6 @@ fn package(u: &Updates) -> Option<(&'static str, String)> {
 
 pub fn dump(u: &Updates) -> Value {
     json!({
-        "running": running(u),
         "status": status(u),
         "ahead": ahead(u),
         "package": package(u).map(|(name, switch)| json!({ "name": name, "switch": switch })),
@@ -115,7 +106,7 @@ fn retry(
         )
 }
 
-pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
+pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> impl IntoElement {
     let u = updates.read(cx);
     let t = tokens(cx);
     let source = u.cfg.source;
@@ -137,10 +128,15 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
             ReleaseChannel::Stable => "stable",
             ReleaseChannel::Rc => "rc",
         };
-        ui::segmented_with(
-            &format!("{ID}:channel"),
-            &[("stable", "Stable", busy), ("rc", "Dev", busy)],
+        ui::select(
+            format!("{ID}:channel"),
             value,
+            vec![
+                ui::Choice::new("stable", "Stable"),
+                ui::Choice::new("rc", "Dev"),
+            ],
+            busy,
+            menus,
             pick(move |v, _, cx| {
                 let channel = match v {
                     "rc" => ReleaseChannel::Rc,
@@ -150,17 +146,10 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
             }),
             cx,
         )
+        .w(zpx(140.0))
     };
     let channel_row = match (u.picks_channel(), package(u)) {
-        (true, _) => Some(
-            ui::row(
-                "Release channel",
-                Some("Dev builds come first and may have rough edges. Saved for this device."),
-                channel,
-                cx,
-            )
-            .into_any_element(),
-        ),
+        (true, _) => Some(ui::row("Release channel", None, channel, cx).into_any_element()),
         (false, Some((name, switch))) => Some(
             div()
                 .flex()
@@ -285,7 +274,6 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
                         ))
                     }),
             )
-            .child(ui::copy(running(u), cx))
             .children(channel_row)
             .children(ahead(u).map(|text| tracked(format!("{ID}:ahead"), ui::copy(text, cx))))
             .children(check_failed.map(|e| {
