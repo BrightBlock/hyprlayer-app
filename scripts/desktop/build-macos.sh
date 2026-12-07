@@ -83,6 +83,18 @@ codesign --force "${SIGN[@]}" "$APP/Contents/MacOS/hyprlayer-server"
 codesign --force "${SIGN[@]}" "$APP"
 codesign --verify --deep --strict "$APP"
 
+# With a wrong name in Info.plist, codesign seals the bundle without its executable and verify still passes;
+# only Apple's notary then says so, minutes later.
+EXECUTABLE="$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")"
+[[ $EXECUTABLE == "$MAC_EXECUTABLE" && -f $APP/Contents/MacOS/$EXECUTABLE ]] \
+  || die "Info.plist names '$EXECUTABLE' as the executable, not the bundle's $MAC_EXECUTABLE"
+if [[ $ADHOC == 0 ]]; then
+  DETAILS="$(codesign -dvv "$APP/Contents/MacOS/$MAC_EXECUTABLE" 2>&1)"
+  grep -q '^Authority=Developer ID Application' <<<"$DETAILS" || die "$MAC_EXECUTABLE is not signed with a Developer ID"
+  grep -q '^Timestamp=' <<<"$DETAILS" || die "$MAC_EXECUTABLE's signature has no secure timestamp"
+  grep -q '^CodeDirectory .*flags=.*runtime' <<<"$DETAILS" || die "$MAC_EXECUTABLE lacks the hardened runtime"
+fi
+
 notarize() {
   xcrun notarytool submit "$1" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
     --issuer "$APPLE_API_ISSUER" --wait

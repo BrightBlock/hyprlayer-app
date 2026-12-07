@@ -377,10 +377,12 @@ else
     # @PLIST@ takes the launchd plist indented into the formula's heredoc; @BIN@ is the formula's own.
     FORMULA="$(cat packaging/homebrew/hyprlayer-server.rb)"
     PLIST="$(sed -E 's/^[[:space:]]+$//; s/^(.)/    \1/' packaging/launchd/ai.brightblock.hyprlayer.server.plist)"
-    FORMULA="${FORMULA//@VERSION@/"$SERVER_VERSION"}"
-    FORMULA="${FORMULA//@SHA256_MACOS_ARM64@/"$MAC_SERVER_SHA"}"
-    FORMULA="${FORMULA//@SHA256_LINUX_X86_64@/"$LINUX_SERVER_SHA"}"
-    FORMULA="${FORMULA//@PLIST@/"$PLIST"}"
+    # Unquoted replacements with patsub_replacement off, as render.sh explains.
+    shopt -u patsub_replacement 2>/dev/null || true
+    FORMULA="${FORMULA//@VERSION@/$SERVER_VERSION}"
+    FORMULA="${FORMULA//@SHA256_MACOS_ARM64@/$MAC_SERVER_SHA}"
+    FORMULA="${FORMULA//@SHA256_LINUX_X86_64@/$LINUX_SERVER_SHA}"
+    FORMULA="${FORMULA//@PLIST@/$PLIST}"
     printf '%s\n' "$FORMULA" >"$TAP/$FORMULA_PATH"
     ! grep -qE '@(VERSION|SHA256_MACOS_ARM64|SHA256_LINUX_X86_64|PLIST)@' "$TAP/$FORMULA_PATH" \
       || die "the formula kept a placeholder"
