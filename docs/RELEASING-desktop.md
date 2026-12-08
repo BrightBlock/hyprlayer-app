@@ -141,7 +141,8 @@ It needs Docker, Node with npm, gh signed in, the AUR ssh key loaded, and:
 Each step leaves a target that is already current alone. A build is reused while
 `target/desktop-release/<platform>/.source` matches the version, tree, features and signing (`--rebuild`
 ignores it). A signature is reused while the file and key are the same. A GitHub release only gets the
-assets it lacks or holds with other bytes. A manifest re-published at the same version keeps its first
+assets it lacks or holds with other bytes, and its notes body is rewritten when it differs, which replaces
+edits made on GitHub. A manifest re-published at the same version keeps its first
 `pub_date`. So a publish that failed halfway is re-run as is.
 
 The manifest's platforms are `darwin-aarch64` and `windows-x86_64` with their signatures, and
@@ -167,8 +168,9 @@ if it fails. The build runs in `~/.cache/hyprlayer-release/site` (under `XDG_CAC
 keeps `node_modules` between runs.
 
 After the push it polls the manifest the apps read (`DEFAULT_BASE` in
-`crates/hyprlayer-client/src/update/mod.rs`) for five minutes (`HYPRLAYER_DEPLOY_TIMEOUT`, in seconds).
-If the new version never appears it stops with "the website didn't deploy: check Vercel". Fix the
+`crates/hyprlayer-client/src/update/mod.rs`) for five minutes (`HYPRLAYER_DEPLOY_TIMEOUT`, in seconds),
+until it serves the pushed file byte for byte, so an older copy of the same version does not pass.
+If it never does, it stops with "the website didn't deploy: check Vercel". Fix the
 deployment, then re-run `publish.sh`: it picks up where it stopped. `scripts/desktop/site.test.sh` checks
 both steps.
 
@@ -213,7 +215,7 @@ scripts/desktop/retract.sh 0.10.1-rc.2  # rc.json back to the candidate before i
 ```
 
 Only the release a manifest is serving can be retracted. The script needs gh with access to the website,
-Node with npm, and this repo (it reads origin's tags). It:
+Node, and this repo (it reads origin's tags). It:
 
 1. takes the previous release's manifest from the website's git history, byte for byte, so nothing is built
    or signed again, and checks that its assets are still downloadable. The first release candidate has none
@@ -222,7 +224,13 @@ Node with npm, and this repo (it reads origin's tags). It:
    Linux builds read, and adds it to `updates/retracted.json`. The repo's `changelog.json` is history and
    stays as it is: `publish.sh` leaves retracted entries out of what it uploads, and refuses to publish a
    retracted version again;
-3. builds the site, asks, pushes, and waits for the live manifest. `--yes` skips the question.
+3. builds the site, asks, pushes, and waits for the live manifest. `--yes` skips the question. Without npm
+   it warns and pushes the site unbuilt, so a retract does not wait for a Node setup; the live check still
+   catches a failed deployment.
+
+**Retract the candidate too.** A promoted release is its last candidate's code, and the Dev channel still
+reads `rc.json`. When that still offers a candidate of the stable version you retract, the script says so and
+prints the command. It leaves the decision to you.
 
 It goes back one good release and no further: the manifest's history and the release tags on origin must name
 the same previous release. If they differ because a tagged release never reached the manifest (a publish that

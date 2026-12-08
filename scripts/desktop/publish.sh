@@ -57,6 +57,7 @@ DOCKER_BIN=/Applications/Docker.app/Contents/Resources/bin
 [[ "$(uname -s)" != Darwin || ! -d $DOCKER_BIN ]] || PATH="$DOCKER_BIN:$PATH"
 
 . scripts/desktop/site.sh
+. scripts/desktop/gh-release.sh
 . packaging/desktop/names.env
 V=scripts/desktop/version.sh
 VERSION="$("$V" current)"
@@ -90,6 +91,16 @@ say "Publishing $PRODUCT_NAME $TAG$( ((IS_RC)) && echo " (release candidate)")$(
 TOOLS=(git docker node npm pnpm)
 ((DRY_RUN)) || TOOLS+=(gh curl ssh ruby)
 for tool in "${TOOLS[@]}"; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
+
+gh_clone() { gh repo clone "$2" "$1" -- -q --depth 1; }
+# Before the builds, so a retracted version fails at once. A copy of its own: the one that gets pushed is
+# cloned after them, so the website has less time to move under it.
+if ((DRY_RUN == 0)); then
+  gh_clone "$WORK/retracted-check" "$WEBSITE_REPO" || die "could not clone $WEBSITE_REPO"
+  site_refuse_retracted "$WORK/retracted-check" "$VERSION"
+elif [[ -n $FIXTURES ]]; then
+  site_refuse_retracted "$FIXTURES/site" "$VERSION"
+fi
 
 # The updater key's text. A dry run takes only --sign-key. The signer refuses a key and a key path together,
 # so both variables leave the environment here and the signer alone gets the one chosen.
@@ -269,7 +280,6 @@ if ((SMOKE)); then
   ok "Smoke tests passed"
 fi
 
-gh_clone() { gh repo clone "$2" "$1" -- -q --depth 1; }
 aur_clone() { git clone -q "ssh://$AUR_SSH/$2.git" "$1" && git -C "$1" checkout -q -B master; }
 # checkout <name> <clone fn> <repo>: a working copy of a publish target at $WORK/<name>. A dry run starts
 # a scratch repo from the fixture of that name instead, so its diff is what a real run would push.
@@ -309,8 +319,8 @@ MANIFEST="public/updates/$( ((IS_RC)) && echo rc.json || echo latest.json)"
 say "Update manifest $MANIFEST"
 checkout site gh_clone "$WEBSITE_REPO"
 SITE="$WORK/site"
-RETRACTED="$(site_retracted "$SITE")" || die "the website's updates/retracted.json is not readable"
-! grep -qxF "$VERSION" <<<"$RETRACTED" || die "$VERSION was retracted: cut a new version instead"
+# Again: it may have been retracted while the builds ran.
+site_refuse_retracted "$SITE" "$VERSION"
 PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [[ -f $SITE/$MANIFEST ]]; then
   LIVE="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "$SITE/$MANIFEST")"
@@ -368,27 +378,6 @@ REFS=(main "refs/tags/$TAG")
 ((SHIP_SERVER == 0)) || REFS+=("refs/tags/$SERVER_TAG")
 send git push origin "${REFS[@]}"
 
-# gh_release <tag> <create flags…> -- <asset…>: creates the release, or uploads the assets it lacks or
-# holds with other bytes. Matching assets stay, so an updater never meets a half-replaced release.
-gh_release() {
-  local tag=$1 flags=() assets=() live file
-  shift
-  while [[ $1 != -- ]]; do flags+=("$1"); shift; done
-  shift
-  if ((DRY_RUN)) || ! gh release view "$tag" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
-    send gh release create "$tag" --repo "$RELEASES_REPO" --verify-tag "${flags[@]}" "$@"
-    return
-  fi
-  live="$(gh api "repos/$RELEASES_REPO/releases/tags/$tag" --jq '.assets[] | "\(.name) \(.digest // "")"')"
-  for file; do
-    grep -qxF "$(basename "$file") sha256:$(sha256 "$file")" <<<"$live" || assets+=("$file")
-  done
-  if ((${#assets[@]})); then
-    gh release upload "$tag" --repo "$RELEASES_REPO" --clobber "${assets[@]}"
-  else
-    ok "$tag already holds these assets"
-  fi
-}
 say "GitHub release $TAG"
 NOTES="$WORK/release-notes.md"
 NOTES_ARGS=("$VERSION")
@@ -396,14 +385,15 @@ NOTES_ARGS=("$VERSION")
 node scripts/desktop/release-notes.mjs "${NOTES_ARGS[@]}" "${ASSETS[@]}" >"$NOTES"
 RELEASE_FLAGS=(--latest)
 ((IS_RC == 0)) || RELEASE_FLAGS=(--prerelease --latest=false)
-gh_release "$TAG" --title "$TAG" --notes-file "$NOTES" "${RELEASE_FLAGS[@]}" -- "${ASSETS[@]}"
+gh_release "$TAG" "$NOTES" --title "$TAG" "${RELEASE_FLAGS[@]}" -- "${ASSETS[@]}"
 
 SUMS="$WORK/hyprlayer-server-sha256sums.txt"
 if ((SHIP_SERVER)); then
   say "GitHub release $SERVER_TAG"
   for bin in "${SERVER_BINS[@]}"; do printf '%s  %s\n' "$(sha256 "$bin")" "$(basename "$bin")"; done >"$SUMS"
-  gh_release "$SERVER_TAG" --latest=false --title "hyprlayer-server $SERVER_VERSION" \
-    --notes "hyprlayer-server $SERVER_VERSION, first shipped with $PRODUCT_NAME $TAG. $PRODUCT_NAME installs it on remote hosts itself; these binaries are for headless and packaged installs." \
+  SERVER_NOTES="$WORK/server-release-notes.md"
+  echo "hyprlayer-server $SERVER_VERSION, first shipped with $PRODUCT_NAME $TAG. $PRODUCT_NAME installs it on remote hosts itself; these binaries are for headless and packaged installs." >"$SERVER_NOTES"
+  gh_release "$SERVER_TAG" "$SERVER_NOTES" --latest=false --title "hyprlayer-server $SERVER_VERSION" \
     -- "${SERVER_BINS[@]}" "$SUMS"
 fi
 
@@ -423,7 +413,7 @@ if ((SITE_CHANGED)); then
 fi
 LIVE_URL="$(update_base)$(basename "$MANIFEST")"
 [[ $LIVE_URL == https://* ]] || die "no DEFAULT_BASE in crates/hyprlayer-client/src/update/mod.rs"
-if ((DRY_RUN)); then send curl -fsSL "$LIVE_URL"; else site_wait_live "$LIVE_URL" "$VERSION"; fi
+if ((DRY_RUN)); then send curl -fsSL "$LIVE_URL"; else site_wait_live "$LIVE_URL" "$SITE/$MANIFEST"; fi
 
 # The server's own packages, from the sums its release published: never from this build's bytes.
 published_sums() {
