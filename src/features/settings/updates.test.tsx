@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
   linux: false,
+  bundled: null as null | { version: string; date: string; summary: string; notes: string[] },
   checkForUpdate: vi.fn(),
   setReleaseChannel: vi.fn(),
   installUpdate: vi.fn(),
@@ -11,6 +12,7 @@ const m = vi.hoisted(() => ({
 }));
 
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
+vi.mock("@/lib/releaseNotes", () => ({ bundledReleaseNotes: () => m.bundled }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: () => Promise.resolve("0.9.4") }));
 vi.mock("@/lib/bindings", () => ({
   commands: {
@@ -27,6 +29,8 @@ vi.mock("@/lib/platform", async (original) => ({
   },
 }));
 
+import { dismissReleaseNotes, seeAllReleaseNotes } from "@/features/tour/releaseNotes";
+import { useReleaseNotesStore } from "@/lib/releaseNotesSeen";
 import { useUpdate } from "@/lib/updater";
 
 import { UpdatesCard } from "./updates";
@@ -37,6 +41,7 @@ const note = (version: string) => ({ version, date: "2026-12-07", summary: "", n
 beforeEach(() => {
   vi.stubEnv("DEV", false);
   m.linux = false;
+  m.bundled = null;
   m.setReleaseChannel.mockResolvedValue(ok(null));
   m.checkForUpdate.mockResolvedValue(ok(null));
   m.getReleaseNotes.mockResolvedValue(ok([note("0.9.4")]));
@@ -87,6 +92,29 @@ describe("the update channel picker", () => {
     expect(useUpdate.getState().pendingVersion).toBeNull();
   });
 
+});
+
+describe("this version's notes, beside the What's new card", () => {
+  const entry = { version: "0.9.4", date: "", summary: "Dev channel", notes: ["a"] };
+  const block = () => screen.queryByText("What’s new in v0.9.4");
+
+  beforeEach(() => {
+    m.bundled = entry;
+    useReleaseNotesStore.setState({ seenVersion: "0.9.3", open: entry, reveal: null, dismissed: null });
+  });
+
+  it("stay away while the card is open and after it is closed", () => {
+    render(<UpdatesCard />);
+    expect(block()).toBeNull();
+    act(() => dismissReleaseNotes());
+    expect(block()).toBeNull();
+  });
+
+  it("show when the card sends the reader here", () => {
+    render(<UpdatesCard />);
+    act(() => seeAllReleaseNotes());
+    expect(block()).not.toBeNull();
+  });
 });
 
 describe("on Linux", () => {

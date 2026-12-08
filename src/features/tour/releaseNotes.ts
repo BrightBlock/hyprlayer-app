@@ -50,5 +50,7 @@ export function seeAllReleaseNotes(): void {
 
 export function dismissReleaseNotes(): void {
   const open = useReleaseNotesStore.getState().open;
-  if (open) settleReleaseNotes(open.version);
+  if (!open) return;
+  settleReleaseNotes(open.version);
+  useReleaseNotesStore.setState({ dismissed: open.version });
 }
