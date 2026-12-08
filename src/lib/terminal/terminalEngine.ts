@@ -72,7 +72,14 @@ function copyFromProgram(base64: string): void {
 
 type XtermCore = {
   _core: {
-    _bufferService?: { scrollLines: (lines: number, ...rest: unknown[]) => void };
+    _bufferService?: {
+      scrollLines: (lines: number, ...rest: unknown[]) => void;
+      buffers: {
+        active: unknown;
+        alt: { clear: () => void };
+        activateAltBuffer: (...args: unknown[]) => void;
+      };
+    };
     viewport?: { syncScrollArea: () => void };
     _createRenderer: () => unknown;
     _renderService: {
@@ -84,15 +91,21 @@ type XtermCore = {
   };
 };
 
-// xterm 5.5's reset (`reset()` or `ESC c`) zeroes its row height until the next frame. A viewport
-// scroll event in that gap, which losing the scrollback causes, divides 0 by 0 into the scroll
-// position: every later paint throws and the terminal stays blank.
-function ignoreNanScrolls(term: Terminal): void {
-  const buffers = (term as unknown as Partial<XtermCore>)._core?._bufferService;
-  if (!buffers) return;
-  const scrollLines = buffers.scrollLines.bind(buffers);
-  buffers.scrollLines = (lines, ...rest) => {
+// Two xterm 5.5 bugs that make every later paint throw, leaving the terminal blank.
+function guardBuffers(term: Terminal): void {
+  const service = (term as unknown as Partial<XtermCore>)._core?._bufferService;
+  if (!service) return;
+  const { buffers } = service;
+  // A reset zeroes the row height until the next frame, so a scroll event in that gap asks for 0/0 lines.
+  const scrollLines = service.scrollLines.bind(service);
+  service.scrollLines = (lines, ...rest) => {
     if (!Number.isNaN(lines)) scrollLines(lines, ...rest);
+  };
+  // A resize leaves the empty alternate buffer its old capacity, so after a shrink it grows scrollback.
+  const activateAlt = buffers.activateAltBuffer.bind(buffers);
+  buffers.activateAltBuffer = (...args) => {
+    if (buffers.active !== buffers.alt) buffers.alt.clear();
+    activateAlt(...args);
   };
 }
 
@@ -168,7 +181,7 @@ class XtermEngine implements TerminalEngine {
       linkHandler: { activate: openLink },
     });
     this.term.loadAddon(new WebLinksAddon(openLink));
-    ignoreNanScrolls(this.term);
+    guardBuffers(this.term);
     this.dark = isDarkBackground(opts.theme.background);
     // xterm 5.5 has no DEC mode 2031, so a TUI that follows the terminal's theme never hears it flip.
     const parser = this.term.parser;
