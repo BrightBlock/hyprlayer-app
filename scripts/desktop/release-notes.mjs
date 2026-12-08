@@ -37,7 +37,7 @@ if (rc) {
   out.push(
     "",
     `This is a release candidate. On macOS and Windows it updates to the next stable release; to get ` +
-      `release candidates instead, pick the rc channel in Settings → General → Updates.`,
+      `release candidates instead, pick the Dev channel in Settings → General → Updates.`,
   );
 }
 
