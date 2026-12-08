@@ -78,7 +78,7 @@ scripts/desktop/publish.sh --yes
 `--yes`, or stdin that is not a terminal, cuts without stopping, so **the changelog entry is AI-written and
 nobody reviews it before it ships**. The log prints the entry. An entry you already wrote is used as it is.
 If `claude` is missing, fails, times out or returns an unusable reply, the cut stops and `changelog.json`
-is left alone. The CLI has to be signed in where the script runs. The model is `haiku`; `CHANGELOG_MODEL`
+is left alone. The CLI has to be signed in where the script runs. The model is `sonnet`; `CHANGELOG_MODEL`
 picks another.
 
 To see a draft without cutting anything:

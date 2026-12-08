@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-const MODEL = process.env.CHANGELOG_MODEL || "haiku";
+const MODEL = process.env.CHANGELOG_MODEL || "sonnet";
 const TIMEOUT_MS = 180_000;
 const ATTEMPTS = 2;
 const MAX_LOG_CHARS = 300_000;
