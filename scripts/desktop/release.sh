@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
 # Cuts a desktop release: checks, sets crates/hyprlayer-desktop's version, then commits and tags it locally.
-#   scripts/desktop/release.sh <rc|promote|patch|minor|major|x.y.z[-rc.N]>
+#   scripts/desktop/release.sh [--yes] <rc|promote|patch|minor|major|x.y.z[-rc.N]>
 # rc cuts the next minor's -rc.1, or -rc.N+1 after an rc. promote turns the newest rc into its final and
 # refuses if anything but the changelog and the version changed since. Pushes nothing: publish.sh does.
+# --yes, or stdin that is not a terminal, runs headless: a missing changelog entry is written by claude.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-BUMP=${1:-}
-[[ -n $BUMP ]] || { sed -n '3p' "$0" >&2; exit 2; }
+usage() { sed -n '3p' "$0" >&2; exit 2; }
+BUMP='' HEADLESS=0
+for arg; do
+  case $arg in
+    -y | --yes) HEADLESS=1 ;;
+    -*) usage ;;
+    *) [[ -z $BUMP ]] || usage; BUMP=$arg ;;
+  esac
+done
+[[ -n $BUMP ]] || usage
+[[ -t 0 ]] || HEADLESS=1
 
 say() { printf '\033[1;36m→ %s\033[0m\n' "$*"; }
 ok() { printf '\033[1;32m✓ %s\033[0m\n' "$*"; }
@@ -59,41 +69,10 @@ else
   say "hyprlayer-server $SERVER_VERSION is new: this release tags and publishes $SERVER_TAG"
 fi
 
-# OK when the entry is complete. A missing entry gets a stub, or for a promote the rc entries' notes,
-# and stops the cut for review.
-CL_STATUS="$(node -e '
-  const fs = require("fs");
-  const [file, v, promote] = process.argv.slice(1);
-  let j;
-  try { j = JSON.parse(fs.readFileSync(file, "utf8")); }
-  catch (e) { if (e.code !== "ENOENT") throw e; j = { versions: [] }; }
-  if (!Array.isArray(j.versions)) j.versions = [];
-  const today = new Date().toISOString().slice(0, 10);
-  const save = () => fs.writeFileSync(file, JSON.stringify(j, null, 2) + "\n");
-  let top = j.versions[0];
-  if (!top || top.version !== v) {
-    const rcs = j.versions.filter((e) => typeof e?.version === "string" && e.version.startsWith(v + "-rc."));
-    const notes = [...new Set(rcs.slice().reverse().flatMap((e) => (Array.isArray(e.notes) ? e.notes : []))
-      .map((n) => String(n).trim()).filter(Boolean))];
-    const prefill = promote === "1" && rcs.length > 0;
-    j.versions.unshift({ version: v, date: today, summary: prefill ? rcs[0].summary ?? "" : "", notes: prefill ? notes : [""] });
-    save();
-    process.stdout.write(prefill ? "PREFILLED" : "INCOMPLETE");
-    process.exit(0);
-  }
-  top.date = today;
-  save();
-  const summary = typeof top.summary === "string" ? top.summary.trim() : "";
-  const notes = Array.isArray(top.notes) && top.notes.some((n) => typeof n === "string" && n.trim());
-  if (!summary || !notes) { process.stdout.write("INCOMPLETE"); process.exit(0); }
-  if (summary.split(/\s+/).length > 15) process.stderr.write("  ⚠ summary >15 words: it renders in a narrow card.\n");
-  process.stdout.write("OK");
-' "$CHANGELOG" "$NEW" "$([[ $BUMP == promote ]] && echo 1 || echo 0)")"
-case $CL_STATUS in
-  OK) ok "$CHANGELOG has the $NEW entry" ;;
-  PREFILLED) die "$CHANGELOG's new $NEW entry holds the rc entries' summary and notes: edit them for the release, then re-run: scripts/desktop/release.sh $BUMP" ;;
-  *) die "$CHANGELOG needs the $NEW entry: write the stub's \"summary\" (15 words at most) and at least one \"notes\" bullet, both user-facing, then re-run: scripts/desktop/release.sh $BUMP" ;;
-esac
+CL_ARGS=("$NEW" --since "v$NEWEST" --rerun "scripts/desktop/release.sh $BUMP")
+[[ $BUMP != promote ]] || CL_ARGS+=(--promote)
+[[ $HEADLESS == 0 ]] || CL_ARGS+=(--headless)
+node scripts/changelog-entry.mjs "${CL_ARGS[@]}"
 
 # Runs even with RELEASE_SKIP_CHECKS: an app calling RPCs its MIN_SERVER_VERSION lacks breaks at runtime.
 node scripts/check-server-compat.mjs
@@ -118,7 +97,12 @@ grep -A1 -xF 'name = "hyprlayer-desktop"' Cargo.lock | grep -qxF "version = \"$N
   || die "Cargo.lock did not take hyprlayer-desktop $NEW"
 
 git add "$CHANGELOG" "$DESKTOP_TOML" Cargo.lock
-git commit -q -m "release: v$NEW"
+# The version and changelog can already be on main (the first rc), so there may be nothing to commit.
+if git diff --cached --quiet; then
+  say "$DESKTOP_TOML and $CHANGELOG already say $NEW: tagging HEAD"
+else
+  git commit -q -m "release: v$NEW"
+fi
 git tag "v$NEW"
 [[ $NEW_SERVER == 0 ]] || git tag "$SERVER_TAG"
 

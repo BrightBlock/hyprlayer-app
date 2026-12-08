@@ -62,9 +62,30 @@ fetch, so a release that was cut but never published has to be published first. 
 - a server whose code changed since its `server-v` tag without a version bump, or a server version that is
   a release candidate.
 
-`changelog.json` needs an entry for the new version with a `summary` and at least one note. A missing entry
-gets a stub, and the cut stops until you fill it in. On `promote`, the stub starts from the rc entries: the
-newest rc's summary and every rc's notes, oldest first. Edit them into the release's notes, then re-run.
+`changelog.json` needs an entry for the new version with a `summary` and at least one note. When it lacks
+one, `scripts/changelog-entry.mjs` has `claude -p` draft it from the commit messages since the newest tag,
+with the two entries before it as examples. On `promote` it condenses the rc entries instead. In a terminal
+the draft is written to `changelog.json` and the cut stops: edit it, then re-run. If `claude` fails there,
+you get a blank stub to fill in (on `promote`, the newest rc's summary and every rc's notes).
+
+### Headless
+
+```sh
+scripts/desktop/release.sh --yes rc
+scripts/desktop/publish.sh --yes
+```
+
+`--yes`, or stdin that is not a terminal, cuts without stopping, so **the changelog entry is AI-written and
+nobody reviews it before it ships**. The log prints the entry. An entry you already wrote is used as it is.
+If `claude` is missing, fails, times out or returns an unusable reply, the cut stops and `changelog.json`
+is left alone. The CLI has to be signed in where the script runs. The model is `sonnet`; `CHANGELOG_MODEL`
+picks another.
+
+To see a draft without cutting anything:
+
+```sh
+node scripts/changelog-entry.mjs 9.9.9 --since v0.9.4 --dry-run   # add --promote to condense rc entries
+```
 
 Then it runs `check-server-compat.mjs` and the gate, `scripts/desktop/gate.sh`: `cargo fmt --check`,
 clippy and nextest for `hyprlayer-client`, `hyprlayer-ui` and `hyprlayer-desktop`, a `packaged` build check,

@@ -9,8 +9,8 @@
 # current changes nothing, so a failed publish is re-run as is; a build is reused while its source matches.
 # It asks once before its first push; --yes doesn't.
 #
-# A real publish runs on the Mac. It takes APPLE_SIGNING_IDENTITY, APPLE_API_KEY, APPLE_API_ISSUER and
-# APPLE_API_KEY_PATH, and the updater key at TAURI_SIGNING_PRIVATE_KEY_PATH (~/.tauri/hyprlayer_updater.key).
+# A real publish runs on the Mac. APPLE_SIGNING_IDENTITY, APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_PATH
+# and the updater key at TAURI_SIGNING_PRIVATE_KEY_PATH default to the release Mac's, as release-local.sh does.
 # The Windows build is Authenticode-signed when its six signing variables are set (docs/RELEASING.md), in a
 # dry run too, and left unsigned with a warning when none is.
 # --dry-run needs no tag, release credentials or network. It builds HEAD (ad hoc on macOS; elsewhere it reuses a
@@ -96,9 +96,12 @@ else
   gh auth status >/dev/null 2>&1 || die "gh is not signed in: gh auth login"
   SIGN_KEY="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.tauri/hyprlayer_updater.key}"
   [[ -f $SIGN_KEY ]] || die "no updater key at $SIGN_KEY (set TAURI_SIGNING_PRIVATE_KEY_PATH)"
-  for var in APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH; do
-    [[ -n ${!var:-} ]] || die "set $var (docs/RELEASING-desktop.md)"
-  done
+  # The release Mac's identity and notary key, as scripts/release-local.sh has them.
+  export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:-Developer ID Application: JON TSIROS (V6KMPZJD7H)}"
+  export APPLE_API_KEY="${APPLE_API_KEY:-JUMDZ7DQF5}"
+  export APPLE_API_ISSUER="${APPLE_API_ISSUER:-4724564e-817f-4077-8b88-b4411b7978e9}"
+  export APPLE_API_KEY_PATH="${APPLE_API_KEY_PATH:-$HOME/.tauri/AuthKey_$APPLE_API_KEY.p8}"
+  [[ -f $APPLE_API_KEY_PATH ]] || die "no notary key at $APPLE_API_KEY_PATH (set APPLE_API_KEY_PATH)"
   ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new "$AUR_SSH" help >/dev/null 2>&1 \
     || die "no AUR ssh access as $AUR_SSH: load its key, then re-run"
 fi
@@ -188,7 +191,8 @@ sign() {
   source="$(sha256 "$file") $(sha256 "$SIGN_KEY")"
   if [[ ! -s $file.sig || "$(cat "$file.sig.source" 2>/dev/null)" != "$source" ]]; then
     rm -f "$file.sig"
-    TAURI_SIGNING_PRIVATE_KEY="$(cat "$SIGN_KEY")" \
+    # The signer refuses a key and a key path together, and the path may be exported.
+    env -u TAURI_SIGNING_PRIVATE_KEY_PATH TAURI_SIGNING_PRIVATE_KEY="$(cat "$SIGN_KEY")" \
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" \
       pnpm exec tauri signer sign "$file" >/dev/null
     [[ -s $file.sig ]] || die "signing made no $file.sig"

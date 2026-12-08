@@ -2,7 +2,16 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-BUMP="${1:-patch}"
+BUMP='' HEADLESS=0
+for arg; do
+  case "$arg" in
+    -y | --yes) HEADLESS=1 ;;
+    -*) echo "usage: scripts/release.sh [--yes] [patch|minor|major|x.y.z]" >&2; exit 2 ;;
+    *) BUMP="$arg" ;;
+  esac
+done
+BUMP="${BUMP:-patch}"
+[[ -t 0 ]] || HEADLESS=1
 DESKTOP_NEWEST="$(git tag -l 'v*' | sed 's/^v//' | scripts/desktop/version.sh newest)"
 [[ "$(scripts/desktop/version.sh cmp "$DESKTOP_NEWEST" 0.10.0)" == -1 ]] || { echo "✗ v$DESKTOP_NEWEST is a GPUI desktop release, which owns updates/latest.json: release with scripts/desktop/release.sh"; exit 1; }
 
@@ -73,42 +82,9 @@ case "$BUMP" in
 esac
 echo "→ Bumping $CUR → $NEW"
 
-CL_STATUS="$(node -e '
-  const fs = require("fs");
-  const f = "changelog.json";
-  const v = process.argv[1];
-  let j;
-  try { j = JSON.parse(fs.readFileSync(f, "utf8")); }
-  catch (e) {
-    if (e.code === "ENOENT") j = { versions: [] };
-    else { console.error("✗ Failed to parse changelog.json:"); throw e; }
-  }
-  if (!Array.isArray(j.versions)) j.versions = [];
-  let top = j.versions[0];
-  if (!top || top.version !== v) {
-    top = { version: v, date: "", summary: "", notes: [""] };
-    j.versions.unshift(top);
-  }
-  top.date = new Date().toISOString().slice(0, 10);
-  fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
-  const haveSummary = typeof top.summary === "string" && top.summary.trim().length > 0;
-  const haveNotes = Array.isArray(top.notes) && top.notes.some(n => typeof n === "string" && n.trim().length > 0);
-  if (!haveSummary || !haveNotes) { process.stdout.write("INCOMPLETE"); process.exit(0); }
-  if (top.summary.trim().split(/\s+/).length > 15)
-    process.stderr.write("  ⚠ summary >15 words — it renders in a narrow sidebar card.\n");
-  process.stdout.write("OK");
-' "$NEW")"
-if [[ "$CL_STATUS" != "OK" ]]; then
-  echo ""
-  echo "✗ changelog.json needs the $NEW entry filled in."
-  echo "  A stub for $NEW is now at the top of changelog.json — write its short"
-  echo "  \"summary\" (≤15 words) and at least one \"notes\" bullet. Both are"
-  echo "  user-facing — they head the GitHub Release page and the in-app card."
-  echo "  Then re-run:"
-  echo "      ./scripts/release.sh $BUMP"
-  exit 1
-fi
-echo "→ changelog.json entry for $NEW: ok"
+CL_ARGS=("$NEW" --since "v$CUR" --rerun "./scripts/release.sh $BUMP")
+[[ "$HEADLESS" == 0 ]] || CL_ARGS+=(--headless)
+node scripts/changelog-entry.mjs "${CL_ARGS[@]}"
 
 set_json_version() {
   node -e "const fs=require('fs');const f=process.argv[1];const j=JSON.parse(fs.readFileSync(f));j.version=process.argv[2];fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')" "$1" "$NEW"

@@ -100,8 +100,11 @@ hang guard skips its cleanup: remove its containers with
 `docker rm -f $(docker ps -aq --filter label=hyprlayer-e2e=1)` and any stray server
 with `pkill -f "$(pwd -P)/src-tauri/binaries/hyprlayer-server-"` (the gate runs the
 staged sidecar copy, which neither the release app nor `tauri dev` starts). It then gates
-on `changelog.json`: it scaffolds a stub entry for the new version if missing and refuses to proceed until you've written a `summary`
-(≤15 words) and at least one `notes` bullet. It then bumps the version in
+on `changelog.json`. When the new version has no complete entry, `scripts/changelog-entry.mjs` has `claude -p`
+draft a `summary` (≤15 words) and `notes` from the commits since the current version's tag. In a terminal
+it writes the draft and stops for you to review it. With `--yes` (`./scripts/release.sh --yes patch`), or
+stdin that is not a terminal, it carries on, so the entry that ships is AI-written; see
+[RELEASING-desktop.md](RELEASING-desktop.md#headless). It then bumps the version in
 `package.json`, `Cargo.toml` (`[workspace.package]`), and
 `src-tauri/tauri.conf.json` in lockstep, commits, and tags. Push to trigger CI:
 
