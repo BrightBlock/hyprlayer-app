@@ -61,13 +61,13 @@ pub const DEFAULT_HARNESSES: [(&str, &str); 4] = [
 pub enum Section {
     #[default]
     General,
-    Harnesses,
-    Git,
-    Notifications,
-    Goals,
-    AgentControl,
-    Keyboard,
     Appearance,
+    Keyboard,
+    Notifications,
+    Harnesses,
+    AgentControl,
+    Goals,
+    Git,
     Servers,
     Advanced,
     Binaries,
@@ -98,48 +98,77 @@ enum NavEntry {
     Workshop,
 }
 
-/// `SettingsNav`'s order.
-const NAV: [(NavEntry, &str, Key); 12] = [
-    (NavEntry::Section(Section::General), "General", Key::Sliders),
-    (
-        NavEntry::Section(Section::Harnesses),
-        "Harnesses",
-        Key::Agents,
-    ),
-    (NavEntry::Workshop, "Workshop", Key::Workshop),
-    (NavEntry::Section(Section::Git), "Git", Key::Branch),
-    (
-        NavEntry::Section(Section::Notifications),
-        "Notifications",
-        Key::Notifications,
-    ),
-    (NavEntry::Section(Section::Goals), "Goals", Key::Goal),
-    (
-        NavEntry::Section(Section::AgentControl),
-        "Agent access",
-        Key::Agents,
-    ),
-    (
-        NavEntry::Section(Section::Keyboard),
-        "Keyboard",
-        Key::Keyboard,
-    ),
-    (
-        NavEntry::Section(Section::Appearance),
-        "Appearance",
-        Key::Appearance,
-    ),
-    (NavEntry::Section(Section::Servers), "Servers", Key::Server),
-    (
-        NavEntry::Section(Section::Advanced),
-        "Advanced",
-        Key::Plugin,
-    ),
-    (
-        NavEntry::Section(Section::Binaries),
-        "Binaries",
-        Key::Console,
-    ),
+/// A `SETTINGS_NAV_GROUPS` group: its heading, then its rows.
+struct NavGroup {
+    id: &'static str,
+    label: &'static str,
+    entries: &'static [(NavEntry, &'static str, Key)],
+}
+
+/// `SETTINGS_NAV_GROUPS`, in nav order.
+const NAV: [NavGroup; 4] = [
+    NavGroup {
+        id: "app",
+        label: "App",
+        entries: &[
+            (NavEntry::Section(Section::General), "General", Key::Sliders),
+            (
+                NavEntry::Section(Section::Appearance),
+                "Appearance",
+                Key::Appearance,
+            ),
+            (
+                NavEntry::Section(Section::Keyboard),
+                "Keyboard",
+                Key::Keyboard,
+            ),
+            (
+                NavEntry::Section(Section::Notifications),
+                "Notifications",
+                Key::Notifications,
+            ),
+        ],
+    },
+    NavGroup {
+        id: "agents",
+        label: "Agents",
+        entries: &[
+            (
+                NavEntry::Section(Section::Harnesses),
+                "Harnesses",
+                Key::Agents,
+            ),
+            (
+                NavEntry::Section(Section::AgentControl),
+                "Agent access",
+                Key::Agents,
+            ),
+            (NavEntry::Section(Section::Goals), "Goals", Key::Goal),
+            (NavEntry::Workshop, "Workshop", Key::Workshop),
+        ],
+    },
+    NavGroup {
+        id: "projects",
+        label: "Projects",
+        entries: &[(NavEntry::Section(Section::Git), "Git", Key::Branch)],
+    },
+    NavGroup {
+        id: "connection",
+        label: "Connection",
+        entries: &[
+            (NavEntry::Section(Section::Servers), "Servers", Key::Server),
+            (
+                NavEntry::Section(Section::Advanced),
+                "Advanced",
+                Key::Plugin,
+            ),
+            (
+                NavEntry::Section(Section::Binaries),
+                "Binaries",
+                Key::Console,
+            ),
+        ],
+    },
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,65 +337,94 @@ impl SettingsPage {
             .p(zpx(8.0))
             .flex()
             .flex_col()
-            .gap(zpx(2.0))
             .bg(t.panel)
             .border_r_1()
             .border_color(t.edge)
-            .children(NAV.iter().map(|&(entry, label, key)| {
-                let (name, selected) = match entry {
-                    NavEntry::Section(section) => (section.id(), section == self.section),
-                    NavEntry::Workshop => ("workshop".to_string(), false),
-                };
-                let id: SharedString = format!("settings-nav:{name}").into();
-                tracked(
-                    id.clone(),
-                    div()
-                        .id(gpui::ElementId::Name(id))
-                        .relative()
-                        .h(zpx(34.0))
-                        .px(zpx(12.0))
-                        .flex()
-                        .items_center()
-                        .gap(zpx(10.0))
-                        .rounded(zpx(4.0))
-                        .typed(Type::Body)
-                        .cursor_pointer()
-                        .overflow_hidden()
-                        .when(selected, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left_0()
-                                    .w(zpx(3.0))
-                                    .bg(t.accent),
-                            )
-                            .bg(t.accent_soft)
-                            .text_color(t.ink)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                        })
-                        .when(!selected, |el| {
-                            el.text_color(t.ink_2)
-                                .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
-                        })
-                        .child(icon(key, Size::Md))
-                        .child(div().flex_1().truncate().child(label))
-                        .when(entry == NavEntry::Section(Section::Servers), |el| {
-                            el.child(
-                                div()
-                                    .typed(Type::Meta)
-                                    .font_weight(gpui::FontWeight::NORMAL)
-                                    .text_color(t.ink_dim)
-                                    .child(self.server_count(cx).to_string()),
-                            )
-                        })
-                        .when(entry == NavEntry::Workshop, |el| {
-                            el.child(icon(Key::External, Size::Xs).text_color(t.ink_4))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick(entry, cx))),
-                )
+            .children(NAV.iter().enumerate().map(|(index, group)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(2.0))
+                    .when(index > 0, |el| {
+                        el.mt(zpx(10.0)).border_t_1().border_color(t.edge)
+                    })
+                    .child(ui::nav_group_heading(
+                        format!("settings-nav-group:{}", group.id),
+                        group.label,
+                        index == 0,
+                        cx,
+                    ))
+                    .children(
+                        group
+                            .entries
+                            .iter()
+                            .map(|&(entry, label, key)| self.render_nav_row(entry, label, key, cx)),
+                    )
             }))
+    }
+
+    fn render_nav_row(
+        &self,
+        entry: NavEntry,
+        label: &'static str,
+        key: Key,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = tokens(cx);
+        let (name, selected) = match entry {
+            NavEntry::Section(section) => (section.id(), section == self.section),
+            NavEntry::Workshop => ("workshop".to_string(), false),
+        };
+        let id: SharedString = format!("settings-nav:{name}").into();
+        tracked(
+            id.clone(),
+            div()
+                .id(gpui::ElementId::Name(id))
+                .relative()
+                .h(zpx(34.0))
+                .pl(zpx(16.0))
+                .pr(zpx(12.0))
+                .flex()
+                .items_center()
+                .gap(zpx(10.0))
+                .rounded(zpx(4.0))
+                .typed(Type::Body)
+                .cursor_pointer()
+                .overflow_hidden()
+                .when(selected, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(zpx(3.0))
+                            .bg(t.accent),
+                    )
+                    .bg(t.accent_soft)
+                    .text_color(t.ink)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .when(!selected, |el| {
+                    el.text_color(t.ink_2)
+                        .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
+                })
+                .child(icon(key, Size::Md))
+                .child(div().flex_1().truncate().child(label))
+                .when(entry == NavEntry::Section(Section::Servers), |el| {
+                    el.child(
+                        div()
+                            .typed(Type::Meta)
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(t.ink_dim)
+                            .child(self.server_count(cx).to_string()),
+                    )
+                })
+                .when(entry == NavEntry::Workshop, |el| {
+                    el.child(icon(Key::External, Size::Xs).text_color(t.ink_4))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(entry, cx))),
+        )
     }
 
     fn server_count(&self, cx: &App) -> usize {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseSettingsSection, SETTINGS_SECTIONS, settingsSearch } from "./sections";
+import { SETTINGS_NAV_GROUPS } from "./SettingsNav";
 
 describe("parseSettingsSection", () => {
   it("keeps every real section", () => {
@@ -14,9 +15,12 @@ describe("parseSettingsSection", () => {
     expect(parseSettingsSection(3)).toBe("general");
   });
 
-  it("has a goals section after notifications", () => {
-    expect(parseSettingsSection("goals")).toBe("goals");
-    expect(SETTINGS_SECTIONS.indexOf("goals")).toBe(SETTINGS_SECTIONS.indexOf("notifications") + 1);
+  it("lists the sections in nav order, App then Agents, Projects and Connection", () => {
+    const navSections = SETTINGS_NAV_GROUPS.flatMap((group) =>
+      group.entries.flatMap((entry) => ("id" in entry ? [entry.id] : [])),
+    );
+    expect(navSections).toEqual([...SETTINGS_SECTIONS]);
+    expect(SETTINGS_NAV_GROUPS.map((group) => group.id)).toEqual(["app", "agents", "projects", "connection"]);
   });
 
   it("treats workshop as a link out, not a section", () => {

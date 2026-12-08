@@ -1,15 +1,16 @@
 import type { Project } from "@/lib/bindings";
 import { isGitProject } from "@/lib/domain/projects";
 
+/** In `SETTINGS_NAV_GROUPS` order. */
 export const SETTINGS_SECTIONS = [
   "general",
-  "harnesses",
-  "git",
-  "notifications",
-  "goals",
-  "agentControl",
-  "keyboard",
   "appearance",
+  "keyboard",
+  "notifications",
+  "harnesses",
+  "agentControl",
+  "goals",
+  "git",
   "servers",
   "advanced",
   "binaries",

@@ -53,6 +53,23 @@ pub fn card_title(title: impl Into<SharedString>, cx: &App) -> Div {
         .child(title.into())
 }
 
+/// `SettingsNav`'s group heading: the label token in bold ink, uppercased, with the first group's
+/// shorter top padding (the rest sit under a divider).
+pub fn nav_group_heading(id: impl Into<SharedString>, label: &str, first: bool, cx: &App) -> Div {
+    tracked(
+        id,
+        div()
+            .relative()
+            .px(zpx(10.0))
+            .pt(zpx(if first { 14.0 } else { 16.0 }))
+            .pb(zpx(6.0))
+            .typed(Type::Label)
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_color(tokens(cx).ink)
+            .child(label.to_uppercase()),
+    )
+}
+
 /// `SettingsCard`'s header: title, its description, then the body's `pt-3`.
 pub fn card_head(title: impl Into<SharedString>, description: Option<&str>, cx: &App) -> Div {
     div()
