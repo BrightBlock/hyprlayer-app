@@ -19,7 +19,8 @@ loopback server on the driving machine, reached through ssh reverse tunnels.
 ## Test versions
 
 A line no real release uses, set in `lib.sh`: 0.9.94 for the bridge, 0.10.90-rc.1, 0.10.90-rc.2 and
-0.10.90 for GPUI. `source.sh` makes each as a throwaway commit that changes only the version. The 0.9.3
+0.10.90 for GPUI. `source.sh` makes each as a throwaway commit that changes the version and gives it its
+own `changelog.json` entry, without which an app shows no release notes. The 0.9.3
 build is tag `v0.9.3` with its updater endpoint moved to staging, because a shipped build can't be
 redirected; the updater plugin and its swap code are the released ones.
 
