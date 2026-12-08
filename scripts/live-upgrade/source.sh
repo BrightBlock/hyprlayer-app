@@ -17,6 +17,11 @@ case $variant in
     ;;
   *) ref=$LIVE_GPUI_REF ;;
 esac
+server=
+if [[ $variant == rc2 && -n $LIVE_RC2_SERVER_VERSION ]]; then
+  server=$LIVE_RC2_SERVER_VERSION
+  files+=(crates/hyprlayer-server/Cargo.toml)
+fi
 
 cd "$LIVE_REPO"
 index="$(mktemp -u)"
@@ -24,7 +29,7 @@ trap 'rm -f "$index"' EXIT
 export GIT_INDEX_FILE="$index"
 git read-tree "$ref"
 for path in "${files[@]}"; do
-  blob="$(git show "$ref:$path" | node "$LIVE_DIR/patch-source.mjs" "$path" "$version" "$endpoint" | git hash-object -w --stdin)"
+  blob="$(git show "$ref:$path" | node "$LIVE_DIR/patch-source.mjs" "$path" "$version" "$endpoint" "$server" | git hash-object -w --stdin)"
   git update-index --cacheinfo "100644,$blob,$path"
 done
 git commit-tree "$(git write-tree)" -p "$(git rev-parse "$ref^{commit}")" -m "live-upgrade test source: $variant $version"

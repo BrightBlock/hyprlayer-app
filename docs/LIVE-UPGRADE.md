@@ -32,6 +32,9 @@ redirected; the updater plugin and its swap code are the released ones.
 | `HL_LIVE_GPUI_REF` | `origin/main` | building the GPUI variants from another ref |
 | `HL_LIVE_GPUI_FEATURES` | `packaged,drive-bridge` | `packaged` once the client reads `HYPRLAYER_UPDATE_BASE` without `drive-bridge` |
 
+`HL_LIVE_RC2_SERVER_VERSION` (unset by default) gives rc.2 a newer server, so the rc.1 → rc.2 update swaps
+it once no agent is working. Use it to check that a busy terminal agent is kept and then resumed.
+
 Put the ones a run uses in `~/.cache/hl-live-upgrade/env`, so every command reads the same candidates.
 
 ## Machines

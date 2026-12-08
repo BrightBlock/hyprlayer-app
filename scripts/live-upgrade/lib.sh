@@ -26,6 +26,8 @@ LIVE_BRIDGE_OVERRIDE="${HL_LIVE_BRIDGE_OVERRIDE:-0}"
 LIVE_GPUI_REF="${HL_LIVE_GPUI_REF:-origin/main}"
 # drive-bridge until the GPUI client reads HYPRLAYER_UPDATE_BASE in a plain packaged build.
 LIVE_GPUI_FEATURES="${HL_LIVE_GPUI_FEATURES:-packaged,drive-bridge}"
+# Set to a newer test version to make the rc.1 → rc.2 update swap the server, as one with server changes would.
+LIVE_RC2_SERVER_VERSION="${HL_LIVE_RC2_SERVER_VERSION:-}"
 
 # Relative to the Mac's real home. LIVE_MAC_HOME is the test app's whole HOME; it stays short because the
 # server's socket lives under it and a Unix socket path is limited to 104 bytes.
