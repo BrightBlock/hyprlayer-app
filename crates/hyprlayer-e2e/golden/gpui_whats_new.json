@@ -283,6 +283,26 @@
         }
       ],
       "step": "each release candidate shows its own notes, then the release shows its"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "label": "WHAT’S NEW IN V1.4.0"
+          },
+          "guard": "the card is up with this version's notes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "onDisk": "1.4.0",
+            "open": null
+          },
+          "guard": "its ✕ records the version, and the next launch is quiet",
+          "ok": true
+        }
+      ],
+      "step": "a user coming from the Tauri app is upgrading, so the first launch shows the card"
     }
   ]
 }

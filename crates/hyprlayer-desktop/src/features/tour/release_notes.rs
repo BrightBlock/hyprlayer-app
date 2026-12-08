@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
+use hyprlayer_client::client_identity::TAURI_CLIENT_ID;
 use hyprlayer_core::runtime::release_notes::parse;
 use hyprlayer_models::ReleaseNotes;
 use serde::{Deserialize, Serialize};
@@ -77,7 +78,10 @@ pub struct ReleaseNotesStore {
 impl ReleaseNotesStore {
     pub fn load(config_dir: &Path, io: &Io) -> Self {
         let path = config_dir.join(FILE);
-        let (state, stored_at_launch) = persist::load(&path);
+        let (state, stored) = persist::load(&path);
+        // The Tauri app keeps its seen version inside its webview, so on a profile it ran on only
+        // its client id says this is an upgrade.
+        let stored_at_launch = stored || config_dir.join(TAURI_CLIENT_ID).exists();
         Self {
             state,
             open: None,

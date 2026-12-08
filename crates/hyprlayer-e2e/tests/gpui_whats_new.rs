@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use gpui::AppContext as _;
+use hyprlayer_client::client_identity::TAURI_CLIENT_ID;
 use hyprlayer_desktop::features::tour::release_notes::{self, Release};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{page, painted, release, Shell, RELEASE_NOTES_FILE};
@@ -416,6 +417,42 @@ fn gpui_whats_new() {
             json!({ "onDisk": disk["seenVersion"] }),
         );
     }
+
+    j.step("a user coming from the Tauri app is upgrading, so the first launch shows the card");
+    let files = [shell.tour_file(), shell.release_notes_file()];
+    let mut shell = shell.reopen_after(&io, &sandbox, |config| {
+        for file in &files {
+            std::fs::remove_file(file).expect("no client of ours has run on this profile");
+        }
+        std::fs::write(
+            config.join(TAURI_CLIENT_ID),
+            "7b0c7f0e-4f3f-4f0e-9d0a-2b9d3c1f5a11",
+        )
+        .expect("the Tauri app left its client id");
+    });
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        connected(d) && tour(d)["decided"] == json!(true)
+    });
+    j.guard(
+        "the card is up with this version's notes",
+        opened
+            && painted(&d, "release-notes")
+            && notes(&d)["shown"]["label"] == json!(label(FINAL)),
+        json!({ "label": notes(&d)["shown"]["label"] }),
+    );
+    shell.click("release-notes-dismiss");
+    let disk = on_disk_at(&shell.release_notes_file(), |v| {
+        v["seenVersion"] == json!(FINAL)
+    });
+    let mut shell = shell.reopen(&io, &sandbox);
+    let (decided, d) = shell.wait(SETTLE, |d| {
+        connected(d) && tour(d)["decided"] == json!(true)
+    });
+    j.guard(
+        "its ✕ records the version, and the next launch is quiet",
+        disk["seenVersion"] == json!(FINAL) && decided && !painted(&d, "release-notes"),
+        json!({ "onDisk": disk["seenVersion"], "open": notes(&d)["open"] }),
+    );
 
     shell.quit();
     drop(server);

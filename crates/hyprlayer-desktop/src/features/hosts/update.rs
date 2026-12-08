@@ -1,23 +1,27 @@
-//! `serverAutoUpdate.ts`: an outdated server updates once nothing runs on it, at launch before
-//! anyone starts working, or later once the user has stepped away.
+//! `serverAutoUpdate.ts`: an outdated server updates as soon as no agent is in progress on it.
 
-use gpui::AppContext as _;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Task};
-use hyprlayer_client::hosts::Target;
-use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{Session, SessionState};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::error::AppError;
+use hyprlayer_client::hosts::{Host, Target};
+use hyprlayer_client::provision::{self, HostServerState};
+use hyprlayer_client::ssh::Ssh;
+use hyprlayer_client::supervisor;
+use hyprlayer_models::{Goal, GoalStatus, PtyAgent, PtyAgentState, Session, SessionState};
 
 use super::domain::{LinkState, SERVER_OUTDATED};
 use super::Hosts;
-use crate::error::UiError;
+use crate::features::terminal;
 
-pub const IDLE: Duration = Duration::from_secs(120);
-const POLL: Duration = Duration::from_secs(60);
-/// Untouched since launch, a lull need only outlast a gap between turns. Local only.
-const LAUNCH_SETTLE: Duration = Duration::from_secs(2);
-/// A server that comes back still outdated must not be restarted every poll.
+/// How soon after its agents finish an outdated server is found idle.
+const POLL: Duration = Duration::from_secs(3);
+/// A refused host is read over a new SSH connection each time, so less often.
+const REFUSED_POLL: Duration = Duration::from_secs(30);
+/// A server that comes back still outdated, or a failed install, must not be retried every poll.
 pub const RETRY: Duration = Duration::from_secs(30 * 60);
 /// A server not back by then is an outage.
 pub const SETTLE: Duration = Duration::from_secs(30);
@@ -27,33 +31,19 @@ const OPT_IN: &str = "HYPRLAYER_AUTO_UPDATE_SERVER";
 
 pub struct AutoUpdate {
     pub enabled: bool,
-    pub idle_since: Option<Instant>,
     pub retry_after: Option<Instant>,
-    last_tick: Instant,
-    last_activity: Instant,
-    active_since_launch: bool,
     checking: bool,
+    refused_read: Option<Instant>,
 }
 
 impl Default for AutoUpdate {
     fn default() -> Self {
         Self {
             enabled: cfg!(feature = "packaged") || std::env::var_os(OPT_IN).is_some(),
-            idle_since: None,
             retry_after: None,
-            last_tick: Instant::now(),
-            last_activity: Instant::now(),
-            active_since_launch: false,
             checking: false,
+            refused_read: None,
         }
-    }
-}
-
-impl AutoUpdate {
-    /// User input: the only signal for a command running in a plain terminal.
-    pub fn note_activity(&mut self) {
-        self.last_activity = Instant::now();
-        self.active_since_launch = true;
     }
 }
 
@@ -73,17 +63,69 @@ fn held(session: &Session) -> bool {
         )
 }
 
-pub fn is_idle<'a>(
-    sessions: impl IntoIterator<Item = &'a Session>,
-    running_scripts: usize,
-    quiet: Duration,
-) -> bool {
-    quiet >= IDLE && running_scripts == 0 && !sessions.into_iter().any(held)
+/// A terminal agent dies with the server's PTYs, so any that is not between turns blocks the
+/// update.
+fn at_work(agent: &PtyAgent) -> bool {
+    !matches!(agent.state, PtyAgentState::Idle | PtyAgentState::Exited)
+}
+
+/// No agent in progress. Scripts, plain shells and the user's own input do not count.
+pub fn is_idle(sessions: &[Session], agents: &[PtyAgent], goals: &[Goal]) -> bool {
+    !sessions.iter().any(held)
+        && !agents.iter().any(at_work)
+        && !goals.iter().any(|g| g.status == GoalStatus::Running)
+}
+
+/// Where an idle check reads from.
+enum Probe {
+    Connected(Arc<RpcClient>),
+    /// A host below the minimum, which this app never connects to.
+    Refused(Host),
+}
+
+impl Probe {
+    /// The server's terminal agents if it is idle. A read that fails says nothing about what
+    /// runs, so it counts as busy.
+    async fn idle(&self, data: &Path, ssh: &Ssh) -> Option<Vec<PtyAgent>> {
+        match self {
+            Probe::Connected(client) => connected_idle(client).await.ok().flatten(),
+            Probe::Refused(host) => supervisor::outdated_host_activity(host, data, ssh)
+                .await
+                .ok()
+                .filter(|a| {
+                    is_release_pair(a.server_release.as_deref())
+                        && is_idle(&a.sessions, &a.pty_agents, &a.goals)
+                })
+                .map(|a| a.pty_agents),
+        }
+    }
+}
+
+async fn connected_idle(
+    client: &RpcClient,
+) -> Result<Option<Vec<PtyAgent>>, hyprlayer_proto::WireError> {
+    // Only a 0.9.6 server says a session between turns is waiting on a background task.
+    let sessions: Vec<Session> = (client.list_active_sessions().await?)
+        .into_iter()
+        .map(|a| Session {
+            working: a.session.working || a.background_pending,
+            ..a.session
+        })
+        .collect();
+    let agents = client.list_pty_agents(None).await?;
+    let goals = client.list_goals(None, true).await?;
+    Ok(is_idle(&sessions, &agents, &goals).then_some(agents))
+}
+
+/// The new server resumes the agents it cut off mid-turn; the idle ones are this app's to restart.
+fn to_resume(agents: Vec<PtyAgent>) -> Vec<PtyAgent> {
+    agents
+        .into_iter()
+        .filter(|a| a.hooked && a.state == PtyAgentState::Idle)
+        .collect()
 }
 
 pub fn start(cx: &mut Context<Hosts>) -> Task<()> {
-    cx.observe_keystrokes(|this, _, _, _| this.auto.note_activity())
-        .detach();
     cx.spawn(async move |this, cx| loop {
         if this.update(cx, |this, cx| this.tick(cx)).is_err() {
             return;
@@ -94,122 +136,231 @@ pub fn start(cx: &mut Context<Hosts>) -> Task<()> {
 
 impl Hosts {
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
-        // Timers stall while the machine sleeps; a lull spanning that gap was never observed.
-        let slept = now.duration_since(self.auto.last_tick) > POLL * 2;
-        self.auto.idle_since = self.auto.idle_since.filter(|_| !slept);
-        self.auto.last_tick = now;
         let busy = !self.auto.enabled
             || self.updating
             || self.auto.checking
-            || self.auto.retry_after.is_some_and(|t| now < t)
+            || self.auto.retry_after.is_some_and(|t| Instant::now() < t)
             // Another profile's server belongs to whoever started it, and nothing here respawns it.
             || matches!(self.connection.read(cx).target(), Target::LocalProfile(_));
         let Some(link) = self.link(cx).filter(|_| !busy) else {
             return;
         };
-        let attempting = self.connection.read(cx).attempting();
-        match (&link.state, attempting) {
-            (LinkState::Lost, _) | (_, true) => self.auto.idle_since = None,
-            (LinkState::Failed, false) => self.update_refused_host(cx),
-            (LinkState::Connected, false)
-                if !link.outdated || !is_release_pair(link.release.as_deref()) =>
-            {
-                self.auto.idle_since = None
+        if self.connection.read(cx).attempting() {
+            return;
+        }
+        match link.state {
+            LinkState::Connected if link.outdated && is_release_pair(link.release.as_deref()) => {
+                if let Some(client) = self.connection.read(cx).client() {
+                    self.update_when_idle(Probe::Connected(client), link.host, cx);
+                }
             }
-            (LinkState::Connected, false) => self.update_when_idle(link.host.is_none(), now, cx),
+            LinkState::Failed => {
+                let refused = (link.error.as_ref()).is_some_and(|e| e.code == SERVER_OUTDATED);
+                let recent = (self.auto.refused_read).is_some_and(|at| at.elapsed() < REFUSED_POLL);
+                if let Some(host) = link.host.filter(|_| refused && !recent) {
+                    self.auto.refused_read = Some(Instant::now());
+                    self.update_when_idle(Probe::Refused(host.clone()), Some(host), cx);
+                }
+            }
+            LinkState::Connected | LinkState::Lost => {}
         }
     }
 
-    /// Updates a connected, outdated server once a read shows nothing running on it.
-    fn update_when_idle(&mut self, local: bool, now: Instant, cx: &mut Context<Self>) {
-        let fresh = !self.auto.active_since_launch && local;
-        let quiet = if fresh {
-            IDLE
-        } else {
-            now.duration_since(self.auto.last_activity)
-        };
-        self.auto.checking = true;
-        let read = self.read_activity(cx);
-        cx.spawn(async move |this, cx| {
-            let activity = read.await;
-            let _ = this.update(cx, |this, cx| {
-                this.auto.checking = false;
-                let idle = matches!(&activity, Ok((sessions, scripts))
-                    if is_idle(sessions.iter().map(|a| &a.session), *scripts, quiet));
-                // A session between turns reads idle for a moment; only a sustained lull counts.
-                let settle = if fresh { LAUNCH_SETTLE } else { POLL / 2 };
-                let since = idle.then(|| *this.auto.idle_since.get_or_insert_with(Instant::now));
-                match since.map(|since| since.elapsed() >= settle) {
-                    None => this.auto.idle_since = None,
-                    Some(true) => {
-                        log::info!(
-                            "the server is idle{}; updating it",
-                            if fresh { " at launch" } else { "" }
-                        );
-                        this.update_server(false, cx);
-                    }
-                    // At launch the next check comes after the settle, not the next poll.
-                    Some(false) if fresh => cx
-                        .spawn(async move |this, cx| {
-                            cx.background_executor().timer(settle).await;
-                            let _ = this.update(cx, |this, cx| this.tick(cx));
-                        })
-                        .detach(),
-                    Some(false) => {}
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn read_activity(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<(Vec<ActiveSession>, usize), UiError>> {
-        let client = self.connection.read(cx).client();
-        let read = self.io.spawn(async move {
-            let client = client.ok_or_else(UiError::disconnected)?;
-            let sessions = client.list_active_sessions().await?;
-            let scripts = client.list_running_scripts().await?;
-            Ok((sessions, scripts.len()))
-        });
-        cx.background_spawn(async move { read.await.unwrap_or_else(|_| Err(UiError::cancelled())) })
-    }
-
-    /// A host below the minimum leaves the app unusable, so it updates as soon as it idles.
-    fn update_refused_host(&mut self, cx: &mut Context<Self>) {
-        let Some(host) = self.link(cx).and_then(|link| {
-            link.host.filter(|_| {
-                link.error
-                    .as_ref()
-                    .is_some_and(|e| e.code == SERVER_OUTDATED)
-            })
-        }) else {
-            return;
-        };
+    /// Updates at the first check that finds no agent in progress. A host's download and upload
+    /// take long enough for an agent to start, and leave its running server alone, so they go
+    /// first and the check repeats before anything is stopped.
+    fn update_when_idle(&mut self, probe: Probe, host: Option<Host>, cx: &mut Context<Self>) {
         self.auto.checking = true;
         let (data, ssh) = (
             self.data_dir.clone(),
-            self.connection.read(cx).ssh().batch(),
+            self.connection.read(cx).ssh().clone(),
         );
-        let read = self.io.spawn(async move {
-            hyprlayer_client::supervisor::outdated_host_activity(&host, &data, &ssh).await
+        let target = host.clone();
+        let check = self.io.spawn(async move {
+            let batch = ssh.batch();
+            let Some(agents) = probe.idle(&data, &batch).await else {
+                return Ok(None);
+            };
+            let Some(host) = target else {
+                return Ok(Some(agents));
+            };
+            match provision::readiness(&host, &data, &batch).await {
+                Ok(found) if found.state == HostServerState::Ready => Ok(Some(agents)),
+                Ok(_) => {
+                    provision::provision(&host, &data, |_| {}, &ssh).await?;
+                    Ok::<_, AppError>(probe.idle(&data, &batch).await)
+                }
+                Err(_) => Ok(None),
+            }
         });
         cx.spawn(async move |this, cx| {
-            let activity = read.await;
+            let checked = check.await;
             let _ = this.update(cx, |this, cx| {
                 this.auto.checking = false;
-                // Never connected, so nothing on this client can be busy.
-                let ready = activity.ok().and_then(Result::ok).is_some_and(|a| {
-                    is_release_pair(a.server_release.as_deref())
-                        && is_idle(&a.sessions, a.running_scripts.len(), IDLE)
-                });
-                if ready {
-                    this.update_server(false, cx);
+                // The user may have moved to another server while this one was being read.
+                let same = this.link(cx).is_some_and(|l| l.host == host);
+                match checked {
+                    Ok(Ok(Some(agents))) if same && this.auto.enabled => {
+                        log::info!("no agent is in progress; updating the server");
+                        this.swap_server(false, Some(agents), cx);
+                    }
+                    Ok(Err(e)) => {
+                        log::warn!("could not install the new server: {}", e.message);
+                        this.auto.retry_after = Some(Instant::now() + RETRY);
+                    }
+                    _ => {}
                 }
             });
         })
         .detach();
+    }
+
+    pub(super) fn hold_agents(&mut self, agents: Vec<PtyAgent>, cx: &mut Context<Self>) {
+        self.swapped = to_resume(agents);
+        terminal::hold_exits(self.swapped.iter().map(|a| a.terminal_id.clone()), cx);
+    }
+
+    /// Called on every connect; there is something to do only on the one after a swap.
+    pub(super) fn resume_agents(&mut self, cx: &mut Context<Self>) {
+        if self.swapped.is_empty() {
+            return;
+        }
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        let before = std::mem::take(&mut self.swapped);
+        let done = self
+            .io
+            .spawn(async move { supervisor::resume_swapped_agents(&client, &before).await });
+        cx.spawn(async move |_, cx| {
+            let resumed = match done.await {
+                Ok(Ok(resumed)) => resumed,
+                Ok(Err(e)) => {
+                    log::warn!("terminal agents were not resumed: {}", e.message);
+                    Vec::new()
+                }
+                Err(_) => Vec::new(),
+            };
+            cx.update(|cx| terminal::release_exits(resumed, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn give_up_agents(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.swapped).is_empty() {
+            terminal::release_exits(Vec::new(), cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn agent(state: &str) -> PtyAgent {
+        serde_json::from_value(json!({
+            "terminalId": "t",
+            "workstreamId": "w",
+            "engineId": "claude",
+            "state": state,
+        }))
+        .expect("a listed agent")
+    }
+
+    fn session(state: &str, working: bool) -> Session {
+        serde_json::from_value(json!({
+            "id": "s",
+            "workstreamId": "w",
+            "stage": "implement",
+            "harness": "claude",
+            "cwd": "/tmp",
+            "state": state,
+            "startedAt": 0.0,
+            "working": working,
+        }))
+        .expect("a listed session")
+    }
+
+    fn goal(status: &str) -> Goal {
+        serde_json::from_value(json!({
+            "id": "g",
+            "sessionId": "s",
+            "workstreamId": "w",
+            "condition": "done",
+            "workPrompt": "do it",
+            "source": "composer",
+            "checks": [],
+            "limits": { "maxIterations": 1, "maxActiveSecs": 60 },
+            "status": status,
+            "iteration": 0,
+            "spentCostUsd": 0.0,
+            "spentTokens": 0,
+            "activeMs": 0,
+            "startedAt": 0.0,
+            "updatedAt": 0.0,
+        }))
+        .expect("a listed goal")
+    }
+
+    #[test]
+    fn agents_between_turns_or_gone_leave_the_server_idle() {
+        assert!(is_idle(&[], &[], &[]));
+        assert!(is_idle(
+            &[session("running", false)],
+            &[agent("idle"), agent("exited")],
+            &[goal("paused"), goal("met")],
+        ));
+    }
+
+    #[test]
+    fn an_agent_at_work_or_waiting_on_the_user_holds_the_update() {
+        for state in [
+            "starting",
+            "working",
+            "awaiting_permission",
+            "awaiting_question",
+        ] {
+            assert!(
+                !is_idle(&[], &[agent("idle"), agent(state)], &[]),
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_chat_mid_turn_starting_or_asking_holds_the_update() {
+        for (state, working) in [
+            ("running", true),
+            ("starting", false),
+            ("awaiting_permission", false),
+            ("awaiting_question", false),
+        ] {
+            assert!(!is_idle(&[session(state, working)], &[], &[]), "{state}");
+        }
+    }
+
+    #[test]
+    fn only_idle_hooked_agents_are_resumed_after_the_swap() {
+        let unhooked = PtyAgent {
+            hooked: false,
+            ..agent("idle")
+        };
+        let resumed = to_resume(vec![
+            agent("idle"),
+            agent("working"),
+            agent("exited"),
+            unhooked,
+        ]);
+        assert_eq!(resumed, [agent("idle")]);
+    }
+
+    #[test]
+    fn a_running_goal_holds_the_update_between_its_turns() {
+        assert!(!is_idle(
+            &[session("running", false)],
+            &[],
+            &[goal("running")]
+        ));
     }
 }

@@ -19,6 +19,7 @@ use hyprlayer_client::hosts::{self, Host, HostsFile, Target};
 use hyprlayer_client::provision::{self, HostProvisioning, ProvisionStep};
 use hyprlayer_client::ssh::SshPrompt;
 use hyprlayer_client::supervisor::{self, LocalServer};
+use hyprlayer_models::PtyAgent;
 use serde_json::{json, Value};
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -98,6 +99,8 @@ pub struct Hosts {
     announce: Option<String>,
     settle: Option<Settle>,
     settle_gen: u64,
+    /// The idle terminal agents the server being replaced ran.
+    swapped: Vec<PtyAgent>,
     pub auto: AutoUpdate,
     _tasks: Vec<Task<()>>,
 }
@@ -175,6 +178,7 @@ impl Hosts {
             announce: None,
             settle: None,
             settle_gen: 0,
+            swapped: Vec::new(),
             auto: AutoUpdate::default(),
             _tasks: vec![watch, ticker],
         }
@@ -282,6 +286,7 @@ impl Hosts {
                 bad: false,
             });
         }
+        self.resume_agents(cx);
         cx.notify();
     }
 
@@ -588,6 +593,16 @@ impl Hosts {
     /// Replaces the server with this app's build: locally a restart, a host may install first.
     /// `updating` holds through the reconnect, so the bar reads the drop as planned.
     pub fn update_server(&mut self, from_dialog: bool, cx: &mut Context<Self>) {
+        self.swap_server(from_dialog, None, cx);
+    }
+
+    /// `agents` is what a host this app is not connected to said it runs.
+    fn swap_server(
+        &mut self,
+        from_dialog: bool,
+        agents: Option<Vec<PtyAgent>>,
+        cx: &mut Context<Self>,
+    ) {
         if self.updating {
             return;
         }
@@ -609,22 +624,23 @@ impl Hosts {
             self.work = Some(domain::step_label(ProvisionStep::Probe).into());
         }
         cx.notify();
-        let run: Task<Result<(), UiError>> = match link.host {
-            Some(host) => self.provision(host, true, cx),
-            None => {
-                let client = self.connection.read(cx).client();
-                let stop = self.io.spawn(async move {
-                    match client {
-                        Some(c) => c.request_shutdown().await.map_err(UiError::from),
-                        None => Err(UiError::disconnected()),
-                    }
-                });
-                cx.background_spawn(async move {
-                    stop.await.unwrap_or_else(|_| Err(UiError::cancelled()))
-                })
+        let client = self.connection.read(cx).client();
+        let listed = self.io.spawn(async move {
+            match (agents, client) {
+                (Some(agents), _) => agents,
+                (None, Some(c)) => c.list_pty_agents(None).await.unwrap_or_default(),
+                (None, None) => Vec::new(),
             }
-        };
+        });
+        let host = link.host;
         cx.spawn(async move |this, cx| {
+            let agents = listed.await.unwrap_or_default();
+            let Ok(run) = this.update(cx, |this, cx| {
+                this.hold_agents(agents, cx);
+                this.stop_server(host, cx)
+            }) else {
+                return;
+            };
             let result = run.await;
             let _ = this.update(cx, |this, cx| {
                 this.work = None;
@@ -657,9 +673,16 @@ impl Hosts {
                             this.settled(cx);
                             this.connection.update(cx, |c, cx| c.retry(cx));
                         }
+                        // A server not back by then resumes nothing; the tabs say they ended.
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(update::SETTLE).await;
+                            let _ = this.update(cx, |this, cx| this.give_up_agents(cx));
+                        })
+                        .detach();
                     }
                     Err(e) => {
                         log::warn!("server update failed: {}", e.message);
+                        this.give_up_agents(cx);
                         this.announce = None;
                         this.planned_restart = false;
                         this.updating = false;
@@ -679,10 +702,31 @@ impl Hosts {
         .detach();
     }
 
+    fn stop_server(
+        &mut self,
+        host: Option<Host>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), UiError>> {
+        match host {
+            Some(host) => self.provision(host, true, cx),
+            None => {
+                let client = self.connection.read(cx).client();
+                let stop = self.io.spawn(async move {
+                    match client {
+                        Some(c) => c.request_shutdown().await.map_err(UiError::from),
+                        None => Err(UiError::disconnected()),
+                    }
+                });
+                cx.background_spawn(async move {
+                    stop.await.unwrap_or_else(|_| Err(UiError::cancelled()))
+                })
+            }
+        }
+    }
+
     fn settled(&mut self, cx: &mut Context<Self>) {
         self.settle = None;
         self.updating = false;
-        self.auto.idle_since = None;
         // A server not back by then is an outage; the bar and toast say so.
         if self.connection.read(cx).client().is_none() {
             self.planned_restart = false;
