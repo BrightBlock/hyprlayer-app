@@ -39,7 +39,7 @@ renders() {
   [[ $1 != --dev ]] || { dev=(--dev); shift; }
   template=$1
   shift
-  if scripts/desktop/render.sh "${dev[@]}" "$template" "$@" >/dev/null; then ok; else bad "$template does not render ${dev[*]}"; fi
+  if "$BASH" scripts/desktop/render.sh ${dev[@]+"${dev[@]}"} "$template" "$@" >/dev/null; then ok; else bad "$template does not render ${dev[*]-}"; fi
 }
 renders packaging/desktop/linux/nfpm.yaml VERSION=0.10.0-rc.1
 renders packaging/desktop/linux/hyprlayer-desktop.desktop
@@ -50,6 +50,20 @@ renders packaging/desktop/macos/Info.plist VERSION=0.10.0-rc.1 MIN_MACOS=11.0
 renders packaging/desktop/homebrew/hyprlayer-desktop.rb VERSION=0.10.0 SHA256=0
 renders --dev packaging/desktop/linux/hyprlayer-desktop.desktop
 renders --dev packaging/desktop/macos/Info.plist VERSION=0.10.0-rc.1+dev.1.abcdef12 MIN_MACOS=11.0
+
+# A value lands as written, under this bash: `/bin/bash scripts/desktop/names.test.sh` on a Mac is 3.2.
+literal='a & "b" '\''c'\'' \d $e'
+probe=$(mktemp)
+echo '<@PROBE@> <@DISPLAY_NAME@>' >"$probe"
+got=$("$BASH" scripts/desktop/render.sh "$probe" "PROBE=$literal")
+[[ $got == "<$literal> <$DISPLAY_NAME>" ]] && ok || bad "render.sh changed a value: $got"
+rm -f "$probe"
+plist=$("$BASH" scripts/desktop/render.sh packaging/desktop/macos/Info.plist VERSION=1.0.0 MIN_MACOS=11.0)
+[[ $(grep -A1 '<key>CFBundleExecutable</key>' <<<"$plist") == *"<string>$MAC_EXECUTABLE</string>"* ]] && ok \
+  || bad "Info.plist's CFBundleExecutable is not $MAC_EXECUTABLE"
+# publish.sh fills the server formula itself, where bash 3.2 would keep the same quotes.
+quoted=$(grep -rnE '\$\{[A-Za-z_]+//?[^}]*/"\$' scripts | grep '\.sh:' || true)
+[[ -z $quoted ]] && ok || bad "a quoted replacement keeps its quotes under bash 3.2: $quoted"
 
 DEV=packaging/desktop/names.dev.env
 for key in $(sed -nE 's/^([A-Z][A-Z0-9_]*)=.*/\1/p' "$DEV"); do
