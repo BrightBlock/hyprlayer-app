@@ -635,7 +635,7 @@ mod tests {
 
         use super::super::super::test_runtime;
         use super::super::{ResumeCause, Resumed};
-        use crate::claude::memory::project_key;
+        use crate::claude::memory::{canonical, project_key};
         use crate::runtime::terminals::{CloseTerminalRequest, LaunchAgentRequest};
         use crate::runtime::HyprlayerRuntime;
         use crate::store::{NewWorkstream, PtyAgentRow, WorktreeMode};
@@ -694,7 +694,7 @@ mod tests {
                 .paths
                 .claude_config_dir
                 .join("projects")
-                .join(project_key(&worktree));
+                .join(project_key(&canonical(Path::new(&worktree))));
             std::fs::create_dir_all(&transcripts).unwrap();
             std::fs::write(transcripts.join(format!("{SID}.jsonl")), "").unwrap();
             rt.db
