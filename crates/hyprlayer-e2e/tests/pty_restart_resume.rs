@@ -206,9 +206,11 @@ fn config_dir(sandbox: &Sandbox) -> PathBuf {
 
 /// Writes the conversation where `claude --resume` finds it, as a first prompt would.
 fn converse(sandbox: &Sandbox, worktree: &str, session: &str) {
-    let transcripts = config_dir(sandbox)
-        .join("projects")
-        .join(project_key(worktree));
+    let transcripts = config_dir(sandbox).join("projects").join(project_key(
+        &dunce::canonicalize(worktree)
+            .expect("resolve the worktree")
+            .to_string_lossy(),
+    ));
     std::fs::create_dir_all(&transcripts).expect("create the transcript dir");
     std::fs::write(transcripts.join(format!("{session}.jsonl")), "{}\n")
         .expect("write a transcript");
