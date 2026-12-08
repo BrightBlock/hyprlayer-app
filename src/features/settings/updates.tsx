@@ -36,6 +36,7 @@ function manifestCommands({ aur, deb, rpm }: PackageCommands, channel: ReleaseCh
 }
 
 export function UpdatesCard() {
+  const appVersion = useUpdate((s) => s.currentVersion);
   const pendingVersion = useUpdate((s) => s.pendingVersion);
   const changelog = useUpdate((s) => s.changelog);
   const installing = useUpdate((s) => s.installing);
@@ -47,6 +48,7 @@ export function UpdatesCard() {
   const setChannel = useUpdate((s) => s.setChannel);
   const [channelError, setChannelError] = useState<unknown>(null);
 
+  const [notesOpen, setNotesOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<"available" | "uptodate" | "error" | null>(null);
 
@@ -84,25 +86,40 @@ export function UpdatesCard() {
 
   return (
     <Card className="p-0">
-      <div className="flex items-center justify-between gap-5 p-4">
-        <div className="min-w-0">
-          <SettingsCardTitle className="mb-0">Updates</SettingsCardTitle>
-          <p className={cx("mt-[3px]", SETTINGS_CARD_DESCRIPTION)}>
-            {pendingVersion ? (
-              <span className="text-warn-ink">{pendingVersion} available</span>
-            ) : result === "error" ? (
-              <span className="text-warn-ink">Couldn’t check</span>
-            ) : lastChecked === null ? (
-              "Not checked yet"
-            ) : (
-              "Up to date"
-            )}
-            {lastChecked !== null && <> · last checked {formatRelativeTime(lastChecked)}</>}
-          </p>
-        </div>
-        <Button onClick={() => void onCheck()} busy={checking}>
-          Check now
-        </Button>
+      <div className="p-4 pb-3">
+        <SettingsCardTitle className="mb-0">Hyprlayer {appVersion || "—"}</SettingsCardTitle>
+        {current !== null && !showCurrent && (
+          <button
+            type="button"
+            aria-expanded={notesOpen}
+            onClick={() => setNotesOpen((open) => !open)}
+            className={cx("mt-1 underline hover:text-ink", SETTINGS_CARD_DESCRIPTION)}
+          >
+            What’s new in this version
+          </button>
+        )}
+      </div>
+
+      <div className="mx-4 border-t border-edge-2">
+        <SettingRow
+          title="Updates"
+          control={
+            <Button onClick={() => void onCheck()} busy={checking}>
+              Check now
+            </Button>
+          }
+        >
+          {pendingVersion ? (
+            <span className="text-warn-ink">{pendingVersion} available</span>
+          ) : result === "error" ? (
+            <span className="text-warn-ink">Couldn’t check</span>
+          ) : lastChecked === null ? (
+            "Not checked yet"
+          ) : (
+            "Up to date"
+          )}
+          {lastChecked !== null && <>. Checked {formatRelativeTime(lastChecked)}.</>}
+        </SettingRow>
       </div>
 
       <div className="mx-4 border-t border-edge-2">
@@ -162,7 +179,7 @@ export function UpdatesCard() {
         </div>
       )}
 
-      {showCurrent && (
+      {current !== null && (showCurrent || notesOpen) && (
         <div className="mx-4 mb-4 border-t border-edge-2 pt-3">
           <span className="text-body font-medium text-ink">What’s new in v{current.version}</span>
           <NotesList entry={current} />

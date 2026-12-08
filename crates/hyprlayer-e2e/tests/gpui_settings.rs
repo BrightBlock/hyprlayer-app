@@ -764,19 +764,24 @@ fn server_settings_through_the_ui(
     );
 
     j.step("Number fields: arrows and Up/Down step, save, and stop at the bounds");
-    let shown = open(shell, "agentControl", "settings:agent-control:access");
     type Stored = fn(&AppSettings) -> f64;
-    let limits: [(&str, Stored); 4] = [
-        ("max-depth", |s| s.agent_control.max_depth.into()),
-        ("max-live-children", |s| {
+    let limits: [(&str, &str, Stored); 4] = [
+        ("agentControl", "max-depth", |s| {
+            s.agent_control.max_depth.into()
+        }),
+        ("agentControl", "max-live-children", |s| {
             s.agent_control.max_live_children.into()
         }),
-        ("max-agent-hops", |s| s.agent_control.max_agent_hops.into()),
-        ("lead:max-live-children", |s| {
+        ("agentControl", "max-agent-hops", |s| {
+            s.agent_control.max_agent_hops.into()
+        }),
+        ("lead", "lead:max-live-children", |s| {
             s.agent_control.lead().max_live_children.into()
         }),
     ];
-    for (name, stored) in limits {
+    for (nav, name, stored) in limits {
+        let id = format!("settings:agent-control:{name}");
+        let shown = open(shell, nav, &id);
         let start = stored(&io.handle().block_on(server_settings(j, client)));
         let acts = [
             (Act::Arrow("up"), start + 1.0),
@@ -793,7 +798,6 @@ fn server_settings_through_the_ui(
             (Act::Draft("7.5", "up"), 8.0),
             (Act::Draft("7.5", "down"), 7.0),
         ];
-        let id = format!("settings:agent-control:{name}");
         let (ok, seen) = drive_number(io, j, shell, client, (&id, name), stored, &acts);
         j.guard(
             &format!("{name}: arrows and keys step by one, stop at 1 and 50, and save"),
@@ -851,12 +855,8 @@ fn server_settings_through_the_ui(
     io.handle()
         .block_on(client.set_app_settings(configured))
         .expect("configure Codex catalog");
-    j.step("Agent access: Lead harness picker defaults to Claude and saves Codex");
-    let shown = open(
-        shell,
-        "agentControl",
-        "settings:agent-control:lead:harness:claude",
-    );
+    j.step("Lead Engineer: the harness picker defaults to Claude and saves Codex");
+    let shown = open(shell, "lead", "settings:agent-control:lead:harness:claude");
     let d_before = shell.dump();
     let default_claude = settings_page(&d_before)["lead"]["harness"] == json!("claude")
         && painted(&d_before, "settings:agent-control:lead:harness:codex");

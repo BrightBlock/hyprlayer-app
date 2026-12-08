@@ -1,5 +1,5 @@
-//! Advanced (`AdvancedSettings.tsx`): multiplexer mode and its engines, and logs. Each multiplexer write sends the whole resolved object, as
-//! `patchMux` does.
+//! CLI agents (`CliAgentsSettings.tsx`): multiplexer mode and its engines. Each multiplexer write
+//! sends the whole resolved object, as `patchMux` does.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
@@ -36,7 +36,7 @@ impl Draft {
     }
 }
 
-pub struct Advanced {
+pub struct CliAgents {
     ctx: Ctx,
     this: WeakEntity<Self>,
     draft: Option<Draft>,
@@ -84,7 +84,7 @@ pub(crate) fn resolved(m: &MultiplexerSettings) -> MultiplexerSettings {
     }
 }
 
-impl Advanced {
+impl CliAgents {
     pub fn new(ctx: &Ctx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&ctx.settings, |this: &mut Self, _, cx| {
             this.settle(cx);
@@ -167,15 +167,15 @@ impl Advanced {
                         .flex()
                         .flex_col()
                         .gap(zpx(12.0))
-                        .child(field("Name", "settings:advanced:engine-add:name", &label))
+                        .child(field("Name", "settings:cli-agents:engine-add:name", &label))
                         .child(field(
                             "Command",
-                            "settings:advanced:engine-add:command",
+                            "settings:cli-agents:engine-add:command",
                             &command,
                         ))
                         .child(field(
                             "Arguments",
-                            "settings:advanced:engine-add:args",
+                            "settings:cli-agents:engine-add:args",
                             &args,
                         )),
                 )
@@ -186,9 +186,9 @@ impl Advanced {
                         .justify_end()
                         .gap(zpx(8.0))
                         .child(tracked(
-                            "settings:advanced:engine-add:cancel",
+                            "settings:cli-agents:engine-add:cancel",
                             button(
-                                "settings:advanced:engine-add:cancel",
+                                "settings:cli-agents:engine-add:cancel",
                                 "Cancel",
                                 Variant::Subtle,
                                 cx,
@@ -196,9 +196,9 @@ impl Advanced {
                             .on_click(|_, w, cx| w.close_dialog(cx)),
                         ))
                         .child(tracked(
-                            "settings:advanced:engine-add:submit",
+                            "settings:cli-agents:engine-add:submit",
                             button(
-                                "settings:advanced:engine-add:submit",
+                                "settings:cli-agents:engine-add:submit",
                                 "Add",
                                 Variant::Primary,
                                 cx,
@@ -251,8 +251,8 @@ impl Advanced {
     fn chip(&self, engine: &Engine, cx: &App) -> impl IntoElement {
         let t = tokens(cx);
         let id = engine.id.clone();
-        let toggle: SharedString = format!("settings:advanced:engine:{id}").into();
-        let remove: SharedString = format!("settings:advanced:engine:{id}:remove").into();
+        let toggle: SharedString = format!("settings:cli-agents:engine:{id}").into();
+        let remove: SharedString = format!("settings:cli-agents:engine:{id}:remove").into();
         let on = engine.enabled;
         let (flip, drop) = (self.this.clone(), self.this.clone());
         let (flip_id, drop_id) = (id.clone(), id);
@@ -340,7 +340,7 @@ impl Advanced {
         let this = self.this.clone();
         let set = std::rc::Rc::new(set);
         ui::switch(
-            format!("settings:advanced:{id}"),
+            format!("settings:cli-agents:{id}"),
             on,
             false,
             click(move |_, cx| {
@@ -352,7 +352,7 @@ impl Advanced {
     }
 }
 
-impl Render for Advanced {
+impl Render for CliAgents {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let store = self.ctx.settings.read(cx);
@@ -363,161 +363,118 @@ impl Render for Advanced {
         let m = resolved(&settings.multiplexer);
         let mac = cfg!(target_os = "macos");
 
-        let header = div()
+        let this = self.this.clone();
+        let add = tracked(
+            "settings:cli-agents:engine-add",
+            div()
+                .id("settings:cli-agents:engine-add")
+                .relative()
+                .flex()
+                .items_center()
+                .gap(zpx(4.0))
+                .h(zpx(26.0))
+                .px(zpx(8.0))
+                .rounded(zpx(4.0))
+                .border_1()
+                .border_dashed()
+                .border_color(t.edge)
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .cursor_pointer()
+                .hover(move |s| s.text_color(t.ink))
+                .child(icon(Key::Add, IconSize::Xs))
+                .child("Add CLI…")
+                .on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.open_add(window, cx));
+                }),
+        );
+        let engines = div()
             .flex()
-            .items_center()
-            .gap(zpx(12.0))
-            .p(zpx(16.0))
+            .items_start()
+            .justify_between()
+            .gap(zpx(16.0))
+            .py(zpx(14.0))
             .child(
                 div()
-                    .size(zpx(36.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(zpx(8.0))
-                    .bg(t.accent.opacity(0.15))
-                    .text_color(t.accent)
-                    .child(icon(Key::Multiplexer, IconSize::Md)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(zpx(4.0))
+                    .gap(zpx(2.0))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(8.0))
-                            .child(ui::card_title("Multiplexer mode", cx))
-                            .child(
-                                div()
-                                    .px(zpx(6.0))
-                                    .py(zpx(2.0))
-                                    .rounded(zpx(4.0))
-                                    .border_1()
-                                    .border_color(t.accent.opacity(0.3))
-                                    .typed(Type::Tag)
-                                    .text_color(t.accent)
-                                    .child("ADVANCED"),
-                            ),
+                            .typed(Type::Body)
+                            .text_color(t.ink)
+                            .child("Available CLIs"),
                     )
-                    .child(
-                        ui::card_desc("New agent tabs open a CLI instead of the chat.", cx)
-                            .max_w(zpx(576.0)),
-                    ),
+                    .child(ui::copy("Which CLIs appear in the + menu.", cx)),
             )
-            .child(self.switch("multiplexer", m.enabled, |m, v| m.enabled = v, cx));
-
-        let panel = m.enabled.then(|| {
-            let this = self.this.clone();
-            let add = tracked(
-                "settings:advanced:engine-add",
+            .child(
                 div()
-                    .id("settings:advanced:engine-add")
-                    .relative()
+                    .max_w(gpui::relative(0.6))
                     .flex()
-                    .items_center()
-                    .gap(zpx(4.0))
-                    .h(zpx(26.0))
-                    .px(zpx(8.0))
-                    .rounded(zpx(4.0))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(t.edge)
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim)
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(t.ink))
-                    .child(icon(Key::Add, IconSize::Xs))
-                    .child("Add CLI…")
-                    .on_click(move |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| this.open_add(window, cx));
-                    }),
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(zpx(6.0))
+                    .children(m.engines.iter().map(|e| self.chip(e, cx)))
+                    .child(add),
             );
-            let engines = div()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(zpx(16.0))
-                .py(zpx(14.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(zpx(2.0))
-                        .child(
-                            div()
-                                .typed(Type::Body)
-                                .text_color(t.ink)
-                                .child("Available CLIs"),
-                        )
-                        .child(ui::copy("Which CLIs appear in the + menu.", cx)),
-                )
-                .child(
-                    div()
-                        .max_w(gpui::relative(0.6))
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(zpx(6.0))
-                        .children(m.engines.iter().map(|e| self.chip(e, cx)))
-                        .child(add),
-                );
-            let defaults: Vec<Choice> = m
-                .engines
-                .iter()
-                .filter(|e| e.enabled)
-                .map(|e| Choice::new(e.id.clone(), e.label.clone()))
-                .collect();
-            let (current, this) = (m.default_engine_id.clone(), self.this.clone());
-            let default_engine = ui::select(
-                "settings:advanced:default-engine",
-                &m.default_engine_id,
-                defaults,
-                false,
-                &self.ctx.menus,
-                pick(move |v, _, cx| {
-                    if v == current {
-                        return;
-                    }
-                    let v = v.to_string();
-                    let _ = this.update(cx, |this, cx| {
-                        this.mux(move |m| m.default_engine_id = v.clone(), cx)
-                    });
-                }),
-                cx,
-            );
-            let (in_cli, this) = (m.actions_in_cli, self.this.clone());
-            let actions = ui::select(
-                "settings:advanced:actions-in",
-                if in_cli { "cli" } else { "chat" },
-                vec![
-                    Choice::new("cli", "Default CLI"),
-                    Choice::new("chat", "Chat"),
-                ],
-                false,
-                &self.ctx.menus,
-                pick(move |v, _, cx| {
-                    let next = v == "cli";
-                    if next == in_cli {
-                        return;
-                    }
-                    let _ = this.update(cx, |this, cx| {
-                        this.mux(move |m| m.actions_in_cli = next, cx)
-                    });
-                }),
-                cx,
-            );
-            div()
-                .px(zpx(16.0))
-                .border_t_1()
-                .border_color(t.accent.opacity(0.2))
+        let defaults: Vec<Choice> = m
+            .engines
+            .iter()
+            .filter(|e| e.enabled)
+            .map(|e| Choice::new(e.id.clone(), e.label.clone()))
+            .collect();
+        let (current, this) = (m.default_engine_id.clone(), self.this.clone());
+        let default_engine = ui::select(
+            "settings:cli-agents:default-engine",
+            &m.default_engine_id,
+            defaults,
+            false,
+            &self.ctx.menus,
+            pick(move |v, _, cx| {
+                if v == current {
+                    return;
+                }
+                let v = v.to_string();
+                let _ = this.update(cx, |this, cx| {
+                    this.mux(move |m| m.default_engine_id = v.clone(), cx)
+                });
+            }),
+            cx,
+        );
+        let (in_cli, this) = (m.actions_in_cli, self.this.clone());
+        let actions = ui::select(
+            "settings:cli-agents:actions-in",
+            if in_cli { "cli" } else { "chat" },
+            vec![
+                Choice::new("cli", "Default CLI"),
+                Choice::new("chat", "Chat"),
+            ],
+            false,
+            &self.ctx.menus,
+            pick(move |v, _, cx| {
+                let next = v == "cli";
+                if next == in_cli {
+                    return;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.mux(move |m| m.actions_in_cli = next, cx)
+                });
+            }),
+            cx,
+        );
+
+        div().child(
+            ui::card(cx)
+                .children(error.map(|e| div().mb(zpx(12.0)).child(ui::note(e, true, cx))))
                 .child(ui::rows(
                     [
+                        ui::row(
+                            "Multiplexer mode",
+                            Some("New agent tabs open a CLI instead of the chat."),
+                            self.switch("multiplexer", m.enabled, |m, v| m.enabled = v, cx),
+                            cx,
+                        )
+                        .into_any_element(),
                         engines.into_any_element(),
                         ui::row(
                             "Default CLI",
@@ -537,71 +494,14 @@ impl Render for Advanced {
                             cx,
                         )
                         .into_any_element(),
-                        ui::row(
-                            "Notify when an agent is blocked",
-                            Some("When a CLI needs your input."),
-                            self.switch(
-                                "notify-on-blocked",
-                                m.notify_on_blocked,
-                                |m, v| m.notify_on_blocked = v,
-                                cx,
-                            ),
-                            cx,
-                        )
-                        .into_any_element(),
                     ],
                     cx,
-                ))
-        });
-        let mux = div()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(zpx(8.0))
-            .border_1()
-            .border_color(t.accent.opacity(0.4))
-            .bg(t.accent.opacity(0.05))
-            .child(header)
-            .children(panel);
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(zpx(14.0))
-            .children(error.map(|e| ui::note(e, true, cx)))
-            .child(mux)
-            .child(
-                ui::card(cx).child(ui::rows(
-                    [ui::row(
-                        "Logs",
-                        Some("Diagnostics hide your home folder's path."),
-                        div()
-                            .flex()
-                            .gap(zpx(8.0))
-                            .child(ui::button(
-                                "settings:advanced:reveal-logs",
-                                "Reveal logs",
-                                false,
-                                click(|_, cx| crate::features::system::reveal_logs(cx)),
-                                cx,
-                            ))
-                            .child(ui::button(
-                                "settings:advanced:copy-diagnostics",
-                                "Copy diagnostics",
-                                false,
-                                click(|_, cx| crate::features::system::copy_diagnostics(cx)),
-                                cx,
-                            )),
-                        cx,
-                    )
-                    .into_any_element()],
-                    cx,
                 )),
-            )
+        )
     }
 }
 
-impl Tab for Advanced {
+impl Tab for CliAgents {
     fn dump(&self, cx: &App) -> Value {
         let store = self.ctx.settings.read(cx);
         let Some(settings) = store.view() else {
@@ -620,7 +520,6 @@ impl Tab for Advanced {
             })).collect::<Vec<_>>(),
             "defaultEngine": m.default_engine_id,
             "actionsIn": if m.actions_in_cli { "cli" } else { "chat" },
-            "notifyOnBlocked": m.notify_on_blocked,
             "persistAcrossRestarts": m.persist_across_restarts,
             "draft": self.draft.as_ref().map(|d| json!({
                 "label": Draft::text(&d.label, cx),

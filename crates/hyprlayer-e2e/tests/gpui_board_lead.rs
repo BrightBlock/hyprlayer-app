@@ -330,37 +330,6 @@ fn gpui_board_lead() {
         json!({ "dock": lead(&d)["dock"] }),
     );
 
-    j.step("the project's harness is chosen in Agent access");
-    shell.resize(1400.0, 1300.0);
-    shell.nav(|nav, _, cx| {
-        nav.open_settings(
-            hyprlayer_desktop::features::settings::Section::AgentControl,
-            None,
-            cx,
-        )
-    });
-    let engine = "settings:agent-control:lead:harness";
-    let (settings_ready, _) = shell.wait(SETTLE, |d| painted(d, &format!("{engine}:codex")));
-    shell.click(&format!("{engine}:codex"));
-    let server_harness = || {
-        io.handle()
-            .block_on(client.list_leads())
-            .expect("leads")
-            .into_iter()
-            .find(|lead| lead.project_path == project)
-            .map(|lead| lead.harness)
-    };
-    let (changed, _) = shell.wait(SETTLE, |_| server_harness() == Some(Harness::Codex));
-    shell.click(&format!("{engine}:claude"));
-    let (restored, _) = shell.wait(SETTLE, |_| server_harness() == Some(Harness::Claude));
-    j.guard(
-        "Agent access sets the project's harness",
-        settings_ready && changed && restored,
-        json!({ "codex": changed, "claude": restored }),
-    );
-    shell.nav(|nav, _, cx| nav.go_back(cx));
-    shell.resize(1400.0, 860.0);
-
     j.step("another client's Lead turn waits behind Load, and Send anyway leaves no New from line, as `handleSendAnyway`'s send clears it");
     shell.click("lead-dock-expand");
     shell.wait(SETTLE, |d| lead(d)["dock"] == "open");

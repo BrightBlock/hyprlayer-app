@@ -3,7 +3,6 @@ import { useState } from "react";
 import type { AppSettings, MultiplexerSettings } from "@/lib/bindings";
 import { useChord } from "@/lib/keybindings/useChord";
 import { useSetAppSettings } from "@/lib/queries";
-import { copyDiagnostics, revealLogs } from "@/lib/diagnostics";
 import {
   DEFAULT_ENGINE_ID,
   enabledEngines,
@@ -26,6 +25,8 @@ import {
   TextInput,
   Toggle,
 } from "@/components/ui";
+
+import { SettingsPageHeading } from "./SettingsPageHeading";
 
 function EngineChip({
   engine,
@@ -62,7 +63,7 @@ function EngineChip({
   );
 }
 
-export function AdvancedSettings({ settings }: { settings: AppSettings }) {
+export function CliAgentsSettings({ settings }: { settings: AppSettings }) {
   const cfg = resolveMultiplexer(settings);
   const save = useSetAppSettings();
   const [addOpen, setAddOpen] = useState(false);
@@ -104,7 +105,7 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
 
   return (
     <>
-      <h1 className="text-h3 text-ink">Advanced</h1>
+      <SettingsPageHeading title="CLI agents" description="Agents in terminal tabs instead of the chat." />
 
       {save.isError && <ErrorNote error={save.error} onDismiss={() => save.reset()} />}
 
@@ -114,12 +115,7 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
             <Icon name="multiplexer" />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className={SETTINGS_CARD_TITLE}>Multiplexer mode</span>
-              <span className="rounded border border-accent/30 px-1.5 py-0.5 text-tag text-accent">
-                ADVANCED
-              </span>
-            </div>
+            <span className={SETTINGS_CARD_TITLE}>Multiplexer mode</span>
             <p className={cx("mt-1 max-w-xl", SETTINGS_CARD_DESCRIPTION)}>
               New agent tabs open a CLI instead of the chat.
             </p>
@@ -198,19 +194,6 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
             >
               Where Commit, Ship and plan builds run.
             </SettingRow>
-
-            <SettingRow
-              title="Notify when an agent is blocked"
-              control={
-                <Toggle
-                  aria-label="Notify when an agent is blocked"
-                  checked={cfg.notifyOnBlocked}
-                  onChange={(v) => patchMux({ notifyOnBlocked: v })}
-                />
-              }
-            >
-              When a CLI tab needs your input.
-            </SettingRow>
           </div>
         )}
       </div>
@@ -227,17 +210,6 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
               />
             }
           />
-          <SettingRow
-            title="Logs"
-            control={
-              <div className="flex gap-2">
-                <Button onClick={revealLogs}>Reveal logs</Button>
-                <Button onClick={() => void copyDiagnostics()}>Copy diagnostics</Button>
-              </div>
-            }
-          >
-            Diagnostics hide your home folder&apos;s path.
-          </SettingRow>
         </div>
       </Card>
 

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useNavigate } from "@tanstack/react-router";
 
-import type { AppSettings, Bootstrap, TabTitleSettings } from "@/lib/bindings";
+import type { AppSettings, TabTitleSettings } from "@/lib/bindings";
 import { useBrowser } from "@/lib/browser";
 import { claudeModels, modelOptions } from "@/lib/domain/models";
 import {
@@ -10,30 +10,21 @@ import {
   useOpencodeCatalog,
   useSetAppSettings,
 } from "@/lib/queries";
-import { useUpdate } from "@/lib/updater";
 import { SettingsCard } from "@/components/SettingsCard";
 import { Button, DropdownSelect, ErrorNote, SettingRow, Toggle } from "@/components/ui";
 
 import { HarnessPicker } from "./HarnessPicker";
-import { HyprlayerCard } from "./HyprlayerCard";
+import { SettingsPageHeading } from "./SettingsPageHeading";
 import { quickSettings, withConfirmQuit, withDefaultHarness } from "./settingsPatches";
 import { titleModelFromValue, titleModelGroups, titleModelValue } from "./titleModel";
-import { UpdatesCard } from "./updates";
 
-export function GeneralSettings({ data }: { data: Bootstrap }) {
-  const currentVersion = useUpdate((s) => s.currentVersion);
+export function GeneralSettings({ settings }: { settings: AppSettings }) {
   return (
     <>
-      <div className="flex items-baseline justify-between gap-4">
-        <h1 className="text-h3 text-ink">General</h1>
-        <span className="text-meta text-ink-dim">Hyprlayer {currentVersion || "—"}</span>
-      </div>
-      <UpdatesCard />
-      <HyprlayerCard data={data} />
-      <DefaultHarnessCard settings={data.settings} />
-      <TabTitlesCard settings={data.settings} />
-      <BrowserCard />
-      <QuitCard settings={data.settings} />
+      <SettingsPageHeading title="General" />
+      <DefaultHarnessCard settings={settings} />
+      <TabTitlesCard settings={settings} />
+      <BrowserAndQuitCard settings={settings} />
       <SetupWizardCard />
     </>
   );
@@ -144,55 +135,54 @@ function TabTitlesCard({ settings }: { settings: AppSettings }) {
   );
 }
 
-function BrowserCard() {
+function BrowserAndQuitCard({ settings }: { settings: AppSettings }) {
   const targets = useBrowserTargets();
   const browser = useBrowser((s) => s.browser);
   const setBrowser = useBrowser((s) => s.setBrowser);
+  const save = useSetAppSettings();
   return (
-    <SettingsCard
-      title="Browser"
-      description="Where links open."
-    >
+    <SettingsCard>
       {targets.isError && (
         <div className="mb-3">
           <ErrorNote error={targets.error} />
         </div>
       )}
-      <DropdownSelect
-        aria-label="Browser"
-        value={browser ?? ""}
-        onChange={(v) => setBrowser(v || null)}
-        options={[
-          { value: "", label: "System default" },
-          ...(targets.data ?? []).flatMap((t) => (t.openWith ? [{ value: t.openWith, label: t.name }] : [])),
-        ]}
-        className="w-[220px]"
-      />
-    </SettingsCard>
-  );
-}
-
-function QuitCard({ settings }: { settings: AppSettings }) {
-  const save = useSetAppSettings();
-  return (
-    <SettingsCard title="Quitting">
       {save.isError && (
         <div className="mb-3">
           <ErrorNote error={save.error} onDismiss={() => save.reset()} />
         </div>
       )}
-      <SettingRow
-        title="Confirm before quitting"
-        control={
-          <Toggle
-            aria-label="Confirm before quitting"
-            checked={quickSettings(settings).confirmQuit}
-            onChange={(v) => save.mutate(withConfirmQuit(settings, v))}
-          />
-        }
-      >
-        Agents keep running on the server.
-      </SettingRow>
+      <div className="divide-y divide-edge-2">
+        <SettingRow
+          title="Browser"
+          control={
+            <DropdownSelect
+              aria-label="Browser"
+              value={browser ?? ""}
+              onChange={(v) => setBrowser(v || null)}
+              options={[
+                { value: "", label: "System default" },
+                ...(targets.data ?? []).flatMap((t) => (t.openWith ? [{ value: t.openWith, label: t.name }] : [])),
+              ]}
+              className="w-[220px]"
+            />
+          }
+        >
+          Where links open.
+        </SettingRow>
+        <SettingRow
+          title="Confirm before quitting"
+          control={
+            <Toggle
+              aria-label="Confirm before quitting"
+              checked={quickSettings(settings).confirmQuit}
+              onChange={(v) => save.mutate(withConfirmQuit(settings, v))}
+            />
+          }
+        >
+          Agents keep running on the server.
+        </SettingRow>
+      </div>
     </SettingsCard>
   );
 }

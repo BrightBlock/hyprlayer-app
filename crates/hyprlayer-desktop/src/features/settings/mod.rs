@@ -2,17 +2,19 @@
 //! `Route::Settings`. `Navigation::open_settings` picks the section, and the harness for G7's
 //! sign-in card.
 
-pub(crate) mod advanced;
+mod about;
 mod agent_control;
 mod appearance;
 mod binaries;
 pub mod branch_types;
 pub(crate) mod bundle;
+pub(crate) mod cli_agents;
 mod general;
 mod git;
 mod goals;
 mod harnesses;
 mod keyboard;
+mod lead;
 mod models;
 mod notifications;
 pub mod reauth;
@@ -65,21 +67,48 @@ pub enum Section {
     Keyboard,
     Notifications,
     Harnesses,
+    Lead,
     AgentControl,
     Goals,
+    /// Advanced held the multiplexer before it became CLI agents.
+    #[serde(alias = "advanced")]
+    CliAgents,
     Git,
     Servers,
-    Advanced,
+    /// Shown as Tools.
     Binaries,
+    About,
 }
 
 impl Section {
-    fn heading(self) -> Option<&'static str> {
+    /// `SettingsPageHeading`: the page's title and its one-line description.
+    fn heading(self) -> (&'static str, Option<&'static str>) {
         match self {
-            Self::General => Some("General"),
-            Self::Harnesses => Some("Harnesses"),
-            Self::Advanced => Some("Advanced"),
-            _ => None,
+            Self::General => ("General", None),
+            Self::Appearance => ("Appearance", None),
+            Self::Keyboard => ("Keyboard", None),
+            Self::Notifications => (
+                "Notifications",
+                Some("Desktop notifications from your system."),
+            ),
+            Self::Harnesses => ("Harnesses", Some("Sign-in and defaults for each harness.")),
+            Self::Lead => (
+                "Lead Engineer",
+                Some("Defaults for every project. Projects can override them."),
+            ),
+            Self::AgentControl => (
+                "Agent access",
+                Some("What agents can do with other agents."),
+            ),
+            Self::Goals => ("Goals", Some("Limits that keep a goal from running away.")),
+            Self::CliAgents => (
+                "CLI agents",
+                Some("Agents in terminal tabs instead of the chat."),
+            ),
+            Self::Git => ("Git", Some("Defaults for every project.")),
+            Self::Servers => ("Servers", None),
+            Self::Binaries => ("Tools", Some("The command-line tools the app runs.")),
+            Self::About => ("About", Some("Version, updates and diagnostics.")),
         }
     }
 
@@ -138,12 +167,18 @@ const NAV: [NavGroup; 4] = [
                 "Harnesses",
                 Key::Agents,
             ),
+            (NavEntry::Section(Section::Lead), "Lead Engineer", Key::Lead),
             (
                 NavEntry::Section(Section::AgentControl),
                 "Agent access",
                 Key::Agents,
             ),
             (NavEntry::Section(Section::Goals), "Goals", Key::Goal),
+            (
+                NavEntry::Section(Section::CliAgents),
+                "CLI agents",
+                Key::Multiplexer,
+            ),
             (NavEntry::Workshop, "Workshop", Key::Workshop),
         ],
     },
@@ -157,16 +192,8 @@ const NAV: [NavGroup; 4] = [
         label: "Connection",
         entries: &[
             (NavEntry::Section(Section::Servers), "Servers", Key::Server),
-            (
-                NavEntry::Section(Section::Advanced),
-                "Advanced",
-                Key::Plugin,
-            ),
-            (
-                NavEntry::Section(Section::Binaries),
-                "Binaries",
-                Key::Console,
-            ),
+            (NavEntry::Section(Section::Binaries), "Tools", Key::Console),
+            (NavEntry::Section(Section::About), "About", Key::Info),
         ],
     },
 ];
@@ -290,6 +317,7 @@ impl SettingsPage {
                 Page::new(cx.new(|cx| notifications::Notifications::new(&ctx, window, cx)))
             }
             Section::Goals => Page::new(cx.new(|cx| goals::Goals::new(&ctx, window, cx))),
+            Section::Lead => Page::new(cx.new(|cx| lead::Lead::new(&ctx, window, cx))),
             Section::AgentControl => {
                 Page::new(cx.new(|cx| agent_control::AgentControl::new(&ctx, window, cx)))
             }
@@ -297,7 +325,10 @@ impl SettingsPage {
             Section::Appearance => {
                 Page::new(cx.new(|cx| appearance::AppearanceTab::new(&ctx, window, cx)))
             }
-            Section::Advanced => Page::new(cx.new(|cx| advanced::Advanced::new(&ctx, window, cx))),
+            Section::CliAgents => {
+                Page::new(cx.new(|cx| cli_agents::CliAgents::new(&ctx, window, cx)))
+            }
+            Section::About => Page::new(cx.new(|cx| about::About::new(&ctx, window, cx))),
             Section::Binaries => Page::new(cx.new(|cx| binaries::Binaries::new(&ctx, window, cx))),
             Section::Servers => {
                 let (hosts, workstreams) = ctx.nav.upgrade().map(|nav| {
@@ -476,30 +507,23 @@ impl Render for SettingsPage {
                             .flex()
                             .flex_col()
                             .gap(zpx(14.0))
-                            .when_some(self.section.heading(), |el, title| {
-                                el.child(heading(title, self.section == Section::General, cx))
-                            })
+                            .child(heading(self.section.heading(), cx))
                             .child(body),
                     ),
             )
     }
 }
 
-/// The page title Tauri's General, Harnesses and Advanced draw; General adds the app version.
-fn heading(title: &'static str, version: bool, cx: &App) -> impl IntoElement {
+/// `SettingsPageHeading`: the page title, and under it the description when it has one.
+fn heading(
+    (title, description): (&'static str, Option<&'static str>),
+    cx: &App,
+) -> impl IntoElement {
     let t = tokens(cx);
     div()
         .flex()
-        .items_baseline()
-        .justify_between()
-        .gap(zpx(16.0))
+        .flex_col()
+        .gap(zpx(4.0))
         .child(div().typed(Type::H3).text_color(t.ink).child(title))
-        .when(version, |el| {
-            el.child(
-                div()
-                    .typed(Type::Meta)
-                    .text_color(t.ink_dim)
-                    .child(concat!("Hyprlayer ", env!("CARGO_PKG_VERSION"))),
-            )
-        })
+        .children(description.map(|d| ui::card_desc(d, cx)))
 }

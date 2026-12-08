@@ -114,7 +114,7 @@ pub fn first_unmet(needs: &[Need], met: impl Fn(Need) -> bool) -> Option<Unmet> 
         Need::Server => "The server isn’t answering. The tour waits here and picks up when it’s back.",
         Need::Project => "This step needs a project, and none is open yet.",
         Need::Lead => {
-            "This project has no Lead Engineer yet. Turn it on under Settings → Agent access."
+            "This project has no Lead Engineer yet. Turn it on under Settings → Lead Engineer."
         }
         Need::Engine => {
             "The Lead spawns agents on your default engine, and none is installed on this server yet."
@@ -288,7 +288,7 @@ impl Tour {
         cx.notify();
     }
 
-    /// This build's changelog entry, which Settings › General lists.
+    /// This build's changelog entry, which Settings › About lists.
     pub fn release_notes(&self) -> Option<&hyprlayer_models::ReleaseNotes> {
         self.release.notes.as_ref()
     }

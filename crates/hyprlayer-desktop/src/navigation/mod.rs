@@ -200,7 +200,7 @@ impl Global for Services {}
 pub struct Navigation {
     pub connection: Entity<Connection>,
     pub hosts: Entity<Hosts>,
-    /// The desktop's own updates, which Settings › General draws.
+    /// The desktop's own updates, which Settings › About draws.
     pub updates: Entity<crate::update::Updates>,
     pub io: Io,
     pub services: crate::services::Services,
@@ -791,12 +791,6 @@ impl Navigation {
         if let Some(page) = &self.settings_view {
             page.update(cx, |p, cx| p.forget_reauth(session, cx));
         }
-    }
-
-    pub(crate) fn settings_project(&self) -> Option<&str> {
-        self.route
-            .project_path()
-            .or_else(|| self.back.iter().rev().find_map(Route::project_path))
     }
 
     /// Settings at `section`, and `harness`'s tab.

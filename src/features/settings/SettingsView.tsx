@@ -3,15 +3,17 @@ import type { ReactNode } from "react";
 import { useBootstrap, useHosts } from "@/lib/queries";
 import { PageError, PageSpinner } from "@/components/ui";
 
-import { AdvancedSettings } from "./AdvancedSettings";
+import { AboutSettings } from "./AboutSettings";
 import { AgentControlSettings } from "./AgentControlSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { BinariesSettings } from "./BinariesSettings";
+import { CliAgentsSettings } from "./CliAgentsSettings";
 import { GeneralSettings } from "./GeneralSettings";
 import { GitSettings } from "./GitSettings";
 import { GoalsSettings } from "./GoalsSettings";
 import { HarnessesSection } from "./harnesses/HarnessesSection";
 import { KeyboardSettings } from "./KeyboardSettings";
+import { LeadSettings } from "./LeadSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import type { SettingsSection } from "./sections";
 import { SettingsNav } from "./SettingsNav";
@@ -20,12 +22,10 @@ import { SettingsNav } from "./SettingsNav";
 export function SettingsView({
   section,
   onSection,
-  project,
   servers,
 }: {
   section: SettingsSection;
   onSection: (section: SettingsSection) => void;
-  project?: string;
   servers: ReactNode;
 }) {
   const bootstrap = useBootstrap();
@@ -37,7 +37,7 @@ export function SettingsView({
       <SettingsNav section={section} onSection={onSection} serverCount={serverCount} />
       <div className="min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[720px] space-y-3.5 px-8 py-6">
-          <SectionBody section={section} project={project} servers={servers} bootstrap={bootstrap} />
+          <SectionBody section={section} servers={servers} bootstrap={bootstrap} />
         </div>
       </div>
     </div>
@@ -46,12 +46,10 @@ export function SettingsView({
 
 function SectionBody({
   section,
-  project,
   servers,
   bootstrap,
 }: {
   section: SettingsSection;
-  project?: string;
   servers: ReactNode;
   bootstrap: ReturnType<typeof useBootstrap>;
 }) {
@@ -63,7 +61,7 @@ function SectionBody({
   const data = bootstrap.data!;
   switch (section) {
     case "general":
-      return <GeneralSettings data={data} />;
+      return <GeneralSettings settings={data.settings} />;
     case "harnesses":
       return <HarnessesSection settings={data.settings} binaries={data.binaries} />;
     case "git":
@@ -72,13 +70,17 @@ function SectionBody({
       return <NotificationsSettings settings={data.settings} />;
     case "goals":
       return <GoalsSettings settings={data.settings} />;
+    case "lead":
+      return <LeadSettings settings={data.settings} />;
     case "agentControl":
-      return <AgentControlSettings settings={data.settings} project={project} />;
+      return <AgentControlSettings settings={data.settings} />;
+    case "cliAgents":
+      return <CliAgentsSettings settings={data.settings} />;
     case "keyboard":
       return <KeyboardSettings settings={data.settings} />;
-    case "advanced":
-      return <AdvancedSettings settings={data.settings} />;
     case "binaries":
       return <BinariesSettings binaries={data.binaries} />;
+    case "about":
+      return <AboutSettings data={data} />;
   }
 }

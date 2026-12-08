@@ -618,7 +618,7 @@
           "ok": true
         }
       ],
-      "step": "Agent access: Lead harness picker defaults to Claude and saves Codex"
+      "step": "Lead Engineer: the harness picker defaults to Claude and saves Codex"
     },
     {
       "guards": [

@@ -27,8 +27,10 @@ export const SETTINGS_NAV_GROUPS: NavGroup[] = [
     label: "Agents",
     entries: [
       { id: "harnesses", label: "Harnesses", icon: "agents" },
-      { id: "agentControl", label: "Agent access", icon: "agents" },
+      { id: "lead", label: "Lead Engineer", icon: "lead" },
+      { id: "agentControl", label: "Agent access", icon: "permissions" },
       { id: "goals", label: "Goals", icon: "goal" },
+      { id: "cliAgents", label: "CLI agents", icon: "terminal" },
       { href: "/workshop", label: "Workshop", icon: "workshop" },
     ],
   },
@@ -42,8 +44,8 @@ export const SETTINGS_NAV_GROUPS: NavGroup[] = [
     label: "Connection",
     entries: [
       { id: "servers", label: "Servers", icon: "server" },
-      { id: "advanced", label: "Advanced", icon: "plugin" },
-      { id: "binaries", label: "Binaries", icon: "console" },
+      { id: "binaries", label: "Tools", icon: "tool" },
+      { id: "about", label: "About", icon: "info" },
     ],
   },
 ];

@@ -88,19 +88,6 @@
       "guards": [
         {
           "evidence": {
-            "claude": true,
-            "codex": true
-          },
-          "guard": "Agent access sets the project's harness",
-          "ok": true
-        }
-      ],
-      "step": "the project's harness is chosen in Agent access"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
             "divider": false,
             "guarded": true,
             "held": true,

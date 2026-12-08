@@ -1,13 +1,16 @@
 //! Notifications (`NotificationsSettings.tsx`): whether an agent that needs you raises a toast,
-//! whether it plays a sound, and a test post that says how it went.
+//! whether it plays a sound, whether a blocked CLI agent notifies, and a test post that says how
+//! it went.
 
 use gpui::{div, App, Context, IntoElement, ParentElement as _, Render, Styled as _, Window};
+use hyprlayer_core::settings::MultiplexerSettings;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use super::cli_agents::resolved;
 use super::ui::{self, click};
 use super::{Ctx, Tab};
 use crate::effects::Refused;
@@ -100,6 +103,13 @@ impl Notifications {
                     s.save(
                         move |a| match id {
                             "enabled" => a.notifications.enabled = !on,
+                            // The whole resolved multiplexer object, as `patchMux` sends it.
+                            "notify-on-blocked" => {
+                                a.multiplexer = MultiplexerSettings {
+                                    notify_on_blocked: !on,
+                                    ..resolved(&a.multiplexer)
+                                }
+                            }
                             _ => a.notifications.sound = !on,
                         },
                         cx,
@@ -119,48 +129,51 @@ impl Render for Notifications {
             return div();
         };
         let error = store.error.as_ref().map(|e| e.message.clone());
+        let blocked = resolved(&s.multiplexer).notify_on_blocked;
         div().child(
             ui::card(cx)
-                .child(ui::card_title("Notifications", cx).mb(zpx(12.0)))
-                .child(ui::card_desc("Desktop notifications from your system.", cx))
-                .children(error.map(|e| div().mt(zpx(12.0)).child(ui::note(e, true, cx))))
-                .child(
-                    ui::rows(
-                        [
-                            ui::row(
-                                "Notify when an agent needs you",
-                                Some("Show a toast when a session pauses for permission or a question."),
-                                self.toggle("enabled", s.notifications.enabled, cx),
+                .children(error.map(|e| div().mb(zpx(12.0)).child(ui::note(e, true, cx))))
+                .child(ui::rows(
+                    [
+                        ui::row(
+                            "Notify when an agent needs you",
+                            Some(
+                                "Show a toast when a session pauses for permission or a question.",
+                            ),
+                            self.toggle("enabled", s.notifications.enabled, cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                        ui::row(
+                            "Play sound",
+                            None,
+                            self.toggle("sound", s.notifications.sound, cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                        ui::row(
+                            "Notify when an agent is blocked",
+                            Some("When a CLI agent needs your input."),
+                            self.toggle("notify-on-blocked", blocked, cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                        ui::row_with(
+                            "Test notification",
+                            self.test_status(cx),
+                            ui::button(
+                                "settings:notifications:test",
+                                "Send test",
+                                false,
+                                click(move |_, cx| this.update(cx, |n, cx| n.send_test(cx))),
                                 cx,
-                            )
-                            .into_any_element(),
-                            ui::row(
-                                "Play sound",
-                                None,
-                                self.toggle("sound", s.notifications.sound, cx),
-                                cx,
-                            )
-                            .into_any_element(),
-                            ui::row_with(
-                                "Test notification",
-                                self.test_status(cx),
-                                ui::button(
-                                    "settings:notifications:test",
-                                    "Send test",
-                                    false,
-                                    click(move |_, cx| {
-                                        this.update(cx, |n, cx| n.send_test(cx))
-                                    }),
-                                    cx,
-                                ),
-                                cx,
-                            )
-                            .into_any_element(),
-                        ],
-                        cx,
-                    )
-                    .mt(zpx(12.0)),
-                ),
+                            ),
+                            cx,
+                        )
+                        .into_any_element(),
+                    ],
+                    cx,
+                )),
         )
     }
 }
@@ -174,6 +187,7 @@ impl Tab for Notifications {
         json!({
             "enabled": s.notifications.enabled,
             "sound": s.notifications.sound,
+            "notifyOnBlocked": resolved(&s.multiplexer).notify_on_blocked,
             "saving": store.pending() > 0,
             "error": store.error.as_ref().map(|e| &e.message),
             "test": self.test.map(Test::id),

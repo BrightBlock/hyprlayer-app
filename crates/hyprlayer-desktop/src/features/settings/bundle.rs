@@ -1,5 +1,6 @@
-//! The Hyprlayer card on General (`HyprlayerCard.tsx`, `AgentBundleSection.tsx`,
-//! `bundleVersions.ts`): the CLI, its config, the Claude and Codex agent links and the bundle version.
+//! The Hyprlayer CLI and agent bundle card on About (`HyprlayerCard.tsx`,
+//! `AgentBundleSection.tsx`, `bundleVersions.ts`): the CLI, its config, the Claude and Codex agent
+//! links and the bundle version.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -1233,7 +1234,7 @@ fn header(config: Option<&ConfigSummary>, cx: &App) -> Div {
                 .typed(Type::Body)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.ink)
-                .child("Hyprlayer"),
+                .child("Hyprlayer CLI and agent bundle"),
         )
         .when_some(ready, |el, (user, backend, configured)| {
             el.child(

@@ -5,6 +5,8 @@ import { harnessLabel } from "@/lib/domain/harnessing";
 import { returnFromReauth, useReauth } from "@/lib/reauth";
 import { Button, Callout } from "@/components/ui";
 import { Icon } from "@/components/Icon";
+import { SettingsPageHeading } from "@/features/settings/SettingsPageHeading";
+
 import { ClaudeHarnessTab } from "./ClaudeHarnessTab";
 import { CodexHarnessTab } from "./CodexHarnessTab";
 import { OpenCodeHarnessTab } from "./OpenCodeHarnessTab";
@@ -41,7 +43,7 @@ export function HarnessesSection({
 
   return (
     <div className="space-y-4">
-      <h1 className="text-h3 text-ink">Harnesses</h1>
+      <SettingsPageHeading title="Harnesses" description="Sign-in and defaults for each harness." />
 
       {reauth && (
         <Callout tone="warn" icon={<Icon name="warning" size="sm" />}>

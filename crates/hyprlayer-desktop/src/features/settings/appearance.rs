@@ -242,7 +242,7 @@ impl Render for AppearanceTab {
             .gap(zpx(14.0))
             .child(
                 ui::card(cx)
-                    .child(ui::card_title("Appearance", cx).mb(zpx(12.0)))
+                    .child(ui::card_title("Theme", cx).mb(zpx(12.0)))
                     .child(ui::card_desc(about, cx))
                     .child(
                         div()

@@ -28,7 +28,7 @@ export function ReleaseNotesCard() {
   };
   const seeAll = () => {
     seeAllReleaseNotes();
-    openSettings("general");
+    openSettings("about");
   };
 
   return (

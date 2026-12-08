@@ -92,7 +92,7 @@ export function AgentUpdateFailed({
           <Button
             onClick={() => {
               onClose();
-              void navigate({ to: "/settings", search: { section: "general" } });
+              void navigate({ to: "/settings", search: { section: "about" } });
             }}
           >
             Open AI settings
