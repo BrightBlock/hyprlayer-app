@@ -461,12 +461,12 @@ export function SettingRow({
   control: ReactNode;
 }) {
   return (
-    <div className="flex items-start justify-between gap-4 py-3.5">
+    <div className={cx("flex justify-between gap-4 py-3.5", children ? "items-start" : "items-center")}>
       <div className="min-w-0">
         <div className="flex items-center gap-2 text-body text-ink">{title}</div>
         {children && <p className="mt-0.5 text-ui text-ink-dim">{children}</p>}
       </div>
-      <div className="shrink-0 pt-0.5">{control}</div>
+      <div className={children ? "shrink-0 pt-0.5" : "shrink-0"}>{control}</div>
     </div>
   );
 }
