@@ -359,7 +359,7 @@ impl ProjectSettings {
                     )
                     .into());
                 }
-                // server-compat: gated on lead_harness and lead_harness_default
+                // server-compat: gated on lead_harness
                 c.set_lead_harness(path, harness).await
             },
             |this, result, _, cx| {
