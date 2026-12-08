@@ -15,6 +15,10 @@ type Props = {
   disabled?: boolean;
   autoFocus?: boolean;
   browseTitle: string;
+  /** Called on blur, Enter and a Browse pick, for a field that saves the path rather than holding it in a form. */
+  onCommit?: (value: string) => void;
+  /** Labels the text field, which has no visible label of its own. */
+  "aria-label"?: string;
 };
 
 /**
@@ -28,6 +32,8 @@ export function PathField({
   disabled = false,
   autoFocus,
   browseTitle,
+  onCommit,
+  "aria-label": ariaLabel,
 }: Props) {
   const status = useConnectionStatus();
   const remote = status.data?.host != null;
@@ -39,7 +45,12 @@ export function PathField({
       return;
     }
     const picked = await open({ directory: true, multiple: false, title: browseTitle });
-    if (typeof picked === "string") onChange(picked);
+    if (typeof picked === "string") pick(picked);
+  };
+
+  const pick = (picked: string) => {
+    onChange(picked);
+    onCommit?.(picked);
   };
 
   return (
@@ -48,6 +59,14 @@ export function PathField({
         <TextInput
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          onBlur={onCommit && ((e) => onCommit(e.target.value))}
+          onKeyDown={
+            onCommit &&
+            ((e) => {
+              if (e.key === "Enter") onCommit(e.currentTarget.value);
+            })
+          }
+          aria-label={ariaLabel}
           placeholder={placeholder}
           spellCheck={false}
           autoFocus={autoFocus}
@@ -65,7 +84,7 @@ export function PathField({
           onClose={() => setPicking(false)}
           onPick={(picked) => {
             setPicking(false);
-            onChange(picked);
+            pick(picked);
           }}
         />
       )}

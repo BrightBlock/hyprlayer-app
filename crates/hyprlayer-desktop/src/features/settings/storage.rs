@@ -1,0 +1,388 @@
+//! Storage (`StorageSettings.tsx`): where the server keeps worktrees and the projects it clones.
+//! Both paths are the server's, so Browse lists its folders, never this machine's.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, Subscription, WeakEntity, Window,
+};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::settings::AppSettings;
+use hyprlayer_ui::fonts;
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::ui::{self, click, Committed, Field};
+use super::{Ctx, Tab};
+use crate::features::hosts::Hosts;
+use crate::features::projects::browse;
+use crate::query::{fetch, Query};
+
+const DEFAULT: &str = "Default";
+const RESTART_NOTE: &str = "The server uses the new location once it restarts. Restarting ends \
+                            running chats and terminals; idle CLI agents come back.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Location {
+    Worktree,
+    Repos,
+}
+
+impl Location {
+    const ALL: [Self; 2] = [Self::Worktree, Self::Repos];
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Worktree => "settings:storage:worktree-root",
+            Self::Repos => "settings:storage:repos-root",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Worktree => "Worktree location",
+            Self::Repos => "Cloned projects location",
+        }
+    }
+
+    fn detail(self) -> &'static str {
+        match self {
+            Self::Worktree => "Applies after the server restarts.",
+            Self::Repos => "For projects cloned from Add project.",
+        }
+    }
+
+    fn stored(self, a: &AppSettings) -> Option<String> {
+        match self {
+            Self::Worktree => a.worktree_root.clone(),
+            Self::Repos => a.repos_root.clone(),
+        }
+    }
+
+    fn store(self, a: &mut AppSettings, value: Option<String>) {
+        match self {
+            Self::Worktree => a.worktree_root = value,
+            Self::Repos => a.repos_root = value,
+        }
+    }
+}
+
+/// The worktree root the running server opened with, read on one connection.
+struct Started {
+    generation: u64,
+    root: String,
+    /// The setting named that root when it was read; otherwise the root is the server's default.
+    from_setting: bool,
+}
+
+pub struct Storage {
+    ctx: Ctx,
+    this: WeakEntity<Self>,
+    worktree: Entity<Field>,
+    repos: Entity<Field>,
+    running: Entity<Query<(), String>>,
+    started: Option<Started>,
+    /// Each field's placeholder as last set, by `Location::index`.
+    placeholders: [String; 2],
+    _subscriptions: Vec<Subscription>,
+}
+
+/// A blank path is the default, stored as `None`.
+fn chosen(text: &str) -> Option<String> {
+    Some(text.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+impl Storage {
+    pub fn new(ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let view = ctx.settings.read(cx).view();
+        let saved = |l: Location| view.as_ref().and_then(|a| l.stored(a)).unwrap_or_default();
+        let (wt, rp) = (saved(Location::Worktree), saved(Location::Repos));
+        let worktree = cx.new(|cx| Field::new(&wt, DEFAULT, false, window, cx));
+        let repos = cx.new(|cx| Field::new(&rp, DEFAULT, false, window, cx));
+        let running = cx.new(|cx| {
+            Query::new(
+                (),
+                &[],
+                fetch(|c: Arc<RpcClient>, ()| async move { c.worktree_root().await }),
+                ctx.connection.clone(),
+                ctx.io.clone(),
+                cx,
+            )
+        });
+        let commit = |location: Location| {
+            move |this: &mut Self,
+                  _: &Entity<Field>,
+                  Committed(text): &Committed,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| { this.commit(location, text, window, cx) }
+        };
+        let follow = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.follow(window, cx);
+            cx.notify();
+        };
+        let mut subscriptions = vec![
+            cx.subscribe_in(&worktree, window, commit(Location::Worktree)),
+            cx.subscribe_in(&repos, window, commit(Location::Repos)),
+            cx.observe_in(&ctx.settings, window, move |this, _, window, cx| {
+                follow(this, window, cx)
+            }),
+            cx.observe_in(&running, window, move |this, _, window, cx| {
+                follow(this, window, cx)
+            }),
+        ];
+        if let Some(hosts) = ctx.nav.upgrade().map(|nav| nav.read(cx).hosts.clone()) {
+            subscriptions.push(cx.observe(&hosts, |_, _, cx| cx.notify()));
+        }
+        let mut this = Self {
+            ctx: ctx.clone(),
+            this: cx.weak_entity(),
+            worktree,
+            repos,
+            running,
+            started: None,
+            placeholders: [DEFAULT.into(), DEFAULT.into()],
+            _subscriptions: subscriptions,
+        };
+        this.follow(window, cx);
+        this
+    }
+
+    fn field(&self, location: Location) -> &Entity<Field> {
+        match location {
+            Location::Worktree => &self.worktree,
+            Location::Repos => &self.repos,
+        }
+    }
+
+    fn hosts(&self, cx: &App) -> Option<Entity<Hosts>> {
+        Some(self.ctx.nav.upgrade()?.read(cx).hosts.clone())
+    }
+
+    /// The fields follow the stored paths; the running root is matched to the setting once per
+    /// connection, since a restart is a reconnect.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.ctx.settings.read(cx).view() else {
+            return;
+        };
+        for location in Location::ALL {
+            let stored = location.stored(&view).unwrap_or_default();
+            self.field(location)
+                .update(cx, |f, cx| f.sync(&stored, window, cx));
+        }
+        let generation = self.ctx.connection.read(cx).live_generation();
+        let root = self.running.read(cx).current(cx).cloned();
+        if let Some((generation, root)) = generation.zip(root) {
+            if self
+                .started
+                .as_ref()
+                .is_none_or(|s| s.generation != generation)
+            {
+                let from_setting =
+                    view.worktree_root.as_deref().map(str::trim) == Some(root.as_str());
+                self.started = Some(Started {
+                    generation,
+                    root,
+                    from_setting,
+                });
+            }
+        }
+        for location in Location::ALL {
+            let wanted = self
+                .default_root(location, cx)
+                .unwrap_or_else(|| DEFAULT.into());
+            if self.placeholders[location.index()] != wanted {
+                let input = self.field(location).read(cx).input.clone();
+                input.update(cx, |i, cx| i.set_placeholder(wanted.clone(), window, cx));
+                self.placeholders[location.index()] = wanted;
+            }
+        }
+    }
+
+    fn default_root(&self, location: Location, cx: &App) -> Option<String> {
+        match location {
+            Location::Worktree => self.default_worktree_root(),
+            Location::Repos => self.default_repos_root(cx),
+        }
+    }
+
+    /// Known only when the running server opened on its default.
+    fn default_worktree_root(&self) -> Option<String> {
+        self.started
+            .as_ref()
+            .filter(|s| !s.from_setting)
+            .map(|s| s.root.clone())
+    }
+
+    /// The bootstrap's clone destination, which is the default while the setting is blank.
+    fn default_repos_root(&self, cx: &App) -> Option<String> {
+        let settings = self.ctx.settings.read(cx);
+        let blank = settings.view()?.repos_root.is_none();
+        settings
+            .last(cx)
+            .map(|b| b.default_repos_root)
+            .filter(|root| blank && !root.is_empty())
+    }
+
+    /// The stored worktree location differs from the one the running server opened with.
+    fn restart_needed(&self, cx: &App) -> bool {
+        let stored = self.ctx.settings.read(cx).view().map(|a| a.worktree_root);
+        match (&self.started, stored) {
+            (Some(started), Some(Some(root))) => root.trim() != started.root,
+            (Some(started), Some(None)) => started.from_setting,
+            _ => false,
+        }
+    }
+
+    fn commit(
+        &mut self,
+        location: Location,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = chosen(text);
+        let current = self
+            .ctx
+            .settings
+            .read(cx)
+            .view()
+            .map(|a| location.stored(&a));
+        let Some(current) = current else {
+            return self
+                .field(location)
+                .update(cx, |f, cx| f.revert(window, cx));
+        };
+        if value != current {
+            let next = value.clone();
+            self.ctx.settings.update(cx, |s, cx| {
+                s.save(move |a| location.store(a, next.clone()), cx)
+            });
+        }
+        // The field's saved value becomes the new path, so a failed write reverts it.
+        let shown = value.unwrap_or_default();
+        self.field(location)
+            .update(cx, |f, cx| f.sync(&shown, window, cx));
+    }
+
+    fn browse(&self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(nav) = self.ctx.nav.upgrade() else {
+            return;
+        };
+        let start = chosen(&self.field(location).read(cx).text(cx))
+            .or_else(|| self.default_root(location, cx));
+        let this = self.this.clone();
+        let picked: browse::Pick = Rc::new(move |path, window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.field(location).update(cx, |f, cx| {
+                    f.input
+                        .update(cx, |i, cx| i.set_value(path.clone(), window, cx))
+                });
+                this.commit(location, &path, window, cx);
+            });
+        });
+        browse::open(location.title(), start, nav, picked, window, cx);
+    }
+
+    fn location_row(&self, location: Location, cx: &App) -> impl IntoElement {
+        let this = self.this.clone();
+        let browse = click(move |window, cx| {
+            let _ = this.update(cx, |s, cx| s.browse(location, window, cx));
+        });
+        ui::row(
+            location.title(),
+            Some(location.detail()),
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(8.0))
+                .child(
+                    ui::field(location.id(), self.field(location), 240.0)
+                        .font_family(fonts::mono().family),
+                )
+                .child(ui::button(
+                    format!("{}:browse", location.id()),
+                    "Browse…",
+                    false,
+                    browse,
+                    cx,
+                )),
+            cx,
+        )
+    }
+
+    fn restart_banner(&self, cx: &App) -> impl IntoElement {
+        let t = tokens(cx);
+        let hosts = self.hosts(cx);
+        let busy = hosts.as_ref().is_some_and(|h| h.read(cx).updating);
+        let restart = click(move |_, cx| {
+            if let Some(hosts) = &hosts {
+                hosts.update(cx, |h, cx| h.restart_server(cx));
+            }
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(zpx(12.0))
+            .px(zpx(16.0))
+            .py(zpx(12.0))
+            .rounded(zpx(5.0))
+            .border_1()
+            .border_color(t.warn.opacity(0.4))
+            .bg(t.warn.opacity(0.12))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .typed(Type::Ui)
+                    .text_color(t.warn_ink)
+                    .child(RESTART_NOTE),
+            )
+            .child(ui::primary(
+                "settings:storage:restart",
+                "Restart server",
+                false,
+                busy,
+                restart,
+                cx,
+            ))
+    }
+}
+
+impl Render for Storage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let restart = self.restart_needed(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(14.0))
+            .child(ui::card(cx).child(ui::rows(
+                Location::ALL.map(|l| self.location_row(l, cx).into_any_element()),
+                cx,
+            )))
+            .when(restart, |el| el.child(self.restart_banner(cx)))
+    }
+}
+
+impl Tab for Storage {
+    fn dump(&self, cx: &App) -> Value {
+        let view = self.ctx.settings.read(cx).view();
+        json!({
+            "worktreeRoot": view.as_ref().and_then(|a| a.worktree_root.clone()),
+            "reposRoot": view.as_ref().and_then(|a| a.repos_root.clone()),
+            "restartNeeded": self.restart_needed(cx),
+            "fields": {
+                "worktreeRoot": self.worktree.read(cx).dump(cx),
+                "reposRoot": self.repos.read(cx).dump(cx),
+            },
+        })
+    }
+}

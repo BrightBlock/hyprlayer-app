@@ -742,6 +742,30 @@ fn server_settings_through_the_ui(
         json!({ "prefix": read.git.branch_prefix }),
     );
 
+    j.step("Storage: a typed worktree location reaches the server and asks for a restart");
+    let running = io
+        .handle()
+        .block_on(client.worktree_root())
+        .expect("worktree_root");
+    let moved = format!("{running}-moved");
+    let shown = open(shell, "storage", "settings:storage:worktree-root");
+    replace_text(shell, "settings:storage:worktree-root", &moved);
+    shell.key("enter");
+    let (settled, d) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && settings_page(d)["worktreeRoot"] == json!(moved)
+            && painted(d, "settings:storage:restart")
+    });
+    let read = io.handle().block_on(server_settings(j, client));
+    j.guard(
+        "the server stores the new location, and the page offers a restart",
+        shown && settled && read.worktree_root.as_deref() == Some(moved.as_str()),
+        json!({
+            "stored": read.worktree_root.as_deref() == Some(moved.as_str()),
+            "restartNeeded": settings_page(&d)["restartNeeded"],
+        }),
+    );
+
     j.step("Goals: a valid number commits, an invalid one reverts without a write");
     let shown = open(shell, "goals", "settings:goals:iterations");
     let field = |d: &Value| d["shell"]["settings"]["page"]["fields"]["iterations"].clone();

@@ -55,6 +55,30 @@ pub struct Install {
     reading: bool,
 }
 
+/// Why the server is swapped for this app's build: what the toasts say about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Swap {
+    Update,
+    /// Settings' Restart server, for a setting the server reads only at start.
+    Restart,
+}
+
+impl Swap {
+    fn done(self, where_: &str) -> String {
+        match self {
+            Self::Update => format!("Server updated. Updated the server on {where_}."),
+            Self::Restart => format!("Server restarted on {where_}."),
+        }
+    }
+
+    fn failed(self, why: &str) -> String {
+        match self {
+            Self::Update => format!("Server update failed. {why}"),
+            Self::Restart => format!("Server restart failed. {why}"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Restart {
     Requested,
@@ -95,7 +119,7 @@ pub struct Hosts {
     pub update_error: Option<UiError>,
     /// Set before this app stops a server, so its drop reads as planned.
     pub planned_restart: bool,
-    /// Whom "Server updated" names once the reconnect lands.
+    /// The toast once the reconnect lands, naming the server that was swapped.
     announce: Option<String>,
     settle: Option<Settle>,
     settle_gen: u64,
@@ -280,9 +304,9 @@ impl Hosts {
 
     fn reconnected(&mut self, cx: &mut Context<Self>) {
         self.planned_restart = false;
-        if let Some(where_) = self.announce.take() {
+        if let Some(message) = self.announce.take() {
             cx.emit(HostsEvent::Toast {
-                message: format!("Server updated. Updated the server on {where_}."),
+                message,
                 bad: false,
             });
         }
@@ -593,12 +617,18 @@ impl Hosts {
     /// Replaces the server with this app's build: locally a restart, a host may install first.
     /// `updating` holds through the reconnect, so the bar reads the drop as planned.
     pub fn update_server(&mut self, from_dialog: bool, cx: &mut Context<Self>) {
-        self.swap_server(from_dialog, None, cx);
+        self.swap_server(Swap::Update, from_dialog, None, cx);
+    }
+
+    /// The update's swap, so a restart keeps the idle terminal agents as an update does.
+    pub fn restart_server(&mut self, cx: &mut Context<Self>) {
+        self.swap_server(Swap::Restart, false, None, cx);
     }
 
     /// `agents` is what a host this app is not connected to said it runs.
     fn swap_server(
         &mut self,
+        swap: Swap,
         from_dialog: bool,
         agents: Option<Vec<PtyAgent>>,
         cx: &mut Context<Self>,
@@ -612,13 +642,13 @@ impl Hosts {
         let connected = link.state == LinkState::Connected;
         let where_ = link.where_();
         log::info!(
-            "updating the server on {where_} from {}",
+            "{swap:?}: swapping the server on {where_} from {}",
             link.release.as_deref().unwrap_or("unknown")
         );
         self.updating = true;
         self.update_error = None;
         self.planned_restart = true;
-        self.announce = Some(where_);
+        self.announce = Some(swap.done(&where_));
         self.auto.retry_after = Some(Instant::now() + update::RETRY);
         if from_dialog && link.host.is_some() {
             self.work = Some(domain::step_label(ProvisionStep::Probe).into());
@@ -681,7 +711,7 @@ impl Hosts {
                         .detach();
                     }
                     Err(e) => {
-                        log::warn!("server update failed: {}", e.message);
+                        log::warn!("{swap:?}: swapping the server failed: {}", e.message);
                         this.give_up_agents(cx);
                         this.announce = None;
                         this.planned_restart = false;
@@ -690,7 +720,7 @@ impl Hosts {
                             this.update_error = Some(e);
                         } else {
                             cx.emit(HostsEvent::Toast {
-                                message: format!("Server update failed. {}", e.message),
+                                message: swap.failed(&e.message),
                                 bad: true,
                             });
                         }

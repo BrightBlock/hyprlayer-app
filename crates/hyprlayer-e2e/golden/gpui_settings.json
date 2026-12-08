@@ -480,6 +480,19 @@
       "guards": [
         {
           "evidence": {
+            "restartNeeded": true,
+            "stored": true
+          },
+          "guard": "the server stores the new location, and the page offers a restart",
+          "ok": true
+        }
+      ],
+      "step": "Storage: a typed worktree location reaches the server and asks for a restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "field": {
               "saved": "25",
               "text": "25"

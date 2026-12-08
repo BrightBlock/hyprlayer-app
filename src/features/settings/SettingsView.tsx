@@ -17,6 +17,7 @@ import { LeadSettings } from "./LeadSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import type { SettingsSection } from "./sections";
 import { SettingsNav } from "./SettingsNav";
+import { StorageSettings } from "./StorageSettings";
 
 /** Servers comes from the hosts feature as a slot. */
 export function SettingsView({
@@ -79,6 +80,8 @@ function SectionBody({
       );
     case "git":
       return <GitSettings settings={data.settings} />;
+    case "storage":
+      return <StorageSettings settings={data.settings} defaultReposRoot={data.defaultReposRoot} />;
     case "notifications":
       return <NotificationsSettings settings={data.settings} />;
     case "goals":

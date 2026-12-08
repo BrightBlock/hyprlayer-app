@@ -152,8 +152,7 @@ async function idleAgents(known: PtyAgent[] | null): Promise<PtyAgent[]> {
 
 /**
  * Replaces the server with this app's build and restarts the terminal agents that were idle on the
- * old one. `updating` holds through the reconnect, so the status bar reads the planned drop as an
- * update rather than an outage. `agents` is for a host this app is not connected to.
+ * old one. `agents` is for a host this app is not connected to.
  */
 export async function updateServer(
   host: Host | null,
@@ -162,10 +161,40 @@ export async function updateServer(
   agents: PtyAgent[] | null = null,
 ): Promise<void> {
   if (useServerAutoUpdate.getState().updating) return;
-  useServerAutoUpdate.setState({ updating: true });
   retryAfter = Date.now() + RETRY_MS;
   const where = host ? hostName(host) : "this machine";
   log.info("server-update", `updating the server on ${where} from ${from ?? "unknown"}`);
+  announce = where;
+  try {
+    // A live connection drops when the server stops, and the reconnect loop starts this app's build.
+    await restartKeepingIdleAgents(
+      host ? () => runUpdate(host, () => {}) : () => unwrap(commands.restartServer()),
+      connected,
+      agents,
+    );
+  } catch (e) {
+    announce = null;
+    throw e;
+  }
+}
+
+/** Restarts the connected server as it is, restarting the terminal agents that were idle on it. */
+export async function restartServer(): Promise<void> {
+  if (useServerAutoUpdate.getState().updating) return;
+  log.info("server-restart", "restarting the connected server");
+  await restartKeepingIdleAgents(() => unwrap(commands.restartServer()), true, null);
+}
+
+/**
+ * `updating` holds through the reconnect, so the status bar reads the planned drop as an update
+ * rather than an outage.
+ */
+async function restartKeepingIdleAgents(
+  stop: () => Promise<unknown>,
+  connected: boolean,
+  agents: PtyAgent[] | null,
+): Promise<void> {
+  useServerAutoUpdate.setState({ updating: true });
   // Subscribed before the call: its drop can land before the call returns.
   let dropped = false;
   const unwatch = useReconnectStore.subscribe((s) => {
@@ -175,11 +204,8 @@ export async function updateServer(
   try {
     const before = await idleAgents(agents);
     holdExits(before.map((a) => a.terminalId));
-    announce = where;
     planRestart();
-    // A live connection drops when the server stops, and the reconnect loop starts this app's build.
-    if (host) await runUpdate(host, () => {});
-    else await unwrap(commands.restartServer());
+    await stop();
     if (connected) await reconnected(() => dropped, SETTLE_MS);
     else await retryConnection();
     if (before.length > 0) {
@@ -189,9 +215,8 @@ export async function updateServer(
       });
     }
   } catch (e) {
-    announce = null;
     cancelPlannedRestart();
-    log.warn("server-update", "update failed", e);
+    log.warn("server-update", "restart failed", e);
     throw e;
   } finally {
     unwatch();

@@ -18,6 +18,7 @@ mod lead;
 mod models;
 mod notifications;
 pub mod reauth;
+mod storage;
 pub mod store;
 pub mod ui;
 pub mod updates;
@@ -74,6 +75,7 @@ pub enum Section {
     #[serde(alias = "advanced")]
     CliAgents,
     Git,
+    Storage,
     Servers,
     /// Shown as Tools.
     Binaries,
@@ -106,6 +108,10 @@ impl Section {
                 Some("Agents in terminal tabs instead of the chat."),
             ),
             Self::Git => ("Git", Some("Defaults for every project.")),
+            Self::Storage => (
+                "Storage",
+                Some("Where worktrees and cloned projects live on this server."),
+            ),
             Self::Servers => ("Servers", None),
             Self::Binaries => ("Tools", Some("The command-line tools the app runs.")),
             Self::About => ("About", Some("Version, updates and diagnostics.")),
@@ -185,7 +191,10 @@ const NAV: [NavGroup; 4] = [
     NavGroup {
         id: "projects",
         label: "Projects",
-        entries: &[(NavEntry::Section(Section::Git), "Git", Key::Branch)],
+        entries: &[
+            (NavEntry::Section(Section::Git), "Git", Key::Branch),
+            (NavEntry::Section(Section::Storage), "Storage", Key::Folder),
+        ],
     },
     NavGroup {
         id: "connection",
@@ -313,6 +322,7 @@ impl SettingsPage {
                 Page::new(cx.new(|cx| harnesses::Harnesses::new(&ctx, window, cx)))
             }
             Section::Git => Page::new(cx.new(|cx| git::Git::new(&ctx, window, cx))),
+            Section::Storage => Page::new(cx.new(|cx| storage::Storage::new(&ctx, window, cx))),
             Section::Notifications => {
                 Page::new(cx.new(|cx| notifications::Notifications::new(&ctx, window, cx)))
             }

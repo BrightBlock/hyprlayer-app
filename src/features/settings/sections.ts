@@ -10,6 +10,7 @@ export const SETTINGS_SECTIONS = [
   "goals",
   "cliAgents",
   "git",
+  "storage",
   "servers",
   "binaries",
   "about",

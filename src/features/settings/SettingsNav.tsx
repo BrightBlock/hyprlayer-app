@@ -37,7 +37,10 @@ export const SETTINGS_NAV_GROUPS: NavGroup[] = [
   {
     id: "projects",
     label: "Projects",
-    entries: [{ id: "git", label: "Git", icon: "branch" }],
+    entries: [
+      { id: "git", label: "Git", icon: "branch" },
+      { id: "storage", label: "Storage", icon: "folder" },
+    ],
   },
   {
     id: "connection",
