@@ -118,7 +118,12 @@ grep -A1 -xF 'name = "hyprlayer-desktop"' Cargo.lock | grep -qxF "version = \"$N
   || die "Cargo.lock did not take hyprlayer-desktop $NEW"
 
 git add "$CHANGELOG" "$DESKTOP_TOML" Cargo.lock
-git commit -q -m "release: v$NEW"
+# The version and changelog can already be on main (the first rc), so there may be nothing to commit.
+if git diff --cached --quiet; then
+  say "$DESKTOP_TOML and $CHANGELOG already say $NEW: tagging HEAD"
+else
+  git commit -q -m "release: v$NEW"
+fi
 git tag "v$NEW"
 [[ $NEW_SERVER == 0 ]] || git tag "$SERVER_TAG"
 
