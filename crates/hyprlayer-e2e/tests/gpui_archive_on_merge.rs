@@ -1,6 +1,7 @@
 //! Settings › Git › Archive on merge through the GPUI shell, against the stub `gh`: the shown
-//! workstream archives once its PR merges, an open PR or a workstream not shown stays, and a
-//! second archive from another client is harmless. Needs `--features gpui`.
+//! workstream archives once its PR merges, an open PR or a workstream not shown stays, a failed
+//! archive is tried again on the next read of the PR, and a second archive from another client is
+//! harmless. Needs `--features gpui`.
 #![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::path::Path;
@@ -14,6 +15,18 @@ use hyprlayer_e2e::{json, text, Journey, Request, Server, Value};
 use hyprlayer_server::client::RpcClient;
 
 const SETTLE: Duration = Duration::from_secs(30);
+
+/// Logs each run to `$HOME/archive-runs`, and fails while `$HOME/archive-fail` exists.
+const SETTINGS: &str = r#"[scripts]
+archive = 'echo run >> "$HOME/archive-runs"; [ ! -f "$HOME/archive-fail" ]'
+"#;
+
+fn runs(home: &Path) -> usize {
+    std::fs::read_to_string(home.join("archive-runs"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
 
 fn listed(dump: &Value, id: &str) -> bool {
     dump["lists"]["workstreams"]
@@ -66,7 +79,13 @@ fn gpui_archive_on_merge() {
     let sandbox = hyprlayer_e2e::Sandbox::new();
     let gh = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     let mut j = Journey::new("gpui_archive_on_merge", &sandbox);
-    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let repo = sandbox.fixture_repo(
+        "demo",
+        &[
+            ("README.md", "# demo\n"),
+            (".hyprlayer/settings.toml", SETTINGS),
+        ],
+    );
     sandbox.git(&repo, &["remote", "add", "github", fake_gh::GITHUB_REMOTE]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
@@ -125,13 +144,31 @@ fn gpui_archive_on_merge() {
         "MERGED",
     );
 
-    j.step("the shown workstream's PR merges, and it archives");
+    j.step("the shown workstream's PR merges while its archive script fails");
+    let fail = sandbox.home.join("archive-fail");
+    std::fs::write(&fail, "").expect("fail the archive script");
+    publish(&mut j, &io, &client, &gh, &ws, &branch, 7, "MERGED");
+    let (tried, _) = shell.wait(SETTLE, |_| runs(&sandbox.home) >= 1);
+    // Each read of the PR that lands after a failure may try once more; nothing else does.
+    let (_, d) = shell.wait(Duration::from_secs(3), |_| false);
+    let failed = runs(&sandbox.home);
+    let (_, d2) = shell.wait(Duration::from_secs(5), |_| false);
+    let settled = runs(&sandbox.home) == failed;
+    j.guard(
+        "the failing archive stops trying, and the workstream stays listed and shown",
+        tried && settled && listed(&d2, &ws) && page(&d) == "workstream",
+        json!({ "settled": settled, "page": page(&d2) }),
+    );
+
+    j.step("the next read of the PR tries again, and it archives");
+    std::fs::remove_file(&fail).expect("let the archive script pass");
     publish(&mut j, &io, &client, &gh, &ws, &branch, 7, "MERGED");
     let (gone, d) = shell.wait(SETTLE, |d| !listed(d, &ws) && page(d) != "workstream");
     j.guard(
-        "it leaves the list and the shell leaves its page for the project",
-        gone && page(&d) == "board" && archived(&io, &client, &ws) == 1,
-        json!({ "page": page(&d), "listed": listed(&d, &ws) }),
+        "one more archive runs, it leaves the list and the shell leaves its page for the project",
+        gone && page(&d) == "board" && archived(&io, &client, &ws) == 1
+            && runs(&sandbox.home) == failed + 1,
+        json!({ "page": page(&d), "listed": listed(&d, &ws), "once": runs(&sandbox.home) == failed + 1 }),
     );
     j.guard(
         "the workstream not shown stays listed",

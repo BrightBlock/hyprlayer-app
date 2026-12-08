@@ -22,10 +22,24 @@
       "guards": [
         {
           "evidence": {
+            "page": "workstream",
+            "settled": true
+          },
+          "guard": "the failing archive stops trying, and the workstream stays listed and shown",
+          "ok": true
+        }
+      ],
+      "step": "the shown workstream's PR merges while its archive script fails"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "listed": false,
+            "once": true,
             "page": "board"
           },
-          "guard": "it leaves the list and the shell leaves its page for the project",
+          "guard": "one more archive runs, it leaves the list and the shell leaves its page for the project",
           "ok": true
         },
         {
@@ -36,7 +50,7 @@
           "ok": true
         }
       ],
-      "step": "the shown workstream's PR merges, and it archives"
+      "step": "the next read of the PR tries again, and it archives"
     },
     {
       "guards": [
