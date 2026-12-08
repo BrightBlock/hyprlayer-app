@@ -6,7 +6,7 @@ import { Button, Card, cx, DropdownSelect, ErrorNote, SettingRow } from "@/compo
 import { formatRelativeTime } from "@/lib/format";
 import { bundledReleaseNotes } from "@/lib/releaseNotes";
 import { compareVersions } from "@/lib/version";
-import { markReleaseNotesSeen, releaseNotesInSettings } from "@/lib/releaseNotesSeen";
+import { markReleaseNotesSeen, releaseNotesInSettings, useReleaseNotesStore } from "@/lib/releaseNotesSeen";
 import type { PackageCommands, ReleaseChannel, ReleaseNotes } from "@/lib/bindings";
 
 /** The lines to show when no manifest named the packages. From 0.10.0 their names change. */
@@ -55,7 +55,9 @@ export function UpdatesCard() {
   const busy = installing !== null;
   // Snapshot at mount so marking it seen below doesn't hide it mid-visit.
   const [inSettings] = useState(() => current !== null && releaseNotesInSettings(current.version));
-  const showCurrent = !pendingVersion && current !== null && inSettings;
+  // The What's new card says the same thing: not both at once, nor after it was closed.
+  const cardSaysIt = useReleaseNotesStore((s) => s.open !== null || s.dismissed === current?.version);
+  const showCurrent = !pendingVersion && current !== null && inSettings && !cardSaysIt;
   const currentVersion = showCurrent ? current.version : null;
 
   useEffect(() => {

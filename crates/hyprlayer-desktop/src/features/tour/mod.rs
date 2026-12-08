@@ -297,6 +297,10 @@ impl Tour {
         self.notes.in_settings(entry)
     }
 
+    pub fn release_notes_card_says_it(&self) -> bool {
+        self.notes.card_says_it()
+    }
+
     pub fn release_notes_seen_in_settings(
         &mut self,
         entry: &hyprlayer_models::ReleaseNotes,
