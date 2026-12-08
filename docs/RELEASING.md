@@ -256,8 +256,9 @@ export HYPRLAYER_SIGNING_PROFILE=<certificate profile name>
 export HYPRLAYER_SIGNING_PUBLISHER=<publisher name>
 ```
 
-With none of the first six set, a publish builds Windows unsigned and says so. With only some set it
-stops before building.
+With none of the first six set, a release candidate builds Windows unsigned and says so, and a stable
+release is refused unless `HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1`. With only some set it stops before
+building.
 
 **What gets signed** (`scripts/builders/windows/package-desktop.sh`, with `jsign` in
 a builder container of its own, the only one that gets these variables): `Hyprlayer.exe` and `hyprlayer-server.exe` first, then the

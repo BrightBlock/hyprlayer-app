@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // The GitHub release body for a desktop release: changelog.json's entry, then how to install each asset.
-// Usage: release-notes.mjs <version> [asset …]
+// Usage: release-notes.mjs <version> [--windows-signed] [asset …]
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const [version, ...assets] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const windowsSigned = args.includes("--windows-signed");
+const [version, ...assets] = args.filter((arg) => arg !== "--windows-signed");
 if (!version) {
-  console.error("usage: release-notes.mjs <version> [asset …]");
+  console.error("usage: release-notes.mjs <version> [--windows-signed] [asset …]");
   process.exit(2);
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -52,10 +54,12 @@ if (dmg) {
   );
 }
 if (exe) {
-  install.push(
-    `- **Windows (x64)**: run \`${exe}\`. It isn't code-signed yet, so SmartScreen shows an ` +
-      `"unknown publisher" prompt: choose **More info → Run anyway**.`,
-  );
+  const warning = windowsSigned
+    ? `It's code-signed. SmartScreen can still warn while the signature is new: ` +
+      `choose **More info → Run anyway**.`
+    : `It isn't code-signed yet, so SmartScreen shows an "unknown publisher" prompt: ` +
+      `choose **More info → Run anyway**.`;
+  install.push(`- **Windows (x64)**: run \`${exe}\`. ${warning}`);
 }
 if (deb || rpm) {
   const ways = [`\`paru -S ${rc ? names.AUR_RC : names.AUR_STABLE}\` (AUR)`];

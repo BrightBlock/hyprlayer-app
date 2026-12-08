@@ -14,7 +14,8 @@
 # and the updater key (TAURI_SIGNING_PRIVATE_KEY_PATH, or the key itself in TAURI_SIGNING_PRIVATE_KEY) default
 # to the release Mac's, as release-local.sh does.
 # The Windows build is Authenticode-signed when its six signing variables are set (docs/RELEASING.md), in a
-# dry run too, and left unsigned with a warning when none is.
+# dry run too. With none set, a release candidate ships unsigned with a warning and a stable release is
+# refused unless HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1.
 # --dry-run needs no tag or release credentials. It builds HEAD (ad hoc on macOS; elsewhere it reuses a
 # macOS build) and works on scratch copies of the targets under target/desktop-release/publish/, printing
 # each push and upload it skips. --fixtures <dir> seeds those copies from <dir>/site, <dir>/tap and
@@ -138,7 +139,20 @@ if [[ $WINDOWS_SIGNING == signed ]]; then
   say "The Windows build will be Authenticode-signed"
   WINDOWS_SIGNING="signed by $HYPRLAYER_SIGNING_ACCOUNT/$HYPRLAYER_SIGNING_PROFILE"
 else
-  warn "no Windows signing credentials: Windows ships unsigned, so SmartScreen warns of an unknown publisher (docs/RELEASING.md)"
+  UNSIGNED="no Windows signing credentials: Windows ships unsigned, so SmartScreen warns of an unknown publisher"
+  AZURE_DOCS="docs/RELEASING.md, \"Windows (Authenticode through Azure Artifact Signing)\""
+  if ((IS_RC)); then
+    warn "$UNSIGNED ($AZURE_DOCS)"
+  elif [[ ${HYPRLAYER_ALLOW_UNSIGNED_WINDOWS:-} == 1 ]]; then
+    warn "################################################################"
+    warn "HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1: THE STABLE $VERSION SHIPS AN UNSIGNED WINDOWS BUILD"
+    warn "$UNSIGNED"
+    warn "################################################################"
+  elif ((DRY_RUN)); then
+    warn "$UNSIGNED. A real publish of the stable $VERSION would refuse: set the six variables ($AZURE_DOCS)"
+  else
+    die "a stable release must not ship an unsigned Windows build: set AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, HYPRLAYER_SIGNING_ENDPOINT, HYPRLAYER_SIGNING_ACCOUNT and HYPRLAYER_SIGNING_PROFILE ($AZURE_DOCS). HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1 ships it unsigned anyway"
+  fi
   WINDOWS_SIGNING="no Authenticode"
 fi
 # Before anything builds: a stopped or busy Windows host would fail the release after the builds.
@@ -375,7 +389,9 @@ gh_release() {
 }
 say "GitHub release $TAG"
 NOTES="$WORK/release-notes.md"
-node scripts/desktop/release-notes.mjs "$VERSION" "${ASSETS[@]}" >"$NOTES"
+NOTES_ARGS=("$VERSION")
+[[ $WINDOWS_SIGNING != signed* ]] || NOTES_ARGS+=(--windows-signed)
+node scripts/desktop/release-notes.mjs "${NOTES_ARGS[@]}" "${ASSETS[@]}" >"$NOTES"
 RELEASE_FLAGS=(--latest)
 ((IS_RC == 0)) || RELEASE_FLAGS=(--prerelease --latest=false)
 gh_release "$TAG" --title "$TAG" --notes-file "$NOTES" "${RELEASE_FLAGS[@]}" -- "${ASSETS[@]}"

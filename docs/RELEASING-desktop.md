@@ -135,7 +135,7 @@ It needs Docker, Node with npm, gh signed in, the AUR ssh key loaded, and:
 | `APPLE_SIGNING_IDENTITY` | the Developer ID Application identity `release-local.sh` uses |
 | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH` | the notary API key |
 | `TAURI_SIGNING_PRIVATE_KEY_PATH` or `TAURI_SIGNING_PRIVATE_KEY` | the updater key, as a file or as its text; `~/.tauri/hyprlayer_updater.key` by default, and the path wins when both are set |
-| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `HYPRLAYER_SIGNING_ENDPOINT`, `HYPRLAYER_SIGNING_ACCOUNT`, `HYPRLAYER_SIGNING_PROFILE` | optional: all six Authenticode-sign the Windows build, none leaves it unsigned with a warning ([setup](RELEASING.md#windows-authenticode-through-azure-artifact-signing)) |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `HYPRLAYER_SIGNING_ENDPOINT`, `HYPRLAYER_SIGNING_ACCOUNT`, `HYPRLAYER_SIGNING_PROFILE` | all six Authenticode-sign the Windows build; a stable release needs them ([setup](RELEASING.md#windows-authenticode-through-azure-artifact-signing)) |
 
 Each step leaves a target that is already current alone. A build is reused while
 `target/desktop-release/<platform>/.source` matches the version, tree, features and signing (`--rebuild`
@@ -147,6 +147,12 @@ The manifest's platforms are `darwin-aarch64` and `windows-x86_64` with their si
 `linux-x86_64-deb` and `linux-x86_64-rpm`, which the app reads for its update notice. The Linux entries
 carry an empty `signature`: Tauri's updater rejects a whole manifest with any platform lacking one, and
 Tauri builds read `latest.json` until their users move over.
+
+**Windows signing.** With none of the six variables set, a release candidate builds Windows unsigned and
+warns. A stable release stops before building anything, because everyone on Windows would update to a build
+SmartScreen cannot name. To ship a stable one unsigned on purpose, run with
+`HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1`; it prints a warning banner. A dry run of a stable release only warns
+that the real one would refuse. Setting some of the six and not the rest always stops.
 
 On macOS, `publish.sh` adds Docker Desktop's bin directory to `PATH`, since an ssh session lacks it and
 Docker then cannot find its credential helper.
