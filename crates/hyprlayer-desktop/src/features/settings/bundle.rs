@@ -658,8 +658,7 @@ impl HyprlayerCard {
             _ if running => (Key::Loading, None),
             Some(Ok(r)) if r.ok => (Key::Check, Some(t.ok)),
             Some(_) => (Key::Warning, Some(t.bad)),
-            // Lucide's download isn't embedded; its arrow is.
-            None => (Key::Pull, None),
+            None => (Key::Download, None),
         };
         let update = ui::icon_button(
             "settings:general:cli-update",
@@ -958,9 +957,9 @@ impl HyprlayerCard {
             .items_center()
             .gap(zpx(6.0))
             .when(v.pending, |el| {
-                el.child(ui::button(
+                el.child(ui::icon_button(
                     "settings:general:bundle-install",
-                    format!("Install {value}"),
+                    Key::Download,
                     busy,
                     Self::act(move |this, cx| this.install(Some(value.clone()), cx), cx),
                     cx,
@@ -968,8 +967,9 @@ impl HyprlayerCard {
             })
             .when_some(v.behind.clone(), |el, b| {
                 let target = b.clone();
-                el.child(ui::button(
+                el.child(ui::icon_label_button(
                     "settings:general:bundle-update",
+                    Some(Key::Download),
                     format!("Update to {b}"),
                     busy,
                     Self::act(move |this, cx| this.update_bundle(target.clone(), cx), cx),
