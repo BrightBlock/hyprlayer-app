@@ -75,10 +75,28 @@
       "guards": [
         {
           "evidence": {
-            "section": "general",
+            "seenVersion": "0.0.1"
+          },
+          "guard": "General leaves the notes to the open card, and the visit doesn't count them as seen",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "releaseNotes": null
+          },
+          "guard": "closing the card there doesn't bring them up in its place",
+          "ok": true
+        }
+      ],
+      "step": "Settings › General leaves this version's notes to an open card"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "seenVersion": "1.4.0-rc.1"
           },
-          "guard": "an older seen version lists every note in General, and they stay up once the visit counts as seen",
+          "guard": "the card closes, and with more notes than it shows, General lists them all",
           "ok": true
         },
         {
@@ -89,19 +107,7 @@
           "ok": true
         }
       ],
-      "step": "this version's notes are all under Settings › General until a visit there sees them"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "seenVersion": "1.4.0-rc.1"
-          },
-          "guard": "the card closes, and with more notes than it shows, General lists them all",
-          "ok": true
-        }
-      ],
-      "step": "See all changes lists the seen notes in General once more"
+      "step": "See all changes lists every note in General, for that visit"
     },
     {
       "guards": [

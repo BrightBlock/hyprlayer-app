@@ -71,6 +71,8 @@ pub struct ReleaseNotesStore {
     reveal: Option<String>,
     stored_at_launch: bool,
     writer: Writer,
+    /// The card was closed this launch.
+    dismissed: bool,
 }
 
 impl ReleaseNotesStore {
@@ -86,6 +88,7 @@ impl ReleaseNotesStore {
             reveal: None,
             stored_at_launch,
             writer: Writer::new(path, io),
+            dismissed: false,
         }
     }
 
@@ -104,14 +107,26 @@ impl ReleaseNotesStore {
     }
 
     pub fn dismiss(&mut self) {
-        if let Some(open) = self.open.take() {
-            self.settle(open.version);
-        }
+        self.dismissed |= self.close();
     }
 
     pub fn see_all(&mut self) {
         self.reveal = self.open.as_ref().map(|e| e.version.clone());
-        self.dismiss();
+        self.close();
+    }
+
+    fn close(&mut self) -> bool {
+        let open = self.open.take();
+        let closed = open.is_some();
+        if let Some(open) = open {
+            self.settle(open.version);
+        }
+        closed
+    }
+
+    /// Settings leaves the notes to the card while it is open, and once it was closed.
+    pub fn card_says_it(&self) -> bool {
+        self.open.is_some() || self.dismissed
     }
 
     /// Settings › General shows `entry` while it is unseen or revealed.

@@ -225,7 +225,7 @@ fn gpui_whats_new() {
         json!({ "open": notes(&d)["open"] }),
     );
 
-    j.step("this version's notes are all under Settings › General until a visit there sees them");
+    j.step("Settings › General leaves this version's notes to an open card");
     let file = shell.release_notes_file();
     let mut shell = shell.reopen_after(&io, &sandbox, |_| {
         std::fs::write(&file, json!({ "seenVersion": "0.0.1" }).to_string())
@@ -233,21 +233,61 @@ fn gpui_whats_new() {
     });
     let (again, _) = shell.wait(SETTLE, |d| connected(d) && painted(d, "release-notes"));
     let opened = open_settings(&mut shell);
-    let (listed, d) = shell.wait(SETTLE, |d| {
-        page(d) == "settings"
-            && painted(d, "settings-release-notes")
-            && notes(d)["seenVersion"] == json!(RC1)
+    let (visited, d) = shell.wait(SETTLE, |d| {
+        page(d) == "settings" && painted(d, "settings:general:recaps")
     });
     j.guard(
-        "an older seen version lists every note in General, and they stay up once the visit counts as seen",
+        "General leaves the notes to the open card, and the visit doesn't count them as seen",
         again
             && opened
-            && listed
-            && d["shell"]["settings"]["section"] == json!("general")
-            && d["shell"]["settings"]["page"]["releaseNotes"]["notes"] == json!(entry.notes.len()),
-        json!({ "section": d["shell"]["settings"]["section"], "seenVersion": notes(&d)["seenVersion"] }),
+            && visited
+            && painted(&d, "release-notes")
+            && !painted(&d, "settings-release-notes")
+            && d["shell"]["settings"]["page"]["releaseNotes"].is_null()
+            && notes(&d)["seenVersion"] == json!("0.0.1"),
+        json!({ "seenVersion": notes(&d)["seenVersion"] }),
     );
-    shell.chord("nav.back");
+    shell.click("release-notes-dismiss");
+    let (closed, d) = shell.wait(SETTLE, |d| {
+        !painted(d, "release-notes") && notes(d)["seenVersion"] == json!(RC1)
+    });
+    j.guard(
+        "closing the card there doesn't bring them up in its place",
+        closed
+            && !painted(&d, "settings-release-notes")
+            && d["shell"]["settings"]["page"]["releaseNotes"].is_null(),
+        json!({ "releaseNotes": d["shell"]["settings"]["page"]["releaseNotes"] }),
+    );
+
+    j.step("See all changes lists every note in General, for that visit");
+    let file = shell.release_notes_file();
+    let mut shell = shell.reopen_after(&io, &sandbox, |_| {
+        std::fs::write(&file, json!({ "seenVersion": "0.0.1" }).to_string())
+            .expect("set the notes store back");
+    });
+    let (home, _) = shell.wait(SETTLE, |d| connected(d) && painted(d, "release-notes"));
+    let clicked = shell.click(if more {
+        "release-notes-all"
+    } else {
+        "release-notes-dismiss"
+    });
+    let (closed, d) = shell.wait(SETTLE, |d| {
+        !painted(d, "release-notes")
+            && (!more || (page(d) == "settings" && painted(d, "settings-release-notes")))
+    });
+    j.guard(
+        "the card closes, and with more notes than it shows, General lists them all",
+        home && clicked
+            && closed
+            && notes(&d)["open"].is_null()
+            && (!more
+                || d["shell"]["settings"]["page"]["releaseNotes"]["notes"]
+                    == json!(entry.notes.len())),
+        json!({ "seenVersion": notes(&d)["seenVersion"] }),
+    );
+    if more {
+        shell.chord("nav.back");
+    }
     let (left, _) = shell.wait(SETTLE, |d| page(d) != "settings");
     let reopened = open_settings(&mut shell);
     let (back, d) = shell.wait(SETTLE, |d| {
@@ -261,26 +301,7 @@ fn gpui_whats_new() {
             && d["shell"]["settings"]["page"]["releaseNotes"].is_null(),
         json!({ "releaseNotes": d["shell"]["settings"]["page"]["releaseNotes"] }),
     );
-
-    j.step("See all changes lists the seen notes in General once more");
     shell.chord("nav.back");
-    let (home, _) = shell.wait(SETTLE, |d| {
-        page(d) != "settings" && painted(d, "release-notes")
-    });
-    let clicked = shell.click(if more {
-        "release-notes-all"
-    } else {
-        "release-notes-dismiss"
-    });
-    let (closed, d) = shell.wait(SETTLE, |d| {
-        !painted(d, "release-notes")
-            && (!more || (page(d) == "settings" && painted(d, "settings-release-notes")))
-    });
-    j.guard(
-        "the card closes, and with more notes than it shows, General lists them all",
-        home && clicked && closed && notes(&d)["open"].is_null(),
-        json!({ "seenVersion": notes(&d)["seenVersion"] }),
-    );
 
     j.step("Help › What's new opens the tour's card with what shipped since the tour");
     let picked = help(&mut shell, "What's New", "help.whatsNew");
