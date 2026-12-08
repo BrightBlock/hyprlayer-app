@@ -121,14 +121,19 @@ impl General {
         self.ctx.nav.upgrade()?.read(cx).tour.clone()?.upgrade()
     }
 
+    /// This build's notes, unless the What's new card says them.
     fn release_notes(&self, cx: &App) -> Option<ReleaseNotes> {
-        self.tour(cx)?.read(cx).release_notes().cloned()
+        let tour = self.tour(cx)?;
+        let tour = tour.read(cx);
+        tour.release_notes()
+            .filter(|_| !tour.release_notes_card_says_it())
+            .cloned()
     }
 
     /// Kept for the whole visit, so counting the notes as seen hides them only on the next one.
     fn visit_notes(&mut self, cx: &mut Context<Self>) -> Option<ReleaseNotes> {
         let tour = self.tour(cx)?;
-        let entry = tour.read(cx).release_notes()?.clone();
+        let entry = self.release_notes(cx)?;
         if self.notes_shown.is_none() {
             self.notes_shown = Some(tour.read(cx).release_notes_in_settings(&entry));
             let seen = entry.clone();
@@ -287,7 +292,7 @@ impl Render for General {
             .gap(zpx(14.0))
             .when_some(error, |el, e| el.child(ui::note(e.message, true, cx)))
             .children(notes.map(|e| notes_card(&e, cx)))
-            .child(updates::card(&self.ctx.updates, cx))
+            .child(updates::card(&self.ctx.updates, &self.ctx.menus, cx))
             .child(self.hyprlayer.clone())
             .child(
                 ui::card(cx)

@@ -25,6 +25,7 @@ import {
   ensureAgent,
   onAgentTerminalBack,
   onAgentTerminalGone,
+  isExitHeld,
   resolveResume,
   setAgentBypass,
   type AgentLaunchSession,
@@ -143,7 +144,7 @@ export function AgentPtyTab({
     // A terminal can end both ways at once (its exit races a reconnect's check); it says so once.
     let exitShownFor: string | undefined;
     const showExited = (id: string) => {
-      if (disposed || exitShownFor === id) return;
+      if (disposed || exitShownFor === id || isExitHeld(id)) return;
       exitShownFor = id;
       eng.write("\r\n\x1b[2m[agent exited]\x1b[0m\r\n");
     };
@@ -153,7 +154,6 @@ export function AgentPtyTab({
       () => {
         if (idRef.current) showExited(idRef.current);
       },
-      undefined,
       setSizeOwner,
     );
     feed.next = spare?.next;

@@ -12,7 +12,7 @@
           "ok": true
         }
       ],
-      "step": "one agent is mid-turn and one idle when the server stops"
+      "step": "one agent is mid-turn and two idle, one never prompted, when the server stops"
     },
     {
       "guards": [
@@ -55,9 +55,40 @@
       "guards": [
         {
           "evidence": {
+            "busyProcesses": 1,
+            "live": true,
+            "nudged": false,
+            "onResume": true,
+            "resumed": 2
+          },
+          "guard": "only the idle agents are restarted, the prompted one on its conversation, with nothing typed into it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "fresh": true,
+            "live": true
+          },
+          "guard": "the never-prompted agent starts fresh under its own terminal id, with no --resume",
+          "ok": true
+        }
+      ],
+      "step": "the desktop that swapped the server restarts what was idle"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "gone": true
           },
           "guard": "a closed tab's agent is no longer listed as stopped",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "revived": 0
+          },
+          "guard": "a swap does not bring a closed tab's agent back",
           "ok": true
         }
       ],

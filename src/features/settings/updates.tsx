@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 
 import { CAN_SELF_INSTALL, useUpdate } from "@/lib/updater";
 import { SETTINGS_CARD_DESCRIPTION, SettingsCardTitle } from "@/components/SettingsCard";
-import { Button, Card, cx, ErrorNote, SegmentedControl, SettingRow } from "@/components/ui";
+import { Button, Card, cx, DropdownSelect, ErrorNote, SettingRow } from "@/components/ui";
 import { formatRelativeTime } from "@/lib/format";
 import { bundledReleaseNotes } from "@/lib/releaseNotes";
 import { compareVersions } from "@/lib/version";
-import { markReleaseNotesSeen, releaseNotesInSettings } from "@/lib/releaseNotesSeen";
+import { markReleaseNotesSeen, releaseNotesInSettings, useReleaseNotesStore } from "@/lib/releaseNotesSeen";
 import type { PackageCommands, ReleaseChannel, ReleaseNotes } from "@/lib/bindings";
 
 /** The lines to show when no manifest named the packages. From 0.10.0 their names change. */
@@ -22,7 +22,7 @@ function fallbackCommands(version: string): string[][] {
   ];
 }
 
-const CHANNELS: ReadonlyArray<{ value: ReleaseChannel; label: string }> = [
+const CHANNELS: { value: ReleaseChannel; label: string }[] = [
   { value: "stable", label: "Stable" },
   { value: "rc", label: "Dev" },
 ];
@@ -55,7 +55,9 @@ export function UpdatesCard() {
   const busy = installing !== null;
   // Snapshot at mount so marking it seen below doesn't hide it mid-visit.
   const [inSettings] = useState(() => current !== null && releaseNotesInSettings(current.version));
-  const showCurrent = !pendingVersion && current !== null && inSettings;
+  // The What's new card says the same thing: not both at once, nor after it was closed.
+  const cardSaysIt = useReleaseNotesStore((s) => s.open !== null || s.dismissed === current?.version);
+  const showCurrent = !pendingVersion && current !== null && inSettings && !cardSaysIt;
   const currentVersion = showCurrent ? current.version : null;
 
   useEffect(() => {
@@ -112,17 +114,19 @@ export function UpdatesCard() {
         <SettingRow
           title="Release channel"
           control={
-            <SegmentedControl
+            <DropdownSelect
               aria-label="Release channel"
+              className="min-w-32"
               value={channel}
               options={CHANNELS}
               disabled={busy}
-              onChange={(next) => void onChannel(next)}
+              onChange={(v) => {
+                const next = CHANNELS.find((c) => c.value === v);
+                if (next && next.value !== channel) void onChannel(next.value);
+              }}
             />
           }
-        >
-          Dev builds come first and may have rough edges. Saved for this device.
-        </SettingRow>
+        />
       </div>
 
       {pendingVersion && (

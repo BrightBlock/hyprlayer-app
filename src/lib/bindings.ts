@@ -258,6 +258,8 @@ export const commands = {
 	ptyAgentSetModel: (terminalId: string, model: string) => typedError<PtyControlOutcome, AppError>(__TAURI_INVOKE("pty_agent_set_model", { terminalId, model })),
 	/**  Restarts another session's agent in place; `false` when the server can't. */
 	restartPtyAgent: (terminalId: string) => typedError<boolean, AppError>(__TAURI_INVOKE("restart_pty_agent", { terminalId })),
+	/**  Restarts the agents a server swap ended while idle; returns the ones that came back. */
+	resumePtyAgents: (before: PtyAgent[]) => typedError<string[], AppError>(__TAURI_INVOKE("resume_pty_agents", { before })),
 	ptyAgentSetEffort: (terminalId: string, effort: string) => typedError<null, AppError>(__TAURI_INVOKE("pty_agent_set_effort", { terminalId, effort })),
 	ptyAgentSetPermissionMode: (terminalId: string, mode: string) => typedError<null, AppError>(__TAURI_INVOKE("pty_agent_set_permission_mode", { terminalId, mode })),
 	agentResize: (terminalId: string, cols: number, rows: number) => typedError<null, AppError>(__TAURI_INVOKE("agent_resize", { terminalId, cols, rows })),
@@ -438,6 +440,7 @@ export type ActiveSessionView = {
 	session: Session,
 	workstreamTitle: string,
 	projectPath: string,
+	backgroundPending: boolean,
 };
 
 export type AddReviewCommentRequest = {
@@ -1327,6 +1330,8 @@ export type HostActivity = {
 	serverRelease: string | null,
 	sessions: Session[],
 	runningScripts: string[],
+	ptyAgents: PtyAgent[],
+	goals: Goal[],
 };
 
 export type HostProbe = {

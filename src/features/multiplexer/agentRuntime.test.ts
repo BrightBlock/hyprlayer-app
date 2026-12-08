@@ -110,7 +110,16 @@ vi.mock("@/features/session/workstreamTabs", () => ({
   useWorkstreamTabsStore: { getState: () => ({ byWs: {} }) },
 }));
 
-const { closeAgent, ensureAgent, onAgentTerminalBack, onAgentTerminalGone, reconcileAgentTerminals } =
+const {
+  closeAgent,
+  ensureAgent,
+  holdExits,
+  isExitHeld,
+  onAgentTerminalBack,
+  onAgentTerminalGone,
+  reconcileAgentTerminals,
+  releaseExits,
+} =
   await import("./agentRuntime");
 const { ptyAgentBridge } = await import("./ptyAgentBridge");
 const { agentKey, useMultiplexerStore } = await import("./multiplexerStore");
@@ -253,6 +262,30 @@ describe("a server restart", () => {
     const launches = h.server.launches;
     expect((await ensureAgent(o))?.terminalId).toBe(id);
     expect(h.server.launches).toBe(launches);
+  });
+
+  it.each([
+    ["resumed", 1, 0],
+    ["not resumed", 0, 1],
+  ])("after a server swap, an agent that was %s starts its tab over or says it exited", async (what, backs, exits) => {
+    const o = opts(true);
+    const id = await launch(o);
+    holdExits([id]);
+    h.server.terminals.delete(id);
+    await reconcileAgentTerminals();
+    expect(isExitHeld(id)).toBe(true);
+    const gone = vi.fn();
+    const back = vi.fn();
+    const unsubGone = onAgentTerminalGone(o.workstreamId, 1, gone);
+    const unsubBack = onAgentTerminalBack(o.workstreamId, 1, back);
+
+    releaseExits(what === "resumed" ? [id] : []);
+    unsubGone();
+    unsubBack();
+
+    expect(isExitHeld(id)).toBe(false);
+    expect(back).toHaveBeenCalledTimes(backs);
+    expect(gone).toHaveBeenCalledTimes(exits);
   });
 
   it("never calls a live agent back", async () => {

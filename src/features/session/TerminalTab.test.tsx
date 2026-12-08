@@ -104,7 +104,6 @@ vi.mock("@/lib/terminal/terminalChrome", () => ({
 vi.mock("@/lib/terminal/terminalTheme", () => ({ xtermThemeFromCss: () => ({}) }));
 vi.mock("@/lib/appearance", () => ({ monoFontStack: () => "mono" }));
 vi.mock("@/lib/log", () => ({ log: { warn: () => {}, error: () => {}, info: () => {}, debug: () => {} } }));
-vi.mock("@/features/hosts/serverAutoUpdate", () => ({ noteActivity: () => {} }));
 
 globalThis.ResizeObserver = class {
   observe() {}

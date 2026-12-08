@@ -895,6 +895,7 @@ pub struct ActiveSessionView {
     pub session: Session,
     pub workstream_title: String,
     pub project_path: String,
+    pub background_pending: bool,
 }
 
 #[tauri::command]
@@ -911,6 +912,7 @@ pub async fn list_active_sessions(state: State<'_, AppState>) -> CmdResult<Vec<A
             workstream_title: a.workstream.title,
             project_path: a.workstream.project_path,
             session: a.session,
+            background_pending: a.background_pending,
         })
         .collect())
 }

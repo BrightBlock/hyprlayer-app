@@ -8,11 +8,12 @@ import { compareVersions } from "@/lib/version";
 export const RELEASE_NOTES_STORE_KEY = "hyprlayer:release-notes";
 
 type Persisted = { seenVersion: string | null };
-/** `reveal`: See all changes shows that version in Settings on its next visit even though it is seen. */
-type State = Persisted & { open: ReleaseNotes | null; reveal: string | null };
+/** `reveal`: See all changes shows that version in Settings on its next visit even though it is seen.
+ *  `dismissed`: the card was closed, so Settings doesn't list that version again this launch. */
+type State = Persisted & { open: ReleaseNotes | null; reveal: string | null; dismissed: string | null };
 
 export const useReleaseNotesStore = create<State>()(
-  persist((): State => ({ seenVersion: null, open: null, reveal: null }), {
+  persist((): State => ({ seenVersion: null, open: null, reveal: null, dismissed: null }), {
     name: RELEASE_NOTES_STORE_KEY,
     version: 1,
     storage: debouncedJSONStorage<Persisted>(),

@@ -1,14 +1,18 @@
 //! A PTY agent cut off mid-turn by a server restart comes back in its own tab: the next server
 //! relaunches it under the same terminal id on `--resume` of its own conversation, and nudges it
-//! to carry on. An idle one stays exited, listed as stopped for its spawner to resume.
+//! to carry on. An idle one stays exited, listed as stopped, until the desktop that swapped the
+//! server restarts it. One never prompted has no conversation yet, so that restart starts it
+//! fresh. `CLAUDE_CONFIG_DIR` is set, so conversations are found there and not under `~/.claude`.
 //!
 //! The harness is `agent_stub`'s PTY claude; nothing here covers the real binary.
 #![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts in a PTY
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hyprlayer_client::supervisor::resume_swapped_agents;
 use hyprlayer_core::claude::memory::project_key;
 use hyprlayer_core::models::PtyAgentState;
 use hyprlayer_e2e::agent_stub::{
@@ -25,7 +29,8 @@ const NUDGE: &str = "The hyprlayer server restarted and stopped this agent mid-t
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pty_restart_resume() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("CLAUDE_CONFIG_DIR", config_dir(&sandbox));
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("pty_restart_resume", &sandbox);
@@ -36,9 +41,12 @@ async fn pty_restart_resume() {
     let worktree = text(&view, "/item/worktreePath");
     set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
 
-    j.step("one agent is mid-turn and one idle when the server stops");
-    let busy = launch(&mut j, &sandbox, &client, &ws, &worktree, "$BUSY").await;
-    let idle = launch(&mut j, &sandbox, &client, &ws, &worktree, "$IDLE").await;
+    j.step("one agent is mid-turn and two idle, one never prompted, when the server stops");
+    let busy = launch(&mut j, &sandbox, &client, &ws, "$BUSY").await;
+    let idle = launch(&mut j, &sandbox, &client, &ws, "$IDLE").await;
+    let unprompted = launch(&mut j, &sandbox, &client, &ws, "$UNPROMPTED").await;
+    converse(&sandbox, &worktree, &busy.session);
+    converse(&sandbox, &worktree, &idle.session);
     type_line(&client, &busy.terminal, "hold").await;
     let working = eventually(IO, || {
         lines(&launch_log(&sandbox, &busy.terminal).join("hooks.log"))
@@ -47,6 +55,7 @@ async fn pty_restart_resume() {
     })
     .await
         && wait_state(&client, &busy.terminal, PtyAgentState::Working).await;
+    let before = client.list_pty_agents(None).await.expect("list_pty_agents");
     let stopped = server.shutdown(&client).await;
     j.guard(
         "the busy agent reports working, then the server stops cleanly",
@@ -102,6 +111,46 @@ async fn pty_restart_resume() {
         }),
     );
 
+    j.step("the desktop that swapped the server restarts what was idle");
+    let resumed = resume_swapped_agents(&client, &before)
+        .await
+        .expect("resume_swapped_agents");
+    let back = wait_listed(&client, &idle.terminal).await;
+    let fresh_back = wait_listed(&client, &unprompted.terminal).await;
+    let fresh_argv = lines(&launch_log(&sandbox, &unprompted.terminal).join("argv"));
+    let fresh = !fresh_argv.iter().any(|a| a == "--resume")
+        && fresh_argv
+            .windows(2)
+            .any(|w| w[0] == "--session-id" && w[1] == unprompted.session);
+    let idle_log = launch_log(&sandbox, &idle.terminal);
+    let on_resume = lines(&idle_log.join("argv"))
+        .windows(2)
+        .any(|w| w[0] == "--resume" && w[1] == idle.session);
+    let nudged = lines(&idle_log.join("stdin.log"))
+        .iter()
+        .any(|l| l.contains(NUDGE));
+    let busy_processes = holders(&busy.session);
+    let both_idle = resumed.len() == 2
+        && [&idle.terminal, &unprompted.terminal]
+            .iter()
+            .all(|id| resumed.contains(id));
+    j.guard(
+        "only the idle agents are restarted, the prompted one on its conversation, with nothing typed into it",
+        both_idle && back && on_resume && !nudged && busy_processes == 1,
+        json!({
+            "resumed": resumed.len(),
+            "live": back,
+            "onResume": on_resume,
+            "nudged": nudged,
+            "busyProcesses": busy_processes,
+        }),
+    );
+    j.guard(
+        "the never-prompted agent starts fresh under its own terminal id, with no --resume",
+        fresh_back && fresh,
+        json!({ "live": fresh_back, "fresh": fresh }),
+    );
+
     j.step("closing the idle agent's tab drops it for good");
     client
         .terminal_close(idle.terminal.clone())
@@ -117,6 +166,14 @@ async fn pty_restart_resume() {
         "a closed tab's agent is no longer listed as stopped",
         gone,
         json!({ "gone": gone }),
+    );
+    let revived = resume_swapped_agents(&client, &before)
+        .await
+        .expect("resume_swapped_agents");
+    j.guard(
+        "a swap does not bring a closed tab's agent back",
+        revived.is_empty(),
+        json!({ "revived": revived.len() }),
     );
 
     j.step("a second restart before the nudged turn ends resumes it once more, not twice");
@@ -143,13 +200,28 @@ struct Launched {
     session: String,
 }
 
-/// A fresh desktop launch, its conversation written where `claude --resume` finds it.
+fn config_dir(sandbox: &Sandbox) -> PathBuf {
+    sandbox.home.join("claude-config")
+}
+
+/// Writes the conversation where `claude --resume` finds it, as a first prompt would.
+fn converse(sandbox: &Sandbox, worktree: &str, session: &str) {
+    let transcripts = config_dir(sandbox).join("projects").join(project_key(
+        &dunce::canonicalize(worktree)
+            .expect("resolve the worktree")
+            .to_string_lossy(),
+    ));
+    std::fs::create_dir_all(&transcripts).expect("create the transcript dir");
+    std::fs::write(transcripts.join(format!("{session}.jsonl")), "{}\n")
+        .expect("write a transcript");
+}
+
+/// A fresh desktop launch.
 async fn launch(
     j: &mut Journey,
     sandbox: &Sandbox,
     client: &RpcClient,
     ws: &str,
-    worktree: &str,
     alias: &str,
 ) -> Launched {
     let (launched, _events) = launch_pty(client, ws, "claude-code").await;
@@ -157,14 +229,6 @@ async fn launch(
     let session = launched.provider_session_id.clone().unwrap_or_default();
     j.alias(&terminal, alias);
     j.alias(&session, format!("{alias}_SESSION"));
-    let transcripts = sandbox
-        .home
-        .join(".claude")
-        .join("projects")
-        .join(project_key(worktree));
-    std::fs::create_dir_all(&transcripts).expect("create the transcript dir");
-    std::fs::write(transcripts.join(format!("{session}.jsonl")), "{}\n")
-        .expect("write a transcript");
     appears(&launch_log(sandbox, &terminal).join("hooks.log")).await;
     wait_state(client, &terminal, PtyAgentState::Idle).await;
     Launched { terminal, session }

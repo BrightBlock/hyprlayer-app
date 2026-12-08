@@ -16,14 +16,6 @@ use crate::update::{Install, Updates};
 
 const ID: &str = "settings:updates";
 
-pub fn running(u: &Updates) -> String {
-    let current = &u.cfg.current;
-    match current.pre.is_empty() {
-        true => format!("Running {current}"),
-        false => format!("Running {current} (Dev)"),
-    }
-}
-
 pub fn status(u: &Updates) -> String {
     let text = match (&u.last_check, &u.offer) {
         _ if u.cfg.source.is_none() => "This build doesn’t check for updates.",
@@ -56,7 +48,6 @@ fn package(u: &Updates) -> Option<(&'static str, String)> {
 
 pub fn dump(u: &Updates) -> Value {
     json!({
-        "running": running(u),
         "status": status(u),
         "ahead": ahead(u),
         "package": package(u).map(|(name, switch)| json!({ "name": name, "switch": switch })),
@@ -115,7 +106,7 @@ fn retry(
         )
 }
 
-pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
+pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> impl IntoElement {
     let u = updates.read(cx);
     let t = tokens(cx);
     let source = u.cfg.source;
@@ -137,10 +128,15 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
             ReleaseChannel::Stable => "stable",
             ReleaseChannel::Rc => "rc",
         };
-        ui::segmented_with(
-            &format!("{ID}:channel"),
-            &[("stable", "Stable", busy), ("rc", "Dev", busy)],
+        ui::select(
+            format!("{ID}:channel"),
             value,
+            vec![
+                ui::Choice::new("stable", "Stable"),
+                ui::Choice::new("rc", "Dev"),
+            ],
+            busy,
+            menus,
             pick(move |v, _, cx| {
                 let channel = match v {
                     "rc" => ReleaseChannel::Rc,
@@ -150,23 +146,20 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
             }),
             cx,
         )
+        .w(zpx(140.0))
     };
+    // The card's own gap spaces this row, so it adds no padding.
     let channel_row = match (u.picks_channel(), package(u)) {
         (true, _) => Some(
-            ui::row(
-                "Release channel",
-                Some("Dev builds come first and may have rough edges. Saved for this device."),
-                channel,
-                cx,
-            )
-            .into_any_element(),
+            ui::row("Release channel", None, channel, cx)
+                .py_0()
+                .into_any_element(),
         ),
         (false, Some((name, switch))) => Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(zpx(8.0))
-                .py(zpx(14.0))
                 .child(
                     div()
                         .typed(Type::Body)
@@ -184,40 +177,39 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
     };
 
     let offer = u.offer.as_ref().map(|o| {
-        let action = match &o.action {
-            Action::SelfUpdate(_) => {
-                let label = match u.install {
-                    Install::Downloading => "Downloading…",
-                    Install::Installing => "Restarting…",
-                    _ => "Update & restart",
-                };
+        let install = matches!(o.action, Action::SelfUpdate(_)).then(|| {
+            let label = match u.install {
+                Install::Downloading => "Downloading…",
+                Install::Installing => "Restarting…",
+                _ => "Update & restart",
+            };
+            ui::primary(
+                format!("{ID}:install"),
+                label,
+                false,
+                busy,
+                on(Updates::install),
+                cx,
+            )
+        });
+        let steps = match &o.action {
+            Action::SelfUpdate(_) => None,
+            Action::Command { line, .. } => Some(
                 div()
                     .flex()
-                    .child(ui::primary(
-                        format!("{ID}:install"),
-                        label,
-                        false,
-                        busy,
-                        on(Updates::install),
+                    .flex_col()
+                    .gap(zpx(6.0))
+                    .child(ui::copy(
+                        match source {
+                            Some(InstallSource::Aur | InstallSource::AurRc) => {
+                                "Update it with your AUR helper:"
+                            }
+                            _ => "Install it with your package manager:",
+                        },
                         cx,
                     ))
-                    .into_any_element()
-            }
-            Action::Command { line, .. } => div()
-                .flex()
-                .flex_col()
-                .gap(zpx(6.0))
-                .child(ui::copy(
-                    match source {
-                        Some(InstallSource::Aur | InstallSource::AurRc) => {
-                            "Update it with your AUR helper:"
-                        }
-                        _ => "Install it with your package manager:",
-                    },
-                    cx,
-                ))
-                .child(command(&format!("{ID}:command"), line, cx))
-                .into_any_element(),
+                    .child(command(&format!("{ID}:command"), line, cx)),
+            ),
         };
         tracked(
             format!("{ID}:offer"),
@@ -232,14 +224,23 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
                 .bg(t.accent.opacity(0.1))
                 .child(
                     div()
-                        .typed(Type::Body)
-                        .text_color(t.ink)
-                        .child(format!("Version {} is available", o.version)),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(zpx(8.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .typed(Type::Body)
+                                .text_color(t.ink)
+                                .child(format!("Version {} is available", o.version)),
+                        )
+                        .children(install),
                 )
                 .when(!o.notes.trim().is_empty(), |el| {
                     el.child(ui::copy(o.notes.trim().to_string(), cx))
                 })
-                .child(action),
+                .children(steps),
         )
     });
 
@@ -285,7 +286,6 @@ pub fn card(updates: &Entity<Updates>, cx: &App) -> impl IntoElement {
                         ))
                     }),
             )
-            .child(ui::copy(running(u), cx))
             .children(channel_row)
             .children(ahead(u).map(|text| tracked(format!("{ID}:ahead"), ui::copy(text, cx))))
             .children(check_failed.map(|e| {

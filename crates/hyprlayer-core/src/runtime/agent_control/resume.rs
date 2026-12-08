@@ -107,7 +107,8 @@ pub(crate) enum ResumeCause {
     Restart,
     /// A spawner's message, delivered as the resumed agent's first turn.
     Message(String),
-    /// A person's Restart: no first turn, and the restart resume count starts over.
+    /// A person's Restart: no first turn, and the restart resume count starts over. With no
+    /// conversation to resume, the agent starts fresh.
     User,
 }
 
@@ -155,16 +156,20 @@ impl AgentControlService<'_> {
             .row(terminal_id)
             .await?
             .ok_or_else(|| denied("that agent keeps no conversation to restart"))?;
+        // A stopped agent's tab only says it exited, so a refusal says why on the desktops.
+        let stopped = self.runtime.pty_agents.snapshot(terminal_id).is_none();
+        let restarted = self.restart(terminal_id, row.clone()).await;
+        if let Some(e) = restarted.as_ref().err().filter(|_| stopped) {
+            notify_not_resumed(self.runtime, &row, &e.to_string(), None);
+        }
+        restarted
+    }
+
+    async fn restart(&self, terminal_id: &str, row: PtyAgentRow) -> Result<()> {
         if let Some(skip) = self.skip(&row, &ResumeCause::User).await? {
             return Err(denied(&format!(
                 "that agent cannot restart: {}",
                 skip.reason()
-            )));
-        }
-        if !self.on_disk(&row).await? {
-            return Err(denied(&format!(
-                "its conversation {} is no longer on disk",
-                row.provider_session_id.as_deref().unwrap_or_default()
             )));
         }
         self.end_running(terminal_id).await?;
@@ -198,6 +203,10 @@ impl AgentControlService<'_> {
                 &PtyAgentRow {
                     working: true,
                     resumes: 0,
+                    provider_session_id: row
+                        .provider_session_id
+                        .clone()
+                        .or_else(|| matches!(cause, ResumeCause::User).then(String::new)),
                     ..row.clone()
                 },
                 archived,
@@ -207,20 +216,22 @@ impl AgentControlService<'_> {
     }
 
     async fn on_disk(&self, row: &PtyAgentRow) -> Result<bool> {
+        let Some(session_id) = row.provider_session_id.clone() else {
+            return Ok(false);
+        };
         self.runtime
             .terminals()
             .session_exists(SessionExistsRequest {
                 workstream_id: row.workstream_id.clone(),
                 engine_id: row.engine_id.clone(),
-                session_id: row.provider_session_id.clone().unwrap_or_default(),
+                session_id,
             })
             .await
     }
 
     /// Launches a stored agent under its own id; the caller holds its resume lock.
     async fn relaunch(&self, row: PtyAgentRow, cause: ResumeCause) -> Result<Resumed> {
-        let terminal_id = row.terminal_id.as_str();
-        let sid = row.provider_session_id.clone().unwrap_or_default();
+        let user = matches!(cause, ResumeCause::User);
         let _slot = match &row.spawned_by {
             Some(parent) => Some(
                 self.admit_child(parent, "the agent that spawned it")
@@ -228,13 +239,24 @@ impl AgentControlService<'_> {
             ),
             None => None,
         };
-        if !self.on_disk(&row).await? {
-            self.runtime.pty_agents.forget(terminal_id);
+        let resume = self.on_disk(&row).await?;
+        if !resume && !user {
+            self.runtime.pty_agents.forget(&row.terminal_id);
             return Err(denied(&format!(
-                "its conversation {sid} is no longer on disk"
+                "its conversation {} is no longer on disk",
+                row.provider_session_id.as_deref().unwrap_or_default()
             )));
         }
-        let user = matches!(cause, ResumeCause::User);
+        // Only claude starts a new conversation under an id we name.
+        let session_id = row
+            .provider_session_id
+            .clone()
+            .filter(|_| resume || row.engine_id == "claude-code");
+        let row = PtyAgentRow {
+            provider_session_id: session_id.clone(),
+            ..row
+        };
+        let terminal_id = row.terminal_id.as_str();
         if !user {
             let (db, id) = (self.runtime.db.clone(), terminal_id.to_string());
             blocking(move || db.record_pty_resume(&id)).await?;
@@ -266,8 +288,8 @@ impl AgentControlService<'_> {
                 workstream_id: row.workstream_id.clone(),
                 engine_id: row.engine_id.clone(),
                 session: PtyLaunchSession {
-                    session_id: Some(sid),
-                    resume: true,
+                    session_id,
+                    resume,
                     permission_mode,
                     ..row.launch.clone()
                 },
@@ -288,7 +310,8 @@ impl AgentControlService<'_> {
             })
             .await?;
         tracing::info!(
-            "terminal {terminal_id}: resumed {} in place ({} of {MAX_PTY_RESUMES})",
+            "terminal {terminal_id}: {} {} in place ({} of {MAX_PTY_RESUMES})",
+            if resume { "resumed" } else { "started" },
             row.engine_id,
             row.resumes + 1
         );
@@ -398,10 +421,29 @@ async fn report_not_resumed(
     printed: Option<&str>,
 ) {
     let name = row.title.as_deref().unwrap_or(&row.engine_id);
-    tracing::warn!(
-        "terminal {}: not resumed after the server restart: {reason}",
-        row.terminal_id
+    notify_not_resumed(rt, row, reason, printed);
+    let Some(parent) = row.spawned_by.clone() else {
+        return;
+    };
+    let project = match rt.workstreams().find(&row.workstream_id).await {
+        Ok(ws) => ws.project_path,
+        Err(_) => return,
+    };
+    rt.agent_control().report_to(
+        parent,
+        project,
+        not_resumed_report(&row.terminal_id, name, reason, printed),
     );
+}
+
+fn notify_not_resumed(
+    rt: &HyprlayerRuntime,
+    row: &PtyAgentRow,
+    reason: &str,
+    printed: Option<&str>,
+) {
+    let name = row.title.as_deref().unwrap_or(&row.engine_id);
+    tracing::warn!("terminal {}: not resumed: {reason}", row.terminal_id);
     let _ = rt.events.send(RuntimeEvent::UiRequested {
         request: UiRequest::Notify {
             workstream_id: row.workstream_id.clone(),
@@ -415,18 +457,6 @@ async fn report_not_resumed(
             from_lead: false,
         },
     });
-    let Some(parent) = row.spawned_by.clone() else {
-        return;
-    };
-    let project = match rt.workstreams().find(&row.workstream_id).await {
-        Ok(ws) => ws.project_path,
-        Err(_) => return,
-    };
-    rt.agent_control().report_to(
-        parent,
-        project,
-        not_resumed_report(&row.terminal_id, name, reason, printed),
-    );
 }
 
 fn not_resumed_report(id: &str, name: &str, reason: &str, printed: Option<&str>) -> String {
@@ -605,7 +635,7 @@ mod tests {
 
         use super::super::super::test_runtime;
         use super::super::{ResumeCause, Resumed};
-        use crate::claude::memory::project_key;
+        use crate::claude::memory::{canonical, project_key};
         use crate::runtime::terminals::{CloseTerminalRequest, LaunchAgentRequest};
         use crate::runtime::HyprlayerRuntime;
         use crate::store::{NewWorkstream, PtyAgentRow, WorktreeMode};
@@ -661,11 +691,10 @@ mod tests {
                 })
                 .unwrap();
             let transcripts = rt
-                .environment
-                .home_dir
-                .join(".claude")
+                .paths
+                .claude_config_dir
                 .join("projects")
-                .join(project_key(&worktree));
+                .join(project_key(&canonical(Path::new(&worktree))));
             std::fs::create_dir_all(&transcripts).unwrap();
             std::fs::write(transcripts.join(format!("{SID}.jsonl")), "").unwrap();
             rt.db
@@ -776,6 +805,32 @@ mod tests {
             assert!(eventually(|| launches(root.path()).len() == 1).await);
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(launches(root.path()).len(), 1);
+            rt.shutdown().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_restart_resumes_under_the_claude_config_dir_or_starts_fresh() {
+            let root = tempfile::tempdir().unwrap();
+            let rt = test_runtime(root.path()).await;
+            assert_ne!(
+                rt.paths.claude_config_dir,
+                rt.environment.home_dir.join(".claude")
+            );
+            let id = stored_agent(&rt, root.path()).await;
+            let control = rt.agent_control();
+
+            control.restart_pty_agent(&id).await.unwrap();
+            assert!(eventually(|| launches(root.path()).len() == 1).await);
+
+            std::fs::remove_dir_all(rt.paths.claude_config_dir.join("projects")).unwrap();
+            control.restart_pty_agent(&id).await.unwrap();
+            assert!(eventually(|| launches(root.path()).len() == 2).await);
+
+            let argv = launches(root.path());
+            assert!(argv[0].contains(&format!("--resume {SID}")), "{argv:?}");
+            assert!(argv[1].contains(&format!("--session-id {SID}")), "{argv:?}");
+            assert!(!argv[1].contains("--resume"), "{argv:?}");
+            assert!(rt.pty_agents.snapshot(&id).is_some());
             rt.shutdown().await;
         }
 

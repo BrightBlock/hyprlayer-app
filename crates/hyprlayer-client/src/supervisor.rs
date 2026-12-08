@@ -7,6 +7,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use hyprlayer_core::models::goal::Goal;
+use hyprlayer_core::models::{PtyAgent, PtyAgentState};
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
 use hyprlayer_core::CoreError;
 use hyprlayer_core::{Session, SessionState};
@@ -873,6 +875,8 @@ pub struct HostActivity {
     pub server_release: Option<String>,
     pub sessions: Vec<Session>,
     pub running_scripts: Vec<String>,
+    pub pty_agents: Vec<PtyAgent>,
+    pub goals: Vec<Goal>,
 }
 
 /// What runs on a host whose server this app refuses, so the frontend can
@@ -887,12 +891,16 @@ pub async fn outdated_host_activity(
         let server_release = client.server_semver().map(str::to_string);
         let read = async {
             let active = client.list_active_sessions().await?;
-            Ok::<_, WireError>((active, client.list_running_scripts().await?))
+            let scripts = client.list_running_scripts().await?;
+            // A server too old to list these fails the whole read, so it is never updated unasked.
+            let ptys = client.list_pty_agents(None).await?;
+            let goals = client.list_goals(None, true).await?;
+            Ok::<_, WireError>((active, scripts, ptys, goals))
         }
         .await;
         drop(client);
         let _ = relay.child.kill().await;
-        let (active, running_scripts) = read.map_err(AppError::from)?;
+        let (active, running_scripts, pty_agents, goals) = read.map_err(AppError::from)?;
         let guess_working = !reports_working(server_release.as_deref());
         let sessions = active
             .into_iter()
@@ -900,6 +908,7 @@ pub async fn outdated_host_activity(
                 if guess_working {
                     active.session.working = active.session.state == SessionState::Running;
                 }
+                active.session.working |= active.background_pending;
                 active.session
             })
             .collect();
@@ -907,6 +916,8 @@ pub async fn outdated_host_activity(
             server_release,
             sessions,
             running_scripts,
+            pty_agents,
+            goals,
         })
     };
     tokio::time::timeout(REMOTE_CONNECT_DEADLINE, read)
@@ -920,6 +931,35 @@ pub async fn outdated_host_activity(
                 ),
             ))
         })
+}
+
+/// Restarts, on the server that replaced theirs, the agents that were idle in `before`, and
+/// returns their terminal ids. Mid-turn ones the new server resumes itself. One a person closed
+/// or that exited kept no conversation row, so the server refuses it and it stays stopped.
+pub async fn resume_swapped_agents(
+    client: &RpcClient,
+    before: &[PtyAgent],
+) -> Result<Vec<String>, AppError> {
+    if !client.server_features().pty_restart {
+        return Ok(Vec::new());
+    }
+    // A restart ends a running agent first, so one that is already back is left alone.
+    let live = client.list_pty_agents(None).await.map_err(AppError::from)?;
+    let ended = before.iter().filter(|a| {
+        a.hooked
+            && a.state == PtyAgentState::Idle
+            && live.iter().all(|now| now.terminal_id != a.terminal_id)
+    });
+    let mut resumed = Vec::new();
+    for agent in ended {
+        let id = agent.terminal_id.clone();
+        // server-compat: gated on pty_restart
+        match client.restart_pty_agent(id.clone()).await {
+            Ok(()) => resumed.push(id),
+            Err(e) => log::warn!("terminal {id}: not resumed after the server swap: {e:?}"),
+        }
+    }
+    Ok(resumed)
 }
 
 /// Servers before 0.8.5 send no `working`, so their idle live harness is

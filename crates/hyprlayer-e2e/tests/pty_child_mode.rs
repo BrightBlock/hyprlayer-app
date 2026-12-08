@@ -75,7 +75,11 @@ async fn pty_child_mode() {
         .home
         .join(".claude")
         .join("projects")
-        .join(project_key(&worktree));
+        .join(project_key(
+            &dunce::canonicalize(&worktree)
+                .expect("resolve the worktree")
+                .to_string_lossy(),
+        ));
     std::fs::create_dir_all(&transcripts).expect("create the transcript dir");
     std::fs::write(transcripts.join(format!("{session}.jsonl")), "{}\n")
         .expect("write a transcript");
