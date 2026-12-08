@@ -3,17 +3,19 @@
 #   scripts/desktop/publish.sh [--yes] [--rebuild] [--smoke] [--dry-run [--fixtures <dir>] [--sign-key <file>]]
 # --smoke install-tests the Linux packages in distro containers and the Windows installer on the Windows test
 # host before anything is published; a failure stops there and the re-run reuses the builds.
-# Builds all three platforms, minisigns the updater artifacts, pushes main and the tags, makes the GitHub
-# releases, then moves the update manifest, the cask, the AUR packages and, on a stable release whose
-# server is newer than theirs, the server's formula and AUR package. A step whose target is already
-# current changes nothing, so a failed publish is re-run as is; a build is reused while its source matches.
-# It asks once before its first push; --yes doesn't.
+# Builds all three platforms, minisigns the updater artifacts, builds the website with the new manifest, pushes
+# main and the tags, makes the GitHub releases, then pushes the website and waits for it to serve the manifest,
+# and moves the cask, the AUR packages and, on a stable release whose server is newer than theirs, the server's
+# formula and AUR package. A step whose target is already current changes nothing, so a failed publish is
+# re-run as is; a build is reused while its source matches.
+# It asks once before its first push; --yes doesn't, and is required when stdin is not a terminal.
 #
 # A real publish runs on the Mac. APPLE_SIGNING_IDENTITY, APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_PATH
-# and the updater key at TAURI_SIGNING_PRIVATE_KEY_PATH default to the release Mac's, as release-local.sh does.
+# and the updater key (TAURI_SIGNING_PRIVATE_KEY_PATH, or the key itself in TAURI_SIGNING_PRIVATE_KEY) default
+# to the release Mac's, as release-local.sh does.
 # The Windows build is Authenticode-signed when its six signing variables are set (docs/RELEASING.md), in a
 # dry run too, and left unsigned with a warning when none is.
-# --dry-run needs no tag, release credentials or network. It builds HEAD (ad hoc on macOS; elsewhere it reuses a
+# --dry-run needs no tag or release credentials. It builds HEAD (ad hoc on macOS; elsewhere it reuses a
 # macOS build) and works on scratch copies of the targets under target/desktop-release/publish/, printing
 # each push and upload it skips. --fixtures <dir> seeds those copies from <dir>/site, <dir>/tap and
 # <dir>/aur/<package>, and the published server sums from <dir>/server-sums.txt. --sign-key signs with a
@@ -47,7 +49,13 @@ while (($#)); do
   esac
 done
 ((DRY_RUN)) || [[ -z $FIXTURES && -z $SIGN_KEY ]] || die "--fixtures and --sign-key go with --dry-run"
+((DRY_RUN || ASSUME_YES)) || [[ -t 0 ]] || die "stdin is not a terminal, so nobody can confirm: pass --yes"
 
+# An ssh session on the Mac lacks Docker Desktop's bin dir, where its credential helper lives.
+DOCKER_BIN=/Applications/Docker.app/Contents/Resources/bin
+[[ "$(uname -s)" != Darwin || ! -d $DOCKER_BIN ]] || PATH="$DOCKER_BIN:$PATH"
+
+. scripts/desktop/site.sh
 . packaging/desktop/names.env
 V=scripts/desktop/version.sh
 VERSION="$("$V" current)"
@@ -59,7 +67,7 @@ WORK="$OUT/publish"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi | awk '{print $1}'; }
 
 # Every write to the world goes through here, so a dry run skips exactly these.
 send() {
@@ -78,9 +86,28 @@ git_commit() {
 }
 
 say "Publishing $PRODUCT_NAME $TAG$( ((IS_RC)) && echo " (release candidate)")$( ((DRY_RUN)) && echo ", dry run")"
-TOOLS=(git docker node pnpm)
+TOOLS=(git docker node npm pnpm)
 ((DRY_RUN)) || TOOLS+=(gh curl ssh ruby)
 for tool in "${TOOLS[@]}"; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
+
+# The updater key's text. A dry run takes only --sign-key. The signer refuses a key and a key path together,
+# so both variables leave the environment here and the signer alone gets the one chosen.
+KEY=''
+KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
+if ((DRY_RUN)); then
+  [[ -z $SIGN_KEY ]] || KEY="$(cat "$SIGN_KEY")" || die "cannot read $SIGN_KEY"
+elif [[ -z ${TAURI_SIGNING_PRIVATE_KEY_PATH:-} && -n ${TAURI_SIGNING_PRIVATE_KEY:-} ]]; then
+  # Tauri takes either the key or a path to it in this variable.
+  if [[ -f $TAURI_SIGNING_PRIVATE_KEY ]]; then KEY="$(cat "$TAURI_SIGNING_PRIVATE_KEY")"; else KEY="$TAURI_SIGNING_PRIVATE_KEY"; fi
+else
+  KEY_PATH="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.tauri/hyprlayer_updater.key}"
+  [[ -f $KEY_PATH ]] || die "no updater key at $KEY_PATH (set TAURI_SIGNING_PRIVATE_KEY_PATH or TAURI_SIGNING_PRIVATE_KEY)"
+  [[ -z ${TAURI_SIGNING_PRIVATE_KEY:-} ]] \
+    || warn "TAURI_SIGNING_PRIVATE_KEY_PATH and TAURI_SIGNING_PRIVATE_KEY are both set: signing with the file at the path"
+  KEY="$(cat "$KEY_PATH")" || die "cannot read $KEY_PATH"
+fi
+unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PATH TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+
 if ((DRY_RUN)); then
   [[ -z "$(git status --porcelain)" ]] \
     || warn "uncommitted changes: the Linux and Windows legs build HEAD, a macOS leg builds the working tree"
@@ -94,8 +121,6 @@ else
   git merge-base --is-ancestor origin/main HEAD \
     || die "origin/main has commits HEAD lacks: this release is stale, cut a new one"
   gh auth status >/dev/null 2>&1 || die "gh is not signed in: gh auth login"
-  SIGN_KEY="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.tauri/hyprlayer_updater.key}"
-  [[ -f $SIGN_KEY ]] || die "no updater key at $SIGN_KEY (set TAURI_SIGNING_PRIVATE_KEY_PATH)"
   # The release Mac's identity and notary key, as scripts/release-local.sh has them.
   export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:-Developer ID Application: JON TSIROS (V6KMPZJD7H)}"
   export APPLE_API_KEY="${APPLE_API_KEY:-JUMDZ7DQF5}"
@@ -187,24 +212,34 @@ done
 # sign <file>: its minisign signature, kept beside it per file and key so a re-run republishes the same one.
 sign() {
   local file=$1 source
-  if [[ -z $SIGN_KEY ]]; then echo "unsigned dry run"; return; fi
-  source="$(sha256 "$file") $(sha256 "$SIGN_KEY")"
+  if [[ -z $KEY ]]; then echo "unsigned dry run"; return; fi
+  source="$(sha256 "$file") $(printf '%s\n' "$KEY" | sha256)"
   if [[ ! -s $file.sig || "$(cat "$file.sig.source" 2>/dev/null)" != "$source" ]]; then
     rm -f "$file.sig"
-    # The signer refuses a key and a key path together, and the path may be exported.
-    env -u TAURI_SIGNING_PRIVATE_KEY_PATH TAURI_SIGNING_PRIVATE_KEY="$(cat "$SIGN_KEY")" \
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" \
+    # Exported in a subshell, not passed to env(1), so the key is in no argument list.
+    (
+      export TAURI_SIGNING_PRIVATE_KEY="$KEY" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$KEY_PASSWORD"
       pnpm exec tauri signer sign "$file" >/dev/null
+    )
     [[ -s $file.sig ]] || die "signing made no $file.sig"
     echo "$source" >"$file.sig.source"
   fi
   cat "$file.sig"
 }
-say "Signing the updater artifacts$( [[ -n $SIGN_KEY ]] || echo ": no --sign-key, so the manifest says unsigned")"
+say "Signing the updater artifacts$( [[ -n $KEY ]] || echo ": no --sign-key, so the manifest says unsigned")"
 TARBALL_SIG="$(sign "$TARBALL")"
 SETUP_SIG="$(sign "$SETUP")"
+# The minisign key id in a base64 minisign file: the apps' public key, or a signature.
+key_id() {
+  node -p 'Buffer.from(Buffer.from(process.argv[1], "base64").toString().split("\n")[1], "base64").subarray(2, 10).toString("hex")' "$1"
+}
+if ((DRY_RUN == 0)); then
+  PUBKEY="$(sed -nE 's/^pub const PUBKEY: &str = "(.*)";$/\1/p' crates/hyprlayer-client/src/update/mod.rs)"
+  [[ -n $PUBKEY && "$(key_id "$TARBALL_SIG")" == "$(key_id "$PUBKEY")" && "$(key_id "$SETUP_SIG")" == "$(key_id "$PUBKEY")" ]] \
+    || die "the updater key is not the one the apps trust, so none of them would install this: check TAURI_SIGNING_PRIVATE_KEY(_PATH)"
+fi
 ASSETS=("$DMG" "$TARBALL" "$SETUP" "$DEB" "$RPM")
-[[ -z $SIGN_KEY ]] || ASSETS+=("$TARBALL.sig" "$SETUP.sig")
+[[ -z $KEY ]] || ASSETS+=("$TARBALL.sig" "$SETUP.sig")
 for file in "${ASSETS[@]}"; do
   [[ "$(basename "$file")" =~ ^[A-Za-z0-9._+-]+$ ]] || die "$(basename "$file") is no plain ASCII asset name"
 done
@@ -218,6 +253,89 @@ if ((SMOKE)); then
   scripts/builders/smoke/windows.sh "${WIN_SMOKE[@]}" "$SETUP" "${SERVER_BINS[2]}" target/smoke/desktop-windows \
     || die "the Windows smoke test failed, or its host was unreachable or busy: nothing was published"
   ok "Smoke tests passed"
+fi
+
+gh_clone() { gh repo clone "$2" "$1" -- -q --depth 1; }
+aur_clone() { git clone -q "ssh://$AUR_SSH/$2.git" "$1" && git -C "$1" checkout -q -B master; }
+# checkout <name> <clone fn> <repo>: a working copy of a publish target at $WORK/<name>. A dry run starts
+# a scratch repo from the fixture of that name instead, so its diff is what a real run would push.
+checkout() {
+  local dir="$WORK/$1"
+  mkdir -p "$(dirname "$dir")"
+  if ((DRY_RUN == 0)); then "$2" "$dir" "$3"; return; fi
+  mkdir -p "$dir"
+  [[ -z $FIXTURES || ! -d $FIXTURES/$1 ]] || cp -R "$FIXTURES/$1/." "$dir/"
+  git -c init.defaultBranch=master -C "$dir" init -q
+  git -C "$dir" add -A
+  git_commit "$dir" -q --allow-empty -m "as published before $TAG"
+}
+# commit <dir> <message>: commits what changed in <dir>; false when nothing did.
+commit() {
+  local dir=$1 message=$2
+  git -C "$dir" add -A || die "git add failed in $dir"
+  if git -C "$dir" diff --cached --quiet; then ok "${dir#"$WORK"/} is already current"; return 1; fi
+  git_commit "$dir" -q -m "$message" || die "git commit failed in $dir"
+  ((DRY_RUN == 0)) || git -C "$dir" show --stat --format='  %s' HEAD | sed '/^$/d'
+}
+# commit_push <dir> <message> <push args…>: commits what changed in <dir> and pushes it; no change, no push.
+commit_push() {
+  local dir=$1 message=$2
+  shift 2
+  commit "$dir" "$message" || return 0
+  send git -C "$dir" push -q "$@"
+}
+# Whether server version <a> is above <b>; nothing published yet counts as below.
+newer() { [[ -z $2 || "$("$V" cmp "$1" "$2")" == 1 ]]; }
+
+BASE="https://github.com/$RELEASES_REPO/releases/download/$TAG"
+SERVER_BASE="https://github.com/$RELEASES_REPO/releases/download/$SERVER_TAG"
+
+# The website is made and built before anything is public, and pushed once the assets it names are up.
+MANIFEST="public/updates/$( ((IS_RC)) && echo rc.json || echo latest.json)"
+say "Update manifest $MANIFEST"
+checkout site gh_clone "$WEBSITE_REPO"
+SITE="$WORK/site"
+PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+if [[ -f $SITE/$MANIFEST ]]; then
+  LIVE="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "$SITE/$MANIFEST")"
+  "$V" check "$LIVE" 2>/dev/null || die "the live $MANIFEST serves '$LIVE', which is no x.y.z[-rc.N]"
+  case "$("$V" cmp "$VERSION" "$LIVE")" in
+    -1) die "the live $MANIFEST serves $LIVE, above $VERSION: a manifest never goes down" ;;
+    # A re-run keeps the first publish's date, so it changes nothing.
+    0) PUB_DATE="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).pub_date' "$SITE/$MANIFEST")" ;;
+  esac
+fi
+# Tauri's updater, which reads latest.json until its users move over, fails the whole manifest on any
+# platform without a signature string; the Linux keys are read for the notice and never installed.
+node -e '
+  const fs = require("fs");
+  const path = require("path");
+  const [file, version, pubDate, base, tarball, tarballSig, setup, setupSig, deb, rpm] = process.argv.slice(1);
+  const entry = JSON.parse(fs.readFileSync("changelog.json", "utf8")).versions.find((v) => v.version === version);
+  const notes = [entry.summary, (entry.notes ?? []).filter(Boolean).map((n) => `- ${n}`).join("\n")]
+    .filter(Boolean).join("\n\n");
+  const manifest = {
+    version,
+    notes,
+    pub_date: pubDate,
+    platforms: {
+      "darwin-aarch64": { signature: tarballSig, url: `${base}/${tarball}` },
+      "windows-x86_64": { signature: setupSig, url: `${base}/${setup}` },
+      "linux-x86_64-deb": { signature: "", url: `${base}/${deb}` },
+      "linux-x86_64-rpm": { signature: "", url: `${base}/${rpm}` },
+    },
+  };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
+' "$SITE/$MANIFEST" "$VERSION" "$PUB_DATE" "$BASE" "$(basename "$TARBALL")" "$TARBALL_SIG" \
+  "$(basename "$SETUP")" "$SETUP_SIG" "$(basename "$DEB")" "$(basename "$RPM")"
+cp changelog.json "$SITE/public/updates/changelog.json"
+SITE_CHANGED=0
+if commit "$SITE" "hyprlayer: $(basename "$MANIFEST") → $VERSION, and the changelog"; then SITE_CHANGED=1; fi
+if ((DRY_RUN)) && [[ ! -f $SITE/package.json ]]; then
+  warn "no website source in --fixtures <dir>/site: skipping the site build"
+else
+  site_build "$SITE"
 fi
 
 if ((DRY_RUN == 0 && ASSUME_YES == 0)); then
@@ -271,8 +389,6 @@ if ((SHIP_SERVER)); then
     -- "${SERVER_BINS[@]}" "$SUMS"
 fi
 
-BASE="https://github.com/$RELEASES_REPO/releases/download/$TAG"
-SERVER_BASE="https://github.com/$RELEASES_REPO/releases/download/$SERVER_TAG"
 say "Checking the published assets"
 for file in "${ASSETS[@]}"; do
   if ((DRY_RUN)); then send curl -fsI -L "$BASE/$(basename "$file")"; continue; fi
@@ -282,73 +398,14 @@ if ((SHIP_SERVER && !DRY_RUN)); then
   curl -fsI -L "$SERVER_BASE/hyprlayer-server-sha256sums.txt" >/dev/null || die "not reachable: $SERVER_BASE"
 fi
 
-gh_clone() { gh repo clone "$2" "$1" -- -q --depth 1; }
-aur_clone() { git clone -q "ssh://$AUR_SSH/$2.git" "$1" && git -C "$1" checkout -q -B master; }
-# checkout <name> <clone fn> <repo>: a working copy of a publish target at $WORK/<name>. A dry run starts
-# a scratch repo from the fixture of that name instead, so its diff is what a real run would push.
-checkout() {
-  local dir="$WORK/$1"
-  mkdir -p "$(dirname "$dir")"
-  if ((DRY_RUN == 0)); then "$2" "$dir" "$3"; return; fi
-  mkdir -p "$dir"
-  [[ -z $FIXTURES || ! -d $FIXTURES/$1 ]] || cp -R "$FIXTURES/$1/." "$dir/"
-  git -c init.defaultBranch=master -C "$dir" init -q
-  git -C "$dir" add -A
-  git_commit "$dir" -q --allow-empty -m "as published before $TAG"
-}
-# commit_push <dir> <message> <push args…>: commits what changed in <dir> and pushes it; no change, no push.
-commit_push() {
-  local dir=$1 message=$2
-  shift 2
-  git -C "$dir" add -A
-  if git -C "$dir" diff --cached --quiet; then ok "${dir#"$WORK"/} is already current"; return; fi
-  git_commit "$dir" -q -m "$message"
-  ((DRY_RUN == 0)) || git -C "$dir" show --stat --format='  %s' HEAD | sed '/^$/d'
-  send git -C "$dir" push -q "$@"
-}
-# Whether server version <a> is above <b>; nothing published yet counts as below.
-newer() { [[ -z $2 || "$("$V" cmp "$1" "$2")" == 1 ]]; }
-
-MANIFEST="public/updates/$( ((IS_RC)) && echo rc.json || echo latest.json)"
-say "Update manifest $MANIFEST"
-checkout site gh_clone "$WEBSITE_REPO"
-SITE="$WORK/site"
-PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-if [[ -f $SITE/$MANIFEST ]]; then
-  LIVE="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "$SITE/$MANIFEST")"
-  "$V" check "$LIVE" 2>/dev/null || die "the live $MANIFEST serves '$LIVE', which is no x.y.z[-rc.N]"
-  case "$("$V" cmp "$VERSION" "$LIVE")" in
-    -1) die "the live $MANIFEST serves $LIVE, above $VERSION: a manifest never goes down" ;;
-    # A re-run keeps the first publish's date, so it changes nothing.
-    0) PUB_DATE="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).pub_date' "$SITE/$MANIFEST")" ;;
-  esac
+say "Pushing the website"
+if ((SITE_CHANGED)); then
+  send git -C "$SITE" push -q origin HEAD \
+    || die "the website push failed (it may have moved since it was cloned): re-run publish"
 fi
-# Tauri's updater, which reads latest.json until its users move over, fails the whole manifest on any
-# platform without a signature string; the Linux keys are read for the notice and never installed.
-node -e '
-  const fs = require("fs");
-  const path = require("path");
-  const [file, version, pubDate, base, tarball, tarballSig, setup, setupSig, deb, rpm] = process.argv.slice(1);
-  const entry = JSON.parse(fs.readFileSync("changelog.json", "utf8")).versions.find((v) => v.version === version);
-  const notes = [entry.summary, (entry.notes ?? []).filter(Boolean).map((n) => `- ${n}`).join("\n")]
-    .filter(Boolean).join("\n\n");
-  const manifest = {
-    version,
-    notes,
-    pub_date: pubDate,
-    platforms: {
-      "darwin-aarch64": { signature: tarballSig, url: `${base}/${tarball}` },
-      "windows-x86_64": { signature: setupSig, url: `${base}/${setup}` },
-      "linux-x86_64-deb": { signature: "", url: `${base}/${deb}` },
-      "linux-x86_64-rpm": { signature: "", url: `${base}/${rpm}` },
-    },
-  };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
-' "$SITE/$MANIFEST" "$VERSION" "$PUB_DATE" "$BASE" "$(basename "$TARBALL")" "$TARBALL_SIG" \
-  "$(basename "$SETUP")" "$SETUP_SIG" "$(basename "$DEB")" "$(basename "$RPM")"
-cp changelog.json "$SITE/public/updates/changelog.json"
-commit_push "$SITE" "hyprlayer: $(basename "$MANIFEST") → $VERSION, and the changelog" origin HEAD
+LIVE_URL="$(update_base)$(basename "$MANIFEST")"
+[[ $LIVE_URL == https://* ]] || die "no DEFAULT_BASE in crates/hyprlayer-client/src/update/mod.rs"
+if ((DRY_RUN)); then send curl -fsSL "$LIVE_URL"; else site_wait_live "$LIVE_URL" "$VERSION"; fi
 
 # The server's own packages, from the sums its release published: never from this build's bytes.
 published_sums() {

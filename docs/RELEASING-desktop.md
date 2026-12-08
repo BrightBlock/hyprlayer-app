@@ -75,7 +75,8 @@ scripts/desktop/release.sh --yes rc
 scripts/desktop/publish.sh --yes
 ```
 
-`--yes`, or stdin that is not a terminal, cuts without stopping, so **the changelog entry is AI-written and
+`publish.sh` asks before its first push, so with stdin that is not a terminal it stops at once without
+`--yes`. For `release.sh`, `--yes`, or stdin that is not a terminal, cuts without stopping, so **the changelog entry is AI-written and
 nobody reviews it before it ships**. The log prints the entry. An entry you already wrote is used as it is.
 If `claude` is missing, fails, times out or returns an unusable reply, the cut stops and `changelog.json`
 is left alone. The CLI has to be signed in where the script runs. The model is `sonnet`; `CHANGELOG_MODEL`
@@ -115,22 +116,25 @@ build at hand, so a stable release whose server first shipped in an rc points at
 1. builds the Linux and Windows legs in their containers from `git archive HEAD`, and the macOS leg here,
    Developer ID signed, with the app and the dmg each notarized and stapled
    (`scripts/desktop/build-{linux,windows,macos}.sh`);
-2. minisigns the updater tarball and the setup exe with `pnpm exec tauri signer sign`;
-3. pushes main, the tag and a new `server-v` tag;
-4. creates the GitHub release (`--prerelease` for an rc), and the server's when it is new;
-5. checks every asset URL;
-6. writes `updates/latest.json` or `updates/rc.json` and copies `changelog.json` to the website;
-7. on a stable release, renders the cask and moves the server's formula when its server is newer;
-8. pushes the AUR packages: an rc goes to `hyprlayer-desktop-rc-bin`, a stable release to both, plus
+2. minisigns the updater tarball and the setup exe with `pnpm exec tauri signer sign`, and stops if the
+   key is not the one the apps trust;
+3. writes `updates/latest.json` or `updates/rc.json` and `changelog.json` into a clone of the website, and
+   builds the site with them;
+4. pushes main, the tag and a new `server-v` tag;
+5. creates the GitHub release (`--prerelease` for an rc), and the server's when it is new;
+6. checks every asset URL;
+7. pushes the website, then waits for the live manifest to serve the new version;
+8. on a stable release, renders the cask and moves the server's formula when its server is newer;
+9. pushes the AUR packages: an rc goes to `hyprlayer-desktop-rc-bin`, a stable release to both, plus
    `hyprlayer-server-bin` when its server is newer.
 
-It needs Docker, gh signed in, the AUR ssh key loaded, and:
+It needs Docker, Node with npm, gh signed in, the AUR ssh key loaded, and:
 
 | Variable | What |
 | --- | --- |
 | `APPLE_SIGNING_IDENTITY` | the Developer ID Application identity `release-local.sh` uses |
 | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH` | the notary API key |
-| `TAURI_SIGNING_PRIVATE_KEY_PATH` | the updater key, `~/.tauri/hyprlayer_updater.key` by default |
+| `TAURI_SIGNING_PRIVATE_KEY_PATH` or `TAURI_SIGNING_PRIVATE_KEY` | the updater key, as a file or as its text; `~/.tauri/hyprlayer_updater.key` by default, and the path wins when both are set |
 | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `HYPRLAYER_SIGNING_ENDPOINT`, `HYPRLAYER_SIGNING_ACCOUNT`, `HYPRLAYER_SIGNING_PROFILE` | optional: all six Authenticode-sign the Windows build, none leaves it unsigned with a warning ([setup](RELEASING.md#windows-authenticode-through-azure-artifact-signing)) |
 
 Each step leaves a target that is already current alone. A build is reused while
@@ -144,21 +148,40 @@ The manifest's platforms are `darwin-aarch64` and `windows-x86_64` with their si
 carry an empty `signature`: Tauri's updater rejects a whole manifest with any platform lacking one, and
 Tauri builds read `latest.json` until their users move over.
 
+On macOS, `publish.sh` adds Docker Desktop's bin directory to `PATH`, since an ssh session lacks it and
+Docker then cannot find its credential helper.
+
+### The website
+
+The website is a separate repo that Vercel builds on every push, so a build that fails there means the new
+manifest never deploys. `publish.sh` therefore builds the commit it is about to push (`npm run build`, after
+`npm ci` when the lockfile or Node changed) before anything is public, and stops with the build's last lines
+if it fails. The build runs in `~/.cache/hyprlayer-release/site` (under `XDG_CACHE_HOME` when set), which
+keeps `node_modules` between runs.
+
+After the push it polls the manifest the apps read (`DEFAULT_BASE` in
+`crates/hyprlayer-client/src/update/mod.rs`) for five minutes (`HYPRLAYER_DEPLOY_TIMEOUT`, in seconds).
+If the new version never appears it stops with "the website didn't deploy: check Vercel". Fix the
+deployment, then re-run `publish.sh`: it picks up where it stopped. `scripts/desktop/site.test.sh` checks
+both steps.
+
 ### Rehearsing
 
 ```sh
 scripts/desktop/publish.sh --dry-run [--fixtures <dir>] [--sign-key <throwaway key>]
 ```
 
-A dry run needs no tag, release credentials or network (with the Windows signing variables set, it does
-sign the Windows build). It builds HEAD (ad hoc on macOS; on Linux it needs a
+A dry run needs no tag or release credentials (with the Windows signing variables set, it does
+sign the Windows build). It needs the network only for what is not cached yet, such as the website's
+dependencies. It builds HEAD (ad hoc on macOS; on Linux it needs a
 macOS build of the same tree already in `target/desktop-release/macos`) and runs every step against
 scratch copies of the website, tap and AUR repos under `target/desktop-release/publish/`, printing each
 push, upload and URL check it skips. Each copy is a git repo whose last commit is what a real run would
 push. `--fixtures <dir>` seeds them from `<dir>/site`, `<dir>/tap` and `<dir>/aur/<package>`, and the
 server's published checksums from `<dir>/server-sums.txt`. `--sign-key` signs with a throwaway key
 (`pnpm exec tauri signer generate`); without it the manifest says `unsigned dry run`. A dry run never
-reads the release key.
+reads the release key. The website is built only when `<dir>/site` holds its source; copy a clone of it
+there.
 
 ### Smoke tests
 
