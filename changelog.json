@@ -2,7 +2,7 @@
   "versions": [
     {
       "version": "0.9.4",
-      "date": "2026-12-07",
+      "date": "2026-12-08",
       "summary": "Adds a Dev release channel, a codex Lead Engineer and Lead fixes.",
       "notes": [
         "Settings > General > Updates has a new Release channel picker: Stable or Dev. Dev builds come first and may have rough edges. Leaving Dev never installs an older version.",

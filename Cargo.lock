@@ -4046,7 +4046,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-app"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4119,7 +4119,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-core"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -4234,7 +4234,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-models"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -4243,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-proto"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "serde",
  "serde_json",
