@@ -13,6 +13,7 @@ pub mod error;
 pub mod events;
 pub mod features;
 pub mod format;
+pub mod idle;
 pub mod io;
 pub mod keymap;
 pub mod logging;

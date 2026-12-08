@@ -328,6 +328,27 @@ fn gpui_session_followups() {
         json!({ "bars": bars.map(size), "gap": gap, "preview": preview, "recalled": recalled.0, "back": back }),
     );
 
+    j.step("ten seconds without input and the composer's caret stops blinking; the pointer or a key sets it blinking again");
+    shell.set_active(true);
+    let blinks = |d: &Value| d["caretBlinks"] == json!(true);
+    let rests = |shell: &mut Shell| shell.wait(Duration::from_secs(20), |d| !blinks(d)).0;
+    let first = rests(&mut shell);
+    let corner = shell
+        .bounds_of("history:bar:0")
+        .expect("the history bar is painted")
+        .center();
+    shell.move_to(corner);
+    let pointer = blinks(&shell.dump());
+    let second = rests(&mut shell);
+    shell.key("f12");
+    let key = blinks(&shell.dump());
+    shell.set_active(false);
+    j.guard(
+        "the idle caret holds steady, and the pointer and a key each set it blinking",
+        first && pointer && second && key,
+        json!({ "rested": first && second, "pointer": pointer, "key": key }),
+    );
+
     j.step("a send queued behind a held turn, and a draft typed just before quitting, survive a relaunch");
     goal_stub::control(&sandbox, "hold", "3");
     shell.key("enter");
