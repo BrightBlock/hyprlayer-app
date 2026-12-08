@@ -26,13 +26,14 @@ case ${1:-} in
   shot)
     png=${2:?png}
     name="$(basename "$png" .png)"
-    mac_ssh "cd $LIVE_MAC_WORK/shots && rm -f $name.png $name-*.png $name.none && touch $name.request"
+    mac_ssh "cd $LIVE_MAC_WORK/shots && rm -f $name.png $name.none && find . -name '$name-*.png' -delete && touch $name.request"
     for _ in $(seq 30); do
       mac_ssh "test -e $LIVE_MAC_WORK/shots/$name.png -o -e $LIVE_MAC_WORK/shots/$name.none" && break
       sleep 1
     done
     mkdir -p "$(dirname "$png")"
-    mac_scp "hl-live-mac:$LIVE_MAC_WORK/shots/$name.png" "$png" || die "no capture: is capture.sh running on the Mac?"
+    mac_scp "hl-live-mac:$LIVE_MAC_WORK/shots/$name.png" "$png" ||
+      die "no capture: $(mac_ssh "cat $LIVE_MAC_WORK/shots/$name.none 2>/dev/null" || echo "is capture.sh running on the Mac?")"
     echo "$png"
     ;;
   collect)

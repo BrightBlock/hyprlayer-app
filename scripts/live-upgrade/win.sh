@@ -43,8 +43,11 @@ case ${1:-} in
     task install "$DIR\\$(basename "${setup[0]}")" /P "${3:-1}"
     ;;
   launch)
-    win_ps /dev/stdin "Base=$LIVE_BASE/" <<'EOF'
+    win_ps /dev/stdin "Base=$LIVE_BASE/" "Scratch=${HL_LIVE_CONFIG_DIR:-}" <<'EOF'
 [Environment]::SetEnvironmentVariable('HYPRLAYER_UPDATE_BASE', $Base, 'User')
+$now = [Environment]::GetEnvironmentVariable('CLAUDE_CONFIG_DIR', 'User')
+if ($Scratch) { [Environment]::SetEnvironmentVariable('CLAUDE_CONFIG_DIR', 'C:\hl-live\claude-config', 'User') }
+elseif ($now -like 'C:\hl-live\*') { [Environment]::SetEnvironmentVariable('CLAUDE_CONFIG_DIR', $null, 'User') }
 EOF
     # Through the shell and its Start menu shortcut, as a person opens it.
     task launch explorer.exe "\"$(win_ssh 'cmd /c echo %APPDATA%' | tr -d '\r"')\\Microsoft\\Windows\\Start Menu\\Programs\\Hyprlayer.lnk\""
@@ -70,7 +73,7 @@ EOF
   agent-build)
     prepare
     win_scp "$LIVE_DIR/win/fake-claude.cs" hl-live-win:C:/hl-live/fake-claude.cs
-    win_ssh 'cmd /c "del /q C:\hl-live\fake-claude.log 2>nul & C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /r:System.Web.Extensions.dll /out:C:\hl-live\fake-claude.exe C:\hl-live\fake-claude.cs"'
+    win_ssh 'cmd /c "del /q C:\hl-live\fake-claude.log C:\hl-live\fake-claude-*.history 2>nul & C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /r:System.Web.Extensions.dll /out:C:\hl-live\fake-claude.exe C:\hl-live\fake-claude.cs"'
     ;;
   agents) win_ps "$LIVE_DIR/win/agent-status.ps1" ;;
   collect)

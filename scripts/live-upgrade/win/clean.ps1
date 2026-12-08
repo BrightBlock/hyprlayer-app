@@ -29,6 +29,13 @@ $paths = @(
 )
 foreach ($p in $paths) { if (Test-Path $p) { Remove-Item $p -Recurse -Force; "removed $p" } }
 [Environment]::SetEnvironmentVariable('HYPRLAYER_UPDATE_BASE', $null, 'User')
+# Only the harness's own scratch value, never one the account's owner set.
+if ([Environment]::GetEnvironmentVariable('CLAUDE_CONFIG_DIR', 'User') -like 'C:\hl-live\*') {
+  [Environment]::SetEnvironmentVariable('CLAUDE_CONFIG_DIR', $null, 'User')
+}
+# The stand-in's transcripts for the seeded repo, and nothing else under .claude.
+$transcripts = "$env:USERPROFILE\.claude\projects\C--hl-live-seed-repo"
+if (Test-Path $transcripts) { Remove-Item $transcripts -Recurse -Force; "removed $transcripts" }
 $left = @($paths | Where-Object { Test-Path $_ })
 if ($left) { throw "still there: $left" }
 'clean'

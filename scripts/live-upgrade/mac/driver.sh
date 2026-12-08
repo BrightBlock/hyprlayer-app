@@ -52,6 +52,11 @@ case $verb in
   launch)
     base=$1
     open -n --env "HOME=$test_home" --env "CFFIXED_USER_HOME=$test_home" --env "HYPRLAYER_UPDATE_BASE=$base" "$app"
+    # Checks run right after a launch, so it returns once the app has its server.
+    for _ in $(seq 30); do
+      [[ -n "$(server_pids)" ]] && break
+      sleep 1
+    done
     ;;
   quit) stop_pids app_pids ;;
   stop-server) stop_pids server_pids ;;

@@ -22,16 +22,17 @@ static class FakeClaude {
   static int Main(string[] args) {
     if (args.Length > 0 && args[0] == "--version") { Console.WriteLine("2.1.334 (Claude Code)"); return 0; }
     string session = "", settings = "", output = "";
-    bool stream = false;
+    bool stream = false, resume = false;
     for (int i = 0; i + 1 < args.Length; i++) {
       if (args[i] == "--session-id" || args[i] == "--resume") session = args[i + 1];
+      if (args[i] == "--resume") resume = true;
       if (args[i] == "--settings") settings = args[i + 1];
       if (args[i] == "--input-format") stream = true;
       if (args[i] == "--output-format") output = args[i + 1];
     }
     if (output == "json") { Console.WriteLine("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Live upgrade\"}"); return 0; }
     Console.OutputEncoding = new UTF8Encoding(false);
-    if (stream) Composer(session); else Terminal(session, settings);
+    if (stream) Composer(session); else Terminal(session, settings, resume);
     return 0;
   }
 
@@ -58,14 +59,21 @@ static class FakeClaude {
     Log("composer", "stdin-closed");
   }
 
-  static void Terminal(string session, string settingsPath) {
+  static void Terminal(string session, string settingsPath, bool resume) {
+    Log("terminal", (resume ? "resume " : "start ") + session);
     var settings = File.Exists(settingsPath) ? Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(settingsPath)) : null;
-    Console.Write("\x1b[2J\x1b[H\r\nType a prompt and press Enter.\r\n> ");
+    var history = @"C:\hl-live\fake-claude-" + session + ".history";
+    Console.Write("\x1b[2J\x1b[H\r\n");
+    if (resume && File.Exists(history)) Console.Write("Resumed this conversation:\r\n" + File.ReadAllText(history));
+    Console.Write("Type a prompt and press Enter.\r\n> ");
     Hook(settings, "SessionStart", session);
     string line;
     while ((line = Console.ReadLine()) != null) {
+      Log("terminal", "input " + line.Length + " chars");
       if (line.Trim().Length == 0) continue;
       Log("terminal", "turn-start");
+      File.AppendAllText(history, "> " + line + "\r\n");
+      Transcript(session, line);
       Hook(settings, "UserPromptSubmit", session);
       for (int s = 1; s <= TurnSeconds; s++) {
         Console.Write("\r\nworking " + s + "s");
@@ -73,10 +81,25 @@ static class FakeClaude {
         Thread.Sleep(1000);
       }
       Console.Write("\r\nLIVE_TURN_DONE\r\n> ");
+      File.AppendAllText(history, "LIVE_TURN_DONE\r\n");
       Hook(settings, "Stop", session);
       Log("terminal", "turn-done");
     }
     Log("terminal", "stdin-closed");
+  }
+
+  // The app resumes only a conversation whose transcript is where Claude Code keeps it. Written only for the
+  // seeded repo, into the default config dir or the harness's scratch one.
+  static void Transcript(string session, string prompt) {
+    const string repo = @"C:\hl-live\seed\repo";
+    if (!string.Equals(Environment.CurrentDirectory, repo, StringComparison.OrdinalIgnoreCase)) return;
+    var config = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+    if (config == null) config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+    else if (!config.StartsWith(@"C:\hl-live\")) return;
+    var dir = Path.Combine(config, "projects", "C--hl-live-seed-repo");
+    Directory.CreateDirectory(dir);
+    Log("terminal", "transcript in " + dir);
+    File.AppendAllText(Path.Combine(dir, session + ".jsonl"), Json.Serialize(new { type = "user", sessionId = session, message = new { role = "user", content = prompt } }) + "\n");
   }
 
   // The app writes each hook as: '<program>' hook claude <Event>

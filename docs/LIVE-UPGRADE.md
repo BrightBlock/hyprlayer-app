@@ -71,7 +71,7 @@ Updater signatures are made on the Mac with the release's key, so the apps' buil
 State lives in `$HL_LIVE_ROOT` (`~/.cache/hl-live-upgrade`): artifacts, what staging serves, and
 `results/<mac|win>/<step>/` with the snapshot, screenshots, new log lines and `check.json`. Take a
 screenshot at each visible state (`mac.sh shot` and `win.sh shot` write a png where you say). On the Mac,
-leave `bash ~/.cache/hl-run/live-upgrade/harness/capture.sh` running in a Terminal.
+leave `bash ~/.cache/hl-run/live-upgrade/harness/capture.sh` running in a Terminal on the Mac itself. An ssh session cannot record the screen, and the script says so.
 
 `<p>` is `mac` or `win`, and `<p>.sh` its driver.
 
@@ -121,14 +121,23 @@ agent is working. A plain terminal that is running a command does not count: swa
 
 `win.sh agent-build` builds a `claude` stand-in whose turn takes 150 seconds. Seed with
 `HL_LIVE_CLAUDE='C:\hl-live\fake-claude.exe' seed.sh win profile`, so only the test profile uses it. Add `HL_LIVE_PTY=1`
-for the terminal-agent run: it turns on multiplexer mode and points the Claude Code engine at the stand-in. Run the two
-kinds of agent separately, because a busy composer session would keep the server up for a terminal agent too:
+to `seed.sh` for the terminal-agent run: it turns on multiplexer mode and points the Claude Code engine at the
+stand-in.
+
+An auto-resume needs the conversation's transcript, so the stand-in writes one for the seeded repo, in
+`%USERPROFILE%\.claude\projects\C--hl-live-seed-repo`. `win.sh clean` deletes that folder and touches nothing else
+under `.claude`. Run the terminal agent a second time with `HL_LIVE_CONFIG_DIR=1 win.sh launch`, which points
+`CLAUDE_CONFIG_DIR` at a scratch folder: the resume must work there too. A launch without it removes the variable.
+
+Run the two kinds of agent separately, because a busy composer session would keep the server up for a terminal agent
+too:
 
 1. Send a message in a composer session, then update from Settings.
 2. From a clean machine, start a Claude terminal agent, send it a prompt, then update from Settings.
 
 Run `win.sh agents` before the update, after the relaunch and after the turn. A run passes when the server and
-stand-in PIDs stay the same, the relaunched app shows the agent working, and the turn finishes. After the first run,
+stand-in PIDs stay the same, the relaunched app shows the agent working, and the turn finishes. A terminal agent must
+then be resumed on the same conversation once the server is swapped, with nothing typed into it. After the first run,
 close the app: the server must keep running.
 
 ## What is checked

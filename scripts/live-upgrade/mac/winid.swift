@@ -1,6 +1,13 @@
 // winid <pid>…: the on-screen window ids of those processes, largest first.
+// winid --allowed: exits 0 if this session may record the screen; otherwise asks macOS to prompt and exits 1.
 import CoreGraphics
 import Foundation
+
+if CommandLine.arguments.dropFirst().first == "--allowed" {
+    if CGPreflightScreenCaptureAccess() { exit(0) }
+    CGRequestScreenCaptureAccess()
+    exit(1)
+}
 
 let pids = Set(CommandLine.arguments.dropFirst().compactMap { Int($0) })
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)

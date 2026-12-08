@@ -14,7 +14,10 @@ const platform = (name, dir, file) => {
   return [[name, { signature: readFileSync(`${file}.sig`, "utf8").trim(), url: `${base}/artifacts/${dir}/${basename(file)}` }]];
 };
 
-const notes = `Live upgrade test build ${version}.`;
+// The summary and the bullet differ, and name the version, so an update offer reads clearly on screen.
+const kind = channel === "rc" ? "Dev" : "Stable";
+const notes = `Test ${version}: ${kind} build`;
+const bullet = `Staging only: ${version} changes nothing a user would see.`;
 writeFileSync(
   join(serve, `${channel}.json`),
   JSON.stringify(
@@ -36,7 +39,7 @@ writeFileSync(
 
 const changelogPath = join(serve, "changelog.json");
 const versions = existsSync(changelogPath) ? JSON.parse(readFileSync(changelogPath, "utf8")).versions : [];
-const entry = { version, date: new Date().toISOString().slice(0, 10), summary: notes, notes: [notes] };
+const entry = { version, date: new Date().toISOString().slice(0, 10), summary: notes, notes: [bullet] };
 writeFileSync(
   changelogPath,
   JSON.stringify({ versions: [entry, ...versions.filter((v) => v.version !== version)] }, null, 2) + "\n",
