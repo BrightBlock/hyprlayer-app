@@ -31,6 +31,16 @@ const patched = {
   "package.json": () => json((pkg) => (pkg.version = version)),
   "crates/hyprlayer-desktop/Cargo.toml": () => must(/^version = ".*"$/m, `version = "${version}"`),
   "Cargo.lock": () => must(/(name = "hyprlayer-desktop"\nversion = )".*"/, `$1"${version}"`),
+  // A real release has its own entry; without one the app shows no release notes at all.
+  "changelog.json": () =>
+    json((log) =>
+      log.versions.unshift({
+        version,
+        date: new Date().toISOString().slice(0, 10),
+        summary: `Staging notes for ${version}.`,
+        notes: [`Only ${version} has this line.`],
+      }),
+    ),
 }[path];
 
 if (!patched) throw new Error(`no patch for ${path}`);

@@ -8,7 +8,7 @@ set -euo pipefail
 variant=${1:?usage: source.sh <variant>}
 version="$(live_version "$variant")"
 endpoint=
-files=(crates/hyprlayer-desktop/Cargo.toml Cargo.lock)
+files=(crates/hyprlayer-desktop/Cargo.toml Cargo.lock changelog.json)
 case $variant in
   v093) ref=v0.9.3 endpoint="$LIVE_BASE/latest.json" files=(src-tauri/tauri.conf.json) ;;
   v094)
