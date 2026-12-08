@@ -624,7 +624,6 @@ export type AppSettings = {
 	multiplexer?: MultiplexerSettings,
 	goals?: GoalSettings,
 	agentControl?: AgentControlSettings,
-	devTools?: boolean,
 	fullDiskAccessNoticeDismissed?: boolean,
 };
 
@@ -778,9 +777,6 @@ export type ClaudeSettings = {
 	useBedrock?: boolean,
 	useVertex?: boolean,
 	chromeEnabled?: boolean,
-	reviewModel?: string | null,
-	reviewEffort?: string | null,
-	defaultFastMode?: boolean,
 };
 
 export type CliInstallMethod = {
@@ -844,7 +840,6 @@ export type CodexSettings = {
 	commitModel?: string | null,
 	commitEffort?: string | null,
 	selectedModels?: string[],
-	personality?: string | null,
 };
 
 export type CollisionReport = {

@@ -1,5 +1,4 @@
-//! Advanced (`AdvancedSettings.tsx`): multiplexer mode and its engines, agents persisting across
-//! restarts, and developer tools. Each multiplexer write sends the whole resolved object, as
+//! Advanced (`AdvancedSettings.tsx`): multiplexer mode and its engines, and logs. Each multiplexer write sends the whole resolved object, as
 //! `patchMux` does.
 
 use gpui::prelude::FluentBuilder as _;
@@ -568,8 +567,6 @@ impl Render for Advanced {
             .child(header)
             .children(panel);
 
-        let settings_entity = self.ctx.settings.clone();
-        let dev_tools = settings.dev_tools;
         div()
             .flex()
             .flex_col()
@@ -578,60 +575,29 @@ impl Render for Advanced {
             .child(mux)
             .child(
                 ui::card(cx).child(ui::rows(
-                    [
-                        ui::row(
-                            "Persist agents across restarts",
-                            None,
-                            self.switch(
-                                "persist-across-restarts",
-                                m.persist_across_restarts,
-                                |m, v| m.persist_across_restarts = v,
-                                cx,
-                            ),
-                            cx,
-                        )
-                        .into_any_element(),
-                        ui::row(
-                            "Developer tools",
-                            Some("Web inspector, PTY byte log, IPC trace."),
-                            ui::switch(
-                                "settings:advanced:dev-tools",
-                                dev_tools,
+                    [ui::row(
+                        "Logs",
+                        Some("App and server logs. Diagnostics mask home paths."),
+                        div()
+                            .flex()
+                            .gap(zpx(8.0))
+                            .child(ui::button(
+                                "settings:advanced:reveal-logs",
+                                "Reveal logs",
                                 false,
-                                click(move |_, cx| {
-                                    settings_entity.update(cx, |s, cx| {
-                                        s.save(move |a| a.dev_tools = !dev_tools, cx)
-                                    })
-                                }),
+                                click(|_, cx| crate::features::system::reveal_logs(cx)),
                                 cx,
-                            ),
-                            cx,
-                        )
-                        .into_any_element(),
-                        ui::row(
-                            "Logs",
-                            Some("App and server logs. Diagnostics mask home paths."),
-                            div()
-                                .flex()
-                                .gap(zpx(8.0))
-                                .child(ui::button(
-                                    "settings:advanced:reveal-logs",
-                                    "Reveal logs",
-                                    false,
-                                    click(|_, cx| crate::features::system::reveal_logs(cx)),
-                                    cx,
-                                ))
-                                .child(ui::button(
-                                    "settings:advanced:copy-diagnostics",
-                                    "Copy diagnostics",
-                                    false,
-                                    click(|_, cx| crate::features::system::copy_diagnostics(cx)),
-                                    cx,
-                                )),
-                            cx,
-                        )
-                        .into_any_element(),
-                    ],
+                            ))
+                            .child(ui::button(
+                                "settings:advanced:copy-diagnostics",
+                                "Copy diagnostics",
+                                false,
+                                click(|_, cx| crate::features::system::copy_diagnostics(cx)),
+                                cx,
+                            )),
+                        cx,
+                    )
+                    .into_any_element()],
                     cx,
                 )),
             )
@@ -659,7 +625,6 @@ impl Tab for Advanced {
             "actionsIn": if m.actions_in_cli { "cli" } else { "chat" },
             "notifyOnBlocked": m.notify_on_blocked,
             "persistAcrossRestarts": m.persist_across_restarts,
-            "devTools": settings.dev_tools,
             "draft": self.draft.as_ref().map(|d| json!({
                 "label": Draft::text(&d.label, cx),
                 "command": Draft::text(&d.command, cx),
