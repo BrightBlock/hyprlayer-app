@@ -1,6 +1,6 @@
 //! The desktop's own updates under Settings › General: a build running 0.10.0-rc.1 against a
 //! loopback site whose stable `latest.json` is 0.9.4 and whose `rc.json` is 0.10.0-rc.2. Stable
-//! offers nothing and says why, the rc channel offers rc.2, and going back to stable keeps the rc.
+//! offers nothing and says why, the Dev (rc) channel offers rc.2, and going back to stable keeps the rc.
 //! A deb install gets the exact command to run, and an AUR install shows its package as the
 //! channel. Needs `--features gpui`.
 
@@ -171,7 +171,7 @@ fn gpui_updates() {
         "Stable is 0.9.4. You’ll move to stable at the first stable release above {RUNNING}. Nothing was uninstalled."
     );
 
-    j.step("on stable, running a release candidate ahead of stable offers nothing and says why");
+    j.step("on stable, running a Dev build ahead of stable offers nothing and says why");
     let mut shell = Shell::open_as(
         &io,
         &sandbox,
@@ -192,7 +192,7 @@ fn gpui_updates() {
     j.guard(
         "General's Updates card says what is running, that it is up to date, and why stable waits",
         opened
-            && card(&d)["running"] == json!(format!("Running {RUNNING} (release candidate)"))
+            && card(&d)["running"] == json!(format!("Running {RUNNING} (Dev)"))
             && card(&d)["status"] == json!("Up to date")
             && card(&d)["ahead"] == json!(ahead)
             && painted(&d, "settings:updates:ahead")
@@ -201,7 +201,7 @@ fn gpui_updates() {
         json!({ "card": card(&d) }),
     );
 
-    j.step("switching to the release candidate channel saves it and offers rc.2");
+    j.step("switching to the Dev channel saves it and offers rc.2");
     let clicked = shell.click("settings:updates:channel:rc");
     let (offered, d) = shell.wait(SETTLE, |d| {
         checked(d, "rc") && updates(d)["offer"]["version"] == json!("0.10.0-rc.2")
@@ -224,7 +224,7 @@ fn gpui_updates() {
         json!({ "offer": updates(&d)["offer"], "status": card(&d)["status"] }),
     );
     j.guard(
-        "the rc channel read both manifests",
+        "the Dev channel read both manifests",
         reads(&served, "rc.json") == 1 && reads(&served, "latest.json") == 2,
         json!({ "rc": reads(&served, "rc.json"), "latest": reads(&served, "latest.json") }),
     );
@@ -237,7 +237,7 @@ fn gpui_updates() {
     );
     shell.click("toast:dismiss");
 
-    j.step("back on stable there is no offer, and the release candidate stays installed");
+    j.step("back on stable there is no offer, and the Dev build stays installed");
     let clicked = shell.click("settings:updates:channel:stable");
     let (back, d) = shell.wait(SETTLE, |d| checked(d, "stable"));
     let file = channel_file(&shell, "stable");
@@ -302,7 +302,7 @@ fn gpui_updates() {
     );
     shell.quit();
 
-    j.step("an AUR release candidate install shows its package as the channel");
+    j.step("an AUR Dev install shows its package as the channel");
     let mut shell = Shell::open_as(&io, &sandbox, "aur", installed(&base, InstallSource::AurRc));
     let (offered, _) = shell.wait(SETTLE, |d| {
         checked(d, "rc") && !updates(d)["offer"].is_null()
@@ -355,7 +355,7 @@ fn gpui_updates() {
         json!({ "toast": d["shell"]["toast"] }),
     );
 
-    j.step("on the release candidate channel it offers the update, and installs it from the toast");
+    j.step("on the Dev channel it offers the update, and installs it from the toast");
     open_settings(&mut shell);
     shell.click("settings:updates:channel:rc");
     shell.wait(SETTLE, |d| {

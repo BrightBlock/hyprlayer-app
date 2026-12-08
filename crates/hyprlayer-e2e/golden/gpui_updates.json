@@ -16,7 +16,7 @@
             "card": {
               "ahead": "Stable is 0.9.4. You’ll move to stable at the first stable release above 0.10.0-rc.1. Nothing was uninstalled.",
               "package": null,
-              "running": "Running 0.10.0-rc.1 (release candidate)",
+              "running": "Running 0.10.0-rc.1 (Dev)",
               "status": "Up to date"
             }
           },
@@ -24,7 +24,7 @@
           "ok": true
         }
       ],
-      "step": "on stable, running a release candidate ahead of stable offers nothing and says why"
+      "step": "on stable, running a Dev build ahead of stable offers nothing and says why"
     },
     {
       "guards": [
@@ -57,7 +57,7 @@
             "latest": 2,
             "rc": 1
           },
-          "guard": "the rc channel read both manifests",
+          "guard": "the Dev channel read both manifests",
           "ok": true
         },
         {
@@ -75,7 +75,7 @@
           "ok": true
         }
       ],
-      "step": "switching to the release candidate channel saves it and offers rc.2"
+      "step": "switching to the Dev channel saves it and offers rc.2"
     },
     {
       "guards": [
@@ -84,7 +84,7 @@
             "card": {
               "ahead": "Stable is 0.9.4. You’ll move to stable at the first stable release above 0.10.0-rc.1. Nothing was uninstalled.",
               "package": null,
-              "running": "Running 0.10.0-rc.1 (release candidate)",
+              "running": "Running 0.10.0-rc.1 (Dev)",
               "status": "Up to date"
             },
             "file": {
@@ -95,7 +95,7 @@
           "ok": true
         }
       ],
-      "step": "back on stable there is no offer, and the release candidate stays installed"
+      "step": "back on stable there is no offer, and the Dev build stays installed"
     },
     {
       "guards": [
@@ -150,7 +150,7 @@
           "ok": true
         }
       ],
-      "step": "an AUR release candidate install shows its package as the channel"
+      "step": "an AUR Dev install shows its package as the channel"
     },
     {
       "guards": [
@@ -217,7 +217,7 @@
           "ok": true
         }
       ],
-      "step": "on the release candidate channel it offers the update, and installs it from the toast"
+      "step": "on the Dev channel it offers the update, and installs it from the toast"
     },
     {
       "guards": [

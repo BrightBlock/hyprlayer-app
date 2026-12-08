@@ -73,25 +73,28 @@ impl UpdateConfig {
         }
     }
 
-    /// The running build's, its source read beside `exe`. `overrides` is the caller's
-    /// `cfg!(any(debug_assertions, feature = "drive-bridge"))`: only then do
-    /// `HYPRLAYER_UPDATE_{BASE,PUBKEY,SOURCE}` point it at a test server, so a shipped build
-    /// never reads them.
-    pub fn for_launch(current: Version, exe: Option<&Path>, overrides: bool) -> Self {
+    /// The running build's, its source read beside `exe`. Every build takes [`base_override`].
+    /// `test_build` is the caller's `cfg!(any(debug_assertions, feature = "drive-bridge"))`: only
+    /// then are `HYPRLAYER_UPDATE_{PUBKEY,SOURCE}` read, so a shipped build keeps its own key.
+    pub fn for_launch(current: Version, exe: Option<&Path>, test_build: bool) -> Self {
         let cfg = Self::new(current, exe.and_then(InstallSource::detect));
-        if !overrides {
-            return cfg;
-        }
-        let base = base_override().unwrap_or(cfg.base);
-        let source = std::env::var(SOURCE_VAR)
-            .ok()
-            .and_then(|raw| InstallSource::parse(&raw))
-            .or(cfg.source);
-        Self {
-            base,
-            pubkey: std::env::var(PUBKEY_VAR).unwrap_or(cfg.pubkey),
-            source,
+        let cfg = Self {
+            base: base_override().unwrap_or_else(|| cfg.base.clone()),
             ..cfg
+        };
+        cfg.with_test_vars(test_build, |name| std::env::var(name).ok())
+    }
+
+    fn with_test_vars(self, test_build: bool, var: impl Fn(&str) -> Option<String>) -> Self {
+        if !test_build {
+            return self;
+        }
+        Self {
+            pubkey: var(PUBKEY_VAR).unwrap_or(self.pubkey),
+            source: var(SOURCE_VAR)
+                .and_then(|raw| InstallSource::parse(&raw))
+                .or(self.source),
+            ..self
         }
     }
 
@@ -276,6 +279,20 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_shipped_build_keeps_its_own_key_and_source() {
+        let shipped = UpdateConfig::new(Version::new(0, 10, 0), Some(InstallSource::Nsis));
+        let var = |name: &str| match name {
+            PUBKEY_VAR => Some("another key".to_string()),
+            SOURCE_VAR => Some("deb".to_string()),
+            _ => None,
+        };
+        assert_eq!(shipped.clone().with_test_vars(false, var), shipped);
+        let test = shipped.with_test_vars(true, var);
+        assert_eq!(test.pubkey, "another key");
+        assert_eq!(test.source, Some(InstallSource::Deb));
     }
 
     #[test]

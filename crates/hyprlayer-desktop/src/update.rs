@@ -45,8 +45,9 @@ pub fn running() -> Version {
     Version::parse(crate::features::tour::APP_VERSION).expect("the crate's version is semver")
 }
 
-/// Only a packaged build reads its install source beside the binary. A debug or drive-bridge build
-/// may still be pointed at a test server with `HYPRLAYER_UPDATE_{BASE,PUBKEY,SOURCE}`.
+/// Only a packaged build reads its install source beside the binary. Any build may be pointed at a
+/// test server with `HYPRLAYER_UPDATE_BASE`; `_PUBKEY` and `_SOURCE` need a debug or drive-bridge
+/// build.
 pub fn config_for_launch() -> UpdateConfig {
     let exe = cfg!(feature = "packaged")
         .then(|| std::env::current_exe().ok())

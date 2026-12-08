@@ -94,7 +94,9 @@ reads `https://www.hyprlayer.dev/updates/latest.json`, and the release-candidate
 `rc.json` as well and offers the greater, so leaving it never downgrades. An AUR install's
 package is its channel. macOS swaps the bundle (`<name>.app.old`, tidied or restored at launch),
 Windows runs the installer with Tauri's `/P /R /UPDATE`, and Linux shows the package manager's
-command. `HYPRLAYER_UPDATE_{BASE,PUBKEY,SOURCE}` apply only in a debug or `drive-bridge` build.
+command. `HYPRLAYER_UPDATE_BASE` applies in every build, so a shipped build's upgrade path can be
+tested against staging; downloads are still checked against the built-in key.
+`HYPRLAYER_UPDATE_{PUBKEY,SOURCE}` apply only in a debug or `drive-bridge` build.
 The crate keeps its own version line through release candidates (`0.10.0-rc.1`); What's New
 reads the shared `changelog.json`, whose RC entries carry their `-rc.N`.
 
