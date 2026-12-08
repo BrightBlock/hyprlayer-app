@@ -1,0 +1,78 @@
+#!/bin/bash
+# A claude stand-in for a terminal agent whose turn takes long enough to update the app around it: the Mac
+# twin of win/fake-claude.cs. Runs from <test home>/hl-seed, and only the seeded profile's engine command
+# points here.
+turn_seconds=180
+here="$(dirname "$0")"
+root="$(dirname "$here")"
+
+[[ ${1:-} == --version ]] && { echo "2.1.334 (Claude Code)"; exit 0; }
+session= settings= output= stream= resume=
+args=("$@")
+for ((i = 0; i + 1 < $#; i++)); do
+  case ${args[i]} in
+    --session-id) session=${args[i + 1]} ;;
+    --resume) session=${args[i + 1]} resume=1 ;;
+    --settings) settings=${args[i + 1]} ;;
+    --input-format) stream=1 ;;
+    --output-format) output=${args[i + 1]} ;;
+  esac
+done
+[[ $output == json ]] && { echo '{"type":"result","subtype":"success","is_error":false,"result":"Live upgrade"}'; exit 0; }
+[[ -n $stream ]] && exec cat >/dev/null
+
+log() { echo "terminal $$ $(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >>"$here/fake-claude.log"; }
+
+hook() {
+  local command
+  if command="$(plutil -extract "hooks.$1.0.hooks.0.command" raw -o - "$settings" 2>/dev/null)"; then
+    printf '{"session_id":"%s","hook_event_name":"%s","source":"startup"}' "$session" "$1" | /bin/sh -c "$command" >/dev/null 2>&1
+    log "hook $1 exit=$?"
+  else
+    log "hook $1 failed: not in $settings"
+  fi
+}
+
+# The app resumes only a conversation whose transcript is where Claude Code keeps it. Written only for the
+# seeded repo, and only inside the test home.
+transcript() {
+  local cwd config dir text
+  cwd="$(pwd -P)"
+  [[ $cwd == "$(cd "$here/repo" && pwd -P)" ]] || return 0
+  config="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  [[ $config == "$root"/* ]] || return 0
+  dir="$config/projects/${cwd//[^a-zA-Z0-9]/-}"
+  mkdir -p "$dir"
+  log "transcript in $dir"
+  text=${1//\\/\\\\}
+  text=${text//\"/\\\"}
+  printf '{"type":"user","sessionId":"%s","message":{"role":"user","content":"%s"}}\n' "$session" "$text" >>"$dir/$session.jsonl"
+}
+
+history="$here/fake-claude-$session.history"
+if [[ -n $resume ]]; then log "resume $session"; else log "start $session"; fi
+printf '\033[2J\033[H\r\n'
+if [[ -n $resume && -f $history ]]; then
+  printf 'Resumed this conversation:\r\n'
+  cat "$history"
+fi
+printf 'Type a prompt and press Enter.\r\n> '
+hook SessionStart
+while IFS= read -r line; do
+  log "input ${#line} chars"
+  [[ -n ${line//[[:space:]]/} ]] || continue
+  log turn-start
+  printf '> %s\r\n' "$line" >>"$history"
+  transcript "$line"
+  hook UserPromptSubmit
+  for ((s = 1; s <= turn_seconds; s++)); do
+    printf '\r\nworking %ss' "$s"
+    log "beat $s"
+    sleep 1
+  done
+  printf '\r\nLIVE_TURN_DONE\r\n> '
+  printf 'LIVE_TURN_DONE\r\n' >>"$history"
+  hook Stop
+  log turn-done
+done
+log stdin-closed

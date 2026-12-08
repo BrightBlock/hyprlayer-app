@@ -71,6 +71,22 @@ case $verb in
     server stop >/dev/null
     wait || true
     ;;
+  agent-build)
+    mkdir -p "$test_home/hl-seed"
+    rm -f "$test_home"/hl-seed/fake-claude.log "$test_home"/hl-seed/fake-claude-*.history
+    install -m 755 "$work/harness/fake-claude" "$test_home/hl-seed/fake-claude"
+    echo "$test_home/hl-seed/fake-claude"
+    ;;
+  agents)
+    ps -axo pid=,lstart=,command= | awk -v root="$test_home/" 'index($0, root) && /MacOS\/Hyprlayer|hyprlayer-server|fake-claude/' |
+      cut -c1-220
+    log="$test_home/hl-seed/fake-claude.log"
+    if [[ -f $log ]]; then
+      grep -v ' beat ' "$log"
+      awk '/ beat / { n[$2]++ } END { for (pid in n) print "terminal " pid ": beats=" n[pid] }' "$log"
+    fi
+    echo "now=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    ;;
   window)
     # Window ids of the test app, for capture.sh.
     pids="$(app_pids | tr '\n' ' ')"
@@ -82,6 +98,7 @@ case $verb in
     mkdir -p "$out/profile" "$out/logs"
     find "$config" -maxdepth 1 -type f ! -name '*.lock' -exec cp {} "$out/profile/" \;
     [[ -d $logs ]] && cp "$logs"/* "$out/logs/" 2>/dev/null || true
+    cp "$test_home/hl-seed/fake-claude.log" "$out/logs/" 2>/dev/null || true
     status=
     [[ -x $app/Contents/MacOS/hyprlayer-server ]] && status="$(server status 2>&1 || true)"
     node "$work/harness/facts.mjs" "$app" "$status" "$test_home" >"$out/facts.json"

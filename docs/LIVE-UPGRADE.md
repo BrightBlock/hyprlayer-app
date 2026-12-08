@@ -133,6 +133,10 @@ An auto-resume needs the conversation's transcript, so the stand-in writes one f
 under `.claude`. Run the terminal agent a second time with `HL_LIVE_CONFIG_DIR=1 win.sh launch`, which points
 `CLAUDE_CONFIG_DIR` at a scratch folder: the resume must work there too. A launch without it removes the variable.
 
+On the Mac, `mac.sh agent-build` puts `mac/fake-claude`, a terminal-agent stand-in with a 180 second turn, in the test
+`HOME`. Seed with `HL_LIVE_CLAUDE=<the path it prints> HL_LIVE_PTY=1 seed.sh mac profile`, and watch it with
+`mac.sh agents`. Its transcript and log stay under the test `HOME`, which `mac.sh clean` deletes.
+
 Run the two kinds of agent separately, because a busy composer session would keep the server up for a terminal agent
 too:
 

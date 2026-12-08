@@ -7,6 +7,8 @@
 #  *mac.sh quit                  quit the app (its server stays)
 #   mac.sh stop-server           stop the server, before editing the profile
 #   mac.sh shot <png>            ask capture.sh (running in a Terminal on the Mac) for the window
+#   mac.sh agent-build           put the slow claude stand-in in the test HOME, clearing its log
+#   mac.sh agents                app, server and stand-in processes, and its turns
 #   mac.sh collect <dir>         snapshot the bundle, profile, processes and logs
 # Clicks on the Mac are the person's own: ssh has no Accessibility permission.
 set -euo pipefail
@@ -20,7 +22,7 @@ case ${1:-} in
     mac_scp "$LIVE_DIR/mac/." "hl-live-mac:$LIVE_MAC_WORK/harness/"
     mac_ssh "swiftc -O -o $LIVE_MAC_WORK/harness/winid $LIVE_MAC_WORK/harness/winid.swift"
     ;;
-  clean | quit | stop-server) driver "$1" ;;
+  clean | quit | stop-server | agent-build | agents) driver "$1" ;;
   install) driver install "${2:?variant}" ;;
   launch) driver launch "$LIVE_BASE/" ;;
   shot)
@@ -44,5 +46,5 @@ case ${1:-} in
     tar --warning=no-unknown-keyword -xzf "$out/snapshot.tgz" -C "$out"
     rm "$out/snapshot.tgz"
     ;;
-  *) sed -n '2,11p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
 esac
