@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks retract.sh --dry-run against a scratch website with a release history: it goes back exactly one good
-# release, byte for byte, and refuses otherwise. No network. It reuses target/desktop-release/retract.
+# release, byte for byte, and refuses otherwise, and that publish.sh refuses a retracted version. No network.
+# It overwrites target/desktop-release/{retract,publish}, so don't run it beside a publish or retract.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit
 TMP="$(mktemp -d)"
@@ -90,6 +91,38 @@ if retract 0.10.1; then bad "retracted from a shallow clone: $OUT"; else ok_; fi
 site 0.9.4
 publish latest.json 0.9.4
 if retract 0.9.4; then bad "removed the only stable manifest"; else ok_; fi
+
+# Retracting a stable names the candidate of that version that rc.json still offers, and no other.
+site 0.9.4 0.10.0-rc.2 0.10.0
+publish latest.json 0.9.4
+publish latest.json 0.10.0
+publish rc.json 0.10.0-rc.2
+retract 0.10.0 && [[ $OUT == *"retract.sh 0.10.0-rc.2"* ]] && ok_ || bad "no reminder about the candidate: $OUT"
+check '[[ "$(served rc.json)" == 0.10.0-rc.2 ]]' "the candidate was retracted unasked"
+history
+retract 0.10.1 && [[ $OUT != *"still offers"* ]] && ok_ || bad "reminded about another version's candidate: $OUT"
+
+# Without npm the retract still happens, unbuilt, and says so.
+mkdir -p "$TMP/bin"
+for tool in bash git sed awk grep cp rm mkdir dirname cat head; do ln -s "$(command -v "$tool")" "$TMP/bin/$tool"; done
+ln -s "$(node -p process.execPath)" "$TMP/bin/node"
+history
+OUT="$(PATH="$TMP/bin" scripts/desktop/retract.sh --dry-run --fixtures "$TMP" 0.10.1 2>&1)" \
+  && [[ $OUT == *"no npm"* && "$(served latest.json)" == 0.10.0 ]] && ok_ || bad "retract without npm: $OUT"
+
+# publish.sh refuses a retracted version before it builds anything. The stubs stop a build if it does not.
+mkdir -p "$TMP/stubs"
+for tool in docker pnpm rustc; do
+  printf '#!/bin/sh\nexit 1\n' >"$TMP/stubs/$tool"
+  chmod +x "$TMP/stubs/$tool"
+done
+history
+printf '["%s"]\n' "$(scripts/desktop/version.sh current)" >"$TMP/site/public/updates/retracted.json"
+if OUT="$(PATH="$TMP/stubs:$PATH" scripts/desktop/publish.sh --dry-run --fixtures "$TMP" 2>&1)"; then
+  bad "published a retracted version: $OUT"
+else
+  [[ $OUT == *"was retracted"* && $OUT != *Building* && $OUT != *Reusing* ]] && ok_ || bad "not refused before the builds: $OUT"
+fi
 
 echo "$pass passed, $fail failed"
 ((fail == 0))

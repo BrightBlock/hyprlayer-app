@@ -8,7 +8,9 @@
 # It refuses unless the manifest history and the release tags on origin agree on the previous release, so it
 # never goes back further than one good release. --skip <version> leaves out a tagged release that should not
 # be gone back to, such as one that never reached the manifest.
-# It asks before pushing; --yes doesn't. GitHub releases, the AUR and the cask are left as they are.
+# It asks before pushing; --yes doesn't. GitHub releases, the AUR and the cask are left as they are. A stable
+# retract also names a candidate of that version that rc.json still offers; it does not retract it for you.
+# Without npm it pushes the site unbuilt and relies on the live check.
 # --dry-run works on a copy of <dir>/site (a clone of the website, with history) and pushes nothing; it reads
 # the release tags from <dir>/tags.txt, one per line, or this repo's own.
 set -euo pipefail
@@ -54,7 +56,7 @@ SITE="$WORK/site"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-TOOLS=(git node npm)
+TOOLS=(git node)
 ((DRY_RUN)) || TOOLS+=(gh curl)
 for tool in "${TOOLS[@]}"; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
 LIVE_URL="$(update_base)$FILE"
@@ -68,16 +70,27 @@ else
   gh repo clone "$WEBSITE_REPO" "$SITE" -- -q || die "could not clone $WEBSITE_REPO"
 fi
 
-version_of() { node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version' 2>/dev/null; }
 SERVED=none
-[[ ! -f $SITE/$MANIFEST ]] || SERVED="$(version_of <"$SITE/$MANIFEST")" || die "$MANIFEST is not readable"
+[[ ! -f $SITE/$MANIFEST ]] || SERVED="$(manifest_version "$SITE/$MANIFEST")"
+[[ -n $SERVED ]] || die "$MANIFEST is not readable"
+
+# A candidate of a retracted stable may carry the same fault, and the Dev channel still offers it.
+remind_candidate() {
+  ((!IS_RC)) && [[ -f $SITE/public/updates/rc.json ]] || return 0
+  local candidate
+  candidate="$(manifest_version "$SITE/public/updates/rc.json")"
+  [[ $candidate == "$VERSION"-rc.* ]] || return 0
+  warn "rc.json still offers $candidate, a candidate for $VERSION: Dev channel users can still install it."
+  warn "If it has the same fault, retract it too: scripts/desktop/retract.sh $candidate"
+}
 RETRACTED="$(site_retracted "$SITE")" || die "the website's updates/retracted.json is not readable"
 
 if [[ $SERVED != "$VERSION" ]]; then
   grep -qxF "$VERSION" <<<"$RETRACTED" \
     || die "$FILE serves $SERVED, not $VERSION: only the release a manifest is serving can be retracted"
   ok "$VERSION is already retracted: the website has $FILE at $SERVED"
-  if ((DRY_RUN == 0)); then site_wait_live "$LIVE_URL" "$SERVED"; fi
+  if ((DRY_RUN == 0)); then site_wait_live "$LIVE_URL" "$SITE/$MANIFEST"; fi
+  remind_candidate
   exit 0
 fi
 
@@ -96,7 +109,8 @@ previous() {
 
 # "<version> <commit>" for every manifest the website's history held, newest commit first.
 HISTORY="$(git -C "$SITE" log --format=%H -- "$MANIFEST" | while IFS= read -r commit; do
-  served="$(git -C "$SITE" show "$commit:$MANIFEST" 2>/dev/null | version_of)" || continue
+  served="$(git -C "$SITE" show "$commit:$MANIFEST" 2>/dev/null \
+    | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version' 2>/dev/null)" || continue
   echo "$served $commit"
 done)"
 
@@ -147,11 +161,16 @@ if ((DRY_RUN)); then export GIT_AUTHOR_NAME="retract.sh dry run" GIT_AUTHOR_EMAI
 git -C "$SITE" add -A public/updates
 git -C "$SITE" commit -q -m "hyprlayer: retract $VERSION, $FILE → ${PREVIOUS:-removed}"
 git -C "$SITE" show --stat --format='  %s' HEAD | sed '/^$/d'
-site_build "$SITE"
+if command -v npm >/dev/null; then
+  site_build "$SITE"
+else
+  warn "no npm: the website is not built before the push. If its build fails, the live check below times out"
+fi
 
 if ((DRY_RUN)); then
   printf '  \033[2mdry run, skipped: git -C %q push origin HEAD, and the check of %s\033[0m\n' "$SITE" "$LIVE_URL"
   ok "Dry run done: nothing left this machine. The result is under ${SITE#"$ROOT"/}/"
+  remind_candidate
   exit 0
 fi
 if ((!ASSUME_YES)); then
@@ -159,7 +178,7 @@ if ((!ASSUME_YES)); then
   [[ $reply == [yY] ]] || die "stopped: nothing was pushed"
 fi
 git -C "$SITE" push -q origin HEAD || die "the website push failed (it may have moved since it was cloned): re-run"
-site_wait_live "$LIVE_URL" "${PREVIOUS:-none}"
+site_wait_live "$LIVE_URL" "$SITE/$MANIFEST"
 
 ok "Retracted $VERSION"
 echo "  Apps already on $VERSION stay on it until a higher version is published."
@@ -167,3 +186,4 @@ echo "  Still pointing at $VERSION, if it was published there:"
 echo "    GitHub: gh release edit v$VERSION --prerelease --latest=false"
 ((IS_RC)) || echo "            gh release edit v$PREVIOUS --latest"
 echo "    AUR$( ((IS_RC)) || echo " and the Homebrew cask"): see docs/RELEASING-desktop.md, \"Retracting a release\""
+remind_candidate
