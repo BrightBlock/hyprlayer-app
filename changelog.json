@@ -1,6 +1,17 @@
 {
   "versions": [
     {
+      "version": "0.10.0-rc.1",
+      "date": "2026-12-08",
+      "summary": "Hyprlayer rebuilt as a native app.",
+      "notes": [
+        "Hyprlayer is now a native desktop app. This is a Dev build, so expect rough edges.",
+        "Your projects, chats and remote hosts carry over. Theme, zoom and window layout start from their defaults.",
+        "Updates never interrupt an agent at work: the server updates once your agents are idle, and terminal agents pick up where they left off.",
+        "Switching back to Stable keeps this build until the next stable release. To return to the previous app now, install 0.9.4 from the releases page."
+      ]
+    },
+    {
       "version": "0.9.4",
       "date": "2026-12-08",
       "summary": "Adds a Dev release channel, a codex Lead Engineer and Lead fixes.",
