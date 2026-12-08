@@ -7,6 +7,8 @@ cd "$(dirname "$0")/../.." || exit
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 export XDG_CACHE_HOME="$TMP/cache"
+# A user's git config (commit signing, say) must not reach the scratch commits.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 OUT_SITE=target/desktop-release/retract/site
 pass=0 fail=0
 ok_() { pass=$((pass + 1)); }
