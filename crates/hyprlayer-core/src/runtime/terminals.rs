@@ -1002,11 +1002,14 @@ impl TerminalService<'_> {
             .await?
             .map(|ws| ws.worktree_path);
         let home = self.home();
+        let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
         let engine_id = req.engine_id;
         let session_id = req.session_id;
         blocking(move || {
             Ok(match engine_id.as_str() {
-                "claude-code" => claude_session_exists(&home, worktree.as_deref(), &session_id),
+                "claude-code" => {
+                    claude_session_exists(&claude_config_dir, worktree.as_deref(), &session_id)
+                }
                 "codex" => codex_rollout_exists(&home, &session_id),
                 "antigravity" => antigravity_brain_exists(&home, &session_id),
                 _ => false,
@@ -1156,15 +1159,16 @@ fn mint_codex_blocking(command: &str, worktree: &Path, path: &str) -> Option<Str
     id
 }
 
-fn claude_session_exists(home: &Path, worktree: Option<&str>, session_id: &str) -> bool {
-    let Some(worktree) = worktree else {
-        return false;
-    };
-    home.join(".claude")
-        .join("projects")
-        .join(crate::claude::memory::project_key(worktree))
-        .join(format!("{session_id}.jsonl"))
-        .exists()
+/// Only the worktree's own project key counts: `claude --resume` looks nowhere else.
+fn claude_session_exists(config_dir: &Path, worktree: Option<&str>, session_id: &str) -> bool {
+    use crate::claude::memory::{canonical, project_key};
+    worktree.is_some_and(|worktree| {
+        config_dir
+            .join("projects")
+            .join(project_key(&canonical(Path::new(worktree))))
+            .join(format!("{session_id}.jsonl"))
+            .exists()
+    })
 }
 
 fn codex_rollout_exists(home: &Path, session_id: &str) -> bool {
@@ -1422,23 +1426,27 @@ mod tests {
 
     #[test]
     fn claude_session_exists_matches_a_slugged_worktree_path() {
-        let home = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
         let worktree = "/home/user/code/my-repo";
         let slug: String = worktree
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
-        let dir = home.path().join(".claude").join("projects").join(&slug);
+        let dir = config.path().join("projects").join(&slug);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("sess-1.jsonl"), "").unwrap();
 
-        assert!(claude_session_exists(home.path(), Some(worktree), "sess-1"));
+        assert!(claude_session_exists(
+            config.path(),
+            Some(worktree),
+            "sess-1"
+        ));
         assert!(!claude_session_exists(
-            home.path(),
+            config.path(),
             Some(worktree),
             "sess-2"
         ));
-        assert!(!claude_session_exists(home.path(), None, "sess-1"));
+        assert!(!claude_session_exists(config.path(), None, "sess-1"));
     }
 
     #[test]
