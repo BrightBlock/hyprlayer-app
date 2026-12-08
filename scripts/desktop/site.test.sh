@@ -47,6 +47,12 @@ if run site_wait_live "file://$TMP/rc.json" 0.10.0-rc.2; then bad "an old versio
 [[ $OUT == *"check Vercel"* ]] && ok_ || bad "no Vercel message: $OUT"
 if run site_wait_live "file://$TMP/missing.json" 0.10.0-rc.1; then bad "a missing manifest passed"; else ok_; fi
 
+# A removed manifest is a 404, which file:// cannot answer, so curl is stubbed.
+gone() { OUT="$(bash -c 'say() { :; }; ok() { :; }; die() { echo "$*"; exit 1; }
+  curl() { echo "$CODE"; }; . scripts/desktop/site.sh; site_wait_live https://example.invalid/rc.json none' 2>&1)"; }
+export CODE; CODE=404; gone && ok_ || bad "a 404 did not count as removed: $OUT"
+CODE=200; if gone; then bad "a served manifest counted as removed"; else ok_; fi
+
 [[ "$(bash -c '. scripts/desktop/site.sh; update_base')" == https://*/updates/ ]] && ok_ || bad "update_base found no URL"
 
 echo "$pass passed, $fail failed"

@@ -29,14 +29,41 @@ site_build() {
   ok "The website builds"
 }
 
-# site_wait_live <manifest url> <version>: until the url serves <version>. HYPRLAYER_DEPLOY_TIMEOUT is in seconds.
+# site_retracted <site dir>: the versions scripts/desktop/retract.sh has taken back, one per line.
+site_retracted() {
+  [[ -f $1/public/updates/retracted.json ]] || return 0
+  node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).join("\n")' "$1/public/updates/retracted.json"
+}
+
+# site_changelog <changelog.json> <site dir>: publishes the changelog, without the retracted releases.
+site_changelog() {
+  local out="$2/public/updates/changelog.json"
+  if [[ ! -f $2/public/updates/retracted.json ]]; then cp "$1" "$out"; return; fi
+  node -e '
+    const fs = require("fs");
+    const [source, retracted, out] = process.argv.slice(1);
+    const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+    const gone = new Set(read(retracted));
+    const changelog = read(source);
+    const versions = changelog.versions.filter((e) => !gone.has(e.version));
+    fs.writeFileSync(out, JSON.stringify({ ...changelog, versions }, null, 2) + "\n");
+  ' "$1" "$2/public/updates/retracted.json" "$out"
+}
+
+# site_wait_live <manifest url> <version|none>: until the url serves <version>, or for `none` answers 404.
+# HYPRLAYER_DEPLOY_TIMEOUT is in seconds.
 site_wait_live() {
   local url=$1 version=$2 timeout=${HYPRLAYER_DEPLOY_TIMEOUT:-300} live deadline
   deadline=$((SECONDS + timeout))
   say "Waiting for $url to serve $version"
   while :; do
-    live="$(curl -fsSL --max-time 20 -H 'Cache-Control: no-cache' "$url" 2>/dev/null \
-      | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version' 2>/dev/null || true)"
+    if [[ $version == none ]]; then
+      live="$(curl -sSL --max-time 20 -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "$url" 2>/dev/null || true)"
+      [[ $live != 404 ]] || live=none
+    else
+      live="$(curl -fsSL --max-time 20 -H 'Cache-Control: no-cache' "$url" 2>/dev/null \
+        | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version' 2>/dev/null || true)"
+    fi
     if [[ $live == "$version" ]]; then ok "$url serves $version"; return; fi
     ((SECONDS < deadline)) \
       || die "the website didn't deploy: check Vercel. After ${timeout}s $url serves ${live:-nothing readable}, not $version"

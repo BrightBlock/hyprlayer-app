@@ -309,6 +309,8 @@ MANIFEST="public/updates/$( ((IS_RC)) && echo rc.json || echo latest.json)"
 say "Update manifest $MANIFEST"
 checkout site gh_clone "$WEBSITE_REPO"
 SITE="$WORK/site"
+RETRACTED="$(site_retracted "$SITE")" || die "the website's updates/retracted.json is not readable"
+! grep -qxF "$VERSION" <<<"$RETRACTED" || die "$VERSION was retracted: cut a new version instead"
 PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [[ -f $SITE/$MANIFEST ]]; then
   LIVE="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "$SITE/$MANIFEST")"
@@ -343,7 +345,7 @@ node -e '
   fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
 ' "$SITE/$MANIFEST" "$VERSION" "$PUB_DATE" "$BASE" "$(basename "$TARBALL")" "$TARBALL_SIG" \
   "$(basename "$SETUP")" "$SETUP_SIG" "$(basename "$DEB")" "$(basename "$RPM")"
-cp changelog.json "$SITE/public/updates/changelog.json"
+site_changelog changelog.json "$SITE"
 SITE_CHANGED=0
 if commit "$SITE" "hyprlayer: $(basename "$MANIFEST") → $VERSION, and the changelog"; then SITE_CHANGED=1; fi
 if ((DRY_RUN)) && [[ ! -f $SITE/package.json ]]; then
