@@ -191,7 +191,8 @@ sign() {
   source="$(sha256 "$file") $(sha256 "$SIGN_KEY")"
   if [[ ! -s $file.sig || "$(cat "$file.sig.source" 2>/dev/null)" != "$source" ]]; then
     rm -f "$file.sig"
-    TAURI_SIGNING_PRIVATE_KEY="$(cat "$SIGN_KEY")" \
+    # The signer refuses a key and a key path together, and the path may be exported.
+    env -u TAURI_SIGNING_PRIVATE_KEY_PATH TAURI_SIGNING_PRIVATE_KEY="$(cat "$SIGN_KEY")" \
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" \
       pnpm exec tauri signer sign "$file" >/dev/null
     [[ -s $file.sig ]] || die "signing made no $file.sig"
