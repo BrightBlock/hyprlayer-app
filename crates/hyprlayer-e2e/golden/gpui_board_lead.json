@@ -91,11 +91,11 @@
             "claude": true,
             "codex": true
           },
-          "guard": "Agent control sets the project's engine",
+          "guard": "Agent access sets the project's harness",
           "ok": true
         }
       ],
-      "step": "the project engine is chosen in Agent control"
+      "step": "the project's harness is chosen in Agent access"
     },
     {
       "guards": [

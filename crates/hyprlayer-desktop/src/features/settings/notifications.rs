@@ -122,7 +122,7 @@ impl Render for Notifications {
         div().child(
             ui::card(cx)
                 .child(ui::card_title("Notifications", cx).mb(zpx(12.0)))
-                .child(ui::card_desc("Native OS toasts.", cx))
+                .child(ui::card_desc("Desktop notifications from your system.", cx))
                 .children(error.map(|e| div().mt(zpx(12.0)).child(ui::note(e, true, cx))))
                 .child(
                     ui::rows(

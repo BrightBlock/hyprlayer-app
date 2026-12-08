@@ -126,7 +126,9 @@ export function UpdatesCard() {
               }}
             />
           }
-        />
+        >
+          Dev gets builds before they&apos;re stable.
+        </SettingRow>
       </div>
 
       {pendingVersion && (

@@ -151,9 +151,14 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
     // The card's own gap spaces this row, so it adds no padding.
     let channel_row = match (u.picks_channel(), package(u)) {
         (true, _) => Some(
-            ui::row("Release channel", None, channel, cx)
-                .py_0()
-                .into_any_element(),
+            ui::row(
+                "Release channel",
+                Some("Dev gets builds before they're stable."),
+                channel,
+                cx,
+            )
+            .py_0()
+            .into_any_element(),
         ),
         (false, Some((name, switch))) => Some(
             div()

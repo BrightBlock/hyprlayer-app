@@ -567,7 +567,7 @@ impl OpenCodeTab {
                     ))
                     .child(ui::row(
                         "Commit & Ship model",
-                        None,
+                        Some("For Commit, Ship and review fixes."),
                         ui::select(
                             format!("{ID}:commit-model"),
                             opencode.commit_model.as_deref().unwrap_or(""),

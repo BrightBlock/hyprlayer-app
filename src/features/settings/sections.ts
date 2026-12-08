@@ -17,7 +17,7 @@ export const SETTINGS_SECTIONS = [
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
-/** The search for opening Settings from `from`, keeping the git project in view so Agent control shows its Lead. */
+/** The search for opening Settings from `from`, keeping the git project in view so Agent access shows its Lead. */
 export function settingsSearch(
   section: string,
   from: { params: { projectPath?: string }; search: { project?: unknown } },

@@ -330,7 +330,7 @@ fn gpui_board_lead() {
         json!({ "dock": lead(&d)["dock"] }),
     );
 
-    j.step("the project engine is chosen in Agent control");
+    j.step("the project's harness is chosen in Agent access");
     shell.resize(1400.0, 1300.0);
     shell.nav(|nav, _, cx| {
         nav.open_settings(
@@ -354,7 +354,7 @@ fn gpui_board_lead() {
     shell.click(&format!("{engine}:claude"));
     let (restored, _) = shell.wait(SETTLE, |_| server_harness() == Some(Harness::Claude));
     j.guard(
-        "Agent control sets the project's engine",
+        "Agent access sets the project's harness",
         settings_ready && changed && restored,
         json!({ "codex": changed, "claude": restored }),
     );

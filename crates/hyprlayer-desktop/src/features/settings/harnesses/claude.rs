@@ -349,10 +349,7 @@ impl ClaudeTab {
                         cx,
                     )),
             )
-            .child(ui::copy(
-                "Injected as ANTHROPIC_API_KEY. Stored locally.",
-                cx,
-            ))
+            .child(ui::copy("Kept on this server in plain text.", cx))
             .child(
                 div()
                     .pt(zpx(8.0))
@@ -365,7 +362,7 @@ impl ClaudeTab {
             ))
             .child(ui::row(
                 "Route through Amazon Bedrock",
-                Some("Sets CLAUDE_CODE_USE_BEDROCK; uses your AWS credentials."),
+                Some("Send requests through Bedrock using your AWS sign-in."),
                 ui::switch(
                     "settings:harness:claude:bedrock",
                     bedrock,
@@ -377,7 +374,7 @@ impl ClaudeTab {
             ))
             .child(ui::row(
                 "Route through Google Vertex",
-                Some("Sets CLAUDE_CODE_USE_VERTEX; uses your GCP credentials."),
+                Some("Send requests through Vertex using your Google Cloud sign-in."),
                 ui::switch(
                     "settings:harness:claude:vertex",
                     vertex,
@@ -402,90 +399,87 @@ impl ClaudeTab {
         let plan = claude.default_plan_mode;
         let ctx = self.ctx.clone();
         ui::card(cx)
-            .child(ui::card_title("Defaults", cx).mb(zpx(12.0)))
-            .child(ui::card_desc(
-                "Defaults for new chats. Overridable per tab in the composer.",
+            .child(ui::card_head(
+                "Defaults for new chats",
+                Some("Change per tab in the composer."),
                 cx,
             ))
-            .child(
-                ui::rows(
-                    [
-                        ui::row(
-                            "Default model",
-                            None,
-                            pair(
-                                ui::select(
-                                    "settings:harness:claude:default-model",
-                                    model,
-                                    model_choices(catalog),
-                                    false,
-                                    menus,
-                                    set(&self.ctx, model, |c, v| c.default_model = v),
-                                    cx,
-                                )
-                                .w(zpx(144.0)),
-                                ui::select(
-                                    "settings:harness:claude:default-effort",
-                                    effort,
-                                    effort_choices(),
-                                    false,
-                                    menus,
-                                    set(&self.ctx, effort, |c, v| c.default_effort = v),
-                                    cx,
-                                )
-                                .w(zpx(128.0)),
-                            ),
-                            cx,
-                        )
-                        .into_any_element(),
-                        ui::row(
-                            "Commit & Ship model",
-                            Some("A cheaper model + reasoning for the Commit and Ship agents."),
-                            pair(
-                                ui::select(
-                                    "settings:harness:claude:commit-model",
-                                    commit,
-                                    model_choices(catalog),
-                                    false,
-                                    menus,
-                                    set(&self.ctx, commit, |c, v| c.commit_model = v),
-                                    cx,
-                                )
-                                .w(zpx(144.0)),
-                                ui::select(
-                                    "settings:harness:claude:commit-effort",
-                                    commit_effort,
-                                    effort_choices(),
-                                    false,
-                                    menus,
-                                    set(&self.ctx, commit_effort, |c, v| c.commit_effort = v),
-                                    cx,
-                                )
-                                .w(zpx(128.0)),
-                            ),
-                            cx,
-                        )
-                        .into_any_element(),
-                        ui::row(
-                            "Default to plan mode",
-                            None,
-                            ui::switch(
-                                "settings:harness:claude:plan-mode",
-                                plan,
+            .child(ui::rows(
+                [
+                    ui::row(
+                        "Default model",
+                        None,
+                        pair(
+                            ui::select(
+                                "settings:harness:claude:default-model",
+                                model,
+                                model_choices(catalog),
                                 false,
-                                ui::click(move |_, cx| {
-                                    patch(&ctx, cx, move |p| p.claude.default_plan_mode = !plan)
-                                }),
+                                menus,
+                                set(&self.ctx, model, |c, v| c.default_model = v),
                                 cx,
-                            ),
+                            )
+                            .w(zpx(144.0)),
+                            ui::select(
+                                "settings:harness:claude:default-effort",
+                                effort,
+                                effort_choices(),
+                                false,
+                                menus,
+                                set(&self.ctx, effort, |c, v| c.default_effort = v),
+                                cx,
+                            )
+                            .w(zpx(128.0)),
+                        ),
+                        cx,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "Commit & Ship model",
+                        Some("For Commit, Ship and review fixes."),
+                        pair(
+                            ui::select(
+                                "settings:harness:claude:commit-model",
+                                commit,
+                                model_choices(catalog),
+                                false,
+                                menus,
+                                set(&self.ctx, commit, |c, v| c.commit_model = v),
+                                cx,
+                            )
+                            .w(zpx(144.0)),
+                            ui::select(
+                                "settings:harness:claude:commit-effort",
+                                commit_effort,
+                                effort_choices(),
+                                false,
+                                menus,
+                                set(&self.ctx, commit_effort, |c, v| c.commit_effort = v),
+                                cx,
+                            )
+                            .w(zpx(128.0)),
+                        ),
+                        cx,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "Default to plan mode",
+                        Some("Propose a plan before changing files."),
+                        ui::switch(
+                            "settings:harness:claude:plan-mode",
+                            plan,
+                            false,
+                            ui::click(move |_, cx| {
+                                patch(&ctx, cx, move |p| p.claude.default_plan_mode = !plan)
+                            }),
                             cx,
-                        )
-                        .into_any_element(),
-                    ],
-                    cx,
-                )
-                .mt(zpx(12.0)),
-            )
+                        ),
+                        cx,
+                    )
+                    .into_any_element(),
+                ],
+                cx,
+            ))
     }
 
     fn models_card(

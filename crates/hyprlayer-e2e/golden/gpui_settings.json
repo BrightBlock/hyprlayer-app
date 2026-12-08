@@ -614,11 +614,11 @@
             "codex": "codex",
             "default": "claude"
           },
-          "guard": "Lead engine defaults to claude and persists switches through set_app_settings",
+          "guard": "Lead harness defaults to claude and persists switches through set_app_settings",
           "ok": true
         }
       ],
-      "step": "Agent control: Lead engine picker defaults to Claude and saves Codex"
+      "step": "Agent access: Lead harness picker defaults to Claude and saves Codex"
     },
     {
       "guards": [
@@ -626,11 +626,11 @@
           "evidence": {
             "level": "full"
           },
-          "guard": "Full access, sound off and developer tools on reach the server",
+          "guard": "Full access and sound off reach the server",
           "ok": true
         }
       ],
-      "step": "Agent control, Notifications and Advanced"
+      "step": "Agent access and Notifications"
     },
     {
       "guards": [

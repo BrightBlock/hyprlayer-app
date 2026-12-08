@@ -132,7 +132,7 @@ export function GitSettings({ settings }: { settings: AppSettings }) {
         <div className="py-3.5">
           <BranchPrefixEditor
             title={<p className="text-body text-ink">Branch types</p>}
-            description="Picking one replaces the prefix above for that workstream."
+            description="Projects can set their own in Project settings."
             value={git.prefixes ?? []}
             onChange={(next) => patch({ prefixes: next.length ? next : null })}
             disabled={save.isPending}
@@ -164,7 +164,7 @@ export function GitSettings({ settings }: { settings: AppSettings }) {
             />
           }
         >
-          Triggered by the pull request merging, not a local merge.
+          When its pull request merges on GitHub.
         </SettingRow>
 
         <SettingRow
@@ -177,7 +177,7 @@ export function GitSettings({ settings }: { settings: AppSettings }) {
             />
           }
         >
-          Merges the pull request once required checks pass. The repo must allow auto-merge.
+          Merge once required checks pass.
         </SettingRow>
 
         <SettingRow
@@ -190,9 +190,7 @@ export function GitSettings({ settings }: { settings: AppSettings }) {
             />
           }
         >
-          Files in{" "}
-          <code className="text-meta">worktree.copy</code> (e.g.{" "}
-          <code className="text-meta">.env</code>) are kept.
+          Copied files like .env are kept.
         </SettingRow>
       </div>
     </Card>

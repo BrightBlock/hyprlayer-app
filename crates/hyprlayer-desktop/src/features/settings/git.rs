@@ -83,7 +83,7 @@ impl Git {
             BranchTypes::new(
                 Scope {
                     id: "settings:git:types",
-                    description: "Picking one replaces the prefix above for that workstream.",
+                    description: "Projects can set their own in Project settings.",
                     look: Look::Settings,
                 },
                 cx,
@@ -340,86 +340,67 @@ impl Render for Git {
             );
         div().child(
             ui::card(cx)
-                .child(ui::card_title("Git", cx).mb(zpx(12.0)))
+                .child(ui::card_head(
+                    "Git",
+                    Some("Defaults for every project."),
+                    cx,
+                ))
                 .children(error.map(|e| div().mb(zpx(12.0)).child(ui::note(e, true, cx))))
-                .child(
-                    ui::rows(
-                        [
-                            prefix.into_any_element(),
-                            div()
-                                .py(zpx(14.0))
-                                .child(self.types.clone())
-                                .into_any_element(),
-                            ui::row(
-                                "Delete branch on archive",
-                                Some("Only branches Hyprlayer created."),
-                                self.switch(
-                                    "delete-branch-on-archive",
-                                    git.delete_branch_on_archive,
-                                    |g, v| g.delete_branch_on_archive = v,
-                                    cx,
-                                ),
-                                cx,
-                            )
+                .child(ui::rows(
+                    [
+                        prefix.into_any_element(),
+                        div()
+                            .py(zpx(14.0))
+                            .child(self.types.clone())
                             .into_any_element(),
-                            ui::row(
-                                "Archive on merge",
-                                Some("Triggered by the pull request merging, not a local merge."),
-                                self.switch(
-                                    "archive-on-merge",
-                                    git.archive_on_merge,
-                                    |g, v| g.archive_on_merge = v,
-                                    cx,
-                                ),
+                        ui::row(
+                            "Delete branch on archive",
+                            Some("Only branches Hyprlayer created."),
+                            self.switch(
+                                "delete-branch-on-archive",
+                                git.delete_branch_on_archive,
+                                |g, v| g.delete_branch_on_archive = v,
                                 cx,
-                            )
-                            .into_any_element(),
-                            ui::row(
-                                "Automerge",
-                                Some("Merges the pull request once required checks pass. The repo must allow auto-merge."),
-                                self.switch("automerge", git.automerge, |g, v| g.automerge = v, cx),
+                            ),
+                            cx,
+                        )
+                        .into_any_element(),
+                        ui::row(
+                            "Archive on merge",
+                            Some("When its pull request merges on GitHub."),
+                            self.switch(
+                                "archive-on-merge",
+                                git.archive_on_merge,
+                                |g, v| g.archive_on_merge = v,
                                 cx,
-                            )
-                            .into_any_element(),
-                            ui::row_with(
-                                "Prune ignored files on archive",
-                                Some(kept_files(cx).into_any_element()),
-                                self.switch(
-                                    "prune-ignored-on-archive",
-                                    git.prune_ignored_on_archive,
-                                    |g, v| g.prune_ignored_on_archive = v,
-                                    cx,
-                                ),
+                            ),
+                            cx,
+                        )
+                        .into_any_element(),
+                        ui::row(
+                            "Automerge",
+                            Some("Merge once required checks pass."),
+                            self.switch("automerge", git.automerge, |g, v| g.automerge = v, cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                        ui::row(
+                            "Prune ignored files on archive",
+                            Some("Copied files like .env are kept."),
+                            self.switch(
+                                "prune-ignored-on-archive",
+                                git.prune_ignored_on_archive,
+                                |g, v| g.prune_ignored_on_archive = v,
                                 cx,
-                            )
-                            .into_any_element(),
-                        ],
-                        cx,
-                    ),
-                ),
+                            ),
+                            cx,
+                        )
+                        .into_any_element(),
+                    ],
+                    cx,
+                )),
         )
     }
-}
-
-/// The prune row's detail, with its file names in code.
-fn kept_files(cx: &App) -> Div {
-    let code = |name: &'static str| {
-        div()
-            .typed(Type::Meta)
-            .font_family(fonts::mono().family)
-            .child(name)
-    };
-    div()
-        .typed(Type::Ui)
-        .text_color(tokens(cx).ink_dim)
-        .flex()
-        .items_baseline()
-        .gap(zpx(4.0))
-        .child("Files in")
-        .child(code("worktree.copy"))
-        .child("(e.g.")
-        .child(div().flex().child(code(".env")).child(")"))
-        .child("are kept.")
 }
 
 impl Tab for Git {

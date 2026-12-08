@@ -115,20 +115,18 @@ export function ClaudeHarnessTab({
               />
             }
           >
-            Let Claude Code control your Chrome browser. Requires the{" "}
-            <a className="text-accent hover:underline" href="https://code.claude.com/docs/en/chrome" target="_blank" rel="noreferrer">
+            Needs the{" "}
+            <a className="text-accent hover:underline" href={CHROME_DOCS} target="_blank" rel="noreferrer">
               Claude in Chrome
             </a>{" "}
-            extension. <DocLink href={CHROME_DOCS}>Docs</DocLink>
+            extension.
           </SettingRow>
         </div>
       </Card>
 
       <Card>
-        <SettingsCardTitle>Defaults</SettingsCardTitle>
-        <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>
-          Defaults for new chats. Overridable per tab in the composer.
-        </p>
+        <SettingsCardTitle className="mb-0">Defaults for new chats</SettingsCardTitle>
+        <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>Change per tab in the composer.</p>
         <div className="mt-3 divide-y divide-edge/50">
           <SettingRow
             title="Default model"
@@ -173,7 +171,7 @@ export function ClaudeHarnessTab({
               </div>
             }
           >
-            A cheaper model + reasoning for the Commit and Ship agents.
+            For Commit, Ship and review fixes.
           </SettingRow>
 
           <SettingRow
@@ -185,7 +183,9 @@ export function ClaudeHarnessTab({
                 onChange={(v) => patchClaude({ defaultPlanMode: v })}
               />
             }
-          />
+          >
+            Propose a plan before changing files.
+          </SettingRow>
         </div>
       </Card>
 
@@ -338,7 +338,7 @@ function ApiKeyAuthPanel({
           </Button>
         </div>
         <p className="mt-1 text-ui text-ink-dim">
-          Injected as <code className="font-mono">ANTHROPIC_API_KEY</code>. Stored locally.
+          Kept on this server in plain text.
         </p>
       </div>
 
@@ -367,8 +367,7 @@ function ApiKeyAuthPanel({
             />
           }
         >
-          Sets <code className="font-mono">CLAUDE_CODE_USE_BEDROCK</code>; uses your AWS
-          credentials.
+          Uses your AWS sign-in.
         </SettingRow>
         <SettingRow
           title="Route through Google Vertex"
@@ -380,8 +379,7 @@ function ApiKeyAuthPanel({
             />
           }
         >
-          Sets <code className="font-mono">CLAUDE_CODE_USE_VERTEX</code>; uses your GCP
-          credentials.
+          Uses your Google Cloud sign-in.
         </SettingRow>
       </div>
     </div>
@@ -416,18 +414,7 @@ function OpenInEditor({ relPath }: { relPath: string }) {
   );
 }
 
-function DocLink({ href, children }: { href: string; children: React.ReactNode }) {
-  return (
-    <a
-      className="inline-flex items-center gap-1 text-accent hover:underline"
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-    >
-      {children} <Icon name="external" size="xs" />
-    </a>
-  );
-}
+
 function VisibleModelsCard({
   claude,
   patchClaude,

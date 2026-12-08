@@ -53,9 +53,13 @@ const SCOPES: [(LeadRuleScope, &str, &str); 2] = [
     (
         LeadRuleScope::InheritAndFile,
         "inherit_and_file",
-        "Inherit + file",
+        "These rules + the project's file",
     ),
-    (LeadRuleScope::InheritOnly, "inherit_only", "Inherit only"),
+    (
+        LeadRuleScope::InheritOnly,
+        "inherit_only",
+        "These rules only",
+    ),
 ];
 
 /// Every limit here is a whole number from 1 to 50.
@@ -368,10 +372,10 @@ impl AgentControl {
             }),
             cx,
         );
-        let number = |title: &'static str, which: Limit| {
+        let number = |title: &'static str, detail: &'static str, which: Limit| {
             ui::row(
                 title,
-                None,
+                Some(detail),
                 ui::number(
                     format!("settings:agent-control:{}", which.id()),
                     self.field(which),
@@ -384,20 +388,28 @@ impl AgentControl {
             .into_any_element()
         };
         ui::card(cx)
-            .child(ui::card_title("Agent control", cx).mb(zpx(12.0)))
+            .child(ui::card_head(
+                "Agent access",
+                Some("What agents can do with other agents."),
+                cx,
+            ))
             .children(error.map(|e| div().mb(zpx(12.0)).child(ui::note(e, true, cx))))
             .child(ui::rows(
                 [
                     ui::row(
                         "Access",
-                        Some("Agents in bypass mode get Full unless this is Off."),
+                        Some("Read lets agents see other agents. Full also lets them start, message and stop them."),
                         access.w(zpx(120.0)),
                         cx,
                     )
                     .into_any_element(),
-                    number("Max depth", Limit::Depth),
-                    number("Max live children", Limit::Live),
-                    number("Max agent hops", Limit::Hops),
+                    number("Max depth", "How deep agents can start agents.", Limit::Depth),
+                    number("Max live agents", "Agents one agent can run at once.", Limit::Live),
+                    number(
+                        "Max message hops",
+                        "Agent messages in a row before it waits for you.",
+                        Limit::Hops,
+                    ),
                 ],
                 cx,
             ))
@@ -406,7 +418,6 @@ impl AgentControl {
     fn render_lead(
         &self,
         lead: &LeadSettings,
-        every_agent: u32,
         lead_error: Option<&UiError>,
         project: Option<&str>,
         codex: &CodexSettings,
@@ -418,8 +429,8 @@ impl AgentControl {
         );
         let project = project.map(str::to_string);
         let engine_title = project.as_ref().map_or_else(
-            || "Default engine".into(),
-            |path| format!("Engine for {}", basename(path)),
+            || "Harness".into(),
+            |path| format!("Harness for {}", basename(path)),
         );
         let nav = self.ctx.nav.clone();
         let engine_options: Vec<(&str, &str)> = LEAD_HARNESSES
@@ -443,7 +454,7 @@ impl AgentControl {
                                 if !client.server_features().lead_harness {
                                     return Err(
                                         hyprlayer_client::error::AppError::server_unavailable_with(
-                                            "This Hyprlayer server can't change the Lead's engine.",
+                                            "This Hyprlayer server can't change the Lead's harness.",
                                             "Update it from the Hyprlayer server panel.",
                                         )
                                         .into(),
@@ -602,12 +613,12 @@ impl AgentControl {
                 .is_some_and(|client| !client.server_features().lead_chat_handoff);
         let (model_note, model_controls) = if unsavable {
             (
-                "This Hyprlayer server can't save a codex Lead's model. Update it from the Hyprlayer server panel.",
+                Some("This Hyprlayer server can't save a codex Lead's model. Update it from the Hyprlayer server panel."),
                 div(),
             )
         } else {
             (
-                "The Lead plans and judges; its agents use their own stage's model.",
+                None,
                 div()
                     .flex()
                     .items_center()
@@ -642,14 +653,11 @@ impl AgentControl {
             cx,
         );
 
-        let lead_limit = format!(
-            "The Lead's own limit, above every agent's {every_agent}: a validator runs while the builder keeps going."
-        );
         let (this, on) = (self.this.clone(), lead.enabled);
         ui::card(cx)
             .child(ui::card_head(
                 "Lead Engineer",
-                Some("One per project, on its main checkout. It starts, checks and lands work in the project's workstreams, inside the guardrails below."),
+                Some("Defaults for every project. Projects can override them."),
                 cx,
             ))
             .children(error_banner)
@@ -671,25 +679,18 @@ impl AgentControl {
                         cx,
                     )
                     .into_any_element(),
-                    ui::row(
-                        engine_title,
-                        Some(SWITCH_NOTE),
-                        engine,
-                        cx,
-                    )
-                    .into_any_element(),
-                    ui::row("Model", Some(model_note), model_controls, cx)
-                    .into_any_element(),
+                    ui::row(engine_title, Some(SWITCH_NOTE), engine, cx).into_any_element(),
+                    ui::row("Model", model_note, model_controls, cx).into_any_element(),
                     ui::row(
                         "Permission mode",
-                        Some("The Lead starts and resumes in this mode. If you change the mode on a running Lead, that Lead keeps your choice. Agents the Lead starts use the same mode unless the Lead asks for another."),
+                        Some("Agents it starts never get more than this."),
                         permission.w(zpx(180.0)),
                         cx,
                     )
                     .into_any_element(),
                     ui::row(
-                        "Max live children",
-                        Some(lead_limit.as_str()),
+                        "Max live agents",
+                        Some("Agents the Lead can run at once."),
                         ui::number(
                             "settings:agent-control:lead:max-live-children",
                             self.field(Limit::LeadLive),
@@ -863,23 +864,10 @@ impl AgentControl {
                         .child(shown),
                 )
         });
-        let detail = div()
-            .flex()
-            .flex_col()
-            .gap(zpx(6.0))
-            .child(ui::copy(
-                if scope == LeadRuleScope::InheritOnly {
-                    "Follows these rules and ignores its own file."
-                } else {
-                    "Follows these rules plus its own file, if it has one."
-                },
-                cx,
-            ))
-            .children(rules);
         ui::row_with(
             basename(&path),
-            Some(detail.into_any_element()),
-            select.w(zpx(140.0)),
+            rules.map(IntoElement::into_any_element),
+            select.w(zpx(240.0)),
             cx,
         )
     }
@@ -934,7 +922,7 @@ impl Render for AgentControl {
                 .gap(zpx(16.0))
                 .child(div().flex_1().min_w_0().child(ui::card_head(
                     "Guardrails",
-                    Some("Rules the Lead follows and writes into every brief it gives an agent. A project can add its own in .claude/agents/lead-engineer.md."),
+                    Some("Rules the Lead follows and passes to every agent."),
                     cx,
                 )))
                 .child(ui::small(ui::button(
@@ -961,7 +949,7 @@ impl Render for AgentControl {
                 }))
                 .collect::<Vec<_>>();
             (
-                self.render_lead(lead, a.agent_control.max_live_children, lead_error.as_ref(), project, &a.providers.codex, cx),
+                self.render_lead(lead, lead_error.as_ref(), project, &a.providers.codex, cx),
                 ui::card(cx).child(header).child(ui::rows(rows, cx)),
             )
         });

@@ -38,7 +38,7 @@ export function NotificationsSettings({ settings }: { settings: AppSettings }) {
   return (
     <Card>
       <SettingsCardTitle>Notifications</SettingsCardTitle>
-      <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>Native OS toasts.</p>
+      <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>Desktop notifications from your system.</p>
 
       {save.isError && (
         <div className="mt-3">
@@ -57,7 +57,7 @@ export function NotificationsSettings({ settings }: { settings: AppSettings }) {
             />
           }
         >
-          Show a toast when a session pauses for permission or a question.
+          When an agent stops for a permission or a question.
         </SettingRow>
 
         <SettingRow

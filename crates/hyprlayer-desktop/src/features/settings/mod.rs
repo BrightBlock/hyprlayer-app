@@ -116,7 +116,7 @@ const NAV: [(NavEntry, &str, Key); 12] = [
     (NavEntry::Section(Section::Goals), "Goals", Key::Goal),
     (
         NavEntry::Section(Section::AgentControl),
-        "Agent control",
+        "Agent access",
         Key::Agents,
     ),
     (

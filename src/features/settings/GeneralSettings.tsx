@@ -4,7 +4,6 @@ import { useNavigate } from "@tanstack/react-router";
 import type { AppSettings, Bootstrap, TabTitleSettings } from "@/lib/bindings";
 import { useBrowser } from "@/lib/browser";
 import { claudeModels, modelOptions } from "@/lib/domain/models";
-import { IS_MACOS } from "@/lib/platform";
 import {
   useBrowserTargets,
   useClaudeProbe,
@@ -33,7 +32,6 @@ export function GeneralSettings({ data }: { data: Bootstrap }) {
       <HyprlayerCard data={data} />
       <DefaultHarnessCard settings={data.settings} />
       <TabTitlesCard settings={data.settings} />
-      <RecapsCard settings={data.settings} />
       <BrowserCard />
       <QuitCard settings={data.settings} />
       <SetupWizardCard />
@@ -46,7 +44,7 @@ function DefaultHarnessCard({ settings }: { settings: AppSettings }) {
   return (
     <SettingsCard
       title="Default harness"
-      description="The harness new chats and the Commit & Ship actions start on. Set each harness's model on its own tab under Harnesses."
+      description="New chats and Commit & Ship start here."
     >
       {save.isError && (
         <div className="mb-3">
@@ -67,6 +65,7 @@ function TabTitlesCard({ settings }: { settings: AppSettings }) {
   const catalog = useOpencodeCatalog();
   const claudeCatalog = claudeModels(useClaudeProbe().data?.models);
   const enabled = settings.tabTitles?.enabled ?? true;
+  const recaps = settings.recaps?.enabled ?? true;
   const pinned = settings.tabTitles?.model ?? null;
   const defaultHarness = settings.providers?.defaultHarness;
   const opencodeNames = useMemo(() => {
@@ -94,8 +93,8 @@ function TabTitlesCard({ settings }: { settings: AppSettings }) {
 
   return (
     <SettingsCard
-      title="Tab titles"
-      description="Names each agent tab from its first prompt. Manual renames stick."
+      title="Tab titles and recaps"
+      description="Names each tab from its first prompt."
     >
       {save.isError && (
         <div className="mb-3">
@@ -112,14 +111,12 @@ function TabTitlesCard({ settings }: { settings: AppSettings }) {
               onChange={(v) => patch({ enabled: v })}
             />
           }
-        >
-          Off keeps the default “Agent N” name.
-        </SettingRow>
+        />
         <SettingRow
-          title="Title model"
+          title="Summaries model"
           control={
             <DropdownSelect
-              aria-label="Title model"
+              aria-label="Summaries model"
               disabled={!enabled}
               value={titleModelValue(pinned)}
               onChange={(v) => patch({ model: titleModelFromValue(v) })}
@@ -130,37 +127,19 @@ function TabTitlesCard({ settings }: { settings: AppSettings }) {
             />
           }
         >
-          {defaultHarness === "codex"
-            ? "Defaults to GPT-5.4-Mini, matching your default harness. Pick a model to pin it."
-            : "Defaults to Claude Haiku, and follows your default harness. Pick a model to pin it."}
+          Names tabs and writes recaps.
         </SettingRow>
+        <SettingRow
+          title="Recap turns that finish while you're away"
+          control={
+            <Toggle
+              aria-label="Recap turns that finish while you're away"
+              checked={recaps}
+              onChange={(v) => save.mutate({ ...settings, recaps: { enabled: v } })}
+            />
+          }
+        />
       </div>
-    </SettingsCard>
-  );
-}
-
-function RecapsCard({ settings }: { settings: AppSettings }) {
-  const save = useSetAppSettings();
-  const enabled = settings.recaps?.enabled ?? true;
-  return (
-    <SettingsCard title="Recaps">
-      {save.isError && (
-        <div className="mb-3">
-          <ErrorNote error={save.error} onDismiss={() => save.reset()} />
-        </div>
-      )}
-      <SettingRow
-        title="Recap turns that finish while you're away"
-        control={
-          <Toggle
-            aria-label="Recap turns that finish while you're away"
-            checked={enabled}
-            onChange={(v) => save.mutate({ ...settings, recaps: { enabled: v } })}
-          />
-        }
-      >
-        Uses the title model.
-      </SettingRow>
     </SettingsCard>
   );
 }
@@ -172,7 +151,7 @@ function BrowserCard() {
   return (
     <SettingsCard
       title="Browser"
-      description="Links, and a web preview's Open in browser, open here."
+      description="Where links open."
     >
       {targets.isError && (
         <div className="mb-3">
@@ -212,8 +191,7 @@ function QuitCard({ settings }: { settings: AppSettings }) {
           />
         }
       >
-        Ask before {IS_MACOS ? "⌘Q or closing the window" : "closing the window"} quits. Agents,
-        terminals, and scripts keep running on the server.
+        Agents keep running on the server.
       </SettingRow>
     </SettingsCard>
   );
@@ -224,7 +202,7 @@ function SetupWizardCard() {
   return (
     <SettingsCard
       title="Setup wizard"
-      description="Re-run the guided setup to repair the Claude and Codex agent links or change your thoughts repository."
+      description="Repair agent links or change your thoughts repo."
     >
       <Button onClick={() => void navigate({ to: "/onboarding" })}>Re-run setup</Button>
     </SettingsCard>

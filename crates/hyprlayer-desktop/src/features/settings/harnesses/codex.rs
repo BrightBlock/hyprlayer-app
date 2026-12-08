@@ -330,18 +330,25 @@ impl CodexTab {
                             .gap(zpx(8.0))
                             .child(tracked(
                                 "settings:harness:codex:api-key",
-                                div().relative().w(zpx(360.0)).child(ui::input(&self.key, window, cx)),
+                                div()
+                                    .relative()
+                                    .w(zpx(360.0))
+                                    .child(ui::input(&self.key, window, cx)),
                             ))
                             .child(primary(
                                 "settings:harness:codex:api-key:sign-in",
-                                if self.login.busy { "Signing in…" } else { "Sign in" },
+                                if self.login.busy {
+                                    "Signing in…"
+                                } else {
+                                    "Sign in"
+                                },
                                 blank || self.login.busy,
                                 on(&this, |t, window, cx| t.sign_in(window, cx)),
                                 cx,
                             )),
                     )
                     .child(ui::copy(
-                        "Handed to codex login --with-api-key and stored by Codex in ~/.codex/auth.json. Hyprlayer keeps no copy.",
+                        "Codex keeps the key; Hyprlayer doesn't store a copy.",
                         cx,
                     ))
                     .children(error_note(self.login.error.as_ref(), cx))
@@ -486,7 +493,7 @@ impl CodexTab {
         };
         card.when(using_all, |el| {
             el.child(ui::copy(
-                "Every model Codex offers is available in the composer by default. Remove any you don't want, or reset to restore the full list.",
+                "Every Codex model is in the composer until you remove it.",
                 cx,
             ))
         })
@@ -503,8 +510,8 @@ impl CodexTab {
                         cx,
                     ),
                     ui::row(
-                        "Default reasoning effort",
-                        None,
+                        "Default effort",
+                        Some("Higher is slower and uses more of your plan."),
                         select("default-effort", &codex.default_effort, &efforts, |c, v| {
                             c.default_effort = v
                         }),
@@ -512,7 +519,7 @@ impl CodexTab {
                     ),
                     ui::row(
                         "Commit & Ship model",
-                        None,
+                        Some("For Commit, Ship and review fixes."),
                         select("commit-model", &codex.commit_model, &models, |c, v| {
                             c.commit_model = v
                         }),
@@ -520,7 +527,7 @@ impl CodexTab {
                     ),
                     ui::row(
                         "Commit & Ship effort",
-                        Some("Git plumbing, so a low effort is enough."),
+                        Some("Routine work, so low effort is usually enough."),
                         select("commit-effort", &codex.commit_effort, &efforts, |c, v| {
                             c.commit_effort = v
                         }),

@@ -47,7 +47,7 @@ impl Fix {
         match self {
             Self::OpenProject => "Open a project…",
             Self::Binaries => "Open Settings → Binaries",
-            Self::AgentControl => "Open Settings → Agent control",
+            Self::AgentControl => "Open Settings → Agent access",
             Self::ShowPanel => "Show the Lead panel",
             Self::TryAgain => "Try again",
             Self::TakeMeThere => "Take me there",

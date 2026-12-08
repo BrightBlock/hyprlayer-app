@@ -851,7 +851,7 @@ fn server_settings_through_the_ui(
     io.handle()
         .block_on(client.set_app_settings(configured))
         .expect("configure Codex catalog");
-    j.step("Agent control: Lead engine picker defaults to Claude and saves Codex");
+    j.step("Agent access: Lead harness picker defaults to Claude and saves Codex");
     let shown = open(
         shell,
         "agentControl",
@@ -891,7 +891,7 @@ fn server_settings_through_the_ui(
         .lead()
         .harness;
     j.guard(
-        "Lead engine defaults to claude and persists switches through set_app_settings",
+        "Lead harness defaults to claude and persists switches through set_app_settings",
         shown
             && default_claude
             && to_codex
@@ -905,7 +905,7 @@ fn server_settings_through_the_ui(
         }),
     );
 
-    j.step("Agent control and Notifications");
+    j.step("Agent access and Notifications");
     open(shell, "agentControl", "settings:agent-control:access");
     shell.click("settings:agent-control:access");
     shell.click("settings:agent-control:access:full");

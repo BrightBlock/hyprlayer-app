@@ -14,11 +14,12 @@ import { PERMISSION_MODES } from "@/lib/domain/permissions";
 import { basename } from "@/lib/path";
 import { useClaudeProbe, useCodexProbe, useLeads, useSetAppSettings, useSetLeadHarness } from "@/lib/queries";
 import { Icon } from "@/components/Icon";
-import { SettingsCard, SettingsCardTitle } from "@/components/SettingsCard";
+import { SETTINGS_CARD_DESCRIPTION, SettingsCard, SettingsCardTitle } from "@/components/SettingsCard";
 import {
   Badge,
   Button,
   Card,
+  cx,
   DropdownSelect,
   ErrorNote,
   IconButton,
@@ -49,8 +50,8 @@ const LEVELS: { value: AgentControlLevel; label: string }[] = [
 ];
 
 const SCOPES: { value: LeadRuleScope; label: string }[] = [
-  { value: "inherit_and_file", label: "Inherit + file" },
-  { value: "inherit_only", label: "Inherit only" },
+  { value: "inherit_and_file", label: "These rules + the project's file" },
+  { value: "inherit_only", label: "These rules only" },
 ];
 
 const limit = (n: number) => (Number.isInteger(n) && n >= 1 && n <= 50 ? n : null);
@@ -66,7 +67,8 @@ export function AgentControlSettings({ settings, project }: { settings: AppSetti
   return (
     <>
       <Card>
-        <SettingsCardTitle>Agent control</SettingsCardTitle>
+        <SettingsCardTitle className="mb-0">Agent access</SettingsCardTitle>
+        <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>What agents can do with other agents.</p>
 
         {save.isError && (
           <div className="mt-3">
@@ -90,7 +92,7 @@ export function AgentControlSettings({ settings, project }: { settings: AppSetti
               />
             }
           >
-            Agents in bypass mode get Full unless this is Off.
+            Read lets agents see other agents. Full also lets them start, message and stop them.
           </SettingRow>
           <SettingRow
             title="Max depth"
@@ -102,29 +104,35 @@ export function AgentControlSettings({ settings, project }: { settings: AppSetti
                 onCommit={(maxDepth) => patch({ maxDepth })}
               />
             }
-          />
+          >
+            How deep agents can start agents.
+          </SettingRow>
           <SettingRow
-            title="Max live children"
+            title="Max live agents"
             control={
               <NumberField
-                label="Max live children"
+                label="Max live agents"
                 value={current.maxLiveChildren}
                 parse={limit}
                 onCommit={(maxLiveChildren) => patch({ maxLiveChildren })}
               />
             }
-          />
+          >
+            Agents one agent can run at once.
+          </SettingRow>
           <SettingRow
-            title="Max agent hops"
+            title="Max message hops"
             control={
               <NumberField
-                label="Max agent hops"
+                label="Max message hops"
                 value={current.maxAgentHops}
                 parse={limit}
                 onCommit={(maxAgentHops) => patch({ maxAgentHops })}
               />
             }
-          />
+          >
+            Agent messages in a row before it waits for you.
+          </SettingRow>
         </div>
       </Card>
 
@@ -136,7 +144,6 @@ export function AgentControlSettings({ settings, project }: { settings: AppSetti
             codex={settings.providers?.codex}
             // A server before 0.9.4 has no per-engine choice: it drops a codex pick and never applies one.
             keepsCodexModel={settings.agentControl?.lead?.engineModels !== undefined}
-            everyAgentLimit={current.maxLiveChildren}
             error={saveLead.isError ? saveLead.error : null}
             onDismissError={() => saveLead.reset()}
             onPatch={patchLead}
@@ -153,7 +160,6 @@ function LeadCard({
   project,
   codex,
   keepsCodexModel,
-  everyAgentLimit,
   error,
   onDismissError,
   onPatch,
@@ -162,7 +168,6 @@ function LeadCard({
   project?: string;
   codex?: NonNullable<AppSettings["providers"]>["codex"];
   keepsCodexModel: boolean;
-  everyAgentLimit: number;
   error: unknown;
   onDismissError: () => void;
   onPatch: (next: Partial<Lead>) => void;
@@ -172,7 +177,7 @@ function LeadCard({
   return (
     <SettingsCard
       title="Lead Engineer"
-      description="One per project, on its main checkout. It starts, checks and lands work in the project's workstreams, inside the guardrails below."
+      description="Defaults for every project. Projects can override them."
     >
       {error != null && (
         <div className="mb-3">
@@ -194,10 +199,10 @@ function LeadCard({
           Off leaves main as a plain workstream.
         </SettingRow>
         <SettingRow
-          title={project ? `Engine for ${basename(project)}` : "Default engine"}
+          title={project ? `Harness for ${basename(project)}` : "Harness"}
           control={
             <SegmentedControl
-              aria-label="Lead engine"
+              aria-label="Lead harness"
               value={harness}
               options={LEAD_HARNESSES}
               disabled={engine.isPending}
@@ -215,9 +220,7 @@ function LeadCard({
             This Hyprlayer server can't save a codex Lead's model. Update it from the Hyprlayer server panel.
           </SettingRow>
         ) : (
-          <SettingRow title="Model" control={<LeadModelPicker lead={lead} harness={harness} codex={codex} onPatch={onPatch} />}>
-            The Lead plans and judges; its agents use their own stage's model.
-          </SettingRow>
+          <SettingRow title="Model" control={<LeadModelPicker lead={lead} harness={harness} codex={codex} onPatch={onPatch} />} />
         )}
         <SettingRow
           title="Permission mode"
@@ -231,21 +234,20 @@ function LeadCard({
             />
           }
         >
-          The Lead starts and resumes in this mode. If you change the mode on a running Lead, that Lead keeps your choice. Agents the Lead starts use the same mode unless the Lead asks for another.
+          Agents it starts never get more than this.
         </SettingRow>
         <SettingRow
-          title="Max live children"
+          title="Max live agents"
           control={
             <NumberField
-              label="Lead max live children"
+              label="Lead max live agents"
               value={lead.maxLiveChildren}
               parse={limit}
               onCommit={(maxLiveChildren) => onPatch({ maxLiveChildren })}
             />
           }
         >
-          The Lead's own limit, above every agent's {everyAgentLimit}: a validator runs while the builder keeps
-          going.
+          Agents the Lead can run at once.
         </SettingRow>
       </div>
     </SettingsCard>
@@ -320,12 +322,7 @@ function GuardrailsCard({
   return (
     <SettingsCard
       title="Guardrails"
-      description={
-        <>
-          Rules the Lead follows and writes into every brief it gives an agent. A project can add its own in{" "}
-          <span className="font-mono">.claude/agents/lead-engineer.md</span>.
-        </>
-      }
+      description="Rules the Lead follows and passes to every agent."
       actions={
         <Button size="sm" disabled={adding} onClick={() => setAdding(true)}>
           Add rule
@@ -399,15 +396,12 @@ function ProjectScopeRow({
             if (next) onScope(next.value);
           }}
           options={SCOPES}
-          className="w-[140px]"
+          className="w-[240px]"
         />
       }
     >
-      {scope === "inherit_only"
-        ? "Follows these rules and ignores its own file."
-        : "Follows these rules plus its own file, if it has one."}
       {rulesFile && (
-        <span className="mt-1.5 flex min-w-0 items-center gap-2">
+        <span className="flex min-w-0 items-center gap-2">
           <Badge tone="warn">Project rules active</Badge>
           <span className="min-w-0 truncate font-mono text-meta text-ink-dim" title={rulesFile}>
             {rulesFile.startsWith(`${path}/`) ? rulesFile.slice(path.length + 1) : rulesFile}

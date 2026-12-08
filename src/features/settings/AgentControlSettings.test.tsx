@@ -68,7 +68,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("AgentControlSettings Lead engine picker", () => {
+describe("AgentControlSettings Lead harness picker", () => {
   it("shows the current project's Codex catalog and default in the Lead model picker", async () => {
     ipc.listLeads.mockReturnValue(ok([{ projectPath: "/repo-override", harness: "codex" }]));
     const settings = makeSettings("claude");
@@ -109,7 +109,7 @@ describe("AgentControlSettings Lead engine picker", () => {
   it("saves the engine for the current project through its own RPC", async () => {
     ipc.setLeadHarness.mockReturnValue(ok({ projectPath: "/repo-override", harness: "claude" }));
     mount(makeSettings("claude"), "/repo-override");
-    const group = screen.getByRole("radiogroup", { name: "Lead engine" });
+    const group = screen.getByRole("radiogroup", { name: "Lead harness" });
     expect(within(group).getByRole("radio", { name: "Codex" }).getAttribute("aria-checked")).toBe("true");
     fireEvent.click(within(group).getByRole("radio", { name: "Claude" }));
     await waitFor(() => expect(ipc.setLeadHarness).toHaveBeenCalledWith("/repo-override", "claude"));
@@ -118,7 +118,7 @@ describe("AgentControlSettings Lead engine picker", () => {
 
   it("defaults to Claude when harness is omitted or null", () => {
     const { rerender } = mount(makeSettings(undefined));
-    const group = screen.getByRole("radiogroup", { name: "Lead engine" });
+    const group = screen.getByRole("radiogroup", { name: "Lead harness" });
     expect(within(group).getByRole("radio", { name: "Claude" }).getAttribute("aria-checked")).toBe("true");
     expect(within(group).getByRole("radio", { name: "Codex" }).getAttribute("aria-checked")).toBe("false");
 
@@ -133,7 +133,7 @@ describe("AgentControlSettings Lead engine picker", () => {
 
   it("saves the selected engine through set_app_settings without altering project overrides", async () => {
     mount(makeSettings(null));
-    const group = screen.getByRole("radiogroup", { name: "Lead engine" });
+    const group = screen.getByRole("radiogroup", { name: "Lead harness" });
     fireEvent.click(within(group).getByRole("radio", { name: "Codex" }));
 
     await waitFor(() => expect(ipc.setAppSettings).toHaveBeenCalledTimes(1));
@@ -154,7 +154,7 @@ describe("AgentControlSettings Lead engine picker", () => {
       },
     });
     mount(makeSettings("claude"));
-    const group = screen.getByRole("radiogroup", { name: "Lead engine" });
+    const group = screen.getByRole("radiogroup", { name: "Lead harness" });
     fireEvent.click(within(group).getByRole("radio", { name: "Codex" }));
 
     expect(await screen.findByText("Could not save Lead settings.")).toBeTruthy();

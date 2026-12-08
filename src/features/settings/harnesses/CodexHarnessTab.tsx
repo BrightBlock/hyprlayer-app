@@ -208,16 +208,18 @@ export function CodexHarnessTab({
                 }
               />
               <SettingRow
-                title="Default reasoning effort"
+                title="Default effort"
                 control={
                   <EffortSelect
-                    label="Codex default reasoning effort"
+                    label="Codex default effort"
                     value={codex.defaultEffort}
                     choices={effortChoices}
                     onChange={(v) => patchCodex({ defaultEffort: v })}
                   />
                 }
-              />
+              >
+                Higher is slower and uses more of your plan.
+              </SettingRow>
               <SettingRow
                 title="Commit &amp; Ship model"
                 control={
@@ -241,7 +243,7 @@ export function CodexHarnessTab({
                   />
                 }
               >
-                Git plumbing, so a low effort is enough.
+                Commit and Ship are routine, so low effort is usually enough.
               </SettingRow>
             </div>
           </>
@@ -467,8 +469,7 @@ function CodexApiKeyPanel({ probe }: { probe: ReturnType<typeof useCodexProbe> }
           </Button>
         </div>
         <p className="mt-1 text-ui text-ink-dim">
-          Handed to <code className="font-mono">codex login --with-api-key</code> and stored by
-          Codex in <code className="font-mono">~/.codex/auth.json</code>. Hyprlayer keeps no copy.
+          Codex keeps the key; Hyprlayer doesn&apos;t store a copy.
         </p>
       </div>
 

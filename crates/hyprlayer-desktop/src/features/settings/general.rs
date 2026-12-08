@@ -232,12 +232,6 @@ impl Render for General {
                 cx,
             )
         };
-        let title_copy = if harness == "codex" {
-            "Defaults to GPT-5.4-Mini, matching your default harness. Pick a model to pin it."
-        } else {
-            "Defaults to Claude Haiku, and follows your default harness. Pick a model to pin it."
-        };
-
         let recaps_on = s.recaps.enabled;
         let recaps = {
             let settings = settings.clone();
@@ -261,12 +255,6 @@ impl Render for General {
                 cx,
             )
         };
-        let quit_copy = if cfg!(target_os = "macos") {
-            "Ask before ⌘Q or closing the window quits. Agents, terminals, and scripts keep running on the server."
-        } else {
-            "Ask before closing the window quits. Agents, terminals, and scripts keep running on the server."
-        };
-
         let browser = {
             let nav = self.ctx.nav.clone();
             ui::select(
@@ -298,7 +286,7 @@ impl Render for General {
                 ui::card(cx)
                     .child(ui::card_head(
                         "Default harness",
-                        Some("The harness new chats and the Commit & Ship actions start on. Set each harness's model on its own tab under Harnesses."),
+                        Some("New chats and Commit & Ship start here."),
                         cx,
                     ))
                     .child(harness_picker),
@@ -306,23 +294,25 @@ impl Render for General {
             .child(
                 ui::card(cx)
                     .child(ui::card_head(
-                        "Tab titles",
-                        Some("Names each agent tab from its first prompt. Manual renames stick."),
+                        "Tab titles and recaps",
+                        Some("Names each tab from its first prompt."),
                         cx,
                     ))
                     .child(ui::divided(
                         [
+                            ui::row("Auto-generate tab titles", None, titles_switch, cx)
+                                .into_any_element(),
                             ui::row(
-                                "Auto-generate tab titles",
-                                Some("Off keeps the default “Agent N” name."),
-                                titles_switch,
+                                "Summaries model",
+                                Some("Names tabs and writes recaps."),
+                                title_model.w(zpx(190.0)),
                                 cx,
                             )
                             .into_any_element(),
                             ui::row(
-                                "Title model",
-                                Some(title_copy),
-                                title_model.w(zpx(190.0)),
+                                "Recap turns that finish while you're away",
+                                None,
+                                recaps,
                                 cx,
                             )
                             .into_any_element(),
@@ -332,36 +322,29 @@ impl Render for General {
             )
             .child(
                 ui::card(cx)
-                    .child(ui::card_head("Recaps", None, cx))
-                    .child(ui::row(
-                        "Recap turns that finish while you're away",
-                        Some("Uses the title model."),
-                        recaps,
-                        cx,
-                    )),
-            )
-            .child(
-                ui::card(cx)
-                    .child(ui::card_head(
-                        "Browser",
-                        Some("Links, and a web preview's Open in browser, open here."),
-                        cx,
-                    ))
+                    .child(ui::card_head("Browser", Some("Where links open."), cx))
                     .when_some(self.browsers.as_ref().err(), |el, e| {
-                        el.child(ui::error_note(&format!("{BROWSER}:error"), e, None, cx).mb(zpx(12.0)))
+                        el.child(
+                            ui::error_note(&format!("{BROWSER}:error"), e, None, cx).mb(zpx(12.0)),
+                        )
                     })
                     .child(browser),
             )
             .child(
                 ui::card(cx)
                     .child(ui::card_head("Quitting", None, cx))
-                    .child(ui::row("Confirm before quitting", Some(quit_copy), quit, cx)),
+                    .child(ui::row(
+                        "Confirm before quitting",
+                        Some("Agents keep running on the server."),
+                        quit,
+                        cx,
+                    )),
             )
             .child(
                 ui::card(cx)
                     .child(ui::card_head(
                         "Setup wizard",
-                        Some("Re-run the guided setup to repair the Claude and Codex agent links or change your thoughts repository."),
+                        Some("Repair agent links or change your thoughts repo."),
                         cx,
                     ))
                     .child(div().flex().child(ui::button(

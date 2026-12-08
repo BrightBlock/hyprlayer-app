@@ -161,7 +161,7 @@ impl Advanced {
             };
             let this = this.clone();
             sized(dialog, Size::Md, window)
-                .title("Add a CLI engine")
+                .title("Add a CLI")
                 .child(
                     div()
                         .flex()
@@ -405,11 +405,10 @@ impl Render for Advanced {
                                     .child("ADVANCED"),
                             ),
                     )
-                    .child(ui::card_desc(
-                        "Run agents as native CLIs in their own persistent PTYs. With this on, a new agent tab launches a CLI instead of the native chat. The + on the agent tab strip lets you choose which.",
-                        cx,
-                    )
-                    .max_w(zpx(576.0))),
+                    .child(
+                        ui::card_desc("New agent tabs open a CLI instead of the chat.", cx)
+                            .max_w(zpx(576.0)),
+                    ),
             )
             .child(self.switch("multiplexer", m.enabled, |m, v| m.enabled = v, cx));
 
@@ -454,7 +453,7 @@ impl Render for Advanced {
                             div()
                                 .typed(Type::Body)
                                 .text_color(t.ink)
-                                .child("Available engines"),
+                                .child("Available CLIs"),
                         )
                         .child(ui::copy("Which CLIs appear in the + menu.", cx)),
                 )
@@ -497,8 +496,8 @@ impl Render for Advanced {
                 "settings:advanced:actions-in",
                 if in_cli { "cli" } else { "chat" },
                 vec![
-                    Choice::new("cli", "Default engine"),
-                    Choice::new("chat", "Native chat"),
+                    Choice::new("cli", "Default CLI"),
+                    Choice::new("chat", "Chat"),
                 ],
                 false,
                 &self.ctx.menus,
@@ -521,11 +520,11 @@ impl Render for Advanced {
                     [
                         engines.into_any_element(),
                         ui::row(
-                            "Default engine",
+                            "Default CLI",
                             Some(if mac {
-                                "What a new agent tab launches with (⌘T)."
+                                "What ⌘T opens."
                             } else {
-                                "What a new agent tab launches with (Ctrl+T)."
+                                "What Ctrl+T opens."
                             }),
                             default_engine.min_w(zpx(176.0)),
                             cx,
@@ -533,16 +532,14 @@ impl Render for Advanced {
                         .into_any_element(),
                         ui::row(
                             "Commit, Ship and other app actions open in",
-                            None,
+                            Some("Where Commit, Ship and plan builds run."),
                             actions.min_w(zpx(176.0)),
                             cx,
                         )
                         .into_any_element(),
                         ui::row(
                             "Notify when an agent is blocked",
-                            Some(
-                                "Badge the tab + system notification when a CLI needs your input.",
-                            ),
+                            Some("When a CLI needs your input."),
                             self.switch(
                                 "notify-on-blocked",
                                 m.notify_on_blocked,
@@ -577,7 +574,7 @@ impl Render for Advanced {
                 ui::card(cx).child(ui::rows(
                     [ui::row(
                         "Logs",
-                        Some("App and server logs. Diagnostics mask home paths."),
+                        Some("Diagnostics hide your home folder's path."),
                         div()
                             .flex()
                             .gap(zpx(8.0))
