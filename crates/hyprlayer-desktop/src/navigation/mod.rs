@@ -221,6 +221,8 @@ pub struct Navigation {
     pub scripts: Entity<Scripts>,
     /// The shown workstream's PTY agents, for its terminal tabs' dots and glyphs.
     pub pty_agents: Option<(String, PtyAgents, Subscription)>,
+    /// The shown workstream's PR, which archives it once merged when Archive on merge is on.
+    pub merge_watch: Option<crate::features::workstreams::MergeWatch>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
     /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
@@ -590,6 +592,7 @@ impl Navigation {
             lead: Default::default(),
             scripts,
             pty_agents: None,
+            merge_watch: None,
             changes: None,
             aside_resize_from: None,
             sidebar_resize_from: None,

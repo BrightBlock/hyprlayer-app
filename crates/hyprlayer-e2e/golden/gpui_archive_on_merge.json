@@ -1,0 +1,55 @@
+{
+  "scenario": "gpui_archive_on_merge",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "page": "workstream",
+            "pr": "open"
+          },
+          "guard": "the panel reads PR #7 open, and the workstream stays shown and listed",
+          "ok": true
+        }
+      ],
+      "step": "an open PR on the shown workstream leaves it alone"
+    },
+    {
+      "guards": [],
+      "step": "a merged PR on a workstream not shown leaves it alone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "listed": false,
+            "page": "board"
+          },
+          "guard": "it leaves the list and the shell leaves its page for the project",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "listed": true
+          },
+          "guard": "the workstream not shown stays listed",
+          "ok": true
+        }
+      ],
+      "step": "the shown workstream's PR merges, and it archives"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archived": 1,
+            "ok": true
+          },
+          "guard": "the second archive succeeds and the workstream is archived once",
+          "ok": true
+        }
+      ],
+      "step": "another client archiving it again is harmless"
+    }
+  ]
+}
