@@ -19,7 +19,9 @@ use hyprlayer_client::error::AppError;
 use hyprlayer_core::branch_prefix::{BranchPrefix, PrefixSource};
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::runtime::projects::{BackendHealth, ProjectInspection};
+use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{CoreError, ScriptKind};
+use hyprlayer_models::{Harness, LeadView};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::ResolvedBranchPrefixes;
 use hyprlayer_ui::dialog::{sized, Size};
@@ -32,6 +34,7 @@ use crate::error::UiError;
 use crate::features::settings::branch_types::{BranchTypes, Commit, Look, Scope};
 use crate::io::Io;
 use crate::navigation::Navigation;
+use crate::query::Query;
 
 const AUTOSAVE: Duration = Duration::from_millis(500);
 const KINDS: [ScriptKind; 3] = [ScriptKind::Setup, ScriptKind::Run, ScriptKind::Archive];
@@ -139,6 +142,13 @@ impl Scripts {
     }
 }
 
+/// The Lead card: the project's harness and Remote Control, read from the same queries the dock uses.
+struct LeadCard {
+    leads: Entity<Query<(), Vec<LeadView>>>,
+    settings: Entity<Query<(), AppSettings>>,
+    save: Save,
+}
+
 struct Health {
     read: Load<BackendHealth>,
     checking: bool,
@@ -154,8 +164,12 @@ pub struct ProjectSettings {
     /// Git-backed projects only, made once the detail lands.
     files: Option<Files>,
     types: Option<Types>,
+    lead: LeadCard,
     scripts: Scripts,
     health: Health,
+    body: ScrollHandle,
+    /// A section the list jumped to, until the body is scrolled by hand.
+    picked: Option<usize>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -196,6 +210,13 @@ impl ProjectSettings {
             detail: Load::Loading,
             files: None,
             types: None,
+            lead: LeadCard {
+                leads: nav.leads.clone(),
+                settings: nav.settings.clone(),
+                save: Save::Idle,
+            },
+            body: ScrollHandle::new(),
+            picked: None,
             scripts: Scripts {
                 saved: Load::Loading,
                 draft: None,
@@ -213,6 +234,11 @@ impl ProjectSettings {
             focus: cx.focus_handle(),
             _subs: vec![cx.on_release(|this: &mut Self, cx| this.flush(cx))],
         };
+        let watched = [
+            cx.observe(&this.lead.leads, |_, _, cx| cx.notify()),
+            cx.observe(&this.lead.settings, |_, _, cx| cx.notify()),
+        ];
+        this._subs.extend(watched);
         this.load_detail(window, cx);
         this.check(window, cx);
         this
@@ -313,6 +339,54 @@ impl ProjectSettings {
             self.load_types(window, cx);
         }
         self.load_scripts(window, cx);
+    }
+
+    /// The project's own harness choice; `None` follows the global one.
+    fn set_harness(
+        &mut self,
+        harness: Option<Harness>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lead.save = Save::Pending;
+        self.call(
+            move |c, path| async move {
+                let features = c.server_features();
+                if !features.lead_harness || (harness.is_none() && !features.lead_harness_default) {
+                    return Err(AppError::server_unavailable_with(
+                        "This Hyprlayer server can't change the Lead's engine.",
+                        "Update it from the Hyprlayer server panel.",
+                    )
+                    .into());
+                }
+                // server-compat: gated on lead_harness and lead_harness_default
+                c.set_lead_harness(path, harness).await
+            },
+            |this, result, _, cx| {
+                this.lead.save = result.err().map_or(Save::Idle, Save::Failed);
+                this.lead.leads.update(cx, |q, cx| q.invalidate(cx));
+                this.lead.settings.update(cx, |q, cx| q.invalidate(cx));
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn set_remote_control(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.lead.save = Save::Pending;
+        self.call(
+            move |c, path| async move { c.set_lead_remote_control(path, enabled).await },
+            |this, result, _, cx| {
+                this.lead.save = result.err().map_or(Save::Idle, Save::Failed);
+                this.lead.leads.update(cx, |q, cx| q.invalidate(cx));
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+        cx.notify();
     }
 
     fn load_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -607,6 +681,46 @@ impl ProjectSettings {
         cx.notify();
     }
 
+    /// The section the list highlights: the one it jumped to, else the one at the body's top.
+    fn current_section(&self) -> usize {
+        self.picked.unwrap_or_else(|| self.body.top_item())
+    }
+
+    fn is_git_backed(&self) -> bool {
+        is_git(&self.detail)
+    }
+
+    fn lead_view<'a>(&'a self, cx: &'a App) -> Option<&'a LeadView> {
+        self.lead
+            .leads
+            .read(cx)
+            .last()?
+            .iter()
+            .find(|l| l.project_path == self.path)
+    }
+
+    fn lead_settings(&self, cx: &App) -> hyprlayer_core::settings::LeadSettings {
+        self.lead
+            .settings
+            .read(cx)
+            .last()
+            .map(|s| s.agent_control.lead())
+            .unwrap_or_default()
+    }
+
+    /// The harness set for this project alone; `None` when it follows the global one.
+    fn own_harness(&self, cx: &App) -> Option<Harness> {
+        self.lead_settings(cx)
+            .project_harnesses
+            .get(&self.path)
+            .copied()
+            .filter(|h| *h != Harness::Opencode)
+    }
+
+    fn global_harness(&self, cx: &App) -> Harness {
+        crate::features::lead::harness::effective_harness(self.lead_settings(cx).harness)
+    }
+
     pub fn dump(&self, cx: &App) -> Value {
         let error = |e: Option<&UiError>| e.map(|e| e.message.clone());
         let detail = self.detail.ready();
@@ -639,6 +753,14 @@ impl ProjectSettings {
                 "saveError": error(t.save.error()),
                 "editor": t.editor.read(cx).dump(cx),
             })),
+            "lead": {
+                "harness": self.own_harness(cx),
+                "globalHarness": self.global_harness(cx),
+                "remoteControl": self.lead_view(cx).map(|l| l.remote_control),
+                "saving": self.lead.save.pending(),
+                "saveError": error(self.lead.save.error()),
+            },
+            "section": view::sections(self.is_git_backed()).get(self.current_section()).map(|s| s.id),
             "scripts": {
                 "state": self.scripts.saved.state(),
                 "error": error(self.scripts.saved.error()),
@@ -683,7 +805,7 @@ impl Navigation {
             let flush = settings.downgrade();
             let content = settings.clone();
             // `Dialog seams`: the header and body draw their own padding and rule.
-            sized(dialog, Size::X3, window)
+            sized(dialog, Size::X4, window)
                 .centered()
                 .close_button(false)
                 .p_0()

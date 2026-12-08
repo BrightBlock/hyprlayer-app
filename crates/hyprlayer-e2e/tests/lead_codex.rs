@@ -439,7 +439,7 @@ async fn set_harness(j: &mut Journey, c: &RpcClient, project: &str, harness: Har
         c,
         Request::SetLeadHarness {
             project_path: project.to_string(),
-            harness,
+            harness: Some(harness),
         },
     )
     .await

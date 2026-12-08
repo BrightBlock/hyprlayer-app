@@ -450,7 +450,7 @@ impl AgentControl {
                                     );
                                 }
                                 // server-compat: gated on lead_harness
-                                client.set_lead_harness(path, next).await
+                                client.set_lead_harness(path, Some(next)).await
                             },
                             move |_, result, _, cx| {
                                 let _ = control.update(cx, |this, cx| {

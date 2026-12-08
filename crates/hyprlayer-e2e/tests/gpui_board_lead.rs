@@ -543,7 +543,7 @@ fn gpui_board_lead() {
 
     j.step("sending in the Lead's workstream tab follows the new engine");
     io.handle()
-        .block_on(client.set_lead_harness(project.clone(), Harness::Codex))
+        .block_on(client.set_lead_harness(project.clone(), Some(Harness::Codex)))
         .unwrap();
     shell.nav(|nav, _, cx| {
         nav.go(
@@ -590,7 +590,7 @@ fn gpui_board_lead() {
     );
     let lead_session = io.handle().block_on(async {
         client
-            .set_lead_harness(project.clone(), Harness::Claude)
+            .set_lead_harness(project.clone(), Some(Harness::Claude))
             .await
             .unwrap();
         client

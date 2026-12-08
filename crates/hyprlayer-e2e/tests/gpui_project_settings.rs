@@ -185,6 +185,56 @@ fn gpui_project_settings() {
         }),
     );
 
+    j.step(
+        "the Lead section sets the project's harness and Remote Control on the dock's own state",
+    );
+    let leads = |io: &Io, client: &RpcClient, path: &str| {
+        io.handle()
+            .block_on(client.list_leads())
+            .unwrap_or_default()
+            .into_iter()
+            .find(|l| l.project_path == path)
+    };
+    let lead_painted = painted(&d, "psettings-lead:harness:default")
+        && painted(&d, "psettings-lead:remote")
+        && painted(&d, "psettings-lead:open-rules");
+    shell.click("psettings-lead:harness:codex");
+    let (codex, d) = shell.wait(SETTLE, |d| {
+        ps(d)["lead"]["harness"] == json!("codex") && ps(d)["lead"]["saving"] == json!(false)
+    });
+    let on_codex = leads(&io, &client, &project).map(|l| l.harness.as_str());
+    shell.click("psettings-lead:harness:default");
+    let (followed, d2) = shell.wait(SETTLE, |d| {
+        ps(d)["lead"]["harness"].is_null() && ps(d)["lead"]["saving"] == json!(false)
+    });
+    let on_default = leads(&io, &client, &project).map(|l| l.harness.as_str());
+    shell.click("psettings-lead:remote");
+    let (remote, _) = shell.wait(SETTLE, |d| {
+        ps(d)["lead"]["remoteControl"] == json!(true) && ps(d)["lead"]["saving"] == json!(false)
+    });
+    let remembered = leads(&io, &client, &project).map(|l| l.remote_control);
+    shell.click("psettings-lead:remote");
+    let (off, _) = shell.wait(SETTLE, |d| ps(d)["lead"]["remoteControl"] == json!(false));
+    j.guard(
+        "Codex, then Default, and Remote Control on then off, each reach the server's Lead view",
+        lead_painted
+            && codex
+            && followed
+            && remote
+            && off
+            && on_codex == Some("codex")
+            && on_default == Some("claude")
+            && remembered == Some(true),
+        json!({
+            "painted": lead_painted,
+            "picked": ps(&d)["lead"]["harness"],
+            "global": ps(&d2)["lead"]["globalHarness"],
+            "serverOnCodex": on_codex,
+            "serverOnDefault": on_default,
+            "serverRemote": remembered,
+        }),
+    );
+
     j.step("a pattern added with Enter, one with the button, and one removed");
     fill(&mut shell, "psettings-pattern-input", ".env");
     shell.key("enter");
@@ -394,9 +444,13 @@ fn gpui_project_settings() {
     });
     let runs = ps(&d)["health"]["runs"].as_u64().unwrap_or(0);
     shell.click("psettings-run-checks");
-    let (rechecked, d) = shell.wait(SETTLE, |d| {
+    let (rechecked, _) = shell.wait(SETTLE, |d| {
         ps(d)["health"]["runs"].as_u64() == Some(runs + 1)
             && ps(d)["health"]["checking"] == json!(false)
+    });
+    shell.click("psettings-nav:health");
+    let (jumped, d) = shell.wait(SETTLE, |d| {
+        ps(d)["section"] == json!("health") && painted(d, "psettings-health:thoughts.symlinks")
     });
     let checks: Vec<String> = ps(&d)["health"]["checks"]
         .as_array()
@@ -405,9 +459,10 @@ fn gpui_project_settings() {
         .filter_map(|c| c["id"].as_str().map(str::to_string))
         .collect();
     j.guard(
-        "the button runs the checks once more and each result paints",
+        "the button runs the checks once more, and the section list brings each result into view",
         healthy
             && rechecked
+            && jumped
             && !checks.is_empty()
             && checks
                 .iter()

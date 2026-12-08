@@ -53,6 +53,9 @@ pub const PTY_RESTART: &str = "pty_restart";
 /// A hello feature: the server takes `set_lead_harness`, the Lead's engine for one project.
 pub const LEAD_HARNESS: &str = "lead_harness";
 
+/// A hello feature: `set_lead_harness` takes `None`, which follows the global harness again.
+pub const LEAD_HARNESS_DEFAULT: &str = "lead_harness_default";
+
 /// A send can return the successor that received a Lead chat message.
 pub const LEAD_CHAT_HANDOFF: &str = "lead_chat_handoff";
 
@@ -71,6 +74,7 @@ pub struct Features {
     pub release_notes: bool,
     pub pty_restart: bool,
     pub lead_harness: bool,
+    pub lead_harness_default: bool,
     pub lead_chat_handoff: bool,
 }
 
@@ -88,6 +92,7 @@ impl Features {
         release_notes: true,
         pty_restart: true,
         lead_harness: true,
+        lead_harness_default: true,
         lead_chat_handoff: true,
     };
 
@@ -107,6 +112,7 @@ impl Features {
             release_notes: has(RELEASE_NOTES),
             pty_restart: has(PTY_RESTART),
             lead_harness: has(LEAD_HARNESS),
+            lead_harness_default: has(LEAD_HARNESS_DEFAULT),
             lead_chat_handoff: has(LEAD_CHAT_HANDOFF),
         }
     }
@@ -125,6 +131,7 @@ impl Features {
             (self.release_notes, RELEASE_NOTES),
             (self.pty_restart, PTY_RESTART),
             (self.lead_harness, LEAD_HARNESS),
+            (self.lead_harness_default, LEAD_HARNESS_DEFAULT),
             (self.lead_chat_handoff, LEAD_CHAT_HANDOFF),
         ]
         .into_iter()

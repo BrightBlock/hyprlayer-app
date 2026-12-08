@@ -124,8 +124,13 @@ impl AgentControlService<'_> {
     }
 
     /// Takes effect on the project's next user message.
-    pub async fn set_lead_harness(&self, project_path: &str, harness: Harness) -> Result<LeadView> {
-        if harness == Harness::Opencode {
+    /// `None` drops the project's own choice, so it follows the global harness.
+    pub async fn set_lead_harness(
+        &self,
+        project_path: &str,
+        harness: Option<Harness>,
+    ) -> Result<LeadView> {
+        if harness == Some(Harness::Opencode) {
             return Err(super::denied("the Lead can use Claude or Codex"));
         }
         if !self
@@ -144,7 +149,10 @@ impl AgentControlService<'_> {
             .settings
             .update(move |settings| {
                 let mut lead = settings.agent_control.lead();
-                lead.project_harnesses.insert(path, harness);
+                match harness {
+                    Some(harness) => lead.project_harnesses.insert(path, harness),
+                    None => lead.project_harnesses.remove(&path),
+                };
                 settings.agent_control.lead = Some(lead);
             })
             .await?;
@@ -614,6 +622,35 @@ mod tests {
         assert_eq!(newest(), None);
     }
 
+    #[tokio::test]
+    async fn clearing_a_projects_harness_follows_the_global_one_again() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime_with_path(root.path(), None).await;
+        let repo = root.path().join("repo");
+        git2::Repository::init(&repo).unwrap();
+        let project = repo.display().to_string();
+        rt.settings
+            .update(|s| {
+                let mut lead = s.agent_control.lead();
+                lead.harness = Some(Harness::Codex);
+                s.agent_control.lead = Some(lead);
+            })
+            .await
+            .unwrap();
+        let control = rt.agent_control();
+
+        let own = control
+            .set_lead_harness(&project, Some(Harness::Claude))
+            .await
+            .unwrap();
+        let cleared = control.set_lead_harness(&project, None).await.unwrap();
+
+        assert_eq!(own.harness, Harness::Claude);
+        assert_eq!(cleared.harness, Harness::Codex);
+        let stored = rt.settings.get().await.agent_control.lead();
+        assert!(stored.project_harnesses.is_empty());
+    }
+
     /// The fake codex fails at launch, which still shows what the successor was to run.
     #[cfg(unix)]
     #[tokio::test]
@@ -672,7 +709,7 @@ mod tests {
             .unwrap();
         let control = rt.agent_control();
         control
-            .set_lead_harness(&project, Harness::Codex)
+            .set_lead_harness(&project, Some(Harness::Codex))
             .await
             .unwrap();
 
