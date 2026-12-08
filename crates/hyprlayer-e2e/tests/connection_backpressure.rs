@@ -56,6 +56,9 @@ const TICKER: &str = "while :; do echo tick; sleep 0.1; done";
 const SHARE_FLOOD_CAP: Duration = Duration::from_secs(30);
 /// A device that streams the session may still hear its turn end and released sends.
 const STREAMED_REVISIONS_LIMIT: u64 = 2;
+/// A frame stream never goes quiet under a flood: it sends the screen alone each frame interval,
+/// and history waits for the flood to end. The first read after a hold stops here.
+const UNREAD_DRAIN: Duration = Duration::from_secs(3);
 
 /// Replays `<sandbox>/turn.jsonl` for every user line it is handed.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
@@ -812,12 +815,12 @@ async fn connection_backpressure() {
     let growth = peak.saturating_sub(before);
     let (answered, call_took) = held.await.expect("the call during the hold");
     let mut waiting = 0u64;
-    while let Ok(Some(data)) =
-        tokio::time::timeout(Duration::from_millis(300), next_output(&mut unread)).await
-    {
-        waiting += data.len() as u64;
-        if waiting > MIB {
-            break;
+    let drained_by = tokio::time::Instant::now() + UNREAD_DRAIN;
+    while waiting <= MIB {
+        let quiet = tokio::time::Instant::now() + Duration::from_millis(300);
+        match tokio::time::timeout_at(quiet.min(drained_by), next_output(&mut unread)).await {
+            Ok(Some(data)) => waiting += data.len() as u64,
+            _ => break,
         }
     }
     j.note(
