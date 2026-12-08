@@ -34,8 +34,9 @@ Tags are `v<version>`, shared with the Tauri line's past tags, and the newest on
 `scripts/desktop/version.sh` owns these spellings and the asset names; `version.test.sh` checks them.
 
 A stable release writes `updates/latest.json`; a release candidate writes `updates/rc.json`. The app on
-the rc channel (Dev in the app) reads both and offers the greater, so stable never has to touch `rc.json`. A manifest never
-goes down: publishing refuses a version below the live one, and the same version again is a re-run.
+the rc channel (Dev in the app) reads both and offers the greater, so stable never has to touch `rc.json`. Publishing
+never moves a manifest down: it refuses a version below the live one, and the same version again is a re-run.
+Only [retracting a release](#retracting-a-release) does.
 
 | Install | Stable | Release candidates |
 | --- | --- | --- |
@@ -203,6 +204,54 @@ there.
   profile, as [RELEASING.md](RELEASING.md#smoke-tests---smoke) describes. A signed build must also show a
   valid, timestamped signature on the setup exe, the app, the server and the uninstaller, from a
   certificate named `HYPRLAYER_SIGNING_PUBLISHER`.
+
+## Retracting a release
+
+```sh
+scripts/desktop/retract.sh 0.10.1       # latest.json back to the stable before it
+scripts/desktop/retract.sh 0.10.1-rc.2  # rc.json back to the candidate before it
+```
+
+Only the release a manifest is serving can be retracted. The script needs gh with access to the website,
+Node with npm, and this repo (it reads origin's tags). It:
+
+1. takes the previous release's manifest from the website's git history, byte for byte, so nothing is built
+   or signed again, and checks that its assets are still downloadable. The first release candidate has none
+   before it, so `rc.json` is removed;
+2. drops the retracted version from the website's `changelog.json`, which the home page banner and Tauri's
+   Linux builds read, and adds it to `updates/retracted.json`. The repo's `changelog.json` is history and
+   stays as it is: `publish.sh` leaves retracted entries out of what it uploads, and refuses to publish a
+   retracted version again;
+3. builds the site, asks, pushes, and waits for the live manifest. `--yes` skips the question.
+
+It goes back one good release and no further: the manifest's history and the release tags on origin must name
+the same previous release. If they differ because a tagged release never reached the manifest (a publish that
+stopped halfway), or must not come back, pass `--skip <version>`. A run whose push succeeded and whose
+deployment did not is re-run as is.
+
+**Nobody is downgraded.** Every app installs only a version above its own: the GPUI client
+(`hyprlayer-client`'s `update/offer.rs`), Tauri's updater on macOS and Windows, and Tauri's Linux builds
+reading the changelog. An app already on the retracted release sees the lower manifest and reports it is up
+to date. A removed `rc.json` reads as no candidate. An app that had already found the retracted release can
+still install it until it checks again. So retracting stops the spread; **to fix those who have it, publish a
+higher version.** Cut it from the fix, and do not `promote` a retracted candidate.
+
+The script only moves the website. For the rest:
+
+- **GitHub:** `gh release edit v<retracted> --prerelease --latest=false`, and for a stable release
+  `gh release edit v<previous> --latest`, since the website's download link is the latest release.
+- **AUR and Homebrew:** revert the retracted release's commit in the package's AUR repo, and for a stable
+  release the cask's commit in the tap, then push. New installs get the previous release; installed ones are
+  not downgraded.
+
+Rehearse against a full clone of the website (not `--depth 1`), with nothing pushed:
+
+```sh
+scripts/desktop/retract.sh --dry-run --fixtures <dir> <version>   # <dir>/site is the clone
+```
+
+`<dir>/tags.txt`, one tag per line, replaces this repo's tags. `scripts/desktop/retract.test.sh` checks the
+rules above on a scratch website.
 
 ## The switch from Tauri
 
