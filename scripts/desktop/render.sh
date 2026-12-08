@@ -13,8 +13,10 @@ shift
 for file in "${NAMES[@]}"; do . "$file"; done
 
 text="$(cat "$TEMPLATE")"
-# Quoted, so an & in a value stays literal under bash 5.2's patsub_replacement.
-fill() { text="${text//@$1@/"$2"}"; }
+# macOS's bash 3.2 keeps quotes written around a replacement, so the value goes in unquoted, with bash 5.2's
+# patsub_replacement off to keep an & literal.
+shopt -u patsub_replacement 2>/dev/null || true
+fill() { local value=$2; text="${text//@$1@/$value}"; }
 for pair in "$@"; do
   [[ $pair == [A-Z]*=* ]] || { echo "render.sh: '$pair' is not KEY=VALUE" >&2; exit 2; }
   fill "${pair%%=*}" "${pair#*=}"
