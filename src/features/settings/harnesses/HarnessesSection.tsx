@@ -11,8 +11,9 @@ import { ClaudeHarnessTab } from "./ClaudeHarnessTab";
 import { CodexHarnessTab } from "./CodexHarnessTab";
 import { OpenCodeHarnessTab } from "./OpenCodeHarnessTab";
 import { OllamaHarnessTab } from "./OllamaHarnessTab";
+import type { CommitShipPlacement } from "./CommitShipCard";
 
-type HarnessTabId = "claude" | "codex" | "opencode" | "ollama";
+export type HarnessTabId = "claude" | "codex" | "opencode" | "ollama";
 
 type TabDef = {
   id: HarnessTabId;
@@ -27,12 +28,21 @@ const TABS: TabDef[] = [
   { id: "ollama", label: "Ollama" },
 ];
 
+/** The tab whose Commit & Ship fields `actionAgentDefaults` reads; unknown values fall back to Claude as it does. */
+export function commitShipTab(defaultHarness: string | null | undefined): HarnessTabId {
+  return defaultHarness === "codex" || defaultHarness === "opencode" || defaultHarness === "ollama"
+    ? defaultHarness
+    : "claude";
+}
+
 export function HarnessesSection({
   settings,
   binaries,
+  onOpenGeneral,
 }: {
   settings: AppSettings;
   binaries: BinaryStatus[];
+  onOpenGeneral: () => void;
 }) {
   const reauth = useReauth((s) => s.pending);
   const [active, setActive] = useState<HarnessTabId>(reauth?.harness ?? "claude");
@@ -40,6 +50,8 @@ export function HarnessesSection({
   const claude = binaries.find((b) => b.kind === "claude");
   const ollama = binaries.find((b) => b.kind === "ollama");
   const codex = binaries.find((b) => b.kind === "codex");
+  const commitTab = commitShipTab(settings.providers?.defaultHarness);
+  const commitShip: CommitShipPlacement = { isDefault: active === commitTab, onOpenGeneral };
 
   return (
     <div className="space-y-4">
@@ -80,16 +92,23 @@ export function HarnessesSection({
         })}
       </div>
 
-      {active === "claude" && <ClaudeHarnessTab settings={settings} status={claude} />}
-      {active === "opencode" && <OpenCodeHarnessTab settings={settings} status={opencode} />}
+      {active === "claude" && (
+        <ClaudeHarnessTab settings={settings} status={claude} commitShip={commitShip} />
+      )}
+      {active === "opencode" && (
+        <OpenCodeHarnessTab settings={settings} status={opencode} commitShip={commitShip} />
+      )}
       {active === "ollama" && (
         <OllamaHarnessTab
           settings={settings}
           status={ollama}
           opencodeInstalled={opencode?.state.state === "ok"}
+          commitShip={commitShip}
         />
       )}
-      {active === "codex" && <CodexHarnessTab settings={settings} status={codex} />}
+      {active === "codex" && (
+        <CodexHarnessTab settings={settings} status={codex} commitShip={commitShip} />
+      )}
     </div>
   );
 }

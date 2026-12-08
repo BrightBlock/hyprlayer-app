@@ -41,6 +41,7 @@ import { reauthSucceeded } from "@/lib/reauth";
 import { Icon } from "@/components/Icon";
 import { BinaryCard } from "@/features/settings/BinaryCard";
 import { AuthCard, AuthDetailRows } from "./AuthCard";
+import { CommitShipCard, type CommitShipPlacement } from "./CommitShipCard";
 import { ModelMultiSelectDialog } from "./ModelMultiSelectDialog";
 import { SetupTerminal } from "@/features/onboarding/SetupTerminal";
 
@@ -50,9 +51,11 @@ const CHROME_DOCS = "https://code.claude.com/docs/en/chrome";
 export function ClaudeHarnessTab({
   settings,
   status,
+  commitShip,
 }: {
   settings: AppSettings;
   status?: BinaryStatus;
+  commitShip: CommitShipPlacement;
 }) {
   const providers = settings.providers ?? {};
   const claude: ClaudeSettings = providers.claude ?? {};
@@ -79,8 +82,8 @@ export function ClaudeHarnessTab({
         <SettingsCardTitle>Authentication</SettingsCardTitle>
         <div className="mt-2 grid grid-cols-2 gap-3">
           <AuthCard
-            label="CLI"
-            sublabel="Sign in with your Claude subscription"
+            label="Claude subscription"
+            sublabel="Sign in with your Claude plan"
             selected={authMode === "cli"}
             onSelect={() =>
               authMode !== "cli" && patchClaude({ authMode: "cli" }, () => reauthSucceeded("claude"))
@@ -131,47 +134,29 @@ export function ClaudeHarnessTab({
           <SettingRow
             title="Default model"
             control={
-              <div className="flex gap-2">
-                <DropdownSelect
-                  aria-label="Default model"
-                  value={claude.defaultModel ?? DEFAULT_MODEL_KEY}
-                  onChange={(v) => patchClaude({ defaultModel: v })}
-                  className="w-36"
-                  options={modelOptions(catalog)}
-                />
-                <DropdownSelect
-                  aria-label="Default effort"
-                  value={claude.defaultEffort ?? DEFAULT_EFFORT_KEY}
-                  onChange={(v) => patchClaude({ defaultEffort: v })}
-                  className="w-32"
-                  options={EFFORTS.map((eo) => ({ value: eo.key, label: eo.label }))}
-                />
-              </div>
+              <DropdownSelect
+                aria-label="Default model"
+                value={claude.defaultModel ?? DEFAULT_MODEL_KEY}
+                onChange={(v) => patchClaude({ defaultModel: v })}
+                className="w-36"
+                options={modelOptions(catalog)}
+              />
             }
           />
 
           <SettingRow
-            title="Commit & Ship model"
+            title="Default effort"
             control={
-              <div className="flex gap-2">
-                <DropdownSelect
-                  aria-label="Commit and Ship model"
-                  value={claude.commitModel ?? "sonnet"}
-                  onChange={(v) => patchClaude({ commitModel: v })}
-                  className="w-36"
-                  options={modelOptions(catalog)}
-                />
-                <DropdownSelect
-                  aria-label="Commit and Ship reasoning"
-                  value={claude.commitEffort ?? "medium"}
-                  onChange={(v) => patchClaude({ commitEffort: v })}
-                  className="w-32"
-                  options={EFFORTS.map((eo) => ({ value: eo.key, label: eo.label }))}
-                />
-              </div>
+              <DropdownSelect
+                aria-label="Default effort"
+                value={claude.defaultEffort ?? DEFAULT_EFFORT_KEY}
+                onChange={(v) => patchClaude({ defaultEffort: v })}
+                className="w-32"
+                options={EFFORTS.map((eo) => ({ value: eo.key, label: eo.label }))}
+              />
             }
           >
-            For Commit, Ship and review fixes.
+            Higher is slower and uses more of your plan.
           </SettingRow>
 
           <SettingRow
@@ -188,6 +173,23 @@ export function ClaudeHarnessTab({
           </SettingRow>
         </div>
       </Card>
+
+      <CommitShipCard placement={commitShip}>
+        <DropdownSelect
+          aria-label="Commit and Ship model"
+          value={claude.commitModel ?? "sonnet"}
+          onChange={(v) => patchClaude({ commitModel: v })}
+          className="w-36"
+          options={modelOptions(catalog)}
+        />
+        <DropdownSelect
+          aria-label="Commit and Ship effort"
+          value={claude.commitEffort ?? "medium"}
+          onChange={(v) => patchClaude({ commitEffort: v })}
+          className="w-32"
+          options={EFFORTS.map((eo) => ({ value: eo.key, label: eo.label }))}
+        />
+      </CommitShipCard>
 
       <VisibleModelsCard claude={claude} patchClaude={patchClaude} />
 

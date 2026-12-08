@@ -21,10 +21,10 @@ use serde_json::{json, Value};
 use super::super::binaries::BinaryCard;
 use super::super::store;
 use super::super::ui::{self, Choice};
-use super::super::Ctx;
+use super::super::{Ctx, HarnessTab};
 use super::{
-    binary, counted_title, error_note, installed, intro, link, on, on_pick, patch, primary,
-    providers, query, query_dump, refresh_settings, Op,
+    binary, commit_ship, commit_ship_dump, counted_title, error_note, installed, intro, link, on,
+    on_pick, patch, primary, providers, query, query_dump, refresh_settings, Op,
 };
 use crate::query::Query;
 
@@ -330,17 +330,7 @@ impl OllamaTab {
                     cx,
                 ))
         });
-        let choices = || {
-            std::iter::once(Choice::new("", "No default"))
-                .chain(
-                    selected
-                        .iter()
-                        .map(|id| Choice::new(format!("ollama/{id}"), id.clone())),
-                )
-                .collect()
-        };
         let default = ollama.default_model.clone();
-        let ctx = self.ctx.clone();
         card.child(
             ui::card_desc("Choose which installed models appear in the composer.", cx)
                 .mb(zpx(12.0)),
@@ -360,7 +350,7 @@ impl OllamaTab {
                         ui::select(
                             format!("{ID}:default-model"),
                             ollama.default_model.as_deref().unwrap_or(""),
-                            choices(),
+                            choices(&selected),
                             self.set_default.busy,
                             &self.ctx.menus,
                             on_pick(&this, move |t, v, _, cx| {
@@ -373,31 +363,36 @@ impl OllamaTab {
                         )
                         .w(zpx(224.0)),
                         cx,
-                    ))
-                    .child(
-                        ui::row(
-                            "Commit & Ship model",
-                            Some("For Commit, Ship and review fixes."),
-                            ui::select(
-                                format!("{ID}:commit-model"),
-                                ollama.commit_model.as_deref().unwrap_or(""),
-                                choices(),
-                                false,
-                                &self.ctx.menus,
-                                ui::pick(move |v, _, cx| {
-                                    let v = (!v.is_empty()).then(|| v.to_string());
-                                    patch(&ctx, cx, move |p| p.ollama.commit_model = v.clone());
-                                }),
-                                cx,
-                            )
-                            .w(zpx(224.0)),
-                            cx,
-                        )
-                        .border_t_1()
-                        .border_color(t.edge.opacity(0.5)),
-                    ),
+                    )),
             )
         })
+    }
+
+    fn commit_card(&self, cx: &App) -> Div {
+        let ollama = providers(&self.ctx, cx).ollama;
+        let ctx = self.ctx.clone();
+        commit_ship(
+            &self.ctx,
+            HarnessTab::Ollama,
+            "Model",
+            || {
+                ui::select(
+                    format!("{ID}:commit-model"),
+                    ollama.commit_model.as_deref().unwrap_or(""),
+                    choices(&self.selected(cx)),
+                    false,
+                    &self.ctx.menus,
+                    ui::pick(move |v, _, cx| {
+                        let v = (!v.is_empty()).then(|| v.to_string());
+                        patch(&ctx, cx, move |p| p.ollama.commit_model = v.clone());
+                    }),
+                    cx,
+                )
+                .w(zpx(224.0))
+                .into_any_element()
+            },
+            cx,
+        )
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -418,6 +413,7 @@ impl OllamaTab {
             "models": self.models.dump(),
             "defaultModel": ollama.default_model,
             "commitModel": ollama.commit_model,
+            "commitShip": commit_ship_dump(&self.ctx, HarnessTab::Ollama, cx),
             "setDefault": self.set_default.dump(),
             "opencodeInstalled": installed(binary(&self.ctx, BinaryKind::OpenCode, cx).as_ref()),
             "binary": self.binary.read(cx).dump(cx),
@@ -468,6 +464,7 @@ impl Render for OllamaTab {
             })
             .child(self.server_card(window, cx))
             .when(reachable, |el| el.child(self.models_card(cx)))
+            .child(self.commit_card(cx))
             .when(local, |el| {
                 el.child(
                     ui::card(cx)
@@ -483,6 +480,17 @@ impl Render for OllamaTab {
                 )
             })
     }
+}
+
+/// "No default", then the selected models under the `ollama/` prefix OpenCode routes them by.
+fn choices(selected: &[String]) -> Vec<Choice> {
+    std::iter::once(Choice::new("", "No default"))
+        .chain(
+            selected
+                .iter()
+                .map(|id| Choice::new(format!("ollama/{id}"), id.clone())),
+        )
+        .collect()
 }
 
 fn same_set(a: &[String], b: &[String]) -> bool {

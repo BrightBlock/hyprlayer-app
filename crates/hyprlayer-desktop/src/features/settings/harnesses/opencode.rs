@@ -22,14 +22,14 @@ use serde_json::{json, Value};
 use super::super::binaries::BinaryCard;
 use super::super::store;
 use super::super::ui::{self, Choice};
-use super::super::Ctx;
+use super::super::{Ctx, HarnessTab};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::providers_dialog::{self, ProviderPicker};
 use super::sign_in::{self, Settles, SignIn};
 use super::{
-    binary, binary_card, counted_title, disclosure, docs, error_note, install_badge, installed,
-    intro, is_free_model, item_row, link, loading, on, on_pick, patch, primary, providers, query,
-    query_dump, refresh_settings, reveal_binary, Op,
+    binary, binary_card, commit_ship, commit_ship_dump, counted_title, disclosure, docs,
+    error_note, install_badge, installed, intro, is_free_model, item_row, link, loading, on,
+    on_pick, patch, primary, providers, query, query_dump, refresh_settings, reveal_binary, Op,
 };
 use crate::catalog::{opencode_catalog, unique};
 use crate::query::Query;
@@ -529,60 +529,65 @@ impl OpenCodeTab {
                 cx,
             )
         });
-        let choices = || {
-            std::iter::once(Choice::new("", "OpenCode default"))
-                .chain(
-                    selected
-                        .iter()
-                        .map(|id| Choice::new(id.clone(), self.model_name(id, cx))),
-                )
-                .collect()
-        };
         let default = opencode.default_model.clone();
-        let ctx = self.ctx.clone();
         card.child(div().flex().flex_col().gap(zpx(6.0)).children(rows))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .pt(zpx(6.0))
-                    .child(ui::row(
-                        "Default model",
-                        None,
-                        ui::select(
-                            format!("{ID}:default-model"),
-                            opencode.default_model.as_deref().unwrap_or(""),
-                            choices(),
-                            self.set_default.busy,
-                            &self.ctx.menus,
-                            on_pick(&this, move |t, v, _, cx| {
-                                let v = (!v.is_empty()).then(|| v.to_string());
-                                if v != default {
-                                    t.set_default_model(v, cx);
-                                }
-                            }),
-                            cx,
-                        ),
-                        cx,
-                    ))
-                    .child(ui::row(
-                        "Commit & Ship model",
-                        Some("For Commit, Ship and review fixes."),
-                        ui::select(
-                            format!("{ID}:commit-model"),
-                            opencode.commit_model.as_deref().unwrap_or(""),
-                            choices(),
-                            false,
-                            &self.ctx.menus,
-                            ui::pick(move |v, _, cx| {
-                                let v = (!v.is_empty()).then(|| v.to_string());
-                                patch(&ctx, cx, move |p| p.opencode.commit_model = v.clone());
-                            }),
-                            cx,
-                        ),
-                        cx,
-                    )),
+            .child(div().flex().flex_col().pt(zpx(6.0)).child(ui::row(
+                "Default model",
+                None,
+                ui::select(
+                    format!("{ID}:default-model"),
+                    opencode.default_model.as_deref().unwrap_or(""),
+                    self.choices(&selected, cx),
+                    self.set_default.busy,
+                    &self.ctx.menus,
+                    on_pick(&this, move |t, v, _, cx| {
+                        let v = (!v.is_empty()).then(|| v.to_string());
+                        if v != default {
+                            t.set_default_model(v, cx);
+                        }
+                    }),
+                    cx,
+                ),
+                cx,
+            )))
+    }
+
+    /// "OpenCode default", then the selected models.
+    fn choices(&self, selected: &[String], cx: &App) -> Vec<Choice> {
+        std::iter::once(Choice::new("", "OpenCode default"))
+            .chain(
+                selected
+                    .iter()
+                    .map(|id| Choice::new(id.clone(), self.model_name(id, cx))),
             )
+            .collect()
+    }
+
+    fn commit_card(&self, cx: &App) -> Div {
+        let opencode = providers(&self.ctx, cx).opencode;
+        let ctx = self.ctx.clone();
+        commit_ship(
+            &self.ctx,
+            HarnessTab::Opencode,
+            "Model",
+            || {
+                ui::select(
+                    format!("{ID}:commit-model"),
+                    opencode.commit_model.as_deref().unwrap_or(""),
+                    self.choices(&opencode.selected_models, cx),
+                    false,
+                    &self.ctx.menus,
+                    ui::pick(move |v, _, cx| {
+                        let v = (!v.is_empty()).then(|| v.to_string());
+                        patch(&ctx, cx, move |p| p.opencode.commit_model = v.clone());
+                    }),
+                    cx,
+                )
+                .w(zpx(224.0))
+                .into_any_element()
+            },
+            cx,
+        )
     }
 
     fn advanced_card(&self, installed: bool, cx: &mut Context<Self>) -> Div {
@@ -690,6 +695,7 @@ impl OpenCodeTab {
             "selectedModels": opencode.selected_models,
             "defaultModel": opencode.default_model,
             "commitModel": opencode.commit_model,
+            "commitShip": commit_ship_dump(&self.ctx, HarnessTab::Opencode, cx),
             "setDefault": self.set_default.dump(),
             "remove": self.remove.dump(),
             "removing": self.removing,
@@ -730,6 +736,7 @@ impl Render for OpenCodeTab {
             .when(!installed, |el| el.child(self.advanced_card(false, cx)))
             .child(self.providers_card(cx))
             .child(self.models_card(cx))
+            .child(self.commit_card(cx))
             .when(installed, |el| el.child(self.advanced_card(true, cx)))
     }
 }

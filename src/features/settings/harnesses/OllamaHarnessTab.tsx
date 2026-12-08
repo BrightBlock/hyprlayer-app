@@ -28,6 +28,7 @@ import {
 } from "@/components/ui";
 import { Icon } from "@/components/Icon";
 import { BinaryCard } from "@/features/settings/BinaryCard";
+import { CommitShipCard, type CommitShipPlacement } from "./CommitShipCard";
 
 const DOCS_URL = "https://ollama.com";
 const DEFAULT_ENDPOINT = "http://localhost:11434";
@@ -43,10 +44,12 @@ export function OllamaHarnessTab({
   settings,
   status,
   opencodeInstalled,
+  commitShip,
 }: {
   settings: AppSettings;
   status?: BinaryStatus;
   opencodeInstalled: boolean;
+  commitShip: CommitShipPlacement;
 }) {
   const ollama: OllamaSettings = settings.providers?.ollama ?? {
     endpoint: null,
@@ -239,36 +242,34 @@ export function OllamaHarnessTab({
                       </div>
                     }
                   />
-                  <SettingRow
-                    title="Commit & Ship model"
-                    control={
-                      <div className="w-56">
-                        <DropdownSelect
-                          aria-label="Ollama Commit and Ship model"
-                          value={ollama.commitModel ?? ""}
-                          onChange={(v) =>
-                            save.mutate({
-                              ...settings,
-                              providers: {
-                                ...(settings.providers ?? {}),
-                                ollama: { ...ollama, commitModel: v || null },
-                              },
-                            })
-                          }
-                          options={[
-                            { value: "", label: "No default" },
-                            ...selected.map((id) => ({ value: `ollama/${id}`, label: id })),
-                          ]}
-                        />
-                      </div>
-                    }
-                  />
                 </div>
               )}
             </>
           )}
         </Card>
       )}
+
+      <CommitShipCard placement={commitShip} title="Model">
+        <div className="w-56">
+          <DropdownSelect
+            aria-label="Ollama Commit and Ship model"
+            value={ollama.commitModel ?? ""}
+            onChange={(v) =>
+              save.mutate({
+                ...settings,
+                providers: {
+                  ...(settings.providers ?? {}),
+                  ollama: { ...ollama, commitModel: v || null },
+                },
+              })
+            }
+            options={[
+              { value: "", label: "No default" },
+              ...selected.map((id) => ({ value: `ollama/${id}`, label: id })),
+            ]}
+          />
+        </div>
+      </CommitShipCard>
 
       {status && (
         <Card>

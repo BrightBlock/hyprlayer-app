@@ -673,6 +673,20 @@
       "guards": [
         {
           "evidence": {
+            "claude": "pointer",
+            "codex": "row",
+            "general": true
+          },
+          "guard": "Codex, the default harness, shows the row; Claude's Change in General opens General",
+          "ok": true
+        }
+      ],
+      "step": "Harnesses: Commit & Ship is edited on the default harness's tab and linked elsewhere"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "closed": true,
             "opened": true
           },

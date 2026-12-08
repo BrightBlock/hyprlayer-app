@@ -973,6 +973,35 @@ fn server_settings_through_the_ui(
         json!({}),
     );
 
+    j.step("Harnesses: Commit & Ship is edited on the default harness's tab and linked elsewhere");
+    shell.click("settings:harness:codex");
+    let (row, d) = shell.wait(SETTLE, |d| {
+        settings_page(d)["codex"]["commitShip"] == json!("row")
+            && painted(d, "settings:harness:codex:commit-model")
+    });
+    let codex = settings_page(&d)["codex"]["commitShip"].clone();
+    shell.click("settings:harness:claude");
+    let link = "settings:harness:claude:commit-ship:general";
+    let (pointer, d) = shell.wait(SETTLE, |d| {
+        settings_page(d)["claude"]["commitShip"] == json!("pointer") && painted(d, link)
+    });
+    let claude = settings_page(&d)["claude"]["commitShip"].clone();
+    shell.click(link);
+    let (general, _) = shell.wait(SETTLE, |d| section(d) == "general");
+    j.guard(
+        "Codex, the default harness, shows the row; Claude's Change in General opens General",
+        row && pointer && general,
+        json!({ "codex": codex, "claude": claude, "general": general }),
+    );
+    shell.nav(|n, _, cx| {
+        n.open_settings(
+            hyprlayer_desktop::features::settings::Section::Harnesses,
+            Some(hyprlayer_desktop::features::settings::HarnessTab::Claude),
+            cx,
+        )
+    });
+    shell.wait(SETTLE, |d| painted(d, "settings:harness:claude:login"));
+
     j.step("Harnesses: Run claude login opens a sign-in terminal, and Escape closes it");
     shell.click("settings:harness:claude:login");
     let (open, _) = shell.wait(SETTLE, |d| painted(d, "settings:harness:login:terminal"));

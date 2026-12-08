@@ -26,9 +26,9 @@ use super::super::HarnessTab;
 use super::models::{detail, effort_choices, model_choices, name};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
-    attempt, auth_card, binary_card, counted_title, detail_rows, disclosure, docs, error_note,
-    item_row, link, loading, login, login_button, on, on_pick, patch, patch_sign_in, primary,
-    providers, query, query_dump, reauth, spinning,
+    attempt, auth_card, auth_section, binary_card, commit_ship, commit_ship_dump, counted_title,
+    detail_rows, disclosure, docs, error_note, item_row, link, loading, login, login_button, on,
+    on_pick, patch, patch_sign_in, primary, providers, query, query_dump, reauth, spinning,
 };
 use crate::catalog::{
     claude_models, claude_probe, known_model_keys, model_option, normalize_visible_model_keys,
@@ -261,9 +261,9 @@ impl ClaudeTab {
         div()
             .flex()
             .flex_col()
+            .gap(zpx(12.0))
             .child(
                 div()
-                    .mb(zpx(8.0))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -388,14 +388,11 @@ impl ClaudeTab {
 
     fn defaults_card(&self, claude: &ClaudeSettings, catalog: &[ModelOption], cx: &App) -> Div {
         let menus = &self.ctx.menus;
-        let pair = |a, b| div().flex().gap(zpx(8.0)).child(a).child(b);
         let model = claude.default_model.as_deref().unwrap_or(DEFAULT_MODEL_KEY);
         let effort = claude
             .default_effort
             .as_deref()
             .unwrap_or(DEFAULT_EFFORT_KEY);
-        let commit = claude.commit_model.as_deref().unwrap_or("sonnet");
-        let commit_effort = claude.commit_effort.as_deref().unwrap_or("medium");
         let plan = claude.default_plan_mode;
         let ctx = self.ctx.clone();
         ui::card(cx)
@@ -409,56 +406,32 @@ impl ClaudeTab {
                     ui::row(
                         "Default model",
                         None,
-                        pair(
-                            ui::select(
-                                "settings:harness:claude:default-model",
-                                model,
-                                model_choices(catalog),
-                                false,
-                                menus,
-                                set(&self.ctx, model, |c, v| c.default_model = v),
-                                cx,
-                            )
-                            .w(zpx(144.0)),
-                            ui::select(
-                                "settings:harness:claude:default-effort",
-                                effort,
-                                effort_choices(),
-                                false,
-                                menus,
-                                set(&self.ctx, effort, |c, v| c.default_effort = v),
-                                cx,
-                            )
-                            .w(zpx(128.0)),
-                        ),
+                        ui::select(
+                            "settings:harness:claude:default-model",
+                            model,
+                            model_choices(catalog),
+                            false,
+                            menus,
+                            set(&self.ctx, model, |c, v| c.default_model = v),
+                            cx,
+                        )
+                        .w(zpx(144.0)),
                         cx,
                     )
                     .into_any_element(),
                     ui::row(
-                        "Commit & Ship model",
-                        Some("For Commit, Ship and review fixes."),
-                        pair(
-                            ui::select(
-                                "settings:harness:claude:commit-model",
-                                commit,
-                                model_choices(catalog),
-                                false,
-                                menus,
-                                set(&self.ctx, commit, |c, v| c.commit_model = v),
-                                cx,
-                            )
-                            .w(zpx(144.0)),
-                            ui::select(
-                                "settings:harness:claude:commit-effort",
-                                commit_effort,
-                                effort_choices(),
-                                false,
-                                menus,
-                                set(&self.ctx, commit_effort, |c, v| c.commit_effort = v),
-                                cx,
-                            )
-                            .w(zpx(128.0)),
-                        ),
+                        "Default effort",
+                        Some("Higher is slower and uses more of your plan."),
+                        ui::select(
+                            "settings:harness:claude:default-effort",
+                            effort,
+                            effort_choices(),
+                            false,
+                            menus,
+                            set(&self.ctx, effort, |c, v| c.default_effort = v),
+                            cx,
+                        )
+                        .w(zpx(128.0)),
                         cx,
                     )
                     .into_any_element(),
@@ -480,6 +453,48 @@ impl ClaudeTab {
                 ],
                 cx,
             ))
+    }
+
+    fn commit_card(&self, claude: &ClaudeSettings, catalog: &[ModelOption], cx: &App) -> Div {
+        let menus = &self.ctx.menus;
+        let commit = claude.commit_model.as_deref().unwrap_or("sonnet");
+        let commit_effort = claude.commit_effort.as_deref().unwrap_or("medium");
+        commit_ship(
+            &self.ctx,
+            HarnessTab::Claude,
+            "Model and effort",
+            || {
+                div()
+                    .flex()
+                    .gap(zpx(8.0))
+                    .child(
+                        ui::select(
+                            "settings:harness:claude:commit-model",
+                            commit,
+                            model_choices(catalog),
+                            false,
+                            menus,
+                            set(&self.ctx, commit, |c, v| c.commit_model = v),
+                            cx,
+                        )
+                        .w(zpx(144.0)),
+                    )
+                    .child(
+                        ui::select(
+                            "settings:harness:claude:commit-effort",
+                            commit_effort,
+                            effort_choices(),
+                            false,
+                            menus,
+                            set(&self.ctx, commit_effort, |c, v| c.commit_effort = v),
+                            cx,
+                        )
+                        .w(zpx(128.0)),
+                    )
+                    .into_any_element()
+            },
+            cx,
+        )
     }
 
     fn models_card(
@@ -710,6 +725,7 @@ impl ClaudeTab {
             "defaultEffort": claude.default_effort.as_deref().unwrap_or(DEFAULT_EFFORT_KEY),
             "commitModel": claude.commit_model.as_deref().unwrap_or("sonnet"),
             "commitEffort": claude.commit_effort.as_deref().unwrap_or("medium"),
+            "commitShip": commit_ship_dump(&self.ctx, HarnessTab::Claude, cx),
             "defaultPlanMode": claude.default_plan_mode,
             "probe": query_dump(probe, json!(probe.last().map(|p| p.models.len()))),
             "catalog": catalog.iter().map(|m| &m.key).collect::<Vec<_>>(),
@@ -742,32 +758,28 @@ impl Render for ClaudeTab {
             .flex_col()
             .gap(zpx(16.0))
             .children(error_note(self.ctx.settings.read(cx).error.as_ref(), cx))
-            .child(
-                ui::card(cx)
-                    .child(ui::card_title("Authentication", cx).mb(zpx(12.0)))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(zpx(12.0))
-                            .child(auth_card(
-                                "settings:harness:claude:auth:cli",
-                                "CLI",
-                                "Sign in with your Claude subscription",
-                                mode == Mode::Cli,
-                                on(&this, |t, _, cx| t.set_mode(Mode::Cli, cx)),
-                                cx,
-                            ))
-                            .child(auth_card(
-                                "settings:harness:claude:auth:api-key",
-                                "API key",
-                                "Use an Anthropic API key (enterprise)",
-                                mode == Mode::ApiKey,
-                                on(&this, |t, _, cx| t.set_mode(Mode::ApiKey, cx)),
-                                cx,
-                            )),
-                    )
-                    .child(div().mt(zpx(16.0)).child(panel)),
-            )
+            .child(auth_section(
+                [
+                    auth_card(
+                        "settings:harness:claude:auth:cli",
+                        "Claude subscription",
+                        "Sign in with your Claude plan",
+                        mode == Mode::Cli,
+                        on(&this, |t, _, cx| t.set_mode(Mode::Cli, cx)),
+                        cx,
+                    ),
+                    auth_card(
+                        "settings:harness:claude:auth:api-key",
+                        "API key",
+                        "Use an Anthropic API key (enterprise)",
+                        mode == Mode::ApiKey,
+                        on(&this, |t, _, cx| t.set_mode(Mode::ApiKey, cx)),
+                        cx,
+                    ),
+                ],
+                panel,
+                cx,
+            ))
             .child(ui::card(cx).child(ui::row_with(
                 "Use Claude Code with Chrome",
                 Some(chrome_detail(cx).into_any_element()),
@@ -783,6 +795,7 @@ impl Render for ClaudeTab {
                 cx,
             )))
             .child(self.defaults_card(&claude, &catalog, cx))
+            .child(self.commit_card(&claude, &catalog, cx))
             .child(self.models_card(&claude, &catalog, cx))
             .child(self.advanced_card(cx))
     }
