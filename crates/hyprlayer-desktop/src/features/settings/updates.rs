@@ -148,14 +148,18 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
         )
         .w(zpx(140.0))
     };
+    // The card's own gap spaces this row, so it adds no padding.
     let channel_row = match (u.picks_channel(), package(u)) {
-        (true, _) => Some(ui::row("Release channel", None, channel, cx).into_any_element()),
+        (true, _) => Some(
+            ui::row("Release channel", None, channel, cx)
+                .py_0()
+                .into_any_element(),
+        ),
         (false, Some((name, switch))) => Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(zpx(8.0))
-                .py(zpx(14.0))
                 .child(
                     div()
                         .typed(Type::Body)
@@ -173,40 +177,39 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
     };
 
     let offer = u.offer.as_ref().map(|o| {
-        let action = match &o.action {
-            Action::SelfUpdate(_) => {
-                let label = match u.install {
-                    Install::Downloading => "Downloading…",
-                    Install::Installing => "Restarting…",
-                    _ => "Update & restart",
-                };
+        let install = matches!(o.action, Action::SelfUpdate(_)).then(|| {
+            let label = match u.install {
+                Install::Downloading => "Downloading…",
+                Install::Installing => "Restarting…",
+                _ => "Update & restart",
+            };
+            ui::primary(
+                format!("{ID}:install"),
+                label,
+                false,
+                busy,
+                on(Updates::install),
+                cx,
+            )
+        });
+        let steps = match &o.action {
+            Action::SelfUpdate(_) => None,
+            Action::Command { line, .. } => Some(
                 div()
                     .flex()
-                    .child(ui::primary(
-                        format!("{ID}:install"),
-                        label,
-                        false,
-                        busy,
-                        on(Updates::install),
+                    .flex_col()
+                    .gap(zpx(6.0))
+                    .child(ui::copy(
+                        match source {
+                            Some(InstallSource::Aur | InstallSource::AurRc) => {
+                                "Update it with your AUR helper:"
+                            }
+                            _ => "Install it with your package manager:",
+                        },
                         cx,
                     ))
-                    .into_any_element()
-            }
-            Action::Command { line, .. } => div()
-                .flex()
-                .flex_col()
-                .gap(zpx(6.0))
-                .child(ui::copy(
-                    match source {
-                        Some(InstallSource::Aur | InstallSource::AurRc) => {
-                            "Update it with your AUR helper:"
-                        }
-                        _ => "Install it with your package manager:",
-                    },
-                    cx,
-                ))
-                .child(command(&format!("{ID}:command"), line, cx))
-                .into_any_element(),
+                    .child(command(&format!("{ID}:command"), line, cx)),
+            ),
         };
         tracked(
             format!("{ID}:offer"),
@@ -221,14 +224,23 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
                 .bg(t.accent.opacity(0.1))
                 .child(
                     div()
-                        .typed(Type::Body)
-                        .text_color(t.ink)
-                        .child(format!("Version {} is available", o.version)),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(zpx(8.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .typed(Type::Body)
+                                .text_color(t.ink)
+                                .child(format!("Version {} is available", o.version)),
+                        )
+                        .children(install),
                 )
                 .when(!o.notes.trim().is_empty(), |el| {
                     el.child(ui::copy(o.notes.trim().to_string(), cx))
                 })
-                .child(action),
+                .children(steps),
         )
     });
 

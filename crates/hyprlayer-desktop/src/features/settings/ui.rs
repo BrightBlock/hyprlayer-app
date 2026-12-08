@@ -113,9 +113,13 @@ pub fn row_with(
     cx: &App,
 ) -> Div {
     let t = tokens(cx);
+    let detailed = detail.is_some();
     div()
         .flex()
-        .items_start()
+        .map(|row| match detailed {
+            true => row.items_start(),
+            false => row.items_center(),
+        })
         .justify_between()
         .gap(zpx(16.0))
         .py(zpx(14.0))
@@ -133,7 +137,12 @@ pub fn row_with(
                 )
                 .children(detail),
         )
-        .child(div().flex_none().pt(zpx(2.0)).child(control))
+        .child(
+            div()
+                .flex_none()
+                .when(detailed, |control| control.pt(zpx(2.0)))
+                .child(control),
+        )
 }
 
 pub fn note(text: impl Into<SharedString>, bad: bool, cx: &App) -> Div {
