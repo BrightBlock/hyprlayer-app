@@ -17,6 +17,9 @@ MODE="${4:-}"
 [[ -z "$MODE" || "$MODE" == "--server-only" || "$MODE" == "--desktop" ]] || { echo "$USAGE" >&2; exit 1; }
 [[ "$MODE" != "--server-only" || "$PLATFORM" == "linux" ]] || { echo "--server-only builds the linux server only" >&2; exit 1; }
 [[ -f "$SRC_TGZ" ]] || { echo "no source tarball at $SRC_TGZ" >&2; exit 1; }
+# An ssh session on the Mac lacks Docker Desktop's bin dir, where its credential helper lives.
+DOCKER_BIN=/Applications/Docker.app/Contents/Resources/bin
+[[ "$(uname -s)" != Darwin || ! -d $DOCKER_BIN ]] || PATH="$DOCKER_BIN:$PATH"
 docker info >/dev/null 2>&1 || { echo "Docker is not running" >&2; exit 1; }
 
 # The Mac's toolchain, so all three legs compile with the same rustc and pnpm.
