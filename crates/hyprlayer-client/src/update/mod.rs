@@ -82,14 +82,7 @@ impl UpdateConfig {
         if !overrides {
             return cfg;
         }
-        let base = std::env::var(BASE_VAR)
-            .ok()
-            .and_then(|raw| {
-                parse_base(&raw)
-                    .inspect_err(|e| log::warn!("{BASE_VAR}: {e} Using {DEFAULT_BASE}."))
-                    .ok()
-            })
-            .unwrap_or(cfg.base);
+        let base = base_override().unwrap_or(cfg.base);
         let source = std::env::var(SOURCE_VAR)
             .ok()
             .and_then(|raw| InstallSource::parse(&raw))
@@ -109,6 +102,36 @@ impl UpdateConfig {
         };
         self.base.join(file).expect("a file name joins any base")
     }
+}
+
+/// `HYPRLAYER_UPDATE_BASE`, when it is set to an address [`parse_base`] allows. It moves only the
+/// address: downloads are still checked against the built-in minisign key, so a redirect cannot
+/// install anything we did not sign. Two things that check does not cover, accepted because setting
+/// the variable already takes local access:
+/// - a Linux package command is run by the user, and no signature is read;
+/// - the manifest's version is not signed, so a redirected one can pass an older signed build off
+///   as newer.
+pub fn base_override() -> Option<Url> {
+    std::env::var(BASE_VAR).ok().and_then(|raw| {
+        parse_base(&raw)
+            .inspect_err(|e| log::warn!("{BASE_VAR}: {e} Using {DEFAULT_BASE}."))
+            .ok()
+    })
+}
+
+/// The `changelog.json` beside the manifests under `base`.
+pub async fn changelog(base: &Url) -> Result<Vec<u8>, UpdateError> {
+    let url = base
+        .join("changelog.json")
+        .expect("a file name joins any base");
+    let failed = |detail| UpdateError::Fetch {
+        url: url.to_string(),
+        detail,
+    };
+    fetch::manifest(&url)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| failed("HTTP 404".into()))
 }
 
 /// https anywhere, or http to this machine for a test server.

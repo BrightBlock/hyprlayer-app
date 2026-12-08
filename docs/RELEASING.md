@@ -437,10 +437,31 @@ would happily try `pkexec dpkg -i` on an Arch box.
 
 So `latest.json` deliberately carries **no `linux-x86_64` key**, and
 `src/lib/updater.ts` takes a different path there: it compares the running
-version against the newest entry in `changelog.json` and shows a notify-only
-toast pointing at the package manager. That's discovery only — the install goes
-through the distro's own verified channel, so the missing signature costs
-nothing.
+version against the newest stable entry in `changelog.json` and shows a
+notify-only toast pointing at the package manager. That's discovery only — the
+install goes through the distro's own verified channel, so the missing signature
+costs nothing.
+
+The desktop client's manifests do carry `linux-x86_64-deb` and
+`linux-x86_64-rpm` URLs (with an empty `signature`). When a manifest the app's
+channel reads names a newer version with those keys, the notice shows the
+commands for exactly those packages.
+
+### Update channels
+
+Settings → General → Updates offers Stable and Dev. The choice is saved in
+`native-release-channel.json`, the desktop client's file, so it carries over.
+Stable reads `latest.json`. Dev reads `latest.json` and `rc.json` and takes the
+greater version, so it follows a stable release that passes the last rc. Neither
+ever installs an older version.
+
+### Testing against a staging server
+
+From 0.9.4 a release build reads `HYPRLAYER_UPDATE_BASE`: a folder holding
+`latest.json`, `rc.json` and `changelog.json`, over https, or over http on this
+machine only. Downloads are still checked against the built-in minisign key. The
+desktop client reads the same variable only in debug and `drive-bridge`
+builds.
 
 Consequence for the 0.5.6–0.5.7 AppImage users: they'll stop being offered
 updates and need to reinstall from a package once. That's the whole migration.

@@ -16,6 +16,7 @@ pub mod sessions;
 pub mod skills;
 pub mod system;
 pub mod terminal;
+pub mod updates;
 pub mod workstreams;
 
 use crate::error::{AppError, CmdResult};

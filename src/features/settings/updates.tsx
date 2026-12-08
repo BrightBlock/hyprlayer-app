@@ -2,17 +2,38 @@ import { useEffect, useState } from "react";
 
 import { CAN_SELF_INSTALL, useUpdate } from "@/lib/updater";
 import { SETTINGS_CARD_DESCRIPTION, SettingsCardTitle } from "@/components/SettingsCard";
-import { Button, Card, cx } from "@/components/ui";
+import { Button, Card, cx, ErrorNote, SegmentedControl, SettingRow } from "@/components/ui";
 import { formatRelativeTime } from "@/lib/format";
 import { bundledReleaseNotes } from "@/lib/releaseNotes";
+import { compareVersions } from "@/lib/version";
 import { markReleaseNotesSeen, releaseNotesInSettings } from "@/lib/releaseNotesSeen";
-import type { ReleaseNotes } from "@/lib/bindings";
+import type { PackageCommands, ReleaseChannel, ReleaseNotes } from "@/lib/bindings";
 
-const LINUX_UPDATE_COMMANDS = [
-  ["Arch (AUR)", "paru -Syu hyprlayer-desktop-bin"],
-  ["Debian / Ubuntu", "sudo apt install ./Hyprlayer_<version>_amd64.deb"],
-  ["Fedora / RHEL", "sudo dnf upgrade ./Hyprlayer-<version>-1.x86_64.rpm"],
+/** The lines to show when no manifest named the packages. From 0.10.0 their names change. */
+function fallbackCommands(version: string): string[][] {
+  const [deb, rpm] =
+    compareVersions(version, "0.10.0") < 0
+      ? ["Hyprlayer_<version>_amd64.deb", "Hyprlayer-<version>-1.x86_64.rpm"]
+      : [`hyprlayer-desktop_${version}_amd64.deb`, `hyprlayer-desktop-${version}.x86_64.rpm`];
+  return [
+    ["Arch (AUR)", "paru -Syu hyprlayer-desktop-bin"],
+    ["Debian / Ubuntu", `sudo apt install ./${deb}`],
+    ["Fedora / RHEL", `sudo dnf upgrade ./${rpm}`],
+  ];
+}
+
+const CHANNELS: ReadonlyArray<{ value: ReleaseChannel; label: string }> = [
+  { value: "stable", label: "Stable" },
+  { value: "rc", label: "Dev" },
 ];
+
+function manifestCommands({ aur, deb, rpm }: PackageCommands, channel: ReleaseChannel): string[][] {
+  return [
+    [channel === "rc" ? "Arch (AUR), answer y to replace the Stable package" : "Arch (AUR)", aur],
+    ...(deb ? [["Debian / Ubuntu", deb]] : []),
+    ...(rpm ? [["Fedora / RHEL", rpm]] : []),
+  ];
+}
 
 export function UpdatesCard() {
   const pendingVersion = useUpdate((s) => s.pendingVersion);
@@ -21,6 +42,10 @@ export function UpdatesCard() {
   const lastChecked = useUpdate((s) => s.lastChecked);
   const checkNow = useUpdate((s) => s.checkNow);
   const install = useUpdate((s) => s.install);
+  const packages = useUpdate((s) => s.packages);
+  const channel = useUpdate((s) => s.channel);
+  const setChannel = useUpdate((s) => s.setChannel);
+  const [channelError, setChannelError] = useState<unknown>(null);
 
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<"available" | "uptodate" | "error" | null>(null);
@@ -42,6 +67,17 @@ export function UpdatesCard() {
     setResult(null);
     setResult(await checkNow());
     setChecking(false);
+  };
+
+  const onChannel = async (next: ReleaseChannel) => {
+    setChannelError(null);
+    try {
+      await setChannel(next);
+    } catch (e) {
+      setChannelError(e);
+      return;
+    }
+    await onCheck();
   };
 
   return (
@@ -67,6 +103,28 @@ export function UpdatesCard() {
         </Button>
       </div>
 
+      <div className="mx-4 border-t border-edge-2">
+        {channelError !== null && (
+          <div className="pt-3">
+            <ErrorNote error={channelError} onDismiss={() => setChannelError(null)} />
+          </div>
+        )}
+        <SettingRow
+          title="Release channel"
+          control={
+            <SegmentedControl
+              aria-label="Release channel"
+              value={channel}
+              options={CHANNELS}
+              disabled={busy}
+              onChange={(next) => void onChannel(next)}
+            />
+          }
+        >
+          Dev builds come first and may have rough edges. Saved for this device.
+        </SettingRow>
+      </div>
+
       {pendingVersion && (
         <div className="mx-4 mb-4 rounded-md border border-accent/40 bg-accent/10 p-3">
           <div className="flex items-center justify-between gap-2">
@@ -82,12 +140,14 @@ export function UpdatesCard() {
           {entry && <NotesList entry={entry} />}
           {!CAN_SELF_INSTALL && (
             <div className="mt-3 border-t border-edge/60 pt-2">
-              <p className="text-body text-ink-dim">Install it with your package manager:</p>
+              <p className="text-body text-ink-dim">
+                {channel === "rc" && packages ? "Install the Dev build with your package manager:" : "Install it with your package manager:"}
+              </p>
               <dl className="mt-1.5 space-y-1">
-                {LINUX_UPDATE_COMMANDS.map(([distro, command]) => (
+                {(packages ? manifestCommands(packages, channel) : fallbackCommands(pendingVersion)).map(([distro, command]) => (
                   <div key={distro} className="flex flex-wrap items-baseline gap-x-2">
                     <dt className="text-ui text-ink-dim">{distro}</dt>
-                    <dd className="text-meta text-ink">{command}</dd>
+                    <dd className="min-w-0 select-text break-all text-meta text-ink">{command}</dd>
                   </div>
                 ))}
               </dl>

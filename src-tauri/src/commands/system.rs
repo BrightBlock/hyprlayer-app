@@ -313,6 +313,9 @@ mod tests {
 pub async fn get_release_notes(
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<hyprlayer_core::models::ReleaseNotes>> {
+    if let Some(base) = hyprlayer_client::update::base_override() {
+        return crate::commands::updates::staging_notes(&base).await;
+    }
     let client = state.client()?;
     if !client.server_features().release_notes {
         return Ok(Vec::new());

@@ -175,6 +175,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::attachments::read_attachment,
             commands::system::set_binary_override,
             commands::system::get_release_notes,
+            commands::updates::get_release_channel,
+            commands::updates::set_release_channel,
+            commands::updates::check_for_update,
+            commands::updates::install_update,
             commands::system::set_traffic_light_inset,
             commands::system::redetect_binaries,
             commands::system::detect_cli_install_methods,
@@ -466,7 +470,11 @@ pub fn run() {
     let builder = specta_builder();
     // Bound before the builder so the identifier is readable: the profile id
     // has to be injected into the webview before any script runs.
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    commands::updates::allow_loopback_staging(
+        context.config_mut(),
+        hyprlayer_client::update::base_override().as_ref(),
+    );
     #[cfg(target_os = "linux")]
     window_class::apply(&context.config().identifier);
     let profile = dirs::config_dir()
@@ -575,6 +583,7 @@ pub fn run() {
                 client_identity::TAURI_CLIENT_ID,
             ));
             app.manage(commands::terminal::TerminalColors::default());
+            app.manage(commands::updates::PendingUpdate::default());
             app.manage(hyprlayer_client::account::SignInFlight::default());
             let ssh = ssh::Ssh::new(ssh::SshSetup::for_app(&app_data_dir));
             forward_ssh_prompts(app.handle().clone(), &ssh);
