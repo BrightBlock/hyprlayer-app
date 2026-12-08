@@ -908,7 +908,7 @@ fn server_settings_through_the_ui(
     j.step("Agent control, Notifications and Advanced");
     open(shell, "agentControl", "settings:agent-control:access");
     shell.click("settings:agent-control:access");
-    shell.click("settings:agent-control:access:full");
+    shell.click("settings:agent-control:access:read");
     open(shell, "notifications", "settings:notifications:sound");
     shell.click("settings:notifications:sound");
     open(shell, "advanced", "settings:advanced:dev-tools");
@@ -916,9 +916,9 @@ fn server_settings_through_the_ui(
     let (settled, _) = shell.wait(SETTLE, idle);
     let read = io.handle().block_on(server_settings(j, client));
     j.guard(
-        "Full access, sound off and developer tools on reach the server",
+        "Read access, sound off and developer tools on reach the server",
         settled
-            && read.agent_control.level.as_str() == "full"
+            && read.agent_control.level.as_str() == "read"
             && read.notifications.sound != before.notifications.sound
             && read.dev_tools != before.dev_tools,
         json!({ "level": read.agent_control.level.as_str() }),

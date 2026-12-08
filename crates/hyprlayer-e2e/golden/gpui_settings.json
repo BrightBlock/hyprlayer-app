@@ -624,9 +624,9 @@
       "guards": [
         {
           "evidence": {
-            "level": "full"
+            "level": "read"
           },
-          "guard": "Full access, sound off and developer tools on reach the server",
+          "guard": "Read access, sound off and developer tools on reach the server",
           "ok": true
         }
       ],

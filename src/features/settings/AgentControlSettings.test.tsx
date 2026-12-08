@@ -38,7 +38,7 @@ function makeSettings(harness?: Harness | null): AppSettings {
   };
   return {
     agentControl: {
-      level: "read",
+      level: "full",
       maxDepth: 2,
       maxLiveChildren: 4,
       maxAgentHops: 6,
