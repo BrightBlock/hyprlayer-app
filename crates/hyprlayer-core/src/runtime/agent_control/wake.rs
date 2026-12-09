@@ -109,7 +109,7 @@ impl AgentControlService<'_> {
                 .runtime
                 .pty_agents
                 .snapshot(terminal_id)
-                .is_some_and(|s| holds_mode(&s.agent));
+                .is_some_and(|s| holds_mode(&s));
             self.check_unhooked_input(identity, hooked).await?;
         }
         let (started, registered) = (Instant::now(), now_ms());

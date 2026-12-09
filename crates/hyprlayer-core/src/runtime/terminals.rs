@@ -470,8 +470,16 @@ impl TerminalService<'_> {
         let gate = CodexGateCell::new();
         let injected = match &identity {
             Some((identity_env, _)) => {
-                self.injected_args(&engine, &terminal_id, &ws, identity_env, mode, &gate)
-                    .await
+                self.injected_args(
+                    &engine,
+                    &terminal_id,
+                    &ws,
+                    identity_env,
+                    mode,
+                    &req.session,
+                    &gate,
+                )
+                .await
             }
             None => None,
         };
@@ -507,6 +515,7 @@ impl TerminalService<'_> {
 
         let launch_settings = session.clone();
         let launched_bypass = session.bypass;
+        let launched_permission_mode = session.permission_mode.clone();
         let (identity_env, token) = identity.unzip();
         let mut env = self.runtime.child_env().await;
         env.extend(identity_env.unwrap_or_default());
@@ -576,7 +585,8 @@ impl TerminalService<'_> {
         let spawned_by = req.lineage.as_ref().map(|l| l.parent.clone());
         let agent_spawned = req.lineage.is_some();
         let nudge_owed = takes_nudge || resume_of.as_ref().is_some_and(|row| row.working);
-        let record = hooked.then(|| match resume_of {
+        let tracked = hooked || screen_read;
+        let record = tracked.then(|| match resume_of {
             Some(row) => PtyAgentRow {
                 launch: launch_settings,
                 ..row
@@ -600,14 +610,16 @@ impl TerminalService<'_> {
                 .agent_links
                 .link(&terminal_id, lineage.parent, lineage.depth);
         }
-        // Its toggle reads the reported mode, and only the launch flag says it.
+        // Seed Antigravity's mode from the launch flags; live Shift+Tab changes arrive via statusLine.
         let status = PtyAgentStatus {
             permission_mode: screen_read.then(|| {
-                let mode = match launched_bypass {
-                    true => PermissionMode::BypassPermissions,
-                    false => PermissionMode::Default,
-                };
-                permission_mode_flag(mode).to_string()
+                if launched_bypass {
+                    permission_mode_flag(PermissionMode::BypassPermissions).to_string()
+                } else {
+                    launched_permission_mode.unwrap_or_else(|| {
+                        permission_mode_flag(PermissionMode::Default).to_string()
+                    })
+                }
             }),
             ..Default::default()
         };
@@ -630,11 +642,13 @@ impl TerminalService<'_> {
             remote: remote.clone(),
             record,
             nudge_owed,
+            mode_held: hooked,
         });
         if screen_read {
             antigravity::watch(
                 self.runtime.handle.clone(),
                 terminal_id.clone(),
+                ws.worktree_path.clone(),
                 pty.clone(),
             );
         }
@@ -705,6 +719,7 @@ impl TerminalService<'_> {
     }
 
     /// Hooks plus the MCP server, ahead of the engine's own args; `None` leaves it on the regex detector.
+    #[allow(clippy::too_many_arguments)]
     async fn injected_args(
         &self,
         engine: &Engine,
@@ -712,9 +727,13 @@ impl TerminalService<'_> {
         ws: &Workstream,
         identity_env: &[(String, String)],
         mode: PermissionMode,
+        session: &PtyLaunchSession,
         gate: &CodexGateCell,
     ) -> Option<Vec<String>> {
-        if !matches!(engine.id.as_str(), "claude-code" | "codex") {
+        if !matches!(
+            engine.id.as_str(),
+            "claude-code" | "codex" | ANTIGRAVITY_ENGINE
+        ) {
             return None;
         }
         let endpoint = self.runtime.agent_control_endpoint.as_ref()?;
@@ -729,6 +748,75 @@ impl TerminalService<'_> {
                 engine.id
             );
             return None;
+        }
+        if engine.id == ANTIGRAVITY_ENGINE {
+            let home = self.home();
+            let settings = inject::antigravity_settings(
+                ctl,
+                &home,
+                session.permission_mode.as_deref(),
+                session.bypass,
+            )
+            .to_string();
+            let settings_path = match self.runtime.pty_agents.write_launch_file(
+                terminal_id,
+                "settings.json",
+                settings.as_bytes(),
+            ) {
+                Ok(path) => path,
+                Err(e) => {
+                    tracing::warn!(
+                        "antigravity launches without --settings: cannot write launch settings: {e}"
+                    );
+                    return None;
+                }
+            };
+            let mut args = vec![
+                "--settings".to_string(),
+                settings_path.to_string_lossy().into_owned(),
+            ];
+            let hooks = inject::antigravity_hooks(ctl).to_string();
+            let mcp = inject::antigravity_mcp_config(ctl, identity_env).to_string();
+            let hooks_ok = self.runtime.pty_agents.write_launch_subpath(
+                terminal_id,
+                Path::new("agy/.agents/hooks.json"),
+                hooks.as_bytes(),
+            );
+            let mcp_ok = self.runtime.pty_agents.write_launch_subpath(
+                terminal_id,
+                Path::new("agy/.agents/mcp_config.json"),
+                mcp.as_bytes(),
+            );
+            if let Some(plugin_dir) = &endpoint.plugin_dir {
+                if let Ok(skill) = std::fs::read(plugin_dir.join("skills/orchestrate/SKILL.md")) {
+                    let _ = self.runtime.pty_agents.write_launch_subpath(
+                        terminal_id,
+                        Path::new("agy/.agents/plugins/hyprlayer/plugin.json"),
+                        br#"{"name":"hyprlayer"}"#,
+                    );
+                    let _ = self.runtime.pty_agents.write_launch_subpath(
+                        terminal_id,
+                        Path::new("agy/.agents/plugins/hyprlayer/skills/orchestrate/SKILL.md"),
+                        &skill,
+                    );
+                }
+            }
+            match (hooks_ok, mcp_ok) {
+                (Ok(hooks_path), Ok(_)) => {
+                    if let Some(agy_dir) = hooks_path.parent().and_then(Path::parent) {
+                        args.extend([
+                            "--add-dir".to_string(),
+                            agy_dir.to_string_lossy().into_owned(),
+                        ]);
+                    }
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    tracing::warn!(
+                        "antigravity launches without hooks/MCP dir: cannot write launch files: {e}"
+                    );
+                }
+            }
+            return Some(args);
         }
         if engine.id == "codex" {
             if !self
@@ -967,7 +1055,9 @@ impl TerminalService<'_> {
         blocking(move || {
             Ok(match engine_id.as_str() {
                 "codex" => capture_codex(&home, worktree.as_deref(), after_ms, &exclude),
-                "antigravity" => capture_antigravity(&home, after_ms, &exclude),
+                "antigravity" => {
+                    capture_antigravity(&home, worktree.as_deref(), after_ms, &exclude)
+                }
                 _ => None,
             })
         })
@@ -1181,36 +1271,131 @@ fn codex_rollout_exists(home: &Path, session_id: &str) -> bool {
 }
 
 fn antigravity_brain_exists(home: &Path, session_id: &str) -> bool {
-    home.join(".gemini")
-        .join("antigravity-cli")
-        .join("brain")
-        .join(session_id)
-        .is_dir()
+    let root = home.join(".gemini").join("antigravity-cli");
+    root.join("brain").join(session_id).is_dir()
+        || root
+            .join("conversations")
+            .join(format!("{session_id}.db"))
+            .is_file()
 }
 
-fn capture_antigravity(home: &Path, after_ms: f64, exclude: &[String]) -> Option<String> {
-    let root = home.join(".gemini").join("antigravity-cli").join("brain");
+pub(crate) fn capture_antigravity(
+    home: &Path,
+    worktree: Option<&str>,
+    after_ms: f64,
+    exclude: &[String],
+) -> Option<String> {
+    let base = home.join(".gemini").join("antigravity-cli");
+    let root = base.join("brain");
     let cutoff = after_ms - CAPTURE_SKEW_MS;
-    let mut best: Option<(f64, String)> = None;
     let Ok(rd) = std::fs::read_dir(&root) else {
         return None;
     };
-    for entry in rd.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || exclude.iter().any(|e| e == &name) {
-            continue;
-        }
-        let Some(m) = mtime_ms(&entry.path()) else {
-            continue;
-        };
-        if m >= cutoff && best.as_ref().is_none_or(|(bm, _)| m > *bm) {
-            best = Some((m, name));
-        }
+    let mut candidates: Vec<(f64, String)> = rd
+        .flatten()
+        .filter(|entry| entry.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || exclude.iter().any(|e| e == &name) {
+                return None;
+            }
+            let path = entry.path();
+            let dir_mtime = mtime_ms(&path)?;
+            let transcript_mtime = mtime_ms(
+                &path
+                    .join(".system_generated")
+                    .join("logs")
+                    .join("transcript.jsonl"),
+            );
+            let mtime = transcript_mtime.map_or(dir_mtime, |t| t.max(dir_mtime));
+            (mtime >= cutoff).then_some((mtime, name))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
     }
-    best.map(|(_, id)| id)
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if let Some(worktree) = worktree {
+        // When a worktree is known, require positive attribution in `conversation_summaries.db`:
+        // never fall back to a conversation from another workspace or an unattributed dir.
+        let matched = antigravity_workspace_ids(&base, worktree)?;
+        return candidates
+            .into_iter()
+            .find(|(_, id)| matched.contains(id))
+            .map(|(_, id)| id);
+    }
+    candidates.into_iter().next().map(|(_, id)| id)
+}
+
+/// Conversation ids `conversation_summaries.db` attributes to `worktree`; `None` if the DB is absent or unreadable.
+fn antigravity_workspace_ids(
+    base: &Path,
+    worktree: &str,
+) -> Option<std::collections::HashSet<String>> {
+    use rusqlite::{Connection, OpenFlags};
+
+    let db_path = base.join("conversation_summaries.db");
+    let conn = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(200));
+    let mut stmt = conn
+        .prepare("SELECT conversation_id, workspace_uris FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 200")
+        .ok()?;
+    let want = canonical_workspace(worktree);
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()?;
+    Some(
+        rows.flatten()
+            .filter(|(_, uris)| workspace_uris_match(uris, &want))
+            .map(|(id, _)| id)
+            .collect(),
+    )
+}
+
+fn canonical_workspace(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn workspace_uris_match(uris_json: &str, want: &str) -> bool {
+    let Ok(uris) = serde_json::from_str::<Vec<String>>(uris_json) else {
+        return false;
+    };
+    uris.iter().any(|uri| {
+        let raw = uri.strip_prefix("file://").unwrap_or(uri);
+        let decoded = percent_decode(raw);
+        let stripped = decoded.trim_end_matches('/');
+        stripped == want || canonical_workspace(stripped) == want
+    })
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(not(windows))]
@@ -1402,8 +1587,86 @@ mod tests {
         std::fs::create_dir_all(brain.join("newer")).unwrap();
         std::fs::create_dir_all(brain.join(".hidden")).unwrap();
         assert_eq!(
-            capture_antigravity(home.path(), anchor, &[]),
+            capture_antigravity(home.path(), None, anchor, &[]),
             Some("newer".to_string())
+        );
+    }
+
+    #[test]
+    fn capture_antigravity_uses_transcript_mtime_and_prefers_matching_worktree() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().join(".gemini").join("antigravity-cli");
+        let brain = base.join("brain");
+        let logs_a = brain.join("conv-a").join(".system_generated").join("logs");
+        let logs_b = brain.join("conv-b").join(".system_generated").join("logs");
+        std::fs::create_dir_all(&logs_a).unwrap();
+        std::fs::create_dir_all(&logs_b).unwrap();
+        let anchor = mtime_ms(&brain.join("conv-a")).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(logs_a.join("transcript.jsonl"), "{}\n").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(logs_b.join("transcript.jsonl"), "{}\n").unwrap();
+
+        let conn = rusqlite::Connection::open(base.join("conversation_summaries.db")).unwrap();
+        conn.execute(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL, last_modified_time TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES ('conv-a', '[\"file:///ws/alpha\"]', '2026-12-09T15:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES ('conv-b', '[\"file:///ws/beta\"]', '2026-12-09T15:00:01Z')",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            capture_antigravity(home.path(), Some("/ws/alpha"), anchor, &[]),
+            Some("conv-a".to_string())
+        );
+        assert_eq!(
+            capture_antigravity(home.path(), Some("/ws/beta"), anchor, &[]),
+            Some("conv-b".to_string())
+        );
+        // A worktree with no matching conversation in the DB must NOT fall back to another workspace's dir.
+        assert_eq!(
+            capture_antigravity(home.path(), Some("/ws/gamma"), anchor, &[]),
+            None
+        );
+        // Excluding alpha's only conversation must also return None rather than falling back to beta.
+        assert_eq!(
+            capture_antigravity(
+                home.path(),
+                Some("/ws/alpha"),
+                anchor,
+                &["conv-a".to_string()]
+            ),
+            None
+        );
+        assert_eq!(
+            capture_antigravity(home.path(), None, anchor, &[]),
+            Some("conv-b".to_string())
+        );
+    }
+
+    #[test]
+    fn capture_antigravity_returns_none_for_known_worktree_without_summaries_db() {
+        let home = tempfile::tempdir().unwrap();
+        let brain = home
+            .path()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain");
+        std::fs::create_dir_all(brain.join("unattributed")).unwrap();
+        let anchor = mtime_ms(&brain.join("unattributed")).unwrap();
+
+        assert_eq!(
+            capture_antigravity(home.path(), Some("/ws/alpha"), anchor, &[]),
+            None
         );
     }
 
@@ -1419,7 +1682,7 @@ mod tests {
         let anchor = mtime_ms(&brain.join("only")).unwrap();
         std::fs::create_dir_all(brain.join(".hidden")).unwrap();
         assert_eq!(
-            capture_antigravity(home.path(), anchor, &["only".to_string()]),
+            capture_antigravity(home.path(), None, anchor, &["only".to_string()]),
             None
         );
     }
@@ -1463,14 +1726,15 @@ mod tests {
     #[test]
     fn antigravity_brain_exists_checks_for_the_session_directory() {
         let home = tempfile::tempdir().unwrap();
-        let brain = home
-            .path()
-            .join(".gemini")
-            .join("antigravity-cli")
-            .join("brain");
+        let base = home.path().join(".gemini").join("antigravity-cli");
+        let brain = base.join("brain");
+        let convs = base.join("conversations");
         std::fs::create_dir_all(brain.join("sess-1")).unwrap();
+        std::fs::create_dir_all(&convs).unwrap();
+        std::fs::write(convs.join("sess-db.db"), "").unwrap();
 
         assert!(antigravity_brain_exists(home.path(), "sess-1"));
+        assert!(antigravity_brain_exists(home.path(), "sess-db"));
         assert!(!antigravity_brain_exists(home.path(), "sess-2"));
     }
 }

@@ -302,7 +302,7 @@ const TOOLS: [Tool; 42] = [
         schema: || {
             json!({ "type": "object", "properties": {
                 "prompt": { "type": "string", "description": "Required for a composer session; a PTY agent gets it once its TUI is ready." },
-                "terminal_engine": { "type": "string", "description": "A multiplexer engine id, such as claude-code or codex, to start a PTY agent instead. A stage other than general needs claude-code." },
+                "terminal_engine": { "type": "string", "description": "A multiplexer engine id, such as claude-code, codex, or antigravity, to start a PTY agent instead. A stage other than general needs claude-code." },
                 "bypass": { "type": "boolean", "description": "PTY agents only; needs this agent to be in bypass mode." },
                 "workstream_id": { "type": "string", "description": "Defaults to this agent's workstream. A Lead names one it created; its own is refused." },
                 "stage": { "type": "string", "enum": ["general", "research", "plan", "implement", "validate", "commit", "ship", "revise"] },
@@ -935,6 +935,7 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
                         bypass: args.get("bypass").and_then(Value::as_bool).unwrap_or(false),
                         permission_mode: parsed(args, "permission_mode")?,
                         model: arg(args, "model").map(str::to_string),
+                        effort: arg(args, "effort").map(str::to_string),
                         title: arg(args, "title").map(str::to_string),
                     })
                     .await?;

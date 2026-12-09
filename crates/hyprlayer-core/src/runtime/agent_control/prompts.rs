@@ -10,8 +10,9 @@ use hyprlayer_models::{
 };
 use tokio::time::Instant;
 
-use super::pty_agents::{asking, PtySnapshot};
-use super::pty_controls::{choose, numbered_prompt, NumberedPrompt};
+use super::antigravity;
+use super::pty_agents::{asking, PtySnapshot, ANTIGRAVITY_ENGINE};
+use super::pty_controls::{choose_with, numbered_prompt, NumberedPrompt};
 use super::spawn::author;
 use super::{denied, AgentControlService, AgentIdentity};
 use crate::agent::{AskReply, AskTaken};
@@ -23,29 +24,58 @@ const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 const QUESTION_TOOL: &str = "AskUserQuestion";
 const PAINT_WAIT: Duration = Duration::from_secs(5);
 
+/// Single-call permission approvals observed on Antigravity CLI 1.5.27.
+/// Everything else (e.g. "Yes, and always allow ...", "Yes, elevate", "Yes, use Auto mode ...")
+/// is treated as a standing or elevated grant and refused.
+const AGY_SINGLE_ALLOW: [&str; 7] = [
+    "Yes",
+    "Yes, run command",
+    "Yes, accept this change",
+    "Yes, allow creation",
+    "Yes, allow access",
+    "Yes, allow tool call",
+    "Yes, grant permission",
+];
+
 /// Whether a spawner in `mode` may approve `tool` for its child; denying is always open to it.
 /// Approving ExitPlanMode changes the child's mode, so that stays the user's.
+/// An empty/unknown tool fails closed for every non-bypass mode.
 fn may_approve(mode: PermissionMode, tool: &str) -> bool {
     tool != "ExitPlanMode"
         && match mode {
+            PermissionMode::BypassPermissions => true,
+            _ if tool.is_empty() => false,
             PermissionMode::Plan | PermissionMode::DontAsk | PermissionMode::Default => false,
             PermissionMode::AcceptEdits => EDIT_TOOLS.contains(&tool),
-            PermissionMode::Auto | PermissionMode::BypassPermissions => true,
+            PermissionMode::Auto => true,
         }
 }
 
 /// A PTY permission option: one approval, a refusal, or a standing grant ("don't ask again").
+#[derive(Debug, PartialEq, Eq)]
 enum Choice {
     Allow,
     Deny,
     Standing,
 }
 
-fn choice(label: &str) -> Choice {
-    match label {
-        "Yes" => Choice::Allow,
-        l if l.starts_with("No") => Choice::Deny,
-        _ => Choice::Standing,
+fn choice(engine_id: &str, label: &str) -> Choice {
+    match engine_id {
+        ANTIGRAVITY_ENGINE => {
+            if AGY_SINGLE_ALLOW.contains(&label) {
+                Choice::Allow
+            } else if label.starts_with("No") && !label.to_ascii_lowercase().contains("always") {
+                Choice::Deny
+            } else {
+                Choice::Standing
+            }
+        }
+        // Claude's exact allowlist from main: only bare "Yes" is single-call.
+        _ => match label {
+            "Yes" => Choice::Allow,
+            l if l.starts_with("No") => Choice::Deny,
+            _ => Choice::Standing,
+        },
     }
 }
 
@@ -109,23 +139,35 @@ fn asked(log: &[SessionLogEntry], request_id: &str) -> Option<String> {
     })
 }
 
-/// Only a hooked claude's mirrored screen shows a prompt hyprlayer can read and answer.
+/// Hooked claude and Antigravity mirrored screens show numbered prompts hyprlayer can read and answer.
 fn readable(target: &PtySnapshot) -> Result<std::sync::Arc<Screen>> {
+    let screen = target.screen.clone().or_else(|| {
+        (target.agent.engine_id == ANTIGRAVITY_ENGINE).then(|| target.session.screen())
+    });
     target
         .agent
         .hooked
-        .then(|| target.screen.clone())
+        .then_some(screen)
         .flatten()
         .ok_or_else(|| {
             denied("that agent's screen isn't one hyprlayer reads, so its prompts are the user's")
         })
 }
 
-/// claude's ask hook fires before it paints the prompt, so a read right after it waits for one.
-async fn painted_prompt(screen: &Screen) -> Option<NumberedPrompt> {
+fn parse_prompt(engine_id: &str, rows: &[String]) -> Option<NumberedPrompt> {
+    match engine_id {
+        ANTIGRAVITY_ENGINE => antigravity::numbered_prompt(rows),
+        _ => numbered_prompt(rows),
+    }
+}
+
+/// An ask signal can arrive before the TUI paints the prompt, so a read right after it waits for one.
+async fn painted_prompt(screen: &Screen, engine_id: &str) -> Option<NumberedPrompt> {
     let deadline = Instant::now() + PAINT_WAIT;
     loop {
-        let shown = screen.rows().and_then(|rows| numbered_prompt(&rows));
+        let shown = screen
+            .rows()
+            .and_then(|rows| parse_prompt(engine_id, &rows));
         if shown.is_some() || Instant::now() >= deadline {
             return shown;
         }
@@ -291,10 +333,11 @@ impl AgentControlService<'_> {
             detail: "the prompt you read is no longer showing: it was answered or withdrawn".into(),
         };
         let now = agents.snapshot(terminal_id).ok_or_else(gone)?;
+        let engine_id = now.agent.engine_id.clone();
         let shown = asking(now.agent.state)
             .then(|| screen.rows())
             .flatten()
-            .and_then(|rows| numbered_prompt(&rows))
+            .and_then(|rows| parse_prompt(&engine_id, &rows))
             .filter(|p| p.id() == prompt_id)
             .ok_or_else(gone)?;
         let label = shown
@@ -309,9 +352,15 @@ impl AgentControlService<'_> {
                 ))
             })?;
         if screen_ask(&now) == ScreenAsk::Permission {
-            match choice(&label) {
+            match choice(&engine_id, &label) {
                 Choice::Allow => {
-                    let tool = now.asks.last().cloned().unwrap_or_default();
+                    let tool = if engine_id == ANTIGRAVITY_ENGINE {
+                        antigravity::permission_tool(&shown.text)
+                            .map(str::to_string)
+                            .unwrap_or_default()
+                    } else {
+                        now.asks.last().cloned().unwrap_or_default()
+                    };
                     self.check_ceiling(identity, &tool).await?
                 }
                 Choice::Deny => {}
@@ -322,7 +371,10 @@ impl AgentControlService<'_> {
                 }
             }
         }
-        choose(&screen, &now.session, prompt_id, option).await?;
+        choose_with(&screen, &now.session, prompt_id, option, |rows| {
+            parse_prompt(&engine_id, rows)
+        })
+        .await?;
         agents.answered(terminal_id);
         // claude fires no hook after a deny; the settle idles it once its input box is back.
         agents.note_input(terminal_id);
@@ -353,15 +405,17 @@ impl AgentControlService<'_> {
     }
 }
 
-/// The numbered prompt a hooked claude's screen shows while it asks.
+/// The numbered prompt a hooked claude or Antigravity screen shows while it asks.
 pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
     let screen = readable(target)?;
     if !asking(target.agent.state) {
         return Err(not_found("that agent isn't asking anything"));
     }
-    let shown = painted_prompt(&screen).await.ok_or_else(|| {
-        not_found("that agent's prompt has no numbered options; look with read_terminal")
-    })?;
+    let shown = painted_prompt(&screen, &target.agent.engine_id)
+        .await
+        .ok_or_else(|| {
+            not_found("that agent's prompt has no numbered options; look with read_terminal")
+        })?;
     Ok(ScreenPrompt {
         kind: screen_ask(target),
         prompt_id: shown.id(),
@@ -373,4 +427,91 @@ pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
             .map(|(number, label)| PromptOption { number, label })
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_choice_allows_only_exact_yes_and_refuses_all_other_yes_wordings() {
+        assert_eq!(choice("claude-code", "Yes"), Choice::Allow);
+        assert_eq!(choice("claude-code", "No"), Choice::Deny);
+        assert_eq!(
+            choice("claude-code", "No, and tell Claude what to do differently"),
+            Choice::Deny
+        );
+        for standing in [
+            "Yes, run command",
+            "Yes, allow for this conversation",
+            "Yes, for this project",
+            "Yes, allow edits to all files",
+            "Yes, and don't ask again for rm",
+            "Yes, and don\u{2019}t ask again for rm",
+            "Yes, allow all edits during this session",
+        ] {
+            assert_eq!(
+                choice("claude-code", standing),
+                Choice::Standing,
+                "claude must treat {standing:?} as standing"
+            );
+        }
+    }
+
+    #[test]
+    fn antigravity_choice_uses_strict_single_call_allowlist() {
+        for allow in [
+            "Yes",
+            "Yes, run command",
+            "Yes, accept this change",
+            "Yes, allow creation",
+            "Yes, allow access",
+            "Yes, allow tool call",
+            "Yes, grant permission",
+        ] {
+            assert_eq!(choice(ANTIGRAVITY_ENGINE, allow), Choice::Allow, "{allow}");
+        }
+        assert_eq!(choice(ANTIGRAVITY_ENGINE, "No"), Choice::Deny);
+        assert_eq!(choice(ANTIGRAVITY_ENGINE, "No, cancel"), Choice::Deny);
+        assert_eq!(
+            choice(ANTIGRAVITY_ENGINE, "No, reject this change"),
+            Choice::Deny
+        );
+
+        for standing in [
+            "Yes, and always allow in this conversation for commands that start with 'rm'",
+            "Yes, and always allow for commands that start with 'rm'",
+            "Yes, allow for this conversation",
+            "Yes, for this project",
+            "Yes, allow edits to all files",
+            "Yes, and don\u{2019}t ask again",
+            "Yes, grant permission for '/tmp'",
+            "Yes, elevate",
+            "Yes, use Auto mode until you exit",
+            "Yes, I trust this folder",
+            "No, and always deny for commands that start with 'rm'",
+            "Always allow",
+        ] {
+            assert_eq!(
+                choice(ANTIGRAVITY_ENGINE, standing),
+                Choice::Standing,
+                "antigravity must treat {standing:?} as standing"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_tool_fails_closed_for_non_bypass_modes() {
+        assert!(!may_approve(PermissionMode::Auto, ""));
+        assert!(!may_approve(PermissionMode::AcceptEdits, ""));
+        assert!(!may_approve(PermissionMode::Default, ""));
+        assert!(!may_approve(PermissionMode::Plan, ""));
+        assert!(!may_approve(PermissionMode::DontAsk, ""));
+        assert!(may_approve(PermissionMode::BypassPermissions, ""));
+
+        assert!(may_approve(PermissionMode::Auto, "Bash"));
+        assert!(!may_approve(PermissionMode::AcceptEdits, "Bash"));
+        assert!(may_approve(PermissionMode::AcceptEdits, "Edit"));
+        assert!(!may_approve(PermissionMode::Auto, "ExitPlanMode"));
+    }
 }

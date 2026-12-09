@@ -253,7 +253,7 @@ pub struct PtyAgentContext {
     pub percent: Option<u32>,
 }
 
-/// One claude statusLine run: the whole of model, effort and context, as the face read them.
+/// One statusLine run: model, effort, context, and (for Antigravity) conversation id and cycle mode.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
@@ -261,6 +261,8 @@ pub struct AgentStatusReport {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub context: Option<PtyAgentContext>,
+    pub session_id: Option<String>,
+    pub permission_mode: Option<String>,
 }
 
 /// A server that predates `hooked` listed hooked agents only.
@@ -518,6 +520,8 @@ pub struct SpawnPtyAgentRequest {
     pub permission_mode: Option<PermissionMode>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
 }

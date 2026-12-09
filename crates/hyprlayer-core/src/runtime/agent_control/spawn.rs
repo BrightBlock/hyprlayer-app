@@ -685,7 +685,10 @@ impl AgentControlService<'_> {
         if (request.model.is_some() || request.effort.is_some()) && harness != identity.harness {
             return None;
         }
-        if harness.is_none() && self.check_unhooked_input(identity, false).await.is_err() {
+        if harness.is_none()
+            && engine_id != ANTIGRAVITY_ENGINE
+            && self.check_unhooked_input(identity, false).await.is_err()
+        {
             return None;
         }
         Some(engine_id)
@@ -706,6 +709,7 @@ impl AgentControlService<'_> {
             bypass,
             permission_mode,
             model,
+            effort,
             title,
         } = request;
         let permission_mode = if bypass {
@@ -724,7 +728,7 @@ impl AgentControlService<'_> {
                 prompt,
                 permission_mode,
                 model,
-                effort: None,
+                effort,
                 title,
                 session_fallback: false,
             },
@@ -766,7 +770,12 @@ impl AgentControlService<'_> {
             )));
         }
         let prompted = stage.is_some() || prompt.as_ref().is_some_and(|p| !p.trim().is_empty());
-        if prompted && !matches!(engine_id.as_str(), "claude-code" | "codex") {
+        if prompted
+            && !matches!(
+                engine_id.as_str(),
+                "claude-code" | "codex" | ANTIGRAVITY_ENGINE
+            )
+        {
             self.check_unhooked_input(identity, false).await?;
         }
         // Asking for a mode makes the spawn check refuse one above the caller's.
@@ -830,8 +839,13 @@ impl AgentControlService<'_> {
                 resume_of: None,
             })
             .await?;
-        // A claude or codex that came up unhooked (old codex, a user `--settings`) gets the same rule.
-        if prompted && !launched.hooked {
+        // A claude, codex or antigravity that came up unhooked (old codex, a user `--settings`) gets the same rule.
+        let mode_held = self
+            .runtime
+            .pty_agents
+            .snapshot(&launched.terminal_id)
+            .is_some_and(|s| s.mode_held);
+        if prompted && (!launched.hooked || !mode_held) {
             if let Err(e) = self.check_unhooked_input(identity, false).await {
                 let _ = self
                     .runtime
@@ -941,7 +955,7 @@ impl AgentControlService<'_> {
         }
         let target = self.pty_target(identity, terminal_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
-        self.check_unhooked_input(identity, holds_mode(&target.agent))
+        self.check_unhooked_input(identity, holds_mode(&target))
             .await?;
         let label = self.caller_label(identity).await;
         let text = pipeline::headed(&header(identity, &label), text);
@@ -1400,10 +1414,10 @@ fn is_antigravity(agent: &PtyAgent) -> bool {
     agent.engine_id == ANTIGRAVITY_ENGINE
 }
 
-/// Hooked, and launched under the permission mode asked for. Antigravity reports its state but
-/// runs in whatever mode the user's own settings pick.
-pub(super) fn holds_mode(agent: &PtyAgent) -> bool {
-    agent.hooked && !is_antigravity(agent)
+/// Hooked, and launched under the permission mode asked for (hooked claude/codex, or Antigravity
+/// with injected `--settings`).
+pub(super) fn holds_mode(snapshot: &PtySnapshot) -> bool {
+    snapshot.agent.hooked && snapshot.mode_held
 }
 
 /// claude takes in a slash command sent mid-turn as a queued prompt, and can run it as plain text.
@@ -1445,7 +1459,7 @@ async fn deliver_held(agents: Arc<PtyAgents>, terminal_id: String) {
     }
 }
 
-/// In claude's vim mode the first Esc only leaves INSERT, so a second one stops the turn.
+/// In vim mode (claude or Antigravity) the first Esc only leaves INSERT, so a second stops the turn.
 async fn interrupt_turn(
     agents: &Arc<PtyAgents>,
     terminal_id: &str,
@@ -1453,7 +1467,12 @@ async fn interrupt_turn(
 ) -> Result<()> {
     let inserting = agents
         .snapshot(terminal_id)
-        .and_then(|now| now.screen?.rows())
+        .and_then(|now| {
+            let screen = now
+                .screen
+                .or_else(|| is_antigravity(&now.agent).then(|| now.session.screen()))?;
+            screen.rows()
+        })
         .is_some_and(|rows| {
             rows.iter()
                 .rev()
