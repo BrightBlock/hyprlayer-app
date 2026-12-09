@@ -637,9 +637,9 @@
       "guards": [
         {
           "evidence": {
-            "level": "full"
+            "level": "read"
           },
-          "guard": "Full access and sound off reach the server",
+          "guard": "Read access and sound off reach the server",
           "ok": true
         }
       ],

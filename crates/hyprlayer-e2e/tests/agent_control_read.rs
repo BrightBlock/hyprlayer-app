@@ -212,6 +212,7 @@ async fn agent_control_read() {
     );
 
     j.step("initialize and tools/list");
+    set_level(&mut j, &c, AgentControlLevel::Read).await;
     let mut mcp = McpDriver::start(&s_env, false);
     let mut versions = Vec::new();
     let mut server_name = Value::Null;

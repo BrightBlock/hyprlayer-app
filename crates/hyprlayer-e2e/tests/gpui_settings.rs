@@ -932,15 +932,15 @@ fn server_settings_through_the_ui(
     j.step("Agent access and Notifications");
     open(shell, "agentControl", "settings:agent-control:access");
     shell.click("settings:agent-control:access");
-    shell.click("settings:agent-control:access:full");
+    shell.click("settings:agent-control:access:read");
     open(shell, "notifications", "settings:notifications:sound");
     shell.click("settings:notifications:sound");
     let (settled, _) = shell.wait(SETTLE, idle);
     let read = io.handle().block_on(server_settings(j, client));
     j.guard(
-        "Full access and sound off reach the server",
+        "Read access and sound off reach the server",
         settled
-            && read.agent_control.level.as_str() == "full"
+            && read.agent_control.level.as_str() == "read"
             && read.notifications.sound != before.notifications.sound,
         json!({ "level": read.agent_control.level.as_str() }),
     );

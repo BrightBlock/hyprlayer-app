@@ -47,7 +47,7 @@ export function withGoals(s: AppSettings, next: Partial<GoalSettings>): AppSetti
 export function agentControlSettings(s: AppSettings) {
   const a = s.agentControl ?? {};
   return {
-    level: a.level ?? "read",
+    level: a.level ?? "full",
     maxDepth: a.maxDepth ?? 2,
     maxLiveChildren: a.maxLiveChildren ?? 4,
     maxAgentHops: a.maxAgentHops ?? 6,
