@@ -50,6 +50,8 @@ pub struct SessionView {
     io: Io,
     preview: Option<Preview>,
     store: markdown::Store,
+    #[cfg(test)]
+    preview_syncs: usize,
     carry: Carry,
     _subscriptions: Vec<Subscription>,
 }
@@ -161,6 +163,8 @@ impl SessionView {
             io,
             preview: None,
             store: markdown::Store::default(),
+            #[cfg(test)]
+            preview_syncs: 0,
             carry: Carry::default(),
             _subscriptions: subscriptions,
         }
@@ -210,6 +214,14 @@ impl SessionView {
         cx.notify();
     }
 
+    fn sync_preview(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.store.sync("preview", text, cx);
+        #[cfg(test)]
+        {
+            self.preview_syncs += 1;
+        }
+    }
+
     fn preview(&mut self, plan: Plan, cx: &mut Context<Self>) {
         if self
             .preview
@@ -221,7 +233,10 @@ impl SessionView {
             return;
         }
         let shown = match &plan.text {
-            Some(text) => Shown::Text(text.clone()),
+            Some(text) => {
+                self.sync_preview(text, cx);
+                Shown::Text(text.clone())
+            }
             None => {
                 self.load(plan.key.clone(), cx);
                 Shown::Loading
@@ -242,13 +257,20 @@ impl SessionView {
                 .await
                 .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
             let _ = this.update(cx, |this, cx| {
-                let Some(preview) = this.preview.as_mut().filter(|p| p.plan.key == wanted) else {
+                let matches = this.preview.as_ref().is_some_and(|p| p.plan.key == wanted);
+                if !matches {
                     return;
-                };
-                preview.shown = match doc {
-                    Ok(doc) => Shown::Text(doc.content),
+                }
+                let shown = match doc {
+                    Ok(doc) => {
+                        this.sync_preview(&doc.content, cx);
+                        Shown::Text(doc.content)
+                    }
                     Err(e) => Shown::Failed(e.message),
                 };
+                if let Some(preview) = this.preview.as_mut() {
+                    preview.shown = shown;
+                }
                 cx.notify();
             });
         })
@@ -288,12 +310,12 @@ impl Render for SessionView {
                     .child("Loading the plan…")
                     .into_any_element(),
                 Shown::Failed(e) => div().text_color(t.bad).child(e.clone()).into_any_element(),
-                Shown::Text(text) => {
-                    let state = self.store.sync("preview", text, cx);
-                    markdown::view(&state, cx)
+                Shown::Text(text) => match self.store.get("preview") {
+                    Some(state) => markdown::view(state, cx)
                         .mt(-markdown::lead(text))
-                        .into_any_element()
-                }
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                },
             };
             tracked(
                 "preview",
@@ -363,4 +385,150 @@ pub(super) fn droppable(chat: Div, composer: Entity<Composer>, cx: &App) -> Div 
             let paths = dropped.paths().to_vec();
             composer.update(cx, |c, cx| c.import(paths, cx));
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{look, ThemeMode};
+    use crate::config::Config;
+    use crate::features::session::kept::Kept;
+    use crate::features::session::model::Watch;
+    use crate::features::session::store::tests::restored;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_models::{
+        Harness, Session, SessionOrigin, SessionState, Stage, Workstream, WorkstreamStatus,
+        WorktreeMode,
+    };
+    use hyprlayer_ui::theme;
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[gpui::test]
+    fn preview_sync_runs_on_transition_not_every_render(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("hl-view-test-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.view".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let look = look(ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::keymap::bind(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+        let drafts = cx.new(|_| Drafts::load(&paths.config, io.clone()));
+        let entry = restored(Vec::new(), false);
+        let session_id = entry.id.clone();
+        let model = cx.new(|cx| {
+            SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
+        });
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let row = ActiveSession {
+            session: Session {
+                id: session_id,
+                workstream_id: ws.id.clone(),
+                stage: Stage::General,
+                harness: Harness::Claude,
+                provider_session_id: None,
+                cwd: "/repo".into(),
+                state: SessionState::Idle,
+                model: None,
+                cost_usd: None,
+                started_at: 0.,
+                ended_at: None,
+                exit_summary: None,
+                title: None,
+                preview: None,
+                archived_at: None,
+                working: false,
+                last_active_at: None,
+                goal: None,
+                origin: SessionOrigin::User,
+                parent_session_id: None,
+                effort: None,
+                requested_permission_mode: None,
+                permission_mode: None,
+                lead: false,
+            },
+            workstream: ws,
+            background_pending: false,
+        };
+
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            SessionView::new(&row, model, connection, io, drafts, None, window, cx)
+        });
+        vcx.run_until_parked();
+
+        view.update(vcx, |v, cx| {
+            v.preview(
+                Plan {
+                    tool_use_id: "tu-plan".into(),
+                    key: "plans/demo.md".into(),
+                    title: "Demo Plan".into(),
+                    superseded: false,
+                    text: Some("# Demo\n\nBody text.".into()),
+                },
+                cx,
+            );
+            assert_eq!(v.preview_syncs, 1);
+            assert!(v.store.get("preview").is_some());
+        });
+
+        // Multiple renders must not re-sync or mutate the preview TextViewState.
+        for _ in 0..3 {
+            view.update(vcx, |_, cx| cx.notify());
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+        }
+
+        view.read_with(vcx, |v, cx| {
+            assert_eq!(v.preview_syncs, 1);
+            let rendered = v
+                .store
+                .get("preview")
+                .expect("preview synced")
+                .read(cx)
+                .rendered_text()
+                .as_str()
+                .trim_end()
+                .to_string();
+            assert!(rendered.contains("Body text."));
+        });
+    }
 }

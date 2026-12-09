@@ -1,0 +1,555 @@
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::Context;
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::session::transcript::Attachment;
+use hyprlayer_core::models::QuestionAnswers;
+use hyprlayer_core::{Harness, PermissionMode};
+use hyprlayer_proto::WireError;
+
+use super::super::store::{self, Ctx, Effect, Link, Logins, Outgoing, QueuedMessage, SessionEntry};
+use super::{mint, now_ms, Ack, Delivery, Msg, SessionModel, SessionNotice, AUTH_POLL};
+use crate::error::UiError;
+use crate::navigation::{HarnessTab, SignIns};
+
+impl SessionModel {
+    pub(super) fn signed_in(&mut self, cx: &mut Context<Self>) {
+        let latest = cx.global::<SignIns>().latest;
+        if self.auth_card().map(HarnessTab::from) == latest && latest.is_some() {
+            self.retry_auth(cx);
+        }
+    }
+
+    pub fn send_message(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        prompt_name: Option<String>,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> Delivery {
+        let message = QueuedMessage::new(text, attachments, prompt_name);
+        self.send_queued(message, steer, cx)
+    }
+
+    fn send_queued(
+        &mut self,
+        message: QueuedMessage,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> Delivery {
+        if self.entry.is_none() {
+            return Delivery::Dropped;
+        }
+        self.step(cx, |e, ctx| store::send_message(e, message, steer, ctx));
+        match self.resumed() {
+            Some(_) => Delivery::Taken,
+            None => Delivery::Resuming,
+        }
+    }
+
+    fn ticket(&mut self) -> u64 {
+        self.tickets += 1;
+        self.tickets
+    }
+
+    /// `await sendMessage`: `take_ack` reads how it settled. `None` with no entry to take it.
+    pub fn send_tracked(
+        &mut self,
+        text: String,
+        prompt_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        self.entry.as_ref()?;
+        let ticket = self.ticket();
+        self.acks.insert(ticket, Ack::Pending);
+        let message = QueuedMessage {
+            ticket: Some(ticket),
+            ..QueuedMessage::new(text, Vec::new(), prompt_name)
+        };
+        self.send_queued(message, false, cx);
+        Some(ticket)
+    }
+
+    /// A settled ack is handed over once; an unknown ticket reads as dropped.
+    pub fn take_ack(&mut self, ticket: u64) -> Ack {
+        match self.acks.get(&ticket) {
+            Some(Ack::Pending) => Ack::Pending,
+            _ => self.acks.remove(&ticket).unwrap_or(Ack::Dropped),
+        }
+    }
+
+    pub(super) fn settle_acks(&mut self) {
+        let Some(entry) = &self.entry else {
+            return;
+        };
+        self.acks
+            .iter_mut()
+            .filter(|(ticket, ack)| **ack == Ack::Pending && !self.sending.contains(ticket))
+            .for_each(|(ticket, ack)| match store::held(entry, *ticket) {
+                Some(store::Held::Pending) => {}
+                Some(store::Held::Queued) => *ack = Ack::Queued,
+                None => *ack = Ack::Dropped,
+            });
+    }
+
+    pub fn arm_resume(&mut self, goal: String) {
+        self.armed = Some(goal);
+    }
+
+    /// `handleSend`'s `takeArmedResume`: the reply carries the armed goal, resumed once its send
+    /// lands (so the goal's boundary waits for the reply's turn), even after a requeue. One
+    /// queued behind the running turn resumes at once.
+    pub fn send_armed(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        prompt_name: Option<String>,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> Delivery {
+        let ticket = self.ticket();
+        let message = QueuedMessage {
+            ticket: Some(ticket),
+            resume: self.armed.take(),
+            ..QueuedMessage::new(text, attachments, prompt_name)
+        };
+        // `takeArmedResume` skips a dropped send, so the goal stays armed.
+        if self.entry.is_none() {
+            self.armed = message.resume;
+            return Delivery::Dropped;
+        }
+        let delivery = self.send_queued(message, steer, cx);
+        let queued = self
+            .entry
+            .as_mut()
+            .and_then(|e| store::take_queued_resume(e, ticket));
+        if let Some(goal) = queued {
+            self.resume(goal, cx);
+        }
+        delivery
+    }
+
+    pub(super) fn resume(&self, goal: String, cx: &Context<Self>) {
+        self.fire(cx, |client| async move {
+            if let Err(e) = client.resume_goal(goal).await {
+                log::warn!("resuming the goal after a reply failed: {}", e.message);
+            }
+        });
+    }
+
+    /// How a `Delivery::Resuming` send settled: `None` while its resume runs, `Some(false)` once
+    /// a failed resume handed it back.
+    pub fn resumed(&self) -> Option<bool> {
+        let entry = self.entry.as_ref()?;
+        let waiting = entry
+            .deferred
+            .iter()
+            .any(|d| d.until == store::Until::Resumed);
+        (!waiting).then_some(entry.link == Link::Attached)
+    }
+
+    pub fn steer_queued(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::steer_queued);
+    }
+
+    pub fn cancel_queued(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.step(cx, |e, _| store::cancel_queued_message(e, index));
+    }
+
+    /// `setDivider(sid, null)`: a send has read past the other device's turns.
+    pub fn clear_divider(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entry.as_mut().filter(|e| e.divider.is_some()) {
+            entry.divider = None;
+            self.structural_rev += 1;
+            cx.notify();
+        }
+    }
+
+    /// Only steps when the draft empties or fills: a step per keystroke rebuilt the transcript.
+    pub fn note_composer_input(&mut self, draft: &str, cx: &mut Context<Self>) {
+        let drafting = !draft.trim().is_empty();
+        let flips = self.entry.as_ref().is_some_and(|e| {
+            e.draft != drafting || e.sync.as_ref().is_some_and(|s| s.draft != drafting)
+        });
+        if flips {
+            self.step(cx, |e, ctx| store::note_composer_input(e, draft, ctx));
+        }
+    }
+
+    pub fn respond_permission(
+        &mut self,
+        request_id: &str,
+        allow: bool,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(cx, |e, ctx| {
+            store::respond_permission(e, request_id, allow, message, ctx)
+        });
+    }
+
+    pub fn allow_for_session(&mut self, request_id: &str, tool_name: &str, cx: &mut Context<Self>) {
+        self.step(cx, |e, ctx| {
+            store::allow_for_session(e, request_id, tool_name, ctx)
+        });
+    }
+
+    pub fn answer_question(
+        &mut self,
+        request_id: &str,
+        answers: QuestionAnswers,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(cx, |e, ctx| {
+            store::answer_question(e, request_id, answers, ctx)
+        });
+    }
+
+    pub fn interrupt(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, |e, _| store::interrupt_session(e));
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::stop_session);
+    }
+
+    /// Stop's escalation check, which `HOLD_STOP_CHECKS` keeps from running on its own.
+    #[cfg(feature = "test-support")]
+    pub fn stop_due(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::stop_check);
+    }
+
+    pub fn kill(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::kill_session);
+    }
+
+    pub fn pull_now(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::pull_now);
+    }
+
+    /// The status bar's permission pill.
+    pub fn apply_permission_mode(
+        &mut self,
+        mode: PermissionMode,
+        in_place: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(cx, |e, _| store::apply_permission_mode(e, mode, in_place));
+    }
+
+    /// The status bar's model picker, for a harness that reads its model only at launch.
+    pub fn apply_model(
+        &mut self,
+        model: String,
+        effort: Option<String>,
+        mode: Option<PermissionMode>,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(cx, |e, _| store::apply_model(e, model, effort, mode));
+    }
+
+    /// `onRewind`. Every page is read before the entry exists, so TS's `rewindRefusal` never applies.
+    pub fn rewind(&mut self, item_id: &str, text: &str, cx: &mut Context<Self>) {
+        let Some(entry) = &self.entry else {
+            return;
+        };
+        let user_turn = store::user_turn(&entry.view.items, item_id);
+        let first = user_turn == 1;
+        // A stream already opening would race the rewind's.
+        if user_turn == 0 || (!first && entry.link == Link::Resuming) {
+            return;
+        }
+        cx.emit(SessionNotice::Rewind {
+            text: text.to_string(),
+            first,
+        });
+        if !first {
+            self.step(cx, |e, ctx| store::rewind(e, user_turn, ctx));
+        }
+    }
+
+    /// The sign-in card's Retry.
+    pub fn retry_auth(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, |e, _| store::retry_auth(e));
+    }
+
+    /// The window came forward: the user may have just signed in elsewhere.
+    pub fn check_auth(&mut self, cx: &mut Context<Self>) {
+        self.check_logins(cx);
+    }
+
+    /// `forgetCard`: the turn settled with no sign-in card left.
+    pub fn sign_in_card_closed(&self) -> bool {
+        self.entry
+            .as_ref()
+            .is_some_and(|e| !store::is_working(&e.view))
+            && self.auth_card().is_none()
+    }
+
+    fn auth_card(&self) -> Option<Harness> {
+        let entry = self.entry.as_ref()?;
+        store::open_auth_prompt(&entry.view).and(entry.harness)
+    }
+
+    /// Starts the poll when a card shows; it stops itself once none does.
+    pub(super) fn watch_auth(&mut self, cx: &mut Context<Self>) {
+        if !self.auth_polling {
+            self.check_logins(cx);
+        }
+    }
+
+    pub(super) fn check_logins(&mut self, cx: &mut Context<Self>) {
+        let Some(harness) = self.auth_card() else {
+            return;
+        };
+        self.auth_polling = true;
+        self.auth_check += 1;
+        let check = self.auth_check;
+        self.rpc(
+            cx,
+            move |client| async move { logins(&client, harness).await },
+            move |result| Msg::AuthChecked(check, result),
+        );
+    }
+
+    pub(super) fn auth_checked(
+        &mut self,
+        check: u64,
+        result: Result<Logins, WireError>,
+        cx: &mut Context<Self>,
+    ) {
+        if check != self.auth_check {
+            return;
+        }
+        match result {
+            Ok(logins) => {
+                let mut watch = std::mem::take(&mut self.auth);
+                self.step(cx, |e, _| watch.checked(e, logins));
+                self.auth = watch;
+            }
+            Err(e) => log::warn!("checking {}'s sign-in failed: {}", self.id, e.message),
+        }
+        if self.auth_card().is_some() {
+            self.after(AUTH_POLL, Msg::AuthDue(check));
+        } else {
+            self.auth_polling = false;
+        }
+    }
+
+    /// The whole log again, attached anew if the server still runs it (Refresh).
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.liveness(Msg::Reload, cx);
+    }
+
+    /// `activeWorkstreamIds`: a doc the index updates belongs to a workstream working now or lately.
+    pub(super) fn credited(&self) -> Option<String> {
+        const GRACE: Duration = Duration::from_secs(30);
+        let entry = self.entry.as_ref()?;
+        let recent = self.worked_at.is_some_and(|at| at.elapsed() <= GRACE);
+        (store::is_working(&entry.view) || recent).then(|| entry.workstream_id.clone())
+    }
+
+    pub(super) fn apply_step(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
+    ) -> bool {
+        let effects = {
+            let Some(entry) = self.entry.as_mut() else {
+                return false;
+            };
+            let ctx = Ctx {
+                now: now_ms(),
+                self_id: Some(&self.self_id),
+                mint: &mint,
+            };
+            f(entry, &ctx)
+        };
+        self.run(effects, cx);
+        true
+    }
+
+    pub(super) fn finish_step(&mut self, cx: &mut Context<Self>) {
+        if self
+            .entry
+            .as_ref()
+            .is_some_and(|e| store::is_working(&e.view))
+        {
+            self.worked_at = Some(Instant::now());
+        }
+        self.settle_acks();
+        self.keep_unsent(cx);
+        self.watch_auth(cx);
+        cx.notify();
+    }
+
+    pub(super) fn step(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
+    ) {
+        if self.apply_step(cx, f) {
+            self.structural_rev += 1;
+            self.finish_step(cx);
+        }
+    }
+
+    pub(super) fn sent(
+        &mut self,
+        send: Outgoing,
+        result: Result<Option<String>, WireError>,
+        cx: &mut Context<Self>,
+    ) {
+        let ticket = send.message.ticket;
+        if let Some(t) = ticket {
+            self.sending.remove(&t);
+        }
+        let owned = ticket.filter(|t| self.acks.contains_key(t));
+        let handed_back = self
+            .entry
+            .as_mut()
+            .and_then(|entry| entry.send_receipts.remove(&send.client_message_id))
+            .unwrap_or(false);
+        let error = match result {
+            Ok(successor) => {
+                self.step(cx, |entry, ctx| {
+                    if successor.is_some() {
+                        store::forwarded(entry, &send.client_message_id, ctx)
+                    } else {
+                        store::landed(entry, &send.client_message_id);
+                        if handed_back {
+                            store::hand_back(
+                                entry,
+                                &store::HandBack::Declined(send.client_message_id.clone()),
+                                true,
+                            )
+                            .1
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                });
+                if let Some(successor) = successor {
+                    cx.emit(SessionNotice::LeadHandoff(successor));
+                }
+                if let Some(goal) = send.message.resume {
+                    self.resume(goal, cx);
+                }
+                if let Some(ack) = owned.and_then(|t| self.acks.get_mut(&t)) {
+                    *ack = Ack::Sent;
+                }
+                return;
+            }
+            Err(error) => error,
+        };
+        let shown = UiError::from(error.clone());
+        // The caller toasts its own refusal, as TS's awaited send throws to it.
+        self.step(cx, |e, ctx| {
+            let effects = store::send_failed(e, send, error, ctx);
+            match owned {
+                Some(_) => effects
+                    .into_iter()
+                    .filter(|effect| !matches!(effect, Effect::Failed(_)))
+                    .collect(),
+                None => effects,
+            }
+        });
+        if let Some(ack) = owned
+            .and_then(|t| self.acks.get_mut(&t))
+            .filter(|ack| **ack == Ack::Dropped)
+        {
+            *ack = Ack::Failed(shown);
+        }
+    }
+
+    /// `keepUnsent`: the saved copy follows every change to the sends the entry holds.
+    pub(super) fn keep_unsent(&mut self, cx: &mut Context<Self>) {
+        let Some(unsent) = self.entry.as_ref().map(store::unsent) else {
+            return;
+        };
+        if unsent != self.kept_last {
+            self.kept_last = unsent.clone();
+            let key = self.kept_key.clone();
+            self.kept.update(cx, |k, _| k.set(&key, unsent));
+        }
+    }
+
+    pub(super) fn client(&self, cx: &Context<Self>) -> Option<Arc<RpcClient>> {
+        self.connection.read(cx).client()
+    }
+
+    pub(super) fn synced(&self, cx: &Context<Self>) -> bool {
+        self.connection.read(cx).transcript_sync()
+    }
+
+    /// Runs `call` on the io thread and reports through `done`; no client fails it at once.
+    pub(super) fn rpc<T, Fut>(
+        &self,
+        cx: &Context<Self>,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+        done: impl FnOnce(Result<T, WireError>) -> Msg + Send + 'static,
+    ) where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
+        let tx = self.tx.clone();
+        let Some(client) = self.client(cx) else {
+            let _ = tx.send(done(Err(WireError::disconnected())));
+            return;
+        };
+        self.io.handle().spawn(async move {
+            let _ = tx.send(done(call(client).await));
+        });
+    }
+
+    /// `rpc` with nothing to report; a call with no client is dropped.
+    pub(super) fn fire<Fut>(&self, cx: &Context<Self>, call: impl FnOnce(Arc<RpcClient>) -> Fut)
+    where
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if let Some(client) = self.client(cx) {
+            self.io.handle().spawn(call(client));
+        }
+    }
+
+    pub(super) fn after(&self, delay: Duration, msg: Msg) {
+        let tx = self.tx.clone();
+        self.io.handle().spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = tx.send(msg);
+        });
+    }
+}
+
+/// The logins `harness`'s sign-in check reports.
+async fn logins(client: &RpcClient, harness: Harness) -> Result<Logins, WireError> {
+    Ok(match harness {
+        Harness::Claude => {
+            let status = client.claude_auth_status().await?;
+            status
+                .connected
+                .then(|| "claude".to_string())
+                .into_iter()
+                .collect()
+        }
+        Harness::Codex => {
+            let probe = client.codex_probe().await?;
+            probe
+                .auth
+                .signed_in()
+                .then(|| "codex".to_string())
+                .into_iter()
+                .collect()
+        }
+        Harness::Opencode => client
+            .opencode_auth_list()
+            .await?
+            .into_iter()
+            .filter(|e| e.remedy.is_none())
+            .map(|e| e.provider)
+            .collect(),
+    })
+}

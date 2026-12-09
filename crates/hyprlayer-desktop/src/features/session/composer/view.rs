@@ -1,0 +1,635 @@
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, relative, Anchor, Context, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
+};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::Disableable as _;
+use hyprlayer_models::Stage;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
+use hyprlayer_ui::popover::trigger as menu_tile;
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use super::super::complete::{self, TriggerKind};
+use super::super::handoff;
+use super::super::store;
+use super::super::sync::SyncPhase;
+use super::super::transcript::attachments;
+use super::activity_bar::Notice;
+use super::menus::{mode_icon, mode_tone, Popup};
+use super::{Composer, ComposerEvent, DocChip};
+use crate::format;
+use crate::navigation::toast::keep_clear;
+
+impl Render for Composer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let entry = self.entry(cx);
+        let busy = entry.is_some_and(|e| store::is_busy(&e.view));
+        let sync = entry.and_then(|e| e.sync.as_ref());
+        let notice = self.sync_notice(cx);
+        let guard = sync.is_some_and(|s| s.phase == SyncPhase::Guard);
+        let blocked = sync.is_some_and(|s| !s.can_send());
+        let text = self.text(cx);
+        let pending_arg = complete::match_prompt(&text, &self.offered())
+            .and_then(|(p, typed)| complete::pending_arg(p, &typed, self.project()));
+        let can_submit = !text.trim().is_empty() || !self.attachments.is_empty();
+        let asking = self.question.is_some();
+        let menu = self.menu(cx);
+        let trigger_key = menu.as_ref().map(|(trigger, _)| trigger.key());
+        if trigger_key != self.menu.last_trigger {
+            self.menu.last_trigger = trigger_key;
+            self.reset_menu_scroll();
+        }
+        if let Some((_, rows)) = &menu {
+            self.menu.active = self.menu.active.min(rows.len().saturating_sub(1));
+        }
+        let open = menu.is_some();
+        let behind = matches!(notice, Some(Notice::Behind { .. }));
+        let above = notice
+            .as_ref()
+            .filter(|_| !behind)
+            .map(|n| self.notice_view(n, window, cx));
+        let strip = notice
+            .as_ref()
+            .filter(|_| behind)
+            .map(|n| self.notice_view(n, window, cx));
+        let banner = self.handoff(cx).map(|b| self.handoff_view(b, cx));
+        let dropdown = menu.map(|(trigger, rows)| {
+            let active = self.menu.active;
+            let title = match trigger.kind {
+                TriggerKind::Command => "SKILLS & COMMANDS",
+                TriggerKind::File => "FILES",
+            };
+            let items = rows.iter().enumerate().map(|(i, s)| {
+                let id = format!("composer:suggestion:{i}");
+                let label = match trigger.kind {
+                    TriggerKind::Command => format!("{}{}", s.sigil, s.label),
+                    TriggerKind::File => s.label.clone(),
+                };
+                tracked(
+                    id.clone(),
+                    div()
+                        .id(SharedString::from(id))
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.))
+                        .px(zpx(12.))
+                        .py(zpx(6.))
+                        .cursor_pointer()
+                        .map(|el| match i == active {
+                            true => el.bg(t.accent.opacity(0.15)),
+                            false => el.hover(move |s| s.bg(t.edge.opacity(0.5))),
+                        })
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered && this.menu.active != i {
+                                this.menu.active = i;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| this.apply(i, window, cx)))
+                        .child(div().flex_shrink_0().text_color(t.ink).child(label))
+                        .when(!s.detail.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .typed(Type::Ui)
+                                    .text_color(t.ink_dim)
+                                    .child(s.detail.clone()),
+                            )
+                        })
+                        .when_some(s.badge, |el, badge| {
+                            el.child(
+                                div()
+                                    .ml_auto()
+                                    .rounded(zpx(4.))
+                                    .bg(t.edge.opacity(0.6))
+                                    .px(zpx(4.))
+                                    .typed(Type::Label)
+                                    .text_color(t.ink_dim)
+                                    .child(badge.to_uppercase()),
+                            )
+                        }),
+                )
+            });
+            let rem = window.rem_size();
+            let len = move |v: f32| zpx(v).to_pixels(rem);
+            let overflowing = self.menu.scroll.max_offset().y > Pixels::ZERO;
+            div()
+                .absolute()
+                .bottom_full()
+                .left_0()
+                .mb(zpx(4.))
+                .w_full()
+                .max_w(zpx(448.))
+                .occlude()
+                .overflow_hidden()
+                .rounded(zpx(8.))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel)
+                .shadow_lg()
+                .typed(Type::Body)
+                .map(keep_clear)
+                .child(
+                    div()
+                        .border_b_1()
+                        .border_color(t.edge.opacity(0.6))
+                        .px(zpx(12.))
+                        .py(zpx(6.))
+                        .typed(Type::Label)
+                        .text_color(t.ink_dim)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            div()
+                                .id("composer:menu")
+                                .max_h(zpx(256.))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.menu.scroll)
+                                .py(zpx(4.))
+                                .when(overflowing, |el| el.pr(zpx(8.)))
+                                .when(rows.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .px(zpx(12.))
+                                            .py(zpx(8.))
+                                            .text_color(t.ink_dim)
+                                            .child("Searching…"),
+                                    )
+                                })
+                                .children(items),
+                        )
+                        .child(
+                            Scrollbar::vertical(&self.menu.scroll)
+                                .mode(ScrollbarMode::Always)
+                                .styles(move |s| {
+                                    let thumb = |s: ScrollbarThumbStyle, c| {
+                                        s.bg(c).width(len(4.)).inset(len(2.)).radius(len(9999.))
+                                    };
+                                    s.track(|s| s.bg(gpui::transparent_black()).width(len(8.)))
+                                        .thumb(|s| thumb(s, t.panel_2))
+                                        .thumb_hover(|s| thumb(s, t.edge))
+                                        .thumb_active(|s| thumb(s, t.edge))
+                                }),
+                        ),
+                )
+        });
+        let files = (!self.attachments.is_empty()).then(|| {
+            let removes = (0..self.attachments.len()).map(|i| {
+                let id = format!("composer:attachment:{i}:remove");
+                tracked(
+                    id.clone(),
+                    div()
+                        .id(SharedString::from(id))
+                        .relative()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if i < this.attachments.len() {
+                                this.attachments.remove(i);
+                            }
+                            cx.notify();
+                        }))
+                        .child(icon(Key::Close, Size::Xs)),
+                )
+            });
+            tracked(
+                "composer:attachments",
+                div()
+                    .id("composer:attachments")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .child(attachments(&self.attachments, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(zpx(4.))
+                            .text_color(t.ink_dim)
+                            .children(removes),
+                    ),
+            )
+        });
+        let docs = self.chips(cx);
+        let doc_chips = (!docs.is_empty()).then(|| {
+            tracked(
+                "composer:doc-chips",
+                div()
+                    .id("composer:doc-chips")
+                    .relative()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .children(docs.into_iter().map(|chip| doc_chip(chip, &t, cx))),
+            )
+        });
+        // One `space-y-1.5 px-3 pt-2.5` wrapper, so the chips sit 6 above the attachment cards.
+        let staged = (doc_chips.is_some() || files.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(6.))
+                .px(zpx(12.))
+                .pt(zpx(10.))
+                .children(doc_chips)
+                .children(files)
+        });
+        let paste = cx.weak_entity();
+        // Tauri's composer: `text-body leading-5`, a 20px line whatever the text size.
+        let input = Textarea::new(&self.input)
+            .appearance(false)
+            .bordered(false)
+            .typed(Type::Body)
+            .line_height(zpx(20.))
+            .disabled(asking)
+            .on_paste(move |item, _, cx| {
+                paste
+                    .update(cx, |this, cx| this.paste(item, cx))
+                    .unwrap_or(false)
+            });
+        let now = format::now_ms();
+        let status = self
+            .activity_bar
+            .read(cx)
+            .is_shown()
+            .then(|| self.activity_bar.clone());
+        let tasks = self.background(cx).to_vec();
+        let chip = (!tasks.is_empty()).then(|| self.background_popover(&tasks, now, cx));
+        let started = self.session.is_some();
+        let send_title = match (started, busy) {
+            (false, _) => "Start session",
+            (true, true) => "Queue message",
+            (true, false) => "Send",
+        };
+        let sendable = can_submit && pending_arg.is_none() && !asking && !blocked && !self.starting;
+        let focused = self
+            .input
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        let border = match (guard, behind, focused) {
+            (true, _, _) => t.warn.opacity(0.5),
+            (false, true, true) => t.info.opacity(0.6),
+            (false, true, false) => t.info.opacity(0.4),
+            (false, false, true) => t.accent.opacity(0.5),
+            (false, false, false) => t.edge,
+        };
+        let tile = |id: &'static str| {
+            div()
+                .id(id)
+                .relative()
+                .size(zpx(32.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(6.))
+        };
+        let ghost = |id: &'static str| {
+            tile(id)
+                .cursor_pointer()
+                .text_color(t.ink_dim)
+                .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+        };
+        let (mode_bg, mode_ink) = mode_tone(self.stage, &t);
+        let mode_tile = tracked(
+            "composer:mode",
+            tile("composer:mode")
+                .bg(mode_bg)
+                .text_color(mode_ink)
+                .when(!started, |el| el.cursor_pointer().hover(|s| s.opacity(0.8)))
+                .child(icon(mode_icon(self.stage), Size::Md)),
+        );
+        let mode = match started {
+            true => mode_tile.into_any_element(),
+            false => self
+                .menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx)
+                .into_any_element(),
+        };
+        let goal = tracked(
+            "composer:goal",
+            ghost("composer:goal")
+                .tooltip(|window, cx| Tooltip::new("Run until a goal is met").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.goal(window, cx)))
+                .child(icon(Key::Goal, Size::Md)),
+        );
+        let ready = matches!(self.handoff(cx), Some(handoff::Banner::Ready(_)));
+        let clear = started.then(|| {
+            let tip = match ready {
+                true => "Clear context and resume from the handoff doc",
+                false => "Clear context, ending this conversation to start fresh",
+            };
+            let button = match ready {
+                true => tile("composer:clear")
+                    .cursor_pointer()
+                    .text_color(t.warn_ink)
+                    .border_1()
+                    .border_color(t.warn.opacity(0.5))
+                    .hover(move |s| s.bg(t.warn.opacity(0.1))),
+                false => ghost("composer:clear"),
+            };
+            tracked(
+                "composer:clear",
+                button
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Clear)))
+                    .child(icon(Key::Clear, Size::Md)),
+            )
+        });
+        let attach_tile = tracked(
+            "composer:attach",
+            ghost("composer:attach")
+                .tooltip(|window, cx| Tooltip::new("Attach context").build(window, cx))
+                .child(icon(Key::Add, Size::Md)),
+        );
+        let attach = self.menu_popover(
+            Popup::Attach,
+            menu_tile(attach_tile),
+            Anchor::BottomRight,
+            cx,
+        );
+        let stop = busy.then(|| {
+            tracked(
+                "composer:stop",
+                tile("composer:stop")
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(t.bad.opacity(0.4))
+                    .bg(t.bad.opacity(0.1))
+                    .text_color(t.bad)
+                    .hover(move |s| s.bg(t.bad.opacity(0.2)))
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Stop the current turn (interrupt, then force-stop if it doesn't respond)")
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_session(cx, |m, cx| m.stop(cx));
+                    }))
+                    .child(icon(Key::Stop, Size::Md)),
+            )
+        });
+        let send = tracked(
+            "composer:send",
+            tile("composer:send")
+                .map(|el| match sendable {
+                    true => el
+                        .cursor_pointer()
+                        .bg(t.accent)
+                        .text_color(t.accent_ink)
+                        .hover(move |s| s.bg(t.accent.opacity(0.9)))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.submit(false, window, cx)),
+                        ),
+                    false => el.bg(t.edge.opacity(0.7)).text_color(t.ink_dim),
+                })
+                .tooltip(move |window, cx| Tooltip::new(send_title).build(window, cx))
+                .child(icon(
+                    if self.starting {
+                        Key::Loading
+                    } else {
+                        Key::Send
+                    },
+                    Size::Md,
+                )),
+        );
+        div().px(zpx(16.)).pb(zpx(16.)).pt(zpx(8.)).child(
+            div()
+                .relative()
+                .mx_auto()
+                .w(relative(0.9))
+                .flex()
+                .flex_col()
+                .map(keep_clear)
+                .when_some(self.error.clone(), |el, e| {
+                    el.child(div().mb(zpx(8.)).typed(Type::Ui).text_color(t.bad).child(e))
+                })
+                .when_some(banner, |el, b| el.child(b))
+                .when_some(self.question.clone(), |el, q| el.child(q))
+                .when_some(above, |el, n| el.child(n))
+                .children(super::super::cards::above_composer(
+                    &self.prompts,
+                    &self.offered(),
+                    self.project(),
+                    &text,
+                    Self::set_text,
+                    cx,
+                ))
+                .when_some(status, |el, bar| el.child(bar))
+                .child(tracked(
+                    "composer:box",
+                    div()
+                        .id("composer")
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .rounded(zpx(8.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(t.panel_2)
+                        .key_context("Composer")
+                        .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                            if open {
+                                this.step_menu(-1, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                            if open {
+                                this.step_menu(1, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .capture_action(cx.listener(move |this, _: &Enter, window, cx| {
+                            if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
+                                cx.stop_propagation();
+                                this.apply(this.menu.active, window, cx);
+                            }
+                        }))
+                        .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
+                            if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
+                                cx.stop_propagation();
+                                this.apply(this.menu.active, window, cx);
+                            }
+                        }))
+                        // A menu closes before Esc reaches the turn.
+                        .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
+                            match (this.open, open) {
+                                (Popup::None, false) => return,
+                                (Popup::None, true) => {
+                                    this.menu.dismissed = this.trigger(cx).map(|t| t.key())
+                                }
+                                _ => this.open = Popup::None,
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        // With no turn to stop, Esc goes on to `Dismiss`, as `LeadDock`'s minimize hears it.
+                        .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                            if !this.interrupt(cx) {
+                                cx.propagate();
+                            }
+                        }))
+                        .child(self.drawer.clone())
+                        .when_some(strip, |el, s| el.child(s))
+                        .when_some(dropdown, |el, d| el.child(d))
+                        .when_some(staged, |el, c| el.child(c))
+                        .child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .gap(zpx(4.))
+                                .pr(zpx(4.))
+                                .child(div().flex_shrink_0().pb(zpx(4.)).pl(zpx(4.)).child(mode))
+                                .child(tracked(
+                                    "composer:input",
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .min_w_0()
+                                        // The textarea pads 10/8 itself; Tauri's is 12/10.
+                                        .px(zpx(2.))
+                                        .py(zpx(2.))
+                                        .typed(Type::Body)
+                                        .child(input),
+                                ))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(zpx(4.))
+                                        .pb(zpx(4.))
+                                        .when_some(pending_arg, |el, arg| {
+                                            el.child(
+                                                div()
+                                                    .typed(Type::Meta)
+                                                    .text_color(t.ink_dim)
+                                                    .child(format!("‹{arg}›")),
+                                            )
+                                        })
+                                        .when_some(chip, |el, c| el.child(c))
+                                        .child(goal)
+                                        .when_some(clear, |el, c| el.child(c))
+                                        .child(attach)
+                                        .when_some(stop, |el, s| el.child(s))
+                                        .child(send),
+                                ),
+                        ),
+                )),
+        )
+    }
+}
+
+/// `RoleIcon`: a research or plan doc takes its stage's glyph, anything else the doc glyph.
+fn role_icon(role: &str) -> Key {
+    match role {
+        "research" => mode_icon(Stage::Research),
+        "plan" => mode_icon(Stage::Plan),
+        _ => Key::Doc,
+    }
+}
+
+/// `WorkstreamDocChips`' chip. Tests click a plan's by `plan-chip:<path>`.
+fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoElement {
+    let DocChip {
+        path,
+        title,
+        role,
+        suggested,
+    } = chip;
+    let id = match role.as_str() {
+        "plan" => format!("plan-chip:{path}"),
+        _ => format!("doc-chip:{path}"),
+    };
+    let (ink, ink_dim) = (t.ink, t.ink_dim);
+    let open = path.clone();
+    let detach_id = format!("doc-detach:{path}");
+    let tip = match suggested {
+        true => "Dismiss suggestion",
+        false => "Detach from this tab",
+    };
+    let detach = tracked(
+        detach_id.clone(),
+        div()
+            .id(SharedString::from(detach_id))
+            .relative()
+            .flex_none()
+            .size(zpx(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(4.))
+            .hover(move |s| s.bg(t.edge).text_color(ink))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ComposerEvent::DetachDoc(path.clone()))
+            }))
+            .child(icon(Key::Close, Size::Xs)),
+    );
+    let tag = suggested.then(|| {
+        let tag_id = format!("doc-suggested:{open}");
+        tracked(
+            tag_id.clone(),
+            div()
+                .id(SharedString::from(tag_id))
+                .relative()
+                .flex_none()
+                .px(zpx(4.))
+                .py(zpx(2.))
+                .rounded(zpx(4.))
+                .typed(Type::UiSm)
+                .text_color(t.ink_dim.opacity(0.6))
+                .child("Suggested"),
+        )
+    });
+    tracked(
+        id.clone(),
+        div()
+            .id(SharedString::from(id))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(zpx(4.))
+            // `py-1` around a 16.875 line, plus the border.
+            .h(zpx(27.))
+            .pl(zpx(6.))
+            .pr(zpx(2.))
+            .max_w(zpx(224.))
+            .rounded(zpx(6.))
+            .border_1()
+            .when(suggested, |el| el.border_dashed())
+            .border_color(match suggested {
+                true => t.edge.opacity(0.7),
+                false => t.edge,
+            })
+            .bg(t.panel_2)
+            .cursor_pointer()
+            .typed(Type::Ui)
+            .text_color(ink_dim)
+            .hover(move |s| s.text_color(ink))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComposerEvent::OpenDoc(open.clone()))))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.accent)
+                    .child(icon(role_icon(&role), Size::Xs)),
+            )
+            .child(div().min_w_0().truncate().child(title))
+            .children(tag)
+            .child(detach),
+    )
+}
