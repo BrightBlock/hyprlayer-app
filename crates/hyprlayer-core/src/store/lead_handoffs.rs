@@ -188,6 +188,10 @@ mod tests {
             title: None,
             working: false,
             resumes: 0,
+            last_reply: None,
+            last_reply_stale: false,
+            status: Default::default(),
+            pending_tasks: Vec::new(),
         })
         .unwrap();
         db.set_lead_worktree_owner(&workstream, "old").unwrap();

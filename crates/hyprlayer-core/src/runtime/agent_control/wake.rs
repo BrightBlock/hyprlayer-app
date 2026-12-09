@@ -11,6 +11,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, oneshot, OwnedMutexGuard};
 use tokio::time::{Instant, MissedTickBehavior};
 
+use super::notices::NoticeGuard;
 use super::pty_agents::asking;
 use super::spawn::{
     holds_mode, observe_pty, paste, paste_refusal, quiet_spell, session_label, Observed, PROMPT_ACK,
@@ -137,6 +138,7 @@ impl AgentControlService<'_> {
             watch,
             events,
             notice: false,
+            notice_guard: None,
         };
         tokio::spawn(waiter.run(cancelled));
         Ok(wake)
@@ -164,12 +166,25 @@ impl AgentControlService<'_> {
             watch: Watch::Report(report),
             events: self.runtime.events.subscribe(),
             notice: false,
+            notice_guard: None,
         };
         tokio::spawn(waiter.run(cancelled));
     }
 
     /// Delivers `text` to `spawner` at its next turn boundary, as no wake and no agent hop.
+    #[cfg(test)]
     pub(crate) fn notify_spawner(&self, spawner: AgentCaller, project: String, text: String) {
+        self.notify_spawner_guarded(spawner, project, text, None);
+    }
+
+    /// Delivers `text` to `spawner` at its next turn boundary if `guard` still holds then.
+    pub(crate) fn notify_spawner_guarded(
+        &self,
+        spawner: AgentCaller,
+        project: String,
+        text: String,
+        notice_guard: Option<NoticeGuard>,
+    ) {
         let (cancel, cancelled) = oneshot::channel();
         let waiter = Waiter {
             runtime: self.runtime.handle.clone(),
@@ -185,6 +200,7 @@ impl AgentControlService<'_> {
             watch: Watch::Report(text),
             events: self.runtime.events.subscribe(),
             notice: true,
+            notice_guard,
         };
         let settings = self.runtime.settings.clone();
         tokio::spawn(async move {
@@ -918,9 +934,21 @@ struct Waiter {
     events: broadcast::Receiver<RuntimeEvent>,
     /// A child's notice: delivered as written, unregistered, and never an agent hop.
     notice: bool,
+    /// Re-checked right before delivery so resolved prompts and stale state notices are dropped.
+    notice_guard: Option<NoticeGuard>,
 }
 
 impl Waiter {
+    async fn is_stale(&self) -> bool {
+        let Some(guard) = &self.notice_guard else {
+            return false;
+        };
+        let Some(rt) = self.runtime.upgrade() else {
+            return true;
+        };
+        !guard.still_valid(&rt).await
+    }
+
     async fn run(mut self, mut cancelled: oneshot::Receiver<()>) {
         let due = tokio::select! {
             _ = &mut cancelled => return,
@@ -940,6 +968,14 @@ impl Waiter {
             };
             // A Lead switching engines holds this until its successor stands.
             let _switch = self.wait_out_lead_switch().await;
+            if self.is_stale().await {
+                tracing::debug!(
+                    "dropping stale notice for {}: {:?}",
+                    self.caller.id(),
+                    self.notice_guard
+                );
+                return;
+            }
             if let Some(successor) = self.successor().await {
                 return self.forward_to(successor, text);
             }
@@ -987,8 +1023,12 @@ impl Waiter {
             return;
         };
         if self.notice || rt.wakes.take(self.caller.id(), &self.wake.id) {
-            rt.agent_control()
-                .notify_spawner(successor, self.project.clone(), text);
+            rt.agent_control().notify_spawner_guarded(
+                successor,
+                self.project.clone(),
+                text,
+                self.notice_guard.clone(),
+            );
         }
     }
 
@@ -1187,6 +1227,14 @@ impl Waiter {
                     return true;
                 }
                 if self.notice {
+                    if self.is_stale().await {
+                        tracing::debug!(
+                            "dropping stale notice for session {}: {:?}",
+                            session_id,
+                            self.notice_guard
+                        );
+                        return true;
+                    }
                     let ctx = SendContext {
                         base_rev: None,
                         author: Some(author()),
@@ -1197,7 +1245,9 @@ impl Waiter {
                         .send(session_id, text, &[], None, None, ctx)
                         .await
                     {
-                        keep_notice(&rt, session_id, text, &e).await;
+                        if !self.is_stale().await {
+                            keep_notice(&rt, session_id, text, &e).await;
+                        }
                     }
                     return true;
                 }
@@ -1233,6 +1283,14 @@ impl Waiter {
                     rt.wakes.clear(terminal_id);
                     return true;
                 };
+                if self.notice && self.is_stale().await {
+                    tracing::debug!(
+                        "dropping stale notice for terminal {}: {:?}",
+                        terminal_id,
+                        self.notice_guard
+                    );
+                    return true;
+                }
                 let _input = snapshot.input.lock().await;
                 // Again under the lock: a message or bar change that held it may have moved the agent on.
                 if snapshot.agent.hooked
@@ -1280,13 +1338,24 @@ impl Waiter {
 
     /// A spawner session that went idle-exited is resumed to take its child's notice; a gone terminal can't be.
     async fn revive_with(&self, text: &str) {
+        if self.is_stale().await {
+            tracing::debug!(
+                "dropping stale notice before revive for {}: {:?}",
+                self.caller.id(),
+                self.notice_guard
+            );
+            return;
+        }
         let (Some(rt), AgentCaller::Session { session_id }) =
             (self.runtime.upgrade(), &self.caller)
         else {
             return tracing::warn!("a child's notice was dropped: {} is gone", self.caller.id());
         };
         if let Err(e) = rt.agent_control().revive_spawner(session_id).await {
-            return keep_notice(&rt, session_id, text, &e).await;
+            if !self.is_stale().await {
+                keep_notice(&rt, session_id, text, &e).await;
+            }
+            return;
         }
         self.deliver(text).await;
     }
@@ -1314,6 +1383,7 @@ impl Waiter {
             watch: Watch::Timer,
             events,
             notice: true,
+            notice_guard: None,
         })
     }
 

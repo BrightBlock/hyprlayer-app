@@ -1839,6 +1839,7 @@ mod tests {
             provider_session_id: None,
             activity: None,
             last_reply: None,
+            last_reply_stale: false,
             spawned_by: None,
             status: Default::default(),
         }

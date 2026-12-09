@@ -1,17 +1,18 @@
 //! Server-launched PTY agents: hook signals folded into state, broadcast as `PtyAgentChanged`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
-    AgentCaller, AgentSignal, AgentStatusReport, PermissionMode, PtyAgent, PtyAgentState,
-    RuntimeEvent, UiRequest,
+    AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionMode, PtyAgent,
+    PtyAgentState, PtyAgentStatus, RuntimeEvent, UiRequest,
 };
 use tokio::sync::broadcast;
 
+use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
 use super::pty_controls::{footer_mode, ready};
@@ -24,7 +25,9 @@ use crate::terminal::{PtySession, RingReader};
 
 pub(crate) const CLAUDE_ENGINE: &str = "claude-code";
 pub(crate) const ANTIGRAVITY_ENGINE: &str = "antigravity";
+pub const LAST_REPLY_BYTES: usize = 4 * 1024;
 const ACTIVITY_THROTTLE: Duration = Duration::from_millis(500);
+const CONTEXT_SAVE_THROTTLE: Duration = Duration::from_secs(15);
 const SETTLE_QUIET: Duration = Duration::from_secs(2);
 const SETTLE_GIVE_UP: Duration = Duration::from_secs(30);
 /// Title model calls per terminal, so a broken one isn't called on every prompt.
@@ -48,6 +51,10 @@ pub(crate) struct PtyLaunchEntry {
     /// True when the launch enforced its requested permission mode (hooked claude/codex, or
     /// Antigravity with injected `--settings`).
     pub mode_held: bool,
+    /// Pre-restart background task ids already dead before this process started.
+    pub dead_task_ids: HashSet<String>,
+    /// Incremental Claude transcript reader, seeded at EOF on resume.
+    pub claude_tasks: Option<ClaudeTaskTail>,
 }
 
 /// What a launch's codex supports.
@@ -65,6 +72,8 @@ struct Entry {
     session: Arc<PtySession>,
     /// Every signal bumps it, so a settle can tell one arrived after the input that armed it.
     signals: u64,
+    /// Bumps when a new turn starts, so a queued turn-end notice can tell the child moved on.
+    turn: u64,
     /// The tools whose asks are open, so only one of their own `PostToolUse`s ends an ask.
     asks: Vec<ToolKey>,
     /// `Some` while a settle task runs; each input re-arms it rather than spawning another.
@@ -80,6 +89,17 @@ struct Entry {
     title_tries: u8,
     /// Shared with the blocking reader, which holds it for the whole read so reads stay in order.
     rollout: Arc<Mutex<RolloutTail>>,
+    /// Hooked claude only: incremental background-task reader over the session `.jsonl`.
+    claude_tasks: Arc<Mutex<ClaudeTaskTail>>,
+    /// Live background tasks started by this process that have not completed yet.
+    pending_tasks: Vec<AgentTask>,
+    /// Pre-restart background task ids that died with an earlier process and must never resurface.
+    /// `screen:*` ids are dropped once the resumed agent runs a new turn so a re-run task counts.
+    dead_task_ids: HashSet<String>,
+    /// Task ids already seen completed/stopped in this session so a late `task_started` ignores them.
+    finished_task_ids: HashSet<String>,
+    /// Last time a status context change was persisted to SQLite (context-only writes are throttled).
+    context_saved_at: Option<Instant>,
     /// Hooked claude only: what the change driver reads.
     screen: Option<Arc<Screen>>,
     /// Held by an agent's message or a change from the bar, so their keystrokes never interleave.
@@ -125,6 +145,9 @@ pub struct PtyAgents {
     links: Arc<AgentLinks>,
     launch_root: PathBuf,
     store: PtyStore,
+    /// Stopped `(terminal_id, provider_session_id)` pairs whose transcript held no reply,
+    /// so repeated `list_stopped_pty_agents` calls skip re-scanning disk until resumed.
+    empty_reply_cache: Mutex<HashSet<(String, String)>>,
     /// Set once the server stops: exits after it are the server's, so their rows stay to resume.
     stopping: AtomicBool,
 }
@@ -134,6 +157,8 @@ pub(crate) struct PtySnapshot {
     pub agent: PtyAgent,
     /// Bumps on every hook signal, so a wait can tell a quiet agent from one still reporting.
     pub signals: u64,
+    /// Bumps when a new turn starts.
+    pub turn: u64,
     pub prompt_owed: bool,
     /// The tools whose asks are open, oldest first.
     pub asks: Vec<String>,
@@ -172,18 +197,38 @@ impl PtyAgents {
             links,
             launch_root,
             store: PtyStore::spawn(db),
+            empty_reply_cache: Mutex::new(HashSet::new()),
             stopping: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn is_empty_reply_cached(&self, terminal_id: &str, session_id: &str) -> bool {
+        lock(&self.empty_reply_cache).contains(&(terminal_id.to_string(), session_id.to_string()))
+    }
+
+    pub(crate) fn cache_empty_reply(&self, terminal_id: String, session_id: String) {
+        lock(&self.empty_reply_cache).insert((terminal_id, session_id));
+    }
+
+    fn clear_empty_reply_cache(&self, terminal_id: &str) {
+        lock(&self.empty_reply_cache).retain(|(tid, _)| tid != terminal_id);
     }
 
     /// Before shutdown kills the PTYs: their exits keep their rows, and every queued write lands.
     pub(crate) fn server_stopping(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        {
+            let mut entries = lock(&self.entries);
+            for entry in entries.values_mut() {
+                self.save_entry(entry, true);
+            }
+        }
         self.store.flush();
     }
 
     /// The tab was closed: no server resumes it, running or not.
     pub(crate) fn forget(&self, terminal_id: &str) {
+        self.clear_empty_reply_cache(terminal_id);
         self.store.send(StoreOp::Delete(terminal_id.to_string()));
         self.links.unlink(terminal_id);
     }
@@ -262,10 +307,13 @@ impl PtyAgents {
             record,
             nudge_owed,
             mode_held,
+            dead_task_ids,
+            claude_tasks,
         } = launch;
         let screen = (agent.hooked && agent.engine_id == CLAUDE_ENGINE).then(|| session.screen());
         agent.status.controllable = screen.is_some() || remote.is_some();
         let terminal_id = agent.terminal_id.clone();
+        self.clear_empty_reply_cache(&terminal_id);
         let mut reader = session.subscribe();
         let saved = record.map(|row| {
             let saved = PtyAgentSync {
@@ -273,6 +321,10 @@ impl PtyAgents {
                 title: row.title.clone(),
                 working: row.working,
                 turn_done: false,
+                last_reply: row.last_reply.clone(),
+                last_reply_stale: row.last_reply_stale,
+                status: Some(persisted_status(&row.status)),
+                pending_tasks: row.pending_tasks.clone(),
             };
             self.store.send(StoreOp::Upsert(Box::new(row)));
             saved
@@ -283,6 +335,7 @@ impl PtyAgents {
                 agent,
                 session,
                 signals: 0,
+                turn: 0,
                 asks: Vec::new(),
                 settle: None,
                 emitted_at: None,
@@ -292,6 +345,11 @@ impl PtyAgents {
                 title_busy: false,
                 title_tries: 0,
                 rollout: Arc::default(),
+                claude_tasks: Arc::new(Mutex::new(claude_tasks.unwrap_or_default())),
+                pending_tasks: Vec::new(),
+                dead_task_ids,
+                finished_task_ids: HashSet::new(),
+                context_saved_at: None,
                 screen,
                 input: Arc::default(),
                 footer_watch: None,
@@ -342,27 +400,44 @@ impl PtyAgents {
 
     /// Hooked agents, and unhooked ones an agent spawned so a desktop can still adopt them.
     pub fn list(&self, workstream_id: Option<&str>) -> Vec<PtyAgent> {
+        let now = Instant::now();
         lock(&self.entries)
             .values()
             .filter(|e| e.agent.hooked || e.agent.spawned_by.is_some())
             .filter(|e| workstream_id.is_none_or(|ws| e.agent.workstream_id == ws))
-            .map(|e| e.agent.clone())
+            .map(|e| {
+                let mut agent = e.agent.clone();
+                if e.prompt_owed_until.is_some_and(|until| now < until)
+                    && agent.last_reply.is_some()
+                {
+                    agent.last_reply_stale = true;
+                }
+                agent
+            })
             .collect()
     }
 
     pub(crate) fn snapshot(&self, terminal_id: &str) -> Option<PtySnapshot> {
-        lock(&self.entries).get(terminal_id).map(|e| PtySnapshot {
-            agent: e.agent.clone(),
-            signals: e.signals,
-            prompt_owed: e
+        lock(&self.entries).get(terminal_id).map(|e| {
+            let prompt_owed = e
                 .prompt_owed_until
-                .is_some_and(|until| Instant::now() < until),
-            asks: e.asks.iter().map(|(tool, _)| tool.clone()).collect(),
-            session: e.session.clone(),
-            screen: e.screen.clone(),
-            input: e.input.clone(),
-            remote: e.remote.clone(),
-            mode_held: e.mode_held,
+                .is_some_and(|until| Instant::now() < until);
+            let mut agent = e.agent.clone();
+            if prompt_owed && agent.last_reply.is_some() {
+                agent.last_reply_stale = true;
+            }
+            PtySnapshot {
+                agent,
+                signals: e.signals,
+                turn: e.turn,
+                prompt_owed,
+                asks: e.asks.iter().map(|(tool, _)| tool.clone()).collect(),
+                session: e.session.clone(),
+                screen: e.screen.clone(),
+                input: e.input.clone(),
+                remote: e.remote.clone(),
+                mode_held: e.mode_held,
+            }
         })
     }
 
@@ -588,6 +663,7 @@ impl PtyAgents {
             entry.switched_to = signal.to_model.clone();
         }
         let before = entry.agent.clone();
+        let tasks_before = entry.pending_tasks.clone();
         if std::mem::take(&mut entry.startup_prompt) {
             unprompt(&mut entry.agent);
         }
@@ -596,8 +672,19 @@ impl PtyAgents {
             &mut entry.agent,
             &mut entry.asks,
             &mut entry.session_id_captured,
+            &mut entry.pending_tasks,
+            &entry.dead_task_ids,
+            &mut entry.finished_task_ids,
             signal,
         );
+        if signal.event == "UserPromptSubmit"
+            || (!mid_turn(before.state) && mid_turn(entry.agent.state))
+        {
+            entry.turn += 1;
+            // Once the resumed agent runs a new turn, a re-run task matching a pre-restart screen
+            // label is a fresh run; transcript task ids stay retired because they are unique.
+            entry.dead_task_ids.retain(|id| !id.starts_with("screen:"));
+        }
         let hook_mode = remote.as_ref().is_none_or(|r| !r.mode_reported());
         fold_status(&mut entry.agent, signal, hook_mode);
         let rollout = signal
@@ -605,10 +692,29 @@ impl PtyAgents {
             .as_ref()
             .filter(|_| entry.agent.engine_id == "codex" && remote.is_none())
             .map(|path| (entry.rollout.clone(), PathBuf::from(path)));
-        self.publish(entry, terminal_id, &before);
+        let claude_tasks = signal
+            .transcript_path
+            .as_ref()
+            .filter(|_| {
+                entry.agent.engine_id == CLAUDE_ENGINE
+                    && matches!(
+                        signal.event.as_str(),
+                        "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure" | "Interrupt"
+                    )
+            })
+            .map(|path| (entry.claude_tasks.clone(), PathBuf::from(path)));
+        let tasks_changed = entry.pending_tasks != tasks_before;
+        if entry.agent != before {
+            self.publish(entry, terminal_id, &before);
+        } else if tasks_changed {
+            self.save(entry);
+        }
         drop(entries);
         if let Some((tail, path)) = rollout {
             self.read_rollout(terminal_id, tail, path);
+        }
+        if let Some((tail, path)) = claude_tasks {
+            self.read_claude_tasks(terminal_id, tail, path);
         }
         let started = signal
             .session_id
@@ -681,14 +787,17 @@ impl PtyAgents {
                 entry.agent.provider_session_id = Some(session_id);
                 entry.session_id_captured = false;
             }
+            let keep_persisted = is_agy || entry.agent.state == PtyAgentState::Starting;
             let status = &mut entry.agent.status;
-            if !is_agy || report.model.is_some() {
+            if !keep_persisted || report.model.is_some() {
                 status.model = report.model;
             }
-            if !is_agy || report.effort.is_some() {
+            if !keep_persisted || report.effort.is_some() {
                 status.effort = report.effort;
             }
-            status.context = report.context;
+            if report.context.is_some() {
+                status.context = report.context;
+            }
             if let Some(mode) = mode {
                 status.permission_mode = Some(mode.to_string());
             } else if let Some(reported_mode) = report.permission_mode {
@@ -772,6 +881,42 @@ impl PtyAgents {
                 let before = entry.agent.clone();
                 delta.apply(&mut entry.agent.status);
                 agents.publish(entry, &id, &before);
+            }
+        });
+    }
+
+    /// Off the async runtime: reads newly appended Claude transcript lines for background tasks.
+    fn read_claude_tasks(
+        self: &Arc<Self>,
+        terminal_id: &str,
+        tail: Arc<Mutex<ClaudeTaskTail>>,
+        path: PathBuf,
+    ) {
+        let agents = self.clone();
+        let id = terminal_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut tail = lock(&tail);
+            let delta = match tail.read(&path) {
+                Ok(delta) => delta,
+                Err(e) => {
+                    tracing::debug!("claude transcript {} unread: {e}", path.display());
+                    return;
+                }
+            };
+            if delta.is_empty() {
+                return;
+            }
+            let mut entries = lock(&agents.entries);
+            if let Some(entry) = entries.get_mut(&id) {
+                let before = entry.pending_tasks.clone();
+                delta.apply(
+                    &mut entry.pending_tasks,
+                    &entry.dead_task_ids,
+                    &mut entry.finished_task_ids,
+                );
+                if entry.pending_tasks != before {
+                    agents.save(entry);
+                }
             }
         });
     }
@@ -919,27 +1064,60 @@ impl PtyAgents {
 
 impl PtyAgents {
     fn save(&self, entry: &mut Entry) {
+        self.save_entry(entry, false);
+    }
+
+    fn save_entry(&self, entry: &mut Entry, force: bool) {
         let Some(saved) = entry.saved.as_ref() else {
             return;
         };
         if mid_turn(entry.agent.state) {
             entry.nudge_owed = false;
         }
-        let Some(next) = next_saved(saved, &entry.agent, entry.nudge_owed) else {
+        let Some(next) = next_saved(saved, &entry.agent, &entry.pending_tasks, entry.nudge_owed)
+        else {
             return;
         };
-        let sync = PtyAgentSync {
-            provider_session_id: next.provider_session_id.clone(),
-            title: next.title.clone(),
-            working: next.working,
-            turn_done: next.turn_done,
-        };
+        if !force
+            && context_only_change(saved, &next)
+            && entry
+                .context_saved_at
+                .is_some_and(|at| at.elapsed() < CONTEXT_SAVE_THROTTLE)
+        {
+            return;
+        }
+        let sync = next.clone();
+        entry.context_saved_at = Some(Instant::now());
         entry.saved = Some(PtyAgentSync {
             turn_done: false,
             ..next
         });
         self.store
             .send(StoreOp::Sync(entry.agent.terminal_id.clone(), sync));
+    }
+}
+
+fn context_only_change(saved: &PtyAgentSync, next: &PtyAgentSync) -> bool {
+    let without_context = |status: &Option<PtyAgentStatus>| {
+        status.as_ref().map(|s| PtyAgentStatus {
+            context: None,
+            ..s.clone()
+        })
+    };
+    next.provider_session_id == saved.provider_session_id
+        && next.title == saved.title
+        && next.working == saved.working
+        && next.turn_done == saved.turn_done
+        && next.last_reply == saved.last_reply
+        && next.last_reply_stale == saved.last_reply_stale
+        && next.pending_tasks == saved.pending_tasks
+        && without_context(&next.status) == without_context(&saved.status)
+}
+
+fn persisted_status(status: &PtyAgentStatus) -> PtyAgentStatus {
+    PtyAgentStatus {
+        controllable: false,
+        ..status.clone()
     }
 }
 
@@ -954,11 +1132,30 @@ fn mid_turn(state: PtyAgentState) -> bool {
 
 /// The row a change leaves, or `None` when it leaves it as it was. A launch or a server's kill
 /// says nothing about the turn, and an owed nudge keeps a resumed agent working until it lands.
-fn next_saved(saved: &PtyAgentSync, agent: &PtyAgent, nudge_owed: bool) -> Option<PtyAgentSync> {
-    let working = match agent.state {
-        PtyAgentState::Starting | PtyAgentState::Exited => saved.working,
-        PtyAgentState::Idle => nudge_owed && saved.working,
-        _ => true,
+fn next_saved(
+    saved: &PtyAgentSync,
+    agent: &PtyAgent,
+    pending_tasks: &[AgentTask],
+    nudge_owed: bool,
+) -> Option<PtyAgentSync> {
+    let (working, tasks) = match agent.state {
+        PtyAgentState::Starting | PtyAgentState::Exited => {
+            (saved.working, saved.pending_tasks.clone())
+        }
+        PtyAgentState::Idle if nudge_owed => (saved.working, saved.pending_tasks.clone()),
+        PtyAgentState::Idle => (false, pending_tasks.to_vec()),
+        _ => (true, pending_tasks.to_vec()),
+    };
+    let active_before = saved.active();
+    let active_after = working || !tasks.is_empty();
+    let status = Some(persisted_status(&agent.status));
+    let last_reply = agent
+        .last_reply
+        .clone()
+        .or_else(|| saved.last_reply.clone());
+    let last_reply_stale = match agent.state {
+        PtyAgentState::Starting | PtyAgentState::Exited => saved.last_reply_stale,
+        _ => agent.last_reply_stale && last_reply.is_some(),
     };
     let next = PtyAgentSync {
         provider_session_id: agent
@@ -967,11 +1164,19 @@ fn next_saved(saved: &PtyAgentSync, agent: &PtyAgent, nudge_owed: bool) -> Optio
             .or_else(|| saved.provider_session_id.clone()),
         title: agent.title.clone().or_else(|| saved.title.clone()),
         working,
-        turn_done: saved.working && !working,
+        turn_done: active_before && !active_after,
+        last_reply,
+        last_reply_stale,
+        status,
+        pending_tasks: tasks,
     };
     let unchanged = next.provider_session_id == saved.provider_session_id
         && next.title == saved.title
-        && next.working == saved.working;
+        && next.working == saved.working
+        && next.last_reply == saved.last_reply
+        && next.last_reply_stale == saved.last_reply_stale
+        && next.status == saved.status
+        && next.pending_tasks == saved.pending_tasks;
     (!unchanged).then_some(next)
 }
 
@@ -1066,6 +1271,9 @@ fn fold(
     agent: &mut PtyAgent,
     asks: &mut Vec<ToolKey>,
     session_id_captured: &mut bool,
+    pending_tasks: &mut Vec<AgentTask>,
+    dead_task_ids: &HashSet<String>,
+    finished_task_ids: &mut HashSet<String>,
     signal: &AgentSignal,
 ) {
     let was_asking = asking(agent.state);
@@ -1089,6 +1297,19 @@ fn fold(
             || agent.provider_session_id.is_none()
             || *session_id_captured
         {
+            if signal.event == "SessionStart"
+                && !*session_id_captured
+                && agent
+                    .provider_session_id
+                    .as_deref()
+                    .is_some_and(|prev| prev != id)
+            {
+                agent.last_reply = None;
+                agent.last_reply_stale = false;
+                agent.status.context = None;
+                pending_tasks.clear();
+                finished_task_ids.clear();
+            }
             agent.provider_session_id = Some(id.clone());
             *session_id_captured = false;
         }
@@ -1106,9 +1327,11 @@ fn fold(
         "UserPromptSubmit" => {
             agent.state = PtyAgentState::Working;
             agent.activity = None;
+            agent.last_reply_stale = agent.last_reply.is_some();
         }
         "PreToolUse" if signal.tool_name.as_deref() == Some("AskUserQuestion") => {
             agent.state = PtyAgentState::AwaitingQuestion;
+            agent.last_reply_stale = agent.last_reply.is_some();
             asks.extend(tool());
         }
         // A parallel or subagent tool's hooks don't answer the ask on screen; its own result does.
@@ -1125,9 +1348,11 @@ fn fold(
         "PreToolUse" | "PostToolUse" => {
             agent.state = PtyAgentState::Working;
             agent.activity = tool_activity();
+            agent.last_reply_stale = agent.last_reply.is_some();
         }
         "PermissionRequest" => {
             agent.state = PtyAgentState::AwaitingPermission;
+            agent.last_reply_stale = agent.last_reply.is_some();
             match tool() {
                 None => asks.clear(),
                 Some(key) => {
@@ -1143,14 +1368,18 @@ fn fold(
         }
         "Notification" if was_asking => {}
         "Notification" => match signal.notification_type.as_deref() {
-            Some("permission_prompt") => agent.state = PtyAgentState::AwaitingPermission,
+            Some("permission_prompt") => {
+                agent.state = PtyAgentState::AwaitingPermission;
+                agent.last_reply_stale = agent.last_reply.is_some();
+            }
             Some("idle_prompt") => agent.state = PtyAgentState::Idle,
             _ => {}
         },
         "Stop" => {
             agent.state = PtyAgentState::Idle;
-            if signal.last_assistant_message.is_some() {
-                agent.last_reply = signal.last_assistant_message.clone();
+            if let Some(reply) = &signal.last_assistant_message {
+                agent.last_reply = Some(truncate_last_reply(reply, LAST_REPLY_BYTES));
+                agent.last_reply_stale = false;
             }
         }
         "Interrupt" => agent.state = PtyAgentState::Idle,
@@ -1167,6 +1396,27 @@ fn fold(
     }
     if !asking(agent.state) {
         asks.clear();
+    }
+    if let Some(id) = &signal.task_stopped {
+        finished_task_ids.insert(id.clone());
+        pending_tasks.retain(|task| task.id != *id);
+    }
+    if let Some(task) = &signal.task_started {
+        if !dead_task_ids.contains(&task.id)
+            && !finished_task_ids.contains(&task.id)
+            && !pending_tasks.iter().any(|existing| existing.id == task.id)
+        {
+            pending_tasks.push(task.clone());
+        }
+    }
+    if let Some(tasks) = &signal.pending_tasks {
+        *pending_tasks = tasks
+            .iter()
+            .filter(|task| {
+                !dead_task_ids.contains(&task.id) && !finished_task_ids.contains(&task.id)
+            })
+            .cloned()
+            .collect();
     }
 }
 
@@ -1249,6 +1499,51 @@ fn reply_len(b: &[u8]) -> Option<usize> {
     }
 }
 
+/// Truncates a reply to at most `max_bytes`, cutting at a line boundary (or a word boundary
+/// when no newline lies in the trailing half) and appending `\n…(truncated, N bytes total)`.
+pub fn truncate_last_reply(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let total = text.len();
+    let marker = format!("\n…(truncated, {total} bytes total)");
+    let Some(budget) = max_bytes.checked_sub(marker.len()).filter(|&b| b > 0) else {
+        let cut = floor_char_boundary(text, max_bytes);
+        return text[..cut].to_string();
+    };
+    let limit = floor_char_boundary(text, budget);
+    let prefix = &text[..limit];
+    let min_boundary = budget / 2;
+    let next_byte = text.as_bytes().get(limit).copied();
+    let next_char = text[limit..].chars().next();
+
+    let cut = if next_byte == Some(b'\n') {
+        prefix.trim_end_matches('\r')
+    } else if let Some(nl) = prefix
+        .rfind('\n')
+        .filter(|&i| i >= min_boundary && !prefix[..i].trim().is_empty())
+    {
+        prefix[..nl].trim_end_matches('\r')
+    } else if next_char.is_some_and(char::is_whitespace) {
+        prefix.trim_end()
+    } else if let Some(ws) = prefix
+        .rfind(char::is_whitespace)
+        .filter(|&i| i >= min_boundary && !prefix[..i].trim().is_empty())
+    {
+        prefix[..ws].trim_end()
+    } else {
+        prefix
+    };
+    format!("{cut}{marker}")
+}
+
+fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
+    (0..=max_bytes.min(s.len()))
+        .rev()
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(0)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1266,6 +1561,7 @@ mod tests {
             provider_session_id: Some("p1".into()),
             activity: None,
             last_reply: None,
+            last_reply_stale: false,
             spawned_by: None,
             hooked: true,
             title: None,
@@ -1279,16 +1575,21 @@ mod tests {
             title: None,
             working,
             turn_done: false,
+            last_reply: None,
+            last_reply_stale: false,
+            status: Some(Default::default()),
+            pending_tasks: Vec::new(),
         }
     }
 
     #[test]
     fn a_turn_starting_marks_the_row_working() {
-        let next = next_saved(&saved(false), &agent(PtyAgentState::Working), false).unwrap();
+        let next = next_saved(&saved(false), &agent(PtyAgentState::Working), &[], false).unwrap();
         assert!(next.working && !next.turn_done);
         let asking = next_saved(
             &saved(false),
             &agent(PtyAgentState::AwaitingQuestion),
+            &[],
             false,
         );
         assert!(asking.unwrap().working);
@@ -1296,27 +1597,27 @@ mod tests {
 
     #[test]
     fn a_turn_ending_clears_working_and_counts_as_done() {
-        let next = next_saved(&saved(true), &agent(PtyAgentState::Idle), false).unwrap();
+        let next = next_saved(&saved(true), &agent(PtyAgentState::Idle), &[], false).unwrap();
         assert!(!next.working && next.turn_done);
     }
 
     #[test]
     fn the_servers_kill_and_a_relaunch_leave_the_turn_state() {
         for state in [PtyAgentState::Exited, PtyAgentState::Starting] {
-            assert_eq!(next_saved(&saved(true), &agent(state), false), None);
-            assert_eq!(next_saved(&saved(false), &agent(state), false), None);
+            assert_eq!(next_saved(&saved(true), &agent(state), &[], false), None);
+            assert_eq!(next_saved(&saved(false), &agent(state), &[], false), None);
         }
     }
 
     #[test]
     fn a_resumed_agent_stays_working_until_its_nudge_starts_a_turn() {
         assert_eq!(
-            next_saved(&saved(true), &agent(PtyAgentState::Idle), true),
+            next_saved(&saved(true), &agent(PtyAgentState::Idle), &[], true),
             None
         );
         // An idle agent resumed by hand owes nothing, and an owed nudge never makes one working.
         assert_eq!(
-            next_saved(&saved(false), &agent(PtyAgentState::Idle), true),
+            next_saved(&saved(false), &agent(PtyAgentState::Idle), &[], true),
             None
         );
     }
@@ -1326,10 +1627,30 @@ mod tests {
         let mut titled = agent(PtyAgentState::Idle);
         titled.title = Some("Fix the build".into());
         titled.provider_session_id = Some("p2".into());
-        let next = next_saved(&saved(false), &titled, false).unwrap();
+        let next = next_saved(&saved(false), &titled, &[], false).unwrap();
         assert_eq!(next.title.as_deref(), Some("Fix the build"));
         assert_eq!(next.provider_session_id.as_deref(), Some("p2"));
         assert!(!next.working && !next.turn_done);
+    }
+
+    fn fold_signal(
+        agent: &mut PtyAgent,
+        asks: &mut Vec<ToolKey>,
+        captured: &mut bool,
+        signal: &AgentSignal,
+    ) {
+        let mut pending = Vec::new();
+        let dead = HashSet::new();
+        let mut finished = HashSet::new();
+        fold(
+            agent,
+            asks,
+            captured,
+            &mut pending,
+            &dead,
+            &mut finished,
+            signal,
+        );
     }
 
     #[test]
@@ -1340,7 +1661,7 @@ mod tests {
         let mut asks = Vec::new();
         let mut captured = false;
 
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1354,7 +1675,7 @@ mod tests {
         assert_eq!(agy.provider_session_id.as_deref(), Some("conv-1"));
         assert!(!captured);
 
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1377,7 +1698,7 @@ mod tests {
         let mut captured = true;
 
         // PreInvocation (`UserPromptSubmit`) carrying the agent's real conversationId must correct it.
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1391,7 +1712,7 @@ mod tests {
         assert!(!captured);
 
         // Once authoritative, a non-SessionStart signal does not clobber it.
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1411,7 +1732,7 @@ mod tests {
         let mut asks = vec![("AskUserQuestion".into(), None)];
         let mut captured = false;
 
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1423,5 +1744,466 @@ mod tests {
         );
         assert_eq!(agy.state, PtyAgentState::AwaitingPermission);
         assert!(asks.is_empty(), "stale AskUserQuestion must be cleared");
+    }
+
+    #[test]
+    fn truncate_last_reply_cuts_cleanly_at_line_or_word_boundary_and_stays_bounded() {
+        assert_eq!(truncate_last_reply("short reply", 64), "short reply");
+
+        // Multi-line text cuts at a line boundary and appends the byte-count marker.
+        let lines = (0..120)
+            .map(|i| format!("line {i:03}: the quick brown fox jumps over the lazy dog"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cut = truncate_last_reply(&lines, LAST_REPLY_BYTES);
+        assert!(cut.len() <= LAST_REPLY_BYTES, "len={}", cut.len());
+        let expected_marker = format!("\n…(truncated, {} bytes total)", lines.len());
+        let body = cut
+            .strip_suffix(&expected_marker)
+            .expect("truncation marker");
+        assert!(lines.starts_with(body));
+        assert_eq!(
+            lines.as_bytes()[body.len()],
+            b'\n',
+            "must cut at a line boundary"
+        );
+        // Idempotent when passed through again.
+        assert_eq!(truncate_last_reply(&cut, LAST_REPLY_BYTES), cut);
+
+        // Single long line with no newline falls back to a word boundary.
+        let prose = "unblock the signal mask with sigprocmask ".repeat(200);
+        let cut = truncate_last_reply(&prose, LAST_REPLY_BYTES);
+        assert!(cut.len() <= LAST_REPLY_BYTES);
+        let expected_marker = format!("\n…(truncated, {} bytes total)", prose.len());
+        let body = cut.strip_suffix(&expected_marker).expect("marker");
+        assert!(prose.starts_with(body));
+        assert!(
+            prose[body.len()..].starts_with(char::is_whitespace),
+            "must cut at a word boundary, ended at: {:?}",
+            &body[body.len().saturating_sub(20)..]
+        );
+
+        // Short header followed by one huge paragraph falls back to a word boundary rather than
+        // throwing away the entire paragraph.
+        let headed = format!("# Summary\n{}", "word ".repeat(1500));
+        let cut = truncate_last_reply(&headed, LAST_REPLY_BYTES);
+        assert!(cut.len() <= LAST_REPLY_BYTES);
+        assert!(
+            cut.len() > LAST_REPLY_BYTES / 2,
+            "kept paragraph body: {}",
+            cut.len()
+        );
+
+        // Solid multi-byte UTF-8 blob with no whitespace cuts cleanly on a char boundary.
+        let blob = "é".repeat(3000);
+        let cut = truncate_last_reply(&blob, LAST_REPLY_BYTES);
+        assert!(cut.len() <= LAST_REPLY_BYTES);
+        assert!(cut.ends_with(&format!("\n…(truncated, {} bytes total)", blob.len())));
+    }
+
+    #[test]
+    fn last_reply_stale_marks_earlier_turn_replies_while_a_new_turn_runs() {
+        let mut agy = agent(PtyAgentState::Idle);
+        let mut asks = Vec::new();
+        let mut captured = false;
+
+        // First turn finishes with a reply -> fresh.
+        fold_signal(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "Stop".into(),
+                last_assistant_message: Some("DONE".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("DONE"));
+        assert!(!agy.last_reply_stale);
+
+        // Next turn starts -> old reply stays visible, marked stale.
+        fold_signal(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("DONE"));
+        assert!(agy.last_reply_stale);
+
+        // Permission prompt during turn 2 keeps it stale.
+        fold_signal(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "PermissionRequest".into(),
+                tool_name: Some("Bash".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("DONE"));
+        assert!(agy.last_reply_stale);
+
+        // Interrupting without a new reply leaves the earlier reply marked stale.
+        fold_signal(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "Interrupt".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("DONE"));
+        assert!(agy.last_reply_stale);
+
+        // Turn 3 finishes with a new reply -> fresh again.
+        fold_signal(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "Stop".into(),
+                last_assistant_message: Some("Turn 3 complete".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("Turn 3 complete"));
+        assert!(!agy.last_reply_stale);
+    }
+
+    #[test]
+    fn pending_tasks_keep_an_idle_agent_resumable_and_dead_ids_never_resurface() {
+        let task = AgentTask {
+            id: "conv/task-1".into(),
+            label: "cargo test".into(),
+        };
+        // Ending a turn with a pending task keeps the row active (working=false, turn_done=false).
+        let after_stop = next_saved(
+            &saved(true),
+            &agent(PtyAgentState::Idle),
+            std::slice::from_ref(&task),
+            false,
+        )
+        .unwrap();
+        assert!(!after_stop.working);
+        assert!(!after_stop.turn_done);
+        assert_eq!(after_stop.pending_tasks, vec![task.clone()]);
+
+        // While a restart nudge is owed, SessionStart's Idle preserves pending_tasks.
+        assert_eq!(
+            next_saved(&after_stop, &agent(PtyAgentState::Idle), &[], true),
+            None
+        );
+
+        // Once the nudge lands and the agent finishes with no pending tasks, turn_done resets resumes.
+        let working = next_saved(&after_stop, &agent(PtyAgentState::Working), &[], false).unwrap();
+        assert!(working.working && working.pending_tasks.is_empty());
+        let done = next_saved(&working, &agent(PtyAgentState::Idle), &[], false).unwrap();
+        assert!(!done.working && done.turn_done && done.pending_tasks.is_empty());
+
+        // fold filters pre-restart dead task ids out of transcript snapshots.
+        let mut agy = agent(PtyAgentState::Working);
+        let mut asks = Vec::new();
+        let mut captured = false;
+        let mut pending = Vec::new();
+        let dead = HashSet::from([task.id.clone()]);
+        let mut finished = HashSet::new();
+        let fresh = AgentTask {
+            id: "conv/task-2".into(),
+            label: "pnpm lint".into(),
+        };
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &mut pending,
+            &dead,
+            &mut finished,
+            &AgentSignal {
+                event: "Stop".into(),
+                pending_tasks: Some(vec![task, fresh.clone()]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(pending, vec![fresh]);
+
+        // Completion recorded before a late PostToolUse task_started never re-adds the task.
+        let mut claude = agent(PtyAgentState::Working);
+        let mut claude_pending = Vec::new();
+        let mut claude_finished = HashSet::new();
+        fold(
+            &mut claude,
+            &mut asks,
+            &mut captured,
+            &mut claude_pending,
+            &HashSet::new(),
+            &mut claude_finished,
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                task_stopped: Some("fast-task".into()),
+                ..Default::default()
+            },
+        );
+        fold(
+            &mut claude,
+            &mut asks,
+            &mut captured,
+            &mut claude_pending,
+            &HashSet::new(),
+            &mut claude_finished,
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                task_started: Some(AgentTask {
+                    id: "fast-task".into(),
+                    label: "quick cmd".into(),
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(claude_pending.is_empty(), "{claude_pending:?}");
+    }
+
+    #[test]
+    fn context_only_change_detects_context_ticks_and_not_other_fields() {
+        let mut base = saved(true);
+        base.status = Some(PtyAgentStatus {
+            model: Some("opus".into()),
+            context: Some(hyprlayer_models::PtyAgentContext {
+                tokens: 1000,
+                window: 200_000,
+                percent: Some(1),
+            }),
+            ..Default::default()
+        });
+        let mut ctx_only = base.clone();
+        ctx_only.status.as_mut().unwrap().context = Some(hyprlayer_models::PtyAgentContext {
+            tokens: 2000,
+            window: 200_000,
+            percent: Some(1),
+        });
+        assert!(context_only_change(&base, &ctx_only));
+
+        let mut model_changed = ctx_only.clone();
+        model_changed.status.as_mut().unwrap().model = Some("sonnet".into());
+        assert!(!context_only_change(&base, &model_changed));
+
+        let mut reply_changed = ctx_only;
+        reply_changed.last_reply = Some("done".into());
+        assert!(!context_only_change(&base, &reply_changed));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn report_status_keeps_persisted_context_after_session_start_and_screen_rerun_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let ws = rt
+            .db
+            .insert_workstream(crate::store::NewWorkstream {
+                project_path: dir.path().display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: dir.path().display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: hyprlayer_models::WorktreeMode::Inplace,
+            })
+            .unwrap();
+        let pty = crate::terminal::PtySession::spawn(crate::terminal::SpawnTerminal {
+            shell: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: dir.path().to_path_buf(),
+            cols: 80,
+            rows: 24,
+            env: Vec::new(),
+            workstream_id: ws.id.clone(),
+        })
+        .unwrap();
+        let initial_ctx = hyprlayer_models::PtyAgentContext {
+            tokens: 12_345,
+            window: 200_000,
+            percent: Some(6),
+        };
+        let mut initial = agent(PtyAgentState::Starting);
+        initial.terminal_id = "t-ctx".into();
+        initial.workstream_id = ws.id.clone();
+        initial.engine_id = CLAUDE_ENGINE.into();
+        initial.status.model = Some("claude-opus".into());
+        initial.status.context = Some(initial_ctx.clone());
+        let record = PtyAgentRow {
+            terminal_id: "t-ctx".into(),
+            workstream_id: ws.id,
+            engine_id: CLAUDE_ENGINE.into(),
+            launch: Default::default(),
+            spawned_by: None,
+            depth: 0,
+            mode: None,
+            provider_session_id: Some("p1".into()),
+            title: None,
+            working: false,
+            resumes: 0,
+            last_reply: None,
+            last_reply_stale: false,
+            status: initial.status.clone(),
+            pending_tasks: Vec::new(),
+        };
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: pty,
+            token: None,
+            remote: None,
+            record: Some(record),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::from([
+                "screen:cargo test".to_string(),
+                "conv/task-1".to_string(),
+            ]),
+            claude_tasks: None,
+        });
+
+        // SessionStart moves Claude from Starting -> Idle; a statusLine report with no context
+        // afterward must NOT clear the persisted context.
+        rt.pty_agents.apply(
+            "t-ctx",
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("p1".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.report_status(
+            "t-ctx",
+            AgentStatusReport {
+                model: Some("claude-opus".into()),
+                context: None,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rt.pty_agents
+                .snapshot("t-ctx")
+                .unwrap()
+                .agent
+                .status
+                .context,
+            Some(initial_ctx)
+        );
+        // Once a report actually carries context, it updates in memory, and rapid context-only
+        // updates are throttled in SQLite until server_stopping flushes them.
+        tokio::time::sleep(ACTIVITY_THROTTLE + Duration::from_millis(50)).await;
+        let updated_ctx = hyprlayer_models::PtyAgentContext {
+            tokens: 20_000,
+            window: 200_000,
+            percent: Some(10),
+        };
+        rt.pty_agents.report_status(
+            "t-ctx",
+            AgentStatusReport {
+                model: Some("claude-opus".into()),
+                context: Some(updated_ctx.clone()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.flush_store();
+        assert_eq!(
+            rt.pty_agents
+                .snapshot("t-ctx")
+                .unwrap()
+                .agent
+                .status
+                .context,
+            Some(updated_ctx.clone())
+        );
+        assert_eq!(
+            rt.db.pty_agent("t-ctx").unwrap().unwrap().status.context,
+            Some(updated_ctx.clone())
+        );
+
+        // Wait past ACTIVITY_THROTTLE so publish calls emit -> save, verifying CONTEXT_SAVE_THROTTLE.
+        tokio::time::sleep(ACTIVITY_THROTTLE + Duration::from_millis(50)).await;
+        let rapid_ctx = hyprlayer_models::PtyAgentContext {
+            tokens: 21_500,
+            window: 200_000,
+            percent: Some(11),
+        };
+        rt.pty_agents.report_status(
+            "t-ctx",
+            AgentStatusReport {
+                model: Some("claude-opus".into()),
+                context: Some(rapid_ctx.clone()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.flush_store();
+        assert_eq!(
+            rt.pty_agents
+                .snapshot("t-ctx")
+                .unwrap()
+                .agent
+                .status
+                .context,
+            Some(rapid_ctx.clone())
+        );
+        assert_eq!(
+            rt.db.pty_agent("t-ctx").unwrap().unwrap().status.context,
+            Some(updated_ctx)
+        );
+
+        // Before running a new turn, a pre-restart screen id is still filtered out.
+        let screen_task = AgentTask {
+            id: "screen:cargo test".into(),
+            label: "cargo test".into(),
+        };
+        let old_transcript_task = AgentTask {
+            id: "conv/task-1".into(),
+            label: "old".into(),
+        };
+        rt.pty_agents.apply(
+            "t-ctx",
+            &AgentSignal {
+                event: "Stop".into(),
+                pending_tasks: Some(vec![screen_task.clone(), old_transcript_task.clone()]),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.flush_store();
+        assert!(rt
+            .db
+            .pty_agent("t-ctx")
+            .unwrap()
+            .unwrap()
+            .pending_tasks
+            .is_empty());
+
+        // Once the agent runs a new turn, re-running the same screen task counts as new, while the
+        // pre-restart transcript task id stays retired.
+        rt.pty_agents.apply(
+            "t-ctx",
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            "t-ctx",
+            &AgentSignal {
+                event: "Stop".into(),
+                pending_tasks: Some(vec![screen_task.clone(), old_transcript_task]),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.flush_store();
+        assert_eq!(
+            rt.db.pty_agent("t-ctx").unwrap().unwrap().pending_tasks,
+            vec![screen_task]
+        );
+
+        rt.shutdown().await;
     }
 }
