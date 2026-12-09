@@ -324,8 +324,7 @@ impl DocPreviewTab {
         );
         cx.notify();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.save_project_memory_file(ws, name, content, base).await },
             |this, result, _, cx| {
                 match result {
@@ -355,8 +354,7 @@ impl DocPreviewTab {
         }
         let id = self.id.clone();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.get_doc(id).await },
             |this, result, window, cx| {
                 match result {

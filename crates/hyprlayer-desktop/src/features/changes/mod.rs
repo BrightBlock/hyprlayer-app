@@ -1440,8 +1440,7 @@ impl ChangesPanel {
         cx.notify();
         let ws = self.workstream.clone();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| call(c, ws),
             move |this, result, _, cx| {
                 let ok = result.is_ok();
@@ -1983,8 +1982,7 @@ impl ChangesPanel {
         }
         let ws = self.workstream.clone();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move {
                 if stage {
                     c.worktree_stage(ws, paths).await
@@ -2083,8 +2081,7 @@ impl ChangesPanel {
         cx.notify();
         let ws = self.workstream.clone();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.worktree_discard(ws, vec![path]).await },
             |this, result, window, cx| {
                 this.discarding = false;

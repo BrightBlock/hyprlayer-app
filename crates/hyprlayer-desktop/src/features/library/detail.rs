@@ -403,8 +403,7 @@ impl DocDetail {
         }
         let id = self.id.clone();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.resolve_doc_path(id).await },
             |this, result, _, cx| {
                 match result {

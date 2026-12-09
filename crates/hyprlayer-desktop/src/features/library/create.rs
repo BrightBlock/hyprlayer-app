@@ -203,8 +203,7 @@ impl CreateDoc {
         self.phase = Phase::Creating;
         cx.notify();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.create_doc(req).await },
             |this, result, window, cx| {
                 match result {
