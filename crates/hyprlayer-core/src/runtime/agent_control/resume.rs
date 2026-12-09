@@ -880,6 +880,96 @@ mod tests {
             assert!(launches(root.path()).is_empty());
             rt.shutdown().await;
         }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_antigravity_agent_persists_captures_and_resumes_by_conversation_id() {
+            let root = tempfile::tempdir().unwrap();
+            let rt = test_runtime(root.path()).await;
+            let command = stub(root.path());
+            rt.settings
+                .update(|s| {
+                    let engine = s
+                        .multiplexer
+                        .engines
+                        .iter_mut()
+                        .find(|e| e.id == "antigravity")
+                        .unwrap();
+                    engine.command = command;
+                    engine.args = Vec::new();
+                })
+                .await
+                .unwrap();
+            let worktree = root.path().join("wt-agy");
+            std::fs::create_dir_all(&worktree).unwrap();
+            let ws = rt
+                .db
+                .insert_workstream(NewWorkstream {
+                    project_path: root.path().display().to_string(),
+                    title: "agy".into(),
+                    slug: "agy-1".into(),
+                    branch: "feat-agy".into(),
+                    worktree_path: worktree.display().to_string(),
+                    base_branch: "origin/main".into(),
+                    worktree_mode: WorktreeMode::Isolated,
+                })
+                .unwrap();
+
+            // Launch fresh: Antigravity must persist a PtyAgentRow even before a conversation exists.
+            let (_, launched) = rt
+                .terminals()
+                .launch_agent(LaunchAgentRequest {
+                    workstream_id: ws.id.clone(),
+                    engine_id: "antigravity".into(),
+                    session: PtyLaunchSession::default(),
+                    cols: 120,
+                    rows: 32,
+                    lineage: None,
+                    resume_of: None,
+                })
+                .await
+                .unwrap();
+            assert!(eventually(|| launches(root.path()).len() == 1).await);
+
+            // Simulate conversation creation on disk + session id captured mid-turn.
+            let conv_id = "agy-conv-42";
+            let brain = rt
+                .environment
+                .home_dir
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("brain")
+                .join(conv_id);
+            std::fs::create_dir_all(&brain).unwrap();
+            rt.pty_agents
+                .set_provider_session_id(&launched.terminal_id, conv_id.into());
+            rt.pty_agents.flush_store();
+            let stored = rt
+                .db
+                .pty_agent(&launched.terminal_id)
+                .unwrap()
+                .expect("antigravity row persisted");
+            assert_eq!(stored.provider_session_id.as_deref(), Some(conv_id));
+
+            // Restart in place: must relaunch with `--conversation <id>`.
+            rt.agent_control()
+                .restart_pty_agent(&launched.terminal_id)
+                .await
+                .unwrap();
+            assert!(eventually(|| launches(root.path()).len() == 2).await);
+            let argv = launches(root.path());
+            assert!(
+                argv[1].contains(&format!("--conversation {conv_id}")),
+                "{argv:?}"
+            );
+            assert_eq!(
+                rt.pty_agents
+                    .snapshot(&launched.terminal_id)
+                    .and_then(|s| s.agent.provider_session_id)
+                    .as_deref(),
+                Some(conv_id)
+            );
+            rt.shutdown().await;
+        }
     }
 
     #[test]

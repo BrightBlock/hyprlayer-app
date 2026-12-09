@@ -45,6 +45,9 @@ pub(crate) struct PtyLaunchEntry {
     pub record: Option<PtyAgentRow>,
     /// A restart resume whose nudge hasn't started a turn yet, so it still counts as working.
     pub nudge_owed: bool,
+    /// True when the launch enforced its requested permission mode (hooked claude/codex, or
+    /// Antigravity with injected `--settings`).
+    pub mode_held: bool,
 }
 
 /// What a launch's codex supports.
@@ -96,6 +99,7 @@ struct Entry {
     /// What the store last holds for it; `None` when it isn't stored.
     saved: Option<PtyAgentSync>,
     nudge_owed: bool,
+    mode_held: bool,
     /// Held only to revoke on drop, when the entry goes.
     _token: Option<TokenGuard>,
 }
@@ -134,6 +138,7 @@ pub(crate) struct PtySnapshot {
     pub screen: Option<Arc<Screen>>,
     pub input: Arc<tokio::sync::Mutex<()>>,
     pub remote: Option<Arc<CodexRemote>>,
+    pub mode_held: bool,
 }
 
 impl PtyAgents {
@@ -192,7 +197,18 @@ impl PtyAgents {
         name: &str,
         contents: &[u8],
     ) -> std::io::Result<PathBuf> {
-        let dir = self.launch_root.join(terminal_id);
+        self.write_launch_subpath(terminal_id, Path::new(name), contents)
+    }
+
+    /// Writes `<launch dir>/<rel>` readable by this user only, creating any nested directories.
+    pub(crate) fn write_launch_subpath(
+        &self,
+        terminal_id: &str,
+        rel: &Path,
+        contents: &[u8],
+    ) -> std::io::Result<PathBuf> {
+        let path = self.launch_root.join(terminal_id).join(rel);
+        let dir = path.parent().expect("launch subpath has a parent");
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
         let mut options = std::fs::OpenOptions::new();
@@ -203,8 +219,7 @@ impl PtyAgents {
             builder.mode(0o700);
             options.mode(0o600);
         }
-        builder.create(&dir)?;
-        let path = dir.join(name);
+        builder.create(dir)?;
         std::io::Write::write_all(&mut options.open(&path)?, contents)?;
         Ok(path)
     }
@@ -243,6 +258,7 @@ impl PtyAgents {
             remote,
             record,
             nudge_owed,
+            mode_held,
         } = launch;
         let screen = (agent.hooked && agent.engine_id == CLAUDE_ENGINE).then(|| session.screen());
         agent.status.controllable = screen.is_some() || remote.is_some();
@@ -283,6 +299,7 @@ impl PtyAgents {
                 draining: false,
                 saved,
                 nudge_owed,
+                mode_held,
                 _token: token,
             });
             self.emit(entry);
@@ -341,6 +358,7 @@ impl PtyAgents {
             screen: e.screen.clone(),
             input: e.input.clone(),
             remote: e.remote.clone(),
+            mode_held: e.mode_held,
         })
     }
 
@@ -435,6 +453,30 @@ impl PtyAgents {
             entry.agent.status.permission_mode = Some(mode.to_string());
             self.publish(entry, terminal_id, &before);
         }
+    }
+
+    /// Stores a captured conversation id once the engine creates one on disk.
+    pub(crate) fn set_provider_session_id(self: &Arc<Self>, terminal_id: &str, session_id: String) {
+        if session_id.is_empty() {
+            return;
+        }
+        let mut entries = lock(&self.entries);
+        if let Some(entry) = entries.get_mut(terminal_id) {
+            if entry.agent.provider_session_id.is_some() {
+                return;
+            }
+            let before = entry.agent.clone();
+            entry.agent.provider_session_id = Some(session_id);
+            self.publish(entry, terminal_id, &before);
+        }
+    }
+
+    pub(crate) fn known_provider_session_ids(&self, engine_id: &str) -> Vec<String> {
+        lock(&self.entries)
+            .values()
+            .filter(|e| e.agent.engine_id == engine_id)
+            .filter_map(|e| e.agent.provider_session_id.clone())
+            .collect()
     }
 
     /// Marks a prompt as on its way for at most `within`; any hook signal but `SessionStart` settles it.
@@ -596,7 +638,7 @@ impl PtyAgents {
         }
     }
 
-    /// A statusLine run: model, effort and context as claude reported them, then the mode its footer shows.
+    /// A statusLine run: model, effort, context, plus Antigravity's conversation id and cycle mode.
     pub(crate) fn report_status(self: &Arc<Self>, terminal_id: &str, report: AgentStatusReport) {
         let mode = self.footer(terminal_id);
         let reader = {
@@ -606,12 +648,27 @@ impl PtyAgents {
                 return;
             };
             let before = entry.agent.clone();
+            let is_agy = entry.agent.engine_id == ANTIGRAVITY_ENGINE;
+            if let Some(session_id) = report.session_id.filter(|id| !id.is_empty()) {
+                entry.agent.provider_session_id = Some(session_id);
+            }
             let status = &mut entry.agent.status;
-            status.model = report.model;
-            status.effort = report.effort;
+            if !is_agy || report.model.is_some() {
+                status.model = report.model;
+            }
+            if !is_agy || report.effort.is_some() {
+                status.effort = report.effort;
+            }
             status.context = report.context;
             if let Some(mode) = mode {
                 status.permission_mode = Some(mode.to_string());
+            } else if let Some(reported_mode) = report.permission_mode {
+                // `agy --dangerously-skip-permissions` still reports `cycle_mode: "auto"`.
+                let keep_bypass =
+                    is_agy && status.permission_mode.as_deref() == Some("bypassPermissions");
+                if !keep_bypass {
+                    status.permission_mode = Some(reported_mode);
+                }
             }
             self.publish(entry, terminal_id, &before);
             let live = entry.footer_watch.is_some();
@@ -993,14 +1050,16 @@ fn fold(agent: &mut PtyAgent, asks: &mut Vec<ToolKey>, signal: &AgentSignal) {
                 None => tool.clone(),
             })
     };
+    if let Some(id) = signal.session_id.as_ref().filter(|id| !id.is_empty()) {
+        if signal.event == "SessionStart" || agent.provider_session_id.is_none() {
+            agent.provider_session_id = Some(id.clone());
+        }
+    }
     match signal.event.as_str() {
         "SessionStart" => {
             // Exited too: `/clear` ends one session and starts the next in the same process.
             if matches!(agent.state, PtyAgentState::Starting | PtyAgentState::Exited) {
                 agent.state = PtyAgentState::Idle;
-            }
-            if signal.session_id.is_some() {
-                agent.provider_session_id = signal.session_id.clone();
             }
         }
         "UserPromptSubmit" => {
@@ -1221,5 +1280,36 @@ mod tests {
         assert_eq!(next.title.as_deref(), Some("Fix the build"));
         assert_eq!(next.provider_session_id.as_deref(), Some("p2"));
         assert!(!next.working && !next.turn_done);
+    }
+
+    #[test]
+    fn fold_captures_session_id_on_first_signal_and_updates_on_session_start() {
+        let mut agy = agent(PtyAgentState::Idle);
+        agy.engine_id = ANTIGRAVITY_ENGINE.into();
+        agy.provider_session_id = None;
+        let mut asks = Vec::new();
+
+        fold(
+            &mut agy,
+            &mut asks,
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                session_id: Some("conv-1".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.state, PtyAgentState::Working);
+        assert_eq!(agy.provider_session_id.as_deref(), Some("conv-1"));
+
+        fold(
+            &mut agy,
+            &mut asks,
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("conv-2".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.provider_session_id.as_deref(), Some("conv-2"));
     }
 }

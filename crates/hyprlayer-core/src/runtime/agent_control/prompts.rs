@@ -10,8 +10,9 @@ use hyprlayer_models::{
 };
 use tokio::time::Instant;
 
-use super::pty_agents::{asking, PtySnapshot};
-use super::pty_controls::{choose, numbered_prompt, NumberedPrompt};
+use super::antigravity;
+use super::pty_agents::{asking, PtySnapshot, ANTIGRAVITY_ENGINE};
+use super::pty_controls::{choose_with, numbered_prompt, NumberedPrompt};
 use super::spawn::author;
 use super::{denied, AgentControlService, AgentIdentity};
 use crate::agent::{AskReply, AskTaken};
@@ -35,6 +36,7 @@ fn may_approve(mode: PermissionMode, tool: &str) -> bool {
 }
 
 /// A PTY permission option: one approval, a refusal, or a standing grant ("don't ask again").
+#[derive(Debug, PartialEq, Eq)]
 enum Choice {
     Allow,
     Deny,
@@ -42,10 +44,21 @@ enum Choice {
 }
 
 fn choice(label: &str) -> Choice {
-    match label {
-        "Yes" => Choice::Allow,
-        l if l.starts_with("No") => Choice::Deny,
-        _ => Choice::Standing,
+    let lower = label.to_ascii_lowercase();
+    if label == "Yes"
+        || (label.starts_with("Yes,")
+            && !lower.contains("always")
+            && !lower.contains("session")
+            && !lower.contains("don't ask")
+            && !lower.contains("allow all")
+            && !lower.contains("workspace")
+            && !lower.contains("trust"))
+    {
+        Choice::Allow
+    } else if label.starts_with("No") {
+        Choice::Deny
+    } else {
+        Choice::Standing
     }
 }
 
@@ -109,23 +122,35 @@ fn asked(log: &[SessionLogEntry], request_id: &str) -> Option<String> {
     })
 }
 
-/// Only a hooked claude's mirrored screen shows a prompt hyprlayer can read and answer.
+/// Hooked claude and Antigravity mirrored screens show numbered prompts hyprlayer can read and answer.
 fn readable(target: &PtySnapshot) -> Result<std::sync::Arc<Screen>> {
+    let screen = target.screen.clone().or_else(|| {
+        (target.agent.engine_id == ANTIGRAVITY_ENGINE).then(|| target.session.screen())
+    });
     target
         .agent
         .hooked
-        .then(|| target.screen.clone())
+        .then_some(screen)
         .flatten()
         .ok_or_else(|| {
             denied("that agent's screen isn't one hyprlayer reads, so its prompts are the user's")
         })
 }
 
-/// claude's ask hook fires before it paints the prompt, so a read right after it waits for one.
-async fn painted_prompt(screen: &Screen) -> Option<NumberedPrompt> {
+fn parse_prompt(engine_id: &str, rows: &[String]) -> Option<NumberedPrompt> {
+    match engine_id {
+        ANTIGRAVITY_ENGINE => antigravity::numbered_prompt(rows),
+        _ => numbered_prompt(rows),
+    }
+}
+
+/// An ask signal can arrive before the TUI paints the prompt, so a read right after it waits for one.
+async fn painted_prompt(screen: &Screen, engine_id: &str) -> Option<NumberedPrompt> {
     let deadline = Instant::now() + PAINT_WAIT;
     loop {
-        let shown = screen.rows().and_then(|rows| numbered_prompt(&rows));
+        let shown = screen
+            .rows()
+            .and_then(|rows| parse_prompt(engine_id, &rows));
         if shown.is_some() || Instant::now() >= deadline {
             return shown;
         }
@@ -291,10 +316,11 @@ impl AgentControlService<'_> {
             detail: "the prompt you read is no longer showing: it was answered or withdrawn".into(),
         };
         let now = agents.snapshot(terminal_id).ok_or_else(gone)?;
+        let engine_id = now.agent.engine_id.clone();
         let shown = asking(now.agent.state)
             .then(|| screen.rows())
             .flatten()
-            .and_then(|rows| numbered_prompt(&rows))
+            .and_then(|rows| parse_prompt(&engine_id, &rows))
             .filter(|p| p.id() == prompt_id)
             .ok_or_else(gone)?;
         let label = shown
@@ -322,7 +348,10 @@ impl AgentControlService<'_> {
                 }
             }
         }
-        choose(&screen, &now.session, prompt_id, option).await?;
+        choose_with(&screen, &now.session, prompt_id, option, |rows| {
+            parse_prompt(&engine_id, rows)
+        })
+        .await?;
         agents.answered(terminal_id);
         // claude fires no hook after a deny; the settle idles it once its input box is back.
         agents.note_input(terminal_id);
@@ -353,15 +382,17 @@ impl AgentControlService<'_> {
     }
 }
 
-/// The numbered prompt a hooked claude's screen shows while it asks.
+/// The numbered prompt a hooked claude or Antigravity screen shows while it asks.
 pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
     let screen = readable(target)?;
     if !asking(target.agent.state) {
         return Err(not_found("that agent isn't asking anything"));
     }
-    let shown = painted_prompt(&screen).await.ok_or_else(|| {
-        not_found("that agent's prompt has no numbered options; look with read_terminal")
-    })?;
+    let shown = painted_prompt(&screen, &target.agent.engine_id)
+        .await
+        .ok_or_else(|| {
+            not_found("that agent's prompt has no numbered options; look with read_terminal")
+        })?;
     Ok(ScreenPrompt {
         kind: screen_ask(target),
         prompt_id: shown.id(),
@@ -373,4 +404,25 @@ pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
             .map(|(number, label)| PromptOption { number, label })
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choice_allows_single_call_approvals_and_refuses_standing_grants() {
+        assert_eq!(choice("Yes"), Choice::Allow);
+        assert_eq!(choice("Yes, run command"), Choice::Allow);
+        assert_eq!(choice("Yes, allow once"), Choice::Allow);
+        assert_eq!(choice("No"), Choice::Deny);
+        assert_eq!(choice("No, cancel"), Choice::Deny);
+        assert_eq!(choice("Yes, and don't ask again for rm"), Choice::Standing);
+        assert_eq!(
+            choice("Yes, allow all edits during this session"),
+            Choice::Standing
+        );
+        assert_eq!(choice("Yes, always allow this command"), Choice::Standing);
+        assert_eq!(choice("Always allow"), Choice::Standing);
+    }
 }

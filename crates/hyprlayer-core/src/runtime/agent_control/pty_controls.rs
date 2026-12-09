@@ -975,16 +975,17 @@ pub(super) fn numbered_prompt(rows: &[String]) -> Option<NumberedPrompt> {
 
 /// Moves the highlight of the prompt `prompt_id` names to `option` and presses Enter, checking the
 /// screen before every key; returns once the prompt is gone.
-pub(super) async fn choose(
+pub(super) async fn choose_with(
     screen: &Screen,
     pty: &PtySession,
     prompt_id: &str,
     option: u32,
+    parse: impl Fn(&[String]) -> Option<NumberedPrompt>,
 ) -> Result<()> {
     let current = || {
         screen
             .rows()
-            .and_then(|rows| numbered_prompt(&rows))
+            .and_then(|rows| parse(&rows))
             .filter(|p| p.id() == prompt_id)
     };
     for _ in 0..MAX_PRESSES * 2 {

@@ -1,13 +1,24 @@
-//! Antigravity's hooks only load from the user's repo or global config, so its state is read off
-//! its screen and folded like another engine's hook signals.
+//! Antigravity screen classification, numbered-prompt parsing, fallback conversation-id capture,
+//! and transcript reply extraction. Complements per-launch hooks and statusLine injection.
 
-use std::sync::{Arc, Weak};
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use hyprlayer_models::AgentSignal;
+use hyprlayer_models::{AgentSignal, PtyAgentState};
+use regex::Regex;
 
+use super::pty_agents::ANTIGRAVITY_ENGINE;
+use super::pty_controls::NumberedPrompt;
+use crate::runtime::terminals::capture_antigravity;
 use crate::runtime::HyprlayerRuntime;
+use crate::store::now_ms;
 use crate::terminal::PtySession;
+
+static AGY_OPTION_ROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(>)?\s*(\d+)\.\s+(\S.*?)\s*$").expect("a valid antigravity option pattern")
+});
 
 // Antigravity CLI 1.5.24's footer and menu text.
 const BUSY_FOOTER: &str = "esc to cancel";
@@ -24,6 +35,10 @@ const INTERRUPTED: &str = "Interrupted · What should Antigravity CLI do instead
 const COALESCE: Duration = Duration::from_millis(100);
 /// How long a finished turn has to stay on screen before it counts.
 const IDLE_HOLD: Duration = Duration::from_secs(1);
+/// Retries for fallback brain-dir capture once a turn starts without hooks reporting an id.
+const CAPTURE_TRIES: usize = 30;
+const CAPTURE_POLL: Duration = Duration::from_millis(500);
+const TURN_CAPTURE_SKEW_MS: f64 = 5000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Seen {
@@ -59,25 +74,38 @@ fn is_rule(row: &str) -> bool {
 /// The turn as the input box and the footer under it show it.
 fn input_box(rows: &[&str]) -> Option<Seen> {
     let rules: Vec<usize> = (0..rows.len()).filter(|&i| is_rule(rows[i])).collect();
-    let (top, footer) = rules.windows(2).rev().find_map(|pair| {
-        let (footer, between) = rows[pair[1] + 1..].split_last()?;
+    let (top, bottom, footer) = rules.windows(2).rev().find_map(|pair| {
+        let tail = &rows[pair[1] + 1..];
+        let (footer, between) = match tail.split_last() {
+            Some((footer, between)) => (Some(*footer), between),
+            None => (None, tail),
+        };
         let boxed = rows[pair[0] + 1].starts_with('>')
             && between
                 .iter()
-                .all(|r| is_rule(r) || r.trim_start().starts_with(TASK_ROW));
-        boxed.then_some((pair[0], *footer))
+                .all(|r| is_rule(r) || r.trim_start().starts_with(TASK_ROW))
+            && footer.is_none_or(|f| !f.contains(MENU_KEYS) && !f.contains(COMPLETION_KEY));
+        boxed.then_some((pair[0], pair[1], footer))
     })?;
-    if footer.starts_with(BUSY_FOOTER) {
+    if footer.is_some_and(|f| f.starts_with(BUSY_FOOTER)) {
         return Some(Seen::Working);
     }
     let interrupted = rows[..top].last().is_some_and(|r| r.contains(INTERRUPTED));
-    match (footer.starts_with(EMPTY_FOOTER), footer.starts_with(' ')) {
-        (true, _) if interrupted => Some(Seen::Interrupted),
-        (true, _) => Some(Seen::Ready),
-        // A draft empties the footer's left side.
-        (false, true) => Some(Seen::Drafting),
-        (false, false) => None,
+    match footer {
+        Some(f) if f.starts_with(EMPTY_FOOTER) && interrupted => Some(Seen::Interrupted),
+        Some(f) if f.starts_with(EMPTY_FOOTER) => Some(Seen::Ready),
+        // A draft clears `? for shortcuts`; before the model loads, nothing else sits on the footer.
+        Some(f) if f.starts_with(' ') => Some(Seen::Drafting),
+        None if has_input_text(&rows[top + 1..bottom]) => Some(Seen::Drafting),
+        _ => None,
     }
+}
+
+fn has_input_text(lines: &[&str]) -> bool {
+    lines.len() > 1
+        || lines
+            .first()
+            .is_some_and(|l| !l.trim_start_matches('>').trim().is_empty())
 }
 
 fn prompt(rows: &[&str]) -> Option<Seen> {
@@ -113,6 +141,144 @@ pub(super) fn composing(rows: &[String]) -> bool {
     classify(rows).is_some_and(|seen| !matches!(seen, Seen::Permission | Seen::Question))
 }
 
+struct AgyOption {
+    number: u32,
+    label: String,
+    highlighted: bool,
+}
+
+fn agy_option_row(row: &str) -> Option<AgyOption> {
+    let caps = AGY_OPTION_ROW.captures(row)?;
+    Some(AgyOption {
+        number: caps[2].parse().ok()?,
+        label: caps[3].to_string(),
+        highlighted: caps.get(1).is_some(),
+    })
+}
+
+/// Parses an Antigravity numbered permission or question prompt on screen.
+pub(super) fn numbered_prompt(rows: &[String]) -> Option<NumberedPrompt> {
+    let trimmed: Vec<&str> = rows
+        .iter()
+        .map(|r| r.trim_end())
+        .filter(|r| !r.is_empty())
+        .collect();
+    if input_box(&trimmed).is_some() || prompt(&trimmed).is_none() {
+        return None;
+    }
+    let keys = rows
+        .iter()
+        .rposition(|r| r.contains(MENU_KEYS) && !r.contains(COMPLETION_KEY))?;
+    let start = rows[..keys]
+        .iter()
+        .rposition(|r| agy_option_row(r).is_some_and(|o| o.number == 1))?;
+    let (options, highlighted) = rows[start..keys]
+        .iter()
+        .map(|r| r.trim())
+        .take_while(|r| !r.is_empty())
+        .fold(
+            (Vec::<(u32, String)>::new(), None),
+            |(mut options, lit), row| match (agy_option_row(row), options.last_mut()) {
+                (Some(o), _) => {
+                    let lit = lit.or(o.highlighted.then_some(o.number));
+                    options.push((o.number, o.label));
+                    (options, lit)
+                }
+                (None, Some((_, label))) => {
+                    label.push(' ');
+                    label.push_str(row);
+                    (options, lit)
+                }
+                (None, None) => (options, lit),
+            },
+        );
+    if options.is_empty() {
+        return None;
+    }
+    let top = rows[..start]
+        .iter()
+        .rposition(|r| is_rule(r))
+        .map_or(0, |at| at + 1);
+    let lines: Vec<&str> = rows[top..start].iter().map(|r| r.trim()).collect();
+    let first = lines.iter().position(|l| !l.is_empty())?;
+    let last = lines.iter().rposition(|l| !l.is_empty())?;
+    Some(NumberedPrompt {
+        text: lines[first..=last].join("\n"),
+        options,
+        highlighted,
+    })
+}
+
+/// Path to an Antigravity CLI conversation's compact transcript log.
+pub fn brain_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
+    home.join(".gemini")
+        .join("antigravity-cli")
+        .join("brain")
+        .join(conversation_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl")
+}
+
+/// Reads the latest assistant reply after the last user input from an Antigravity `transcript.jsonl`.
+/// Falls back to the matching line in `transcript_full.jsonl` when `content` was truncated.
+pub fn last_reply_from_transcript(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut last: Option<(usize, String, bool)> = None;
+    for (idx, line) in std::io::BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .enumerate()
+    {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let kind = v.get("type").and_then(serde_json::Value::as_str);
+        if kind == Some("USER_INPUT") {
+            last = None;
+            continue;
+        }
+        if kind == Some("PLANNER_RESPONSE")
+            && v.get("source").and_then(serde_json::Value::as_str) == Some("MODEL")
+        {
+            if let Some(content) = v
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            {
+                let truncated = v
+                    .get("truncated_fields")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|arr| arr.iter().any(|f| f.as_str() == Some("content")));
+                last = Some((idx, content.to_string(), truncated));
+            }
+        }
+    }
+    let (idx, content, truncated) = last?;
+    if truncated {
+        let full_path = path.with_file_name("transcript_full.jsonl");
+        if let Some(full) = full_transcript_content(&full_path, idx) {
+            return Some(full);
+        }
+    }
+    Some(content)
+}
+
+fn full_transcript_content(path: &Path, line_index: usize) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let line = std::io::BufReader::new(file)
+        .lines()
+        .nth(line_index)?
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&line).ok()?;
+    v.get("content")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+}
+
 /// The hook events that take a launch from what was last seen to what shows now.
 fn events(last: Option<Seen>, now: Seen) -> &'static [(&'static str, Option<&'static str>)] {
     match (last, now) {
@@ -130,13 +296,20 @@ fn events(last: Option<Seen>, now: Seen) -> &'static [(&'static str, Option<&'st
 }
 
 /// Reports what the launch's screen shows until its PTY ends.
-pub(crate) fn watch(runtime: Weak<HyprlayerRuntime>, terminal_id: String, pty: Arc<PtySession>) {
+pub(crate) fn watch(
+    runtime: Weak<HyprlayerRuntime>,
+    terminal_id: String,
+    worktree: String,
+    pty: Arc<PtySession>,
+) {
     let screen = pty.screen();
     let mut reader = pty.subscribe();
+    let launched_at = now_ms();
     drop(pty);
     let seen_now = move || screen.rows().and_then(|rows| classify(&rows));
     tokio::spawn(async move {
         let mut last = None;
+        let mut capturing = false;
         while reader.skip().await {
             tokio::time::sleep(COALESCE).await;
             let Some(mut now) = seen_now() else {
@@ -152,15 +325,98 @@ pub(crate) fn watch(runtime: Weak<HyprlayerRuntime>, terminal_id: String, pty: A
             let Some(rt) = runtime.upgrade() else {
                 return;
             };
-            for (event, tool) in events(last, now) {
+            let current = rt.pty_agents.snapshot(&terminal_id);
+            for &(event, tool) in events(last, now) {
+                // If real hooks already transitioned the agent back to idle (with `lastReply`),
+                // don't emit a duplicate synthetic `Stop` or `Interrupt`.
+                if matches!(event, "Stop" | "Interrupt")
+                    && current
+                        .as_ref()
+                        .is_some_and(|s| s.agent.state == PtyAgentState::Idle)
+                {
+                    continue;
+                }
+                let last_assistant_message = if event == "Stop" {
+                    current
+                        .as_ref()
+                        .and_then(|s| s.agent.provider_session_id.as_deref())
+                        .and_then(|sid| {
+                            let path = brain_transcript_path(&rt.environment.home_dir, sid);
+                            last_reply_from_transcript(&path)
+                        })
+                } else {
+                    None
+                };
                 let signal = AgentSignal {
                     event: event.to_string(),
                     tool_name: tool.map(str::to_string),
+                    last_assistant_message,
                     ..Default::default()
                 };
                 rt.agent_control().report_pty_signal(&terminal_id, &signal);
             }
+            if now == Seen::Working
+                && !capturing
+                && current
+                    .as_ref()
+                    .is_some_and(|s| s.agent.provider_session_id.is_none())
+            {
+                capturing = true;
+                let after_ms = (now_ms() - TURN_CAPTURE_SKEW_MS).max(launched_at);
+                spawn_capture(
+                    runtime.clone(),
+                    terminal_id.clone(),
+                    worktree.clone(),
+                    after_ms,
+                );
+            }
             last = Some(now);
+        }
+    });
+}
+
+/// Retries brain-directory capture after the first turn starts, stopping as soon as hooks,
+/// statusLine, or the brain directory supplies the conversation id.
+fn spawn_capture(
+    runtime: Weak<HyprlayerRuntime>,
+    terminal_id: String,
+    worktree: String,
+    after_ms: f64,
+) {
+    tokio::spawn(async move {
+        for _ in 0..CAPTURE_TRIES {
+            let Some(rt) = runtime.upgrade() else {
+                return;
+            };
+            let Some(snap) = rt.pty_agents.snapshot(&terminal_id) else {
+                return;
+            };
+            if snap.agent.provider_session_id.is_some() {
+                return;
+            }
+            let mut exclude = rt.pty_agents.known_provider_session_ids(ANTIGRAVITY_ENGINE);
+            let home = rt.environment.home_dir.clone();
+            let db = rt.db.clone();
+            let wt = worktree.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                if let Ok(rows) = db.pty_agents() {
+                    exclude.extend(
+                        rows.into_iter()
+                            .filter(|r| r.engine_id == ANTIGRAVITY_ENGINE)
+                            .filter_map(|r| r.provider_session_id),
+                    );
+                }
+                capture_antigravity(&home, Some(&wt), after_ms, &exclude)
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(id) = found {
+                rt.pty_agents.set_provider_session_id(&terminal_id, id);
+                return;
+            }
+            drop(rt);
+            tokio::time::sleep(CAPTURE_POLL).await;
         }
     });
 }
@@ -299,6 +555,43 @@ mod tests {
     }
 
     #[test]
+    fn the_auto_mode_startup_banner_is_not_a_prompt() {
+        let with_banner = rows(&[
+            " ┃ Auto is now the default agent mode",
+            " ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.",
+            " ┃ esc to dismiss",
+            "{rule}",
+            "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+            "{rule}",
+            "? for shortcuts{model}",
+        ]);
+        assert_eq!(classify(&with_banner), Some(Seen::Ready));
+        assert_eq!(paste_refusal(&with_banner), None);
+        assert!(composing(&with_banner));
+        assert!(!super::super::pty_controls::covered(&with_banner));
+    }
+
+    #[test]
+    fn a_draft_pasted_before_the_model_footer_loads_still_allows_enter() {
+        // Captured from agy 1.5.27: `? for shortcuts` clears on paste before the model name arrives.
+        let pasted_early = rows(&[
+            " ▄▀▀▄        Antigravity CLI 1.5.27",
+            "{rule}",
+            "> [from agent \"Lead Engineer\" · test]",
+            "  Read /tmp/brief.md and do it.",
+            "{rule}",
+        ]);
+        assert_eq!(classify(&pasted_early), Some(Seen::Drafting));
+        assert!(paste_refusal(&pasted_early).unwrap().contains("draft"));
+        assert!(composing(&pasted_early));
+
+        // An empty box with no footer yet is still mid-startup, not ready or composing.
+        let bare_box = rows(&["{rule}", ">", "{rule}"]);
+        assert_eq!(classify(&bare_box), None);
+        assert!(!composing(&bare_box));
+    }
+
+    #[test]
     fn a_draft_reads_as_idle_and_refuses_a_paste_but_not_its_enter() {
         assert_eq!(classify(&drafting()), Some(Seen::Drafting));
         assert!(paste_refusal(&drafting()).unwrap().contains("draft"));
@@ -369,5 +662,922 @@ mod tests {
         assert_eq!(names(Some(Seen::Working), Seen::Ready), ["Stop"]);
         assert_eq!(names(Some(Seen::Working), Seen::Interrupted), ["Interrupt"]);
         assert_eq!(names(Some(Seen::Interrupted), Seen::Ready), [""; 0]);
+    }
+
+    #[test]
+    fn numbered_prompt_parses_permission_and_question_menus_only() {
+        let perm = numbered_prompt(&permission()).expect("permission prompt parsed");
+        assert_eq!(
+            perm.text,
+            "Requesting permission for:\nrm probe.txt\nRun this command?"
+        );
+        assert_eq!(
+            perm.options,
+            vec![
+                (1, "Yes, run command".to_string()),
+                (4, "No, cancel".to_string()),
+            ]
+        );
+        assert_eq!(perm.highlighted, Some(1));
+
+        let q = numbered_prompt(&question()).expect("question prompt parsed");
+        assert_eq!(q.text, "Question 1/1: Do you prefer red or blue?");
+        assert_eq!(
+            q.options,
+            vec![
+                (1, "Red".to_string()),
+                (2, "Blue".to_string()),
+                (3, "Write-in...".to_string()),
+            ]
+        );
+        assert_eq!(q.highlighted, Some(1));
+
+        for non_prompt in [
+            ready(),
+            drafting(),
+            working(),
+            command_menu(),
+            folder_trust(),
+        ] {
+            assert_eq!(numbered_prompt(&non_prompt), None, "{non_prompt:?}");
+        }
+    }
+
+    #[test]
+    fn last_reply_from_transcript_reads_latest_turn_and_untruncates() {
+        let dir = tempfile::tempdir().unwrap();
+        let compact = dir.path().join("transcript.jsonl");
+        let full = dir.path().join("transcript_full.jsonl");
+        let lines = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"first"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"old reply"}"#,
+            r#"{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"second"}"#,
+            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}]}"#,
+            r#"{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","content":"short...","truncated_fields":["content"]}"#,
+        ];
+        std::fs::write(&compact, lines.join("\n") + "\n").unwrap();
+        let full_lines = [
+            lines[0],
+            lines[1],
+            lines[2],
+            lines[3],
+            r#"{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","content":"complete untruncated answer"}"#,
+        ];
+        std::fs::write(&full, full_lines.join("\n") + "\n").unwrap();
+
+        assert_eq!(
+            last_reply_from_transcript(&compact).as_deref(),
+            Some("complete untruncated answer")
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod integration {
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use hyprlayer_models::{
+        AgentCaller, AgentControlLevel, Harness, MessageDelivery, PermissionMode, PromptAnswer,
+        PtyAgentState, ScreenAsk, SpawnPtyAgentRequest, WaitUntil, WakeCondition,
+    };
+
+    use super::super::{resume, AgentControlEndpoint, AgentIdentity};
+    use crate::pipeline::Stage;
+    use crate::runtime::{HyprlayerRuntime, RuntimeEnvironment, RuntimeOptions, RuntimePaths};
+    use crate::store::{NewSession, NewWorkstream, WorktreeMode};
+
+    const CONV_ID: &str = "agy-conv-e2e-1";
+
+    /// A fake `agy` TUI that reproduces agy 1.5.27's startup banner, empty post-paste footer,
+    /// bracketed paste + Enter, permission prompt navigation, Esc interrupt, and brain transcript.
+    const FAKE_AGY: &str = r#"#!/usr/bin/env python3
+import json, os, select, sys, termios, time, tty
+
+argv = sys.argv[1:]
+log_dir = __LOG_DIR__
+home_dir = __HOME_DIR__
+conv_id = __CONV_ID__
+for i, a in enumerate(argv):
+    if a == "--conversation" and i + 1 < len(argv):
+        conv_id = argv[i + 1]
+
+os.makedirs(log_dir, exist_ok=True)
+with open(os.path.join(log_dir, "launches.jsonl"), "a") as f:
+    f.write(json.dumps({
+        "argv": argv,
+        "env": {k: v for k, v in os.environ.items() if k.startswith("HYPRLAYER_")},
+    }) + "\n")
+
+RULE = "─" * 64
+MODEL = "                              auto · Gemini 4 Neon · high"
+
+def write(s):
+    os.write(1, s.encode("utf-8"))
+
+def paint(lines):
+    write("\x1b[2J\x1b[H" + "\r\n".join(lines))
+
+def paint_startup():
+    # Exact agy 1.5.27 startup: Auto banner + empty box + `? for shortcuts` with NO model yet.
+    paint([
+        " ┃ Auto is now the default agent mode",
+        " ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.",
+        " ┃ esc to dismiss",
+        RULE,
+        "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+        RULE,
+        "? for shortcuts",
+    ])
+
+def paint_draft_no_footer(text):
+    # Reproduces agy 1.5.27 clearing `? for shortcuts` on paste before the model footer loads.
+    lines = text.splitlines() or [""]
+    box = [f"> {lines[0]}"] + [f"  {l}" for l in lines[1:]]
+    paint([
+        " ┃ Auto is now the default agent mode",
+        " ┃ esc to dismiss",
+        RULE,
+        *box,
+        RULE,
+    ])
+
+def paint_working():
+    paint([
+        "⣯  Generating...",
+        RULE,
+        ">",
+        RULE,
+        f"esc to cancel{MODEL}",
+    ])
+
+def paint_ready(interrupted=False):
+    top = ["  ⎿  Interrupted · What should Antigravity CLI do instead?"] if interrupted else []
+    paint([
+        *top,
+        RULE,
+        ">",
+        RULE,
+        f"? for shortcuts{MODEL}",
+    ])
+
+def paint_perm(idx):
+    opts = [(1, "Yes, run command"), (2, "Yes, always allow rm"), (4, "No, cancel")]
+    opt_lines = []
+    for i, (num, label) in enumerate(opts):
+        prefix = "> " if i == idx else "  "
+        opt_lines.append(f"{prefix}{num}. {label}")
+    paint([
+        "Command",
+        RULE,
+        "Requesting permission for:",
+        "   rm probe.txt",
+        "Run this command?",
+        *opt_lines,
+        "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+        f"esc to cancel{MODEL}",
+    ])
+
+def append_transcript(entry):
+    tdir = os.path.join(home_dir, ".gemini", "antigravity-cli", "brain", conv_id, ".system_generated", "logs")
+    os.makedirs(tdir, exist_ok=True)
+    with open(os.path.join(tdir, "transcript.jsonl"), "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+def log_line(name, text):
+    with open(os.path.join(log_dir, name), "a") as f:
+        f.write(text + "\n")
+
+fd = 0
+old = termios.tcgetattr(fd)
+tty.setraw(fd)
+try:
+    paint_startup()
+    buf = b""
+    draft = ""
+    in_paste = False
+    state = "ready"
+    perm_idx = 0
+    perm_nums = [1, 2, 4]
+    finish_file = os.path.join(log_dir, "finish")
+
+    while True:
+        if state == "busy" and os.path.exists(finish_file):
+            try:
+                os.remove(finish_file)
+            except OSError:
+                pass
+            append_transcript({
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "turn finished",
+            })
+            state = "ready"
+            paint_ready()
+
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if not r:
+            continue
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            break
+        buf += chunk
+
+        while buf:
+            if in_paste:
+                end = buf.find(b"\x1b[201~")
+                if end == -1:
+                    break
+                draft += buf[:end].decode("utf-8", errors="replace")
+                buf = buf[end + 6:]
+                in_paste = False
+                if state == "ready":
+                    paint_draft_no_footer(draft)
+                continue
+
+            if buf.startswith(b"\x1b[200~"):
+                buf = buf[6:]
+                in_paste = True
+                continue
+
+            if buf.startswith(b"\x1b[A"):
+                buf = buf[3:]
+                if state == "perm" and perm_idx > 0:
+                    perm_idx -= 1
+                    paint_perm(perm_idx)
+                continue
+
+            if buf.startswith(b"\x1b[B"):
+                buf = buf[3:]
+                if state == "perm" and perm_idx + 1 < len(perm_nums):
+                    perm_idx += 1
+                    paint_perm(perm_idx)
+                continue
+
+            # Could be an incomplete escape sequence; wait briefly if just `\x1b[`.
+            if buf == b"\x1b[":
+                break
+
+            b0 = buf[0:1]
+            buf = buf[1:]
+
+            if b0 == b"\x1b":
+                if state in ("busy", "perm"):
+                    log_line("events.log", "INTERRUPTED")
+                    state = "ready"
+                    paint_ready(interrupted=True)
+                continue
+
+            if b0 in (b"\r", b"\n"):
+                if state == "perm":
+                    chosen = perm_nums[perm_idx]
+                    log_line("answers.log", str(chosen))
+                    append_transcript({
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "content": f"approved option {chosen}",
+                    })
+                    state = "ready"
+                    paint_ready()
+                    continue
+
+                if state == "ready" and draft.strip():
+                    prompt = draft
+                    draft = ""
+                    log_line("submitted.jsonl", json.dumps(prompt))
+                    append_transcript({
+                        "source": "USER_EXPLICIT",
+                        "type": "USER_INPUT",
+                        "status": "DONE",
+                        "content": prompt,
+                    })
+                    paint_working()
+                    if "EXIT_NOW" in prompt:
+                        sys.exit(0)
+                    elif "ASK_PERM" in prompt:
+                        state = "perm"
+                        perm_idx = 0
+                        time.sleep(0.15)
+                        paint_perm(perm_idx)
+                    elif "STAY_BUSY" in prompt:
+                        state = "busy"
+                    else:
+                        time.sleep(0.15)
+                        first_line = prompt.splitlines()[0]
+                        append_transcript({
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "content": f"reply to: {first_line}",
+                        })
+                        state = "ready"
+                        paint_ready()
+                continue
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+"#;
+
+    async fn open_runtime(root: &Path, with_endpoint: bool) -> Arc<HyprlayerRuntime> {
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut process_env = BTreeMap::new();
+        if let Some(path) = std::env::var_os("PATH") {
+            process_env.insert(OsString::from("PATH"), path);
+        }
+
+        let plugin_dir = root.join("plugin");
+        std::fs::create_dir_all(plugin_dir.join("skills/orchestrate")).unwrap();
+        std::fs::write(
+            plugin_dir.join("skills/orchestrate/SKILL.md"),
+            "---\nname: orchestrate\ndescription: Coordinate hyprlayer agents.\n---\n",
+        )
+        .unwrap();
+
+        let endpoint = with_endpoint.then(|| AgentControlEndpoint {
+            ctl: root.join("fake-ctl"),
+            socket: root.join("hyprlayer.sock"),
+            plugin_dir: Some(plugin_dir),
+            runtime_dir: None,
+        });
+
+        let environment = RuntimeEnvironment {
+            home_dir: home.clone(),
+            process_cwd: home,
+            process_env,
+            env_overlay: Default::default(),
+        };
+        let paths = RuntimePaths {
+            hyprlayer_config_file: root.join("hyprlayer-config.json"),
+            app_config_dir: root.join("app-config"),
+            app_data_dir: root.join("app-data"),
+            default_worktree_root: root.join("worktrees"),
+            default_repos_root: root.join("repos"),
+            opencode_config_file: root.join("opencode.json"),
+            opencode_auth_file: root.join("opencode-auth.json"),
+            opencode_data_dir: root.join("opencode-data"),
+            claude_config_dir: root.join("claude"),
+            claude_managed_settings_files: Vec::new(),
+            codex_home: root.join("codex"),
+            agent_roots: Vec::new(),
+            download_dir: root.join("downloads"),
+        };
+        let options = RuntimeOptions {
+            environment,
+            paths,
+            agent_control: endpoint,
+        };
+        let rt = HyprlayerRuntime::open(options).await.unwrap();
+        rt.settings
+            .update(|s| s.agent_control.level = AgentControlLevel::Full)
+            .await
+            .unwrap();
+        rt
+    }
+
+    fn install_fake_agy(root: &Path, log_dir: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join("fake-agy");
+        let home = root.join("home");
+        let body = FAKE_AGY
+            .replace(
+                "__LOG_DIR__",
+                &serde_json::to_string(&log_dir.display().to_string()).unwrap(),
+            )
+            .replace(
+                "__HOME_DIR__",
+                &serde_json::to_string(&home.display().to_string()).unwrap(),
+            )
+            .replace("__CONV_ID__", &serde_json::to_string(CONV_ID).unwrap());
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    }
+
+    async fn setup_engine_and_workstreams(
+        rt: &HyprlayerRuntime,
+        root: &Path,
+        fake_agy: &str,
+    ) -> (String, String, AgentIdentity) {
+        rt.settings
+            .update(|s| {
+                let engine = s
+                    .multiplexer
+                    .engines
+                    .iter_mut()
+                    .find(|e| e.id == "antigravity")
+                    .unwrap();
+                engine.command = fake_agy.to_string();
+                engine.args = Vec::new();
+            })
+            .await
+            .unwrap();
+
+        let project = root.join("repo");
+        let worktree = root.join("wt-child");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        let main = rt
+            .db
+            .insert_workstream(NewWorkstream {
+                project_path: project.display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: project.display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Inplace,
+            })
+            .unwrap()
+            .id;
+        let child = rt
+            .db
+            .insert_workstream(NewWorkstream {
+                project_path: project.display().to_string(),
+                title: "child".into(),
+                slug: "child".into(),
+                branch: "feat/child".into(),
+                worktree_path: worktree.display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Isolated,
+            })
+            .unwrap()
+            .id;
+
+        rt.db
+            .insert_session(NewSession {
+                id: "lead".into(),
+                workstream_id: main.clone(),
+                stage: Stage::General,
+                harness: Harness::Claude,
+                cwd: project.display().to_string(),
+                first_input: None,
+            })
+            .unwrap();
+        rt.db.mark_session_lead("lead").unwrap();
+        rt.db.settle_session("lead").unwrap();
+
+        let lead = AgentIdentity {
+            caller: AgentCaller::Session {
+                session_id: "lead".into(),
+            },
+            workstream_id: main.clone(),
+            project_path: project.display().to_string(),
+            depth: 0,
+            parent: None,
+            launch_mode: Some(PermissionMode::Auto),
+            report_only: false,
+            harness: Some(Harness::Claude),
+            lead: true,
+        };
+        (main, child, lead)
+    }
+
+    async fn eventually(timeout: Duration, check: impl Fn() -> bool) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while !check() {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        true
+    }
+
+    fn read_jsonl(path: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .map(|s| {
+                s.lines()
+                    .filter_map(|l| serde_json::from_str(l).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn antigravity_end_to_end_spawn_banner_capture_prompts_messaging_wake_and_mcp() {
+        let root = tempfile::tempdir().unwrap();
+        let log_dir = root.path().join("logs");
+        let fake_agy = install_fake_agy(root.path(), &log_dir);
+        let rt = open_runtime(root.path(), true).await;
+        let (_main, child_ws, lead) =
+            setup_engine_and_workstreams(&rt, root.path(), &fake_agy).await;
+
+        // 1. Spawn as a NON-bypass caller with Auto mode + effort + model + prompt.
+        let agent = rt
+            .agent_control()
+            .spawn_pty_agent(
+                &lead,
+                SpawnPtyAgentRequest {
+                    workstream_id: child_ws.clone(),
+                    engine_id: "antigravity".into(),
+                    stage: None,
+                    attached_docs: Vec::new(),
+                    prompt: Some("ASK_PERM run the probe".into()),
+                    bypass: false,
+                    permission_mode: Some(PermissionMode::Auto),
+                    model: Some("gemini-4-neon".into()),
+                    effort: Some("high".into()),
+                    title: Some("Agy worker".into()),
+                },
+            )
+            .await
+            .expect("non-bypass caller can spawn antigravity");
+        let tid = agent.terminal_id.clone();
+
+        // Criterion 5: verify injected --settings, --add-dir, hooks.json, mcp_config.json, skill,
+        // and that the minted token inside mcp_config.json identifies this agent and its spawner.
+        assert!(
+            eventually(Duration::from_secs(10), || {
+                !read_jsonl(&log_dir.join("launches.jsonl")).is_empty()
+            })
+            .await,
+            "fake agy launched"
+        );
+        let launch = read_jsonl(&log_dir.join("launches.jsonl")).remove(0);
+        let argv: Vec<String> = launch["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert!(argv.windows(2).any(|w| w == ["--mode", "auto"]), "{argv:?}");
+        assert!(
+            argv.windows(2).any(|w| w == ["--effort", "high"]),
+            "{argv:?}"
+        );
+        assert!(
+            argv.windows(2).any(|w| w == ["--model", "gemini-4-neon"]),
+            "{argv:?}"
+        );
+        let add_dir = argv
+            .windows(2)
+            .find_map(|w| (w[0] == "--add-dir").then(|| PathBuf::from(&w[1])))
+            .expect("--add-dir injected");
+        assert!(add_dir.join(".agents/hooks.json").is_file());
+        assert!(add_dir
+            .join(".agents/plugins/hyprlayer/skills/orchestrate/SKILL.md")
+            .is_file());
+        let mcp_json: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(add_dir.join(".agents/mcp_config.json")).unwrap(),
+        )
+        .unwrap();
+        let token = mcp_json["mcpServers"]["hyprlayer"]["env"]["HYPRLAYER_AGENT_TOKEN"]
+            .as_str()
+            .expect("minted token in mcp_config.json");
+        let agy_identity = rt
+            .agent_control()
+            .identify(token)
+            .expect("MCP token resolves to the live agy terminal");
+        assert_eq!(
+            agy_identity.caller,
+            AgentCaller::Terminal {
+                terminal_id: tid.clone()
+            }
+        );
+        assert_eq!(agy_identity.parent, Some(lead.caller.clone()));
+        let whoami = rt.agent_control().whoami(&agy_identity).await;
+        assert_eq!(whoami.level, AgentControlLevel::Full);
+        assert_eq!(whoami.permission_mode, Some(PermissionMode::Auto));
+        // Calling send_message back to the Lead spawner passes require_full, workstream scope,
+        // rank check, and spawner hop exemption (stopping only because the test Lead has no live harness).
+        let msg_err = rt
+            .agent_control()
+            .send_message(&agy_identity, "lead", "mid-task report from agy", false)
+            .await
+            .unwrap_err();
+        assert!(
+            msg_err.to_string().contains("never started a conversation"),
+            "unexpected refusal messaging spawner: {msg_err}"
+        );
+
+        // Status reports from `statusline antigravity` populate model, effort, context and mode.
+        rt.agent_control().report_status(
+            token,
+            hyprlayer_models::AgentStatusReport {
+                model: Some("Gemini 4 Neon (High)".into()),
+                effort: Some("high".into()),
+                context: Some(hyprlayer_models::PtyAgentContext {
+                    tokens: 12_000,
+                    window: 1_048_576,
+                    percent: Some(1),
+                }),
+                session_id: None,
+                permission_mode: Some("acceptEdits".into()),
+            },
+        );
+        let snap = rt.pty_agents.snapshot(&tid).unwrap();
+        assert_eq!(
+            snap.agent.status.model.as_deref(),
+            Some("Gemini 4 Neon (High)")
+        );
+        assert_eq!(snap.agent.status.effort.as_deref(), Some("high"));
+        assert_eq!(
+            snap.agent.status.permission_mode.as_deref(),
+            Some("acceptEdits")
+        );
+        assert_eq!(
+            snap.agent.status.context.as_ref().map(|c| c.tokens),
+            Some(12_000)
+        );
+
+        // Criterion 1: first prompt submitted automatically past Auto banner + empty footer.
+        let waited = rt
+            .agent_control()
+            .wait_pty_agent(&lead, &tid, WaitUntil::NeedsYou, 15_000)
+            .await
+            .unwrap();
+        assert_eq!(waited.state, "needs_you", "{waited:?}");
+
+        // Criterion 2: list_pty_agents reports non-null providerSessionId once conversation starts.
+        assert!(
+            eventually(Duration::from_secs(10), || {
+                rt.terminals()
+                    .list_pty_agents(Some(&child_ws))
+                    .into_iter()
+                    .any(|a| {
+                        a.terminal_id == tid && a.provider_session_id.as_deref() == Some(CONV_ID)
+                    })
+            })
+            .await,
+            "provider_session_id captured"
+        );
+
+        // Criterion 4a: read_prompt + standing-grant refusal + single-call approval + lastReply.
+        let prompt = rt
+            .agent_control()
+            .read_pty_prompt(&lead, &tid)
+            .await
+            .expect("read_pty_prompt parses agy permission prompt");
+        assert_eq!(prompt.kind, ScreenAsk::Permission);
+        assert_eq!(prompt.options.len(), 3, "{prompt:?}");
+        assert!(
+            rt.agent_control()
+                .answer_prompt(
+                    &lead,
+                    PromptAnswer::Screen {
+                        terminal_id: tid.clone(),
+                        prompt_id: prompt.prompt_id.clone(),
+                        option: 2,
+                    },
+                )
+                .await
+                .is_err(),
+            "standing grant option 2 must be refused"
+        );
+        rt.agent_control()
+            .answer_prompt(
+                &lead,
+                PromptAnswer::Screen {
+                    terminal_id: tid.clone(),
+                    prompt_id: prompt.prompt_id.clone(),
+                    option: 1,
+                },
+            )
+            .await
+            .expect("single-call approval option 1 succeeds");
+        let idle = rt
+            .agent_control()
+            .wait_pty_agent(&lead, &tid, WaitUntil::Idle, 15_000)
+            .await
+            .unwrap();
+        assert_eq!(idle.state, "idle", "{idle:?}");
+        assert_eq!(idle.last_reply.as_deref(), Some("approved option 1"));
+
+        // Criterion 4b: message_agent queue while working, then deliver on idle.
+        let sent = rt
+            .agent_control()
+            .send_pty_message(&lead, &tid, "STAY_BUSY first", false)
+            .await
+            .unwrap();
+        assert_eq!(sent, MessageDelivery::Sent);
+        assert!(
+            eventually(Duration::from_secs(10), || {
+                rt.pty_agents
+                    .snapshot(&tid)
+                    .is_some_and(|s| s.agent.state == PtyAgentState::Working)
+            })
+            .await,
+            "entered Working"
+        );
+        let queued = rt
+            .agent_control()
+            .send_pty_message(&lead, &tid, "QUEUED_FOLLOWUP", false)
+            .await
+            .unwrap();
+        assert_eq!(queued, MessageDelivery::Queued);
+        std::fs::write(log_dir.join("finish"), "").unwrap();
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                read_jsonl(&log_dir.join("submitted.jsonl"))
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.contains("QUEUED_FOLLOWUP")))
+            })
+            .await,
+            "queued message delivered after turn ended"
+        );
+        let idle = rt
+            .agent_control()
+            .wait_pty_agent(&lead, &tid, WaitUntil::Idle, 15_000)
+            .await
+            .unwrap();
+        assert_eq!(idle.state, "idle");
+
+        // Criterion 4c: message_agent with interrupt=true sends Esc, then delivers new prompt.
+        rt.agent_control()
+            .send_pty_message(&lead, &tid, "STAY_BUSY second", false)
+            .await
+            .unwrap();
+        assert!(
+            eventually(Duration::from_secs(10), || {
+                rt.pty_agents
+                    .snapshot(&tid)
+                    .is_some_and(|s| s.agent.state == PtyAgentState::Working)
+            })
+            .await,
+        );
+        let interrupted = rt
+            .agent_control()
+            .send_pty_message(&lead, &tid, "AFTER_INTERRUPT", true)
+            .await
+            .unwrap();
+        assert_eq!(interrupted, MessageDelivery::Interrupted);
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                read_jsonl(&log_dir.join("submitted.jsonl"))
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.contains("AFTER_INTERRUPT")))
+            })
+            .await,
+            "post-interrupt message delivered"
+        );
+        assert!(std::fs::read_to_string(log_dir.join("events.log"))
+            .unwrap_or_default()
+            .contains("INTERRUPTED"));
+        let idle = rt
+            .agent_control()
+            .wait_pty_agent(&lead, &tid, WaitUntil::Idle, 15_000)
+            .await
+            .unwrap();
+        assert_eq!(idle.state, "idle");
+
+        // Criterion 4d: stop_agent (`interrupt_pty_agent`) sends Esc and returns to Idle.
+        rt.agent_control()
+            .send_pty_message(&lead, &tid, "STAY_BUSY third", false)
+            .await
+            .unwrap();
+        assert!(
+            eventually(Duration::from_secs(10), || {
+                rt.pty_agents
+                    .snapshot(&tid)
+                    .is_some_and(|s| s.agent.state == PtyAgentState::Working)
+            })
+            .await,
+        );
+        rt.agent_control()
+            .interrupt_pty_agent(&lead, &tid)
+            .await
+            .unwrap();
+        let idle = rt
+            .agent_control()
+            .wait_pty_agent(&lead, &tid, WaitUntil::Idle, 15_000)
+            .await
+            .unwrap();
+        assert_eq!(idle.state, "idle");
+
+        // Criterion 4e: wake_when on Terminal Exited fires when the agent exits.
+        let wake = rt
+            .agent_control()
+            .wake_when(
+                &lead,
+                WakeCondition::Terminal {
+                    terminal_id: tid.clone(),
+                    until: WaitUntil::Exited,
+                },
+                Some(30_000),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rt.agent_control().list_wakes(&lead).len(), 1);
+        rt.agent_control()
+            .send_pty_message(&lead, &tid, "EXIT_NOW", false)
+            .await
+            .unwrap();
+        let exited = rt
+            .agent_control()
+            .wait_pty_agent(&lead, &tid, WaitUntil::Exited, 15_000)
+            .await
+            .unwrap();
+        assert_eq!(exited.state, "exited");
+        assert!(
+            eventually(Duration::from_secs(10), || {
+                rt.agent_control()
+                    .list_wakes(&lead)
+                    .iter()
+                    .all(|w| w.id != wake.id)
+            })
+            .await,
+            "wake_when(Exited) fired and cleared"
+        );
+
+        rt.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn antigravity_server_restart_relaunches_working_agent_with_conversation_id_and_nudge() {
+        let root = tempfile::tempdir().unwrap();
+        let log_dir = root.path().join("logs");
+        let fake_agy = install_fake_agy(root.path(), &log_dir);
+
+        let rt1 = open_runtime(root.path(), true).await;
+        let (_main, child_ws, lead) =
+            setup_engine_and_workstreams(&rt1, root.path(), &fake_agy).await;
+
+        let agent = rt1
+            .agent_control()
+            .spawn_pty_agent(
+                &lead,
+                SpawnPtyAgentRequest {
+                    workstream_id: child_ws.clone(),
+                    engine_id: "antigravity".into(),
+                    stage: None,
+                    attached_docs: Vec::new(),
+                    prompt: Some("STAY_BUSY long work".into()),
+                    bypass: false,
+                    permission_mode: Some(PermissionMode::Auto),
+                    model: None,
+                    effort: None,
+                    title: Some("Mid-turn agy".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let tid = agent.terminal_id.clone();
+
+        // Wait until working AND provider_session_id captured and flushed to SQLite.
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                rt1.pty_agents.snapshot(&tid).is_some_and(|s| {
+                    s.agent.state == PtyAgentState::Working
+                        && s.agent.provider_session_id.as_deref() == Some(CONV_ID)
+                })
+            })
+            .await,
+            "working with captured conversation id"
+        );
+        // Simulate server stop (keeps PtyAgentRow with working=true), then drop to free ProfileLock.
+        rt1.pty_agents.server_stopping();
+        rt1.shutdown().await;
+        drop(rt1);
+
+        // New server starts up on the same data dir and resumes mid-turn PTY agents.
+        let rt2 = open_runtime(root.path(), true).await;
+        let _ = rt2.overlay_arrived.send(true);
+        resume::resume_after_restart(&rt2.handle).await;
+
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                read_jsonl(&log_dir.join("launches.jsonl")).len() >= 2
+            })
+            .await,
+            "relaunch happened after restart"
+        );
+        let launches = read_jsonl(&log_dir.join("launches.jsonl"));
+        let second_argv: Vec<String> = launches[1]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            second_argv
+                .windows(2)
+                .any(|w| w == ["--conversation", CONV_ID]),
+            "relaunch must pass --conversation {CONV_ID}: {second_argv:?}"
+        );
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                read_jsonl(&log_dir.join("submitted.jsonl"))
+                    .iter()
+                    .any(|v| {
+                        v.as_str()
+                            .is_some_and(|s| s.contains("Carry on where you left off."))
+                    })
+            })
+            .await,
+            "restarted agy agent received and submitted the restart nudge"
+        );
+        assert_eq!(
+            rt2.pty_agents
+                .snapshot(&tid)
+                .and_then(|s| s.agent.provider_session_id)
+                .as_deref(),
+            Some(CONV_ID)
+        );
+        rt2.shutdown().await;
     }
 }

@@ -68,8 +68,8 @@ fn engine_session(engine_id: &str) -> EngineSession {
             resume_latest: &["--continue"],
             bypass: &["--dangerously-skip-permissions"],
             model: Some("--model"),
-            permission_mode: None,
-            effort: None,
+            permission_mode: Some("--mode"),
+            effort: Some("--effort"),
         },
         _ => EngineSession {
             mode: SessionMode::None,
@@ -153,10 +153,20 @@ pub fn session_argv(
     // Bypass is the bypass flag's alone: a mode key must never turn it on.
     let mode = s
         .permission_mode
-        .as_ref()
-        .filter(|m| *m != "bypassPermissions");
+        .as_deref()
+        .filter(|m| *m != "bypassPermissions")
+        .and_then(|m| match engine.id.as_str() {
+            // `agy --mode` accepts only accept-edits, auto, plan; default/dontAsk go via `--settings`.
+            "antigravity" => match m {
+                "acceptEdits" => Some("accept-edits"),
+                "auto" => Some("auto"),
+                "plan" => Some("plan"),
+                _ => None,
+            },
+            _ => Some(m),
+        });
     if let (Some(flag), Some(mode)) = (spec.permission_mode, mode) {
-        argv.extend([flag.to_string(), mode.clone()]);
+        argv.extend([flag.to_string(), mode.to_string()]);
     }
     if let (Some(flag), Some(effort)) = (spec.effort, &s.effort) {
         argv.extend([flag.to_string(), effort.clone()]);
@@ -188,5 +198,56 @@ mod tests {
             );
             assert!(!argv_for(engine_id, None).contains(&"--model".to_string()));
         }
+    }
+
+    #[test]
+    fn antigravity_maps_effort_and_supported_modes() {
+        let engine = resolve(&[], "antigravity");
+        let (argv, _) = session_argv(
+            &engine,
+            &PtyLaunchSession {
+                permission_mode: Some("acceptEdits".into()),
+                effort: Some("high".into()),
+                model: Some("gemini-4".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(
+            argv,
+            vec![
+                "--model",
+                "gemini-4",
+                "--mode",
+                "accept-edits",
+                "--effort",
+                "high"
+            ]
+        );
+
+        // `default` and `bypassPermissions` never pass `--mode` (agy rejects `--mode default`).
+        let (default_argv, _) = session_argv(
+            &engine,
+            &PtyLaunchSession {
+                permission_mode: Some("default".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(
+            !default_argv.contains(&"--mode".to_string()),
+            "{default_argv:?}"
+        );
+
+        let (bypass_argv, _) = session_argv(
+            &engine,
+            &PtyLaunchSession {
+                bypass: true,
+                permission_mode: Some("bypassPermissions".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(bypass_argv, vec!["--dangerously-skip-permissions"]);
     }
 }

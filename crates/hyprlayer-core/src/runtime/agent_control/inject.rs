@@ -230,3 +230,245 @@ pub fn codex_hook_args(ctl: &Path) -> Option<Vec<String>> {
 pub fn toml_literal(value: &str) -> Option<String> {
     (!value.contains(['\'', '\n', '\r'])).then(|| format!("'{value}'"))
 }
+
+/// Antigravity permission allow rules naming every read tool of the `hyprlayer` MCP server.
+pub fn antigravity_mcp_allow_rules() -> Vec<String> {
+    READ_TOOLS
+        .iter()
+        .map(|tool| format!("mcp({MCP_SERVER}/{tool})"))
+        .collect()
+}
+
+/// Antigravity's `.agents/mcp_config.json` for the `hyprlayer` stdio MCP server.
+pub fn antigravity_mcp_config(ctl: &Path, identity_env: &[(String, String)]) -> serde_json::Value {
+    let env: serde_json::Map<String, serde_json::Value> = mcp_env(identity_env)
+        .map(|(k, v)| (k.clone(), v.clone().into()))
+        .collect();
+    serde_json::json!({ "mcpServers": { MCP_SERVER: {
+        "command": ctl.to_string_lossy(),
+        "args": ["mcp"],
+        "env": env,
+    } } })
+}
+
+/// Antigravity's `.agents/hooks.json`: lifecycle hooks using `agy`'s camelCase hook contract.
+/// `PreToolUse` is omitted because `agy` requires an explicit permission `decision` on stdout and
+/// logs an error on empty `{}`; `PostToolUse`, `statusLine` and screen watching cover tool state.
+pub fn antigravity_hooks(ctl: &Path) -> serde_json::Value {
+    let ctl = quoted_antigravity_ctl(ctl);
+    let handler = |event: &str| {
+        serde_json::json!({
+            "type": "command",
+            "command": format!("{ctl} hook antigravity {event}"),
+            "timeout": HOOK_TIMEOUT_SECS,
+        })
+    };
+    serde_json::json!({
+        "hyprlayer": {
+            "SessionStart": [handler("SessionStart")],
+            "PreInvocation": [handler("PreInvocation")],
+            "PostToolUse": [{ "matcher": "*", "hooks": [handler("PostToolUse")] }],
+            "Stop": [handler("Stop")],
+        }
+    })
+}
+
+/// Antigravity's `--settings` JSON: wraps `statusLine` (preserving any user statusLine config),
+/// merges read-tool MCP allow rules with user permissions, and enforces non-bypass permission mode.
+pub fn antigravity_settings(
+    ctl: &Path,
+    home: &Path,
+    permission_mode: Option<&str>,
+    bypass: bool,
+) -> serde_json::Value {
+    let user_settings: Option<serde_json::Value> = std::fs::read(
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("settings.json"),
+    )
+    .ok()
+    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+
+    let user_sl = user_settings
+        .as_ref()
+        .and_then(|s| s.get("statusLine")?.as_object())
+        .filter(|sl| {
+            sl.get("enabled").and_then(serde_json::Value::as_bool) != Some(false)
+                && sl
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|c| !c.trim().is_empty())
+        });
+    let (stack_with_default, padding) = match user_sl {
+        Some(sl) => (
+            sl.get("stack_with_default")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            sl.get("padding")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+        ),
+        None => (true, 0),
+    };
+
+    let mut permissions = user_settings
+        .as_ref()
+        .and_then(|s| s.get("permissions")?.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mut allow: Vec<String> = permissions
+        .get("allow")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    for rule in antigravity_mcp_allow_rules() {
+        if !allow.iter().any(|existing| existing == &rule) {
+            allow.push(rule);
+        }
+    }
+    permissions.insert("allow".into(), serde_json::json!(allow));
+
+    let ctl = quoted_antigravity_ctl(ctl);
+    let mut obj = serde_json::Map::new();
+    obj.insert(
+        "statusLine".into(),
+        serde_json::json!({
+            "type": "command",
+            "command": format!("{ctl} statusline antigravity"),
+            "stack_with_default": stack_with_default,
+            "padding": padding,
+        }),
+    );
+    obj.insert("permissions".into(), serde_json::Value::Object(permissions));
+
+    if !bypass {
+        match permission_mode {
+            Some("default") => {
+                obj.insert("agentMode".into(), "".into());
+                obj.insert("toolPermission".into(), "request-review".into());
+            }
+            Some("dontAsk") => {
+                obj.insert("agentMode".into(), "".into());
+                obj.insert("toolPermission".into(), "strict".into());
+            }
+            Some("acceptEdits") => {
+                obj.insert("agentMode".into(), "accept-edits".into());
+            }
+            Some("auto") => {
+                obj.insert("agentMode".into(), "auto".into());
+            }
+            Some("plan") => {
+                obj.insert("agentMode".into(), "plan".into());
+            }
+            _ => {}
+        }
+    }
+    serde_json::Value::Object(obj)
+}
+
+/// Antigravity runs hook and statusLine commands via `sh -c` on Unix and `cmd /c` on Windows.
+fn quoted_antigravity_ctl(ctl: &Path) -> String {
+    let ctl = ctl.to_string_lossy();
+    if cfg!(windows) {
+        format!("\"{}\"", ctl.replace('"', "\"\""))
+    } else {
+        sh_quote(&ctl)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_settings_preserves_user_permissions_and_sets_mode() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg_dir = home.path().join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("settings.json"),
+            serde_json::json!({
+                "permissions": {
+                    "allow": ["command(git status)"],
+                    "deny": ["command(rm -rf /)"]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let s = antigravity_settings(
+            Path::new("/usr/bin/hyprlayer-server"),
+            home.path(),
+            Some("default"),
+            false,
+        );
+        assert_eq!(s["agentMode"], "");
+        assert_eq!(s["toolPermission"], "request-review");
+        assert_eq!(s["statusLine"]["stack_with_default"], true);
+        let allow = s["permissions"]["allow"].as_array().unwrap();
+        assert!(allow.iter().any(|v| v == "command(git status)"));
+        assert!(allow.iter().any(|v| v == "mcp(hyprlayer/whoami)"));
+        assert_eq!(
+            s["permissions"]["deny"],
+            serde_json::json!(["command(rm -rf /)"])
+        );
+
+        // When user has an enabled custom statusLine, preserve their stack_with_default=false.
+        std::fs::write(
+            cfg_dir.join("settings.json"),
+            serde_json::json!({
+                "statusLine": { "type": "command", "command": "~/my-sl.sh", "padding": 1 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let s2 = antigravity_settings(
+            Path::new("/usr/bin/hyprlayer-server"),
+            home.path(),
+            Some("bypassPermissions"),
+            true,
+        );
+        assert_eq!(s2["statusLine"]["stack_with_default"], false);
+        assert_eq!(s2["statusLine"]["padding"], 1);
+        assert!(s2.get("agentMode").is_none());
+    }
+
+    #[test]
+    fn antigravity_hooks_and_mcp_match_agy_schemas() {
+        let ctl = Path::new("/opt/hyprlayer-server");
+        let hooks = antigravity_hooks(ctl);
+        assert!(hooks["hyprlayer"]["SessionStart"].is_array());
+        assert!(hooks["hyprlayer"]["PreInvocation"].is_array());
+        assert_eq!(hooks["hyprlayer"]["PostToolUse"][0]["matcher"], "*");
+        assert!(hooks["hyprlayer"]["Stop"].is_array());
+        assert!(hooks["hyprlayer"].get("PreToolUse").is_none());
+
+        let env = vec![
+            ("HYPRLAYER_CTL".into(), "/opt/hyprlayer-server".into()),
+            ("HYPRLAYER_AGENT_TOKEN".into(), "tok".into()),
+            ("HYPRLAYER_SOCKET".into(), "/tmp/h.sock".into()),
+        ];
+        let mcp = antigravity_mcp_config(ctl, &env);
+        assert_eq!(
+            mcp["mcpServers"]["hyprlayer"]["command"],
+            "/opt/hyprlayer-server"
+        );
+        assert_eq!(
+            mcp["mcpServers"]["hyprlayer"]["args"],
+            serde_json::json!(["mcp"])
+        );
+        assert_eq!(
+            mcp["mcpServers"]["hyprlayer"]["env"]["HYPRLAYER_AGENT_TOKEN"],
+            "tok"
+        );
+        assert!(mcp["mcpServers"]["hyprlayer"]["env"]
+            .get("HYPRLAYER_CTL")
+            .is_none());
+    }
+}

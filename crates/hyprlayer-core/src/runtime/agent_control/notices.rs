@@ -288,7 +288,9 @@ pub(crate) fn on_pty_signal(
         return;
     };
     let asked = !asking(before) && asking(now.agent.state);
-    let ended = signal.event == "Stop" && now.agent.state == PtyAgentState::Idle;
+    let ended = signal.event == "Stop"
+        && before != PtyAgentState::Idle
+        && now.agent.state == PtyAgentState::Idle;
     if !(asked || ended) || (ended && rt.child_notices.awaited(terminal_id, link.parent.id())) {
         return;
     }

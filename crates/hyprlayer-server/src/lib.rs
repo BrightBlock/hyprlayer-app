@@ -44,6 +44,7 @@ use events::Clients;
 use hook::HookEngine;
 use logging::RepeatGate;
 use outbound::Outbound;
+use statusline::StatuslineEngine;
 use streams::StreamRegistry;
 use transport::{
     encode_answer, encode_control, label, parse_control, reject_undecodable, undecodable_id,
@@ -54,7 +55,7 @@ use transport::{
 /// standalone server must land on the same profile (ADR-0009).
 pub const APP_IDENTIFIER: &str = "ai.brightblock.hyprlayer";
 
-const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|stop [--when-idle]|logs|--version|hook <claude|codex> [event]|lead-guard <checkout> [--codex]|statusline claude|ctl <verb>|mcp [--read-only]]";
+const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|stop [--when-idle]|logs|--version|hook <claude|codex|antigravity> [event]|lead-guard <checkout> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
 const STOP_POLLS: u32 = 100;
 /// How much of each log file `logs` prints.
 const LOGS_TAIL_BYTES: u64 = 64 * 1024;
@@ -89,8 +90,8 @@ pub enum Command {
         checkout: String,
         codex: bool,
     },
-    /// claude's statusLine for a hooked PTY: reports, then runs the user's own.
-    Statusline,
+    /// claude or antigravity statusLine for a hooked PTY: reports, then runs the user's own.
+    Statusline(StatuslineEngine),
     /// An agent's command line into the runtime; the verb and its arguments follow.
     Ctl(Vec<String>),
     /// The `hyprlayer` MCP server over stdio; `--read-only` lists only the read tools.
@@ -117,7 +118,9 @@ impl Command {
             Some("hook") => {
                 let engine = args.next();
                 let Some(engine) = engine.as_deref().and_then(HookEngine::parse) else {
-                    return Err(format!("hook needs an engine: claude or codex\n{USAGE}"));
+                    return Err(format!(
+                        "hook needs an engine: claude, codex or antigravity\n{USAGE}"
+                    ));
                 };
                 Command::Hook(engine, args.next())
             }
@@ -132,10 +135,15 @@ impl Command {
                 };
                 Command::LeadGuard { checkout, codex }
             }
-            Some("statusline") => match args.next().as_deref() {
-                Some("claude") => Command::Statusline,
-                _ => return Err(format!("statusline needs an engine: claude\n{USAGE}")),
-            },
+            Some("statusline") => {
+                let engine = args.next();
+                let Some(engine) = engine.as_deref().and_then(StatuslineEngine::parse) else {
+                    return Err(format!(
+                        "statusline needs an engine: claude or antigravity\n{USAGE}"
+                    ));
+                };
+                Command::Statusline(engine)
+            }
             Some("ctl") => return Ok(Command::Ctl(args.collect())),
             Some("mcp") => match args.next().as_deref() {
                 None => Command::Mcp { read_only: false },
@@ -184,7 +192,7 @@ pub async fn run(command: Command) -> i32 {
         }
         Command::Hook(engine, event) => hook::run_hook(engine, event).await,
         Command::LeadGuard { checkout, codex } => hook::run_lead_guard(&checkout, codex).await,
-        Command::Statusline => statusline::run_statusline().await,
+        Command::Statusline(engine) => statusline::run_statusline(engine).await,
         Command::Ctl(args) => ctl::run(args).await,
         Command::Mcp { read_only } => mcp::run(read_only).await,
     }
@@ -1103,6 +1111,18 @@ mod tests {
         assert!(parse(&["lead-guard", "/p", "--claude"])
             .unwrap_err()
             .contains(USAGE));
+        assert_eq!(
+            parse(&["hook", "antigravity", "Stop"]),
+            Ok(Command::Hook(HookEngine::Antigravity, Some("Stop".into())))
+        );
+        assert_eq!(
+            parse(&["statusline", "claude"]),
+            Ok(Command::Statusline(StatuslineEngine::Claude))
+        );
+        assert_eq!(
+            parse(&["statusline", "antigravity"]),
+            Ok(Command::Statusline(StatuslineEngine::Antigravity))
+        );
     }
 
     // The same hermetic shape as crates/hyprlayer-core/tests/headless_runtime.rs:

@@ -1,4 +1,4 @@
-//! `hyprlayer-server hook <engine> [Event]`: a claude or codex hook that reports one signal and gets out of the way.
+//! `hyprlayer-server hook <engine> [Event]`: a claude, codex or antigravity hook that reports one signal and gets out of the way.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -27,6 +27,7 @@ const ALLOW_SWITCH: &str =
 pub enum HookEngine {
     Claude,
     Codex,
+    Antigravity,
 }
 
 impl HookEngine {
@@ -34,6 +35,7 @@ impl HookEngine {
         match s {
             "claude" => Some(HookEngine::Claude),
             "codex" => Some(HookEngine::Codex),
+            "antigravity" => Some(HookEngine::Antigravity),
             _ => None,
         }
     }
@@ -42,9 +44,9 @@ impl HookEngine {
 /// Never logs, and exits 0 unless `WorktreeCreate` can make no worktree at all: a failing hook
 /// would surface in the agent's TUI.
 pub async fn run_hook(engine: HookEngine, event: Option<String>) -> i32 {
-    // codex parses stdout as JSON after exit 0; a closed stdout must not panic.
+    // codex and antigravity parse stdout as JSON after exit 0; a closed stdout must not panic.
     let ack = || {
-        if engine == HookEngine::Codex {
+        if matches!(engine, HookEngine::Codex | HookEngine::Antigravity) {
             let _ = writeln!(std::io::stdout(), "{{}}");
         }
     };
@@ -240,6 +242,9 @@ pub(crate) fn read_stdin() -> Option<Vec<u8>> {
 
 /// The fields the fold reads, cut to size; `None` for a payload that isn't a JSON object.
 fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSignal> {
+    if engine == HookEngine::Antigravity {
+        return trim_antigravity(raw, event);
+    }
     let payload: Value = serde_json::from_slice(raw).ok()?;
     let payload = payload.as_object()?;
     let text = |key: &str| payload.get(key)?.as_str().map(str::to_string);
@@ -283,6 +288,163 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
         transcript_path: text("transcript_path").filter(|_| engine == HookEngine::Codex),
         written_paths: written_paths(payload),
     })
+}
+
+fn trim_antigravity(raw: &[u8], event: Option<String>) -> Option<AgentSignal> {
+    let payload: Value = serde_json::from_slice(raw).ok()?;
+    let payload = payload.as_object()?;
+    let text = |key: &str| {
+        payload
+            .get(key)?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let hook_event = event.or_else(|| text("hookEventName"))?;
+    let session_id = text("conversationId");
+    let model = text("modelName");
+    let cwd = text("cwd");
+
+    match hook_event.as_str() {
+        "SessionStart" => Some(AgentSignal {
+            event: "SessionStart".into(),
+            session_id,
+            model,
+            ..Default::default()
+        }),
+        "PreInvocation" => {
+            // Fires before every model call in a turn; only the first starts the turn.
+            if payload
+                .get("invocationNum")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0)
+            {
+                return None;
+            }
+            Some(AgentSignal {
+                event: "UserPromptSubmit".into(),
+                session_id,
+                model,
+                prompt: text("lastUserInput").map(|p| truncate(p, PROMPT_BYTES)),
+                ..Default::default()
+            })
+        }
+        "PreToolUse" | "PostToolUse" => {
+            let call = payload.get("toolCall");
+            let raw_name = call.and_then(|c| c.get("name")?.as_str());
+            let tool_name = raw_name.map(|name| match name {
+                "ask_question" => "AskUserQuestion".to_string(),
+                other => other.to_string(),
+            });
+            let args = call.and_then(|c| c.get("args"));
+            let tool_target = args.and_then(|input| {
+                [
+                    "CommandLine",
+                    "command",
+                    "Path",
+                    "TargetFile",
+                    "file_path",
+                    "Query",
+                    "query",
+                    "Url",
+                    "url",
+                    "pattern",
+                ]
+                .iter()
+                .find_map(|key| input.get(key)?.as_str())
+                .map(|target| target.chars().take(TOOL_TARGET_CHARS).collect())
+            });
+            let written_paths = antigravity_written_paths(raw_name, args, cwd.as_deref());
+            Some(AgentSignal {
+                event: hook_event,
+                session_id,
+                model,
+                tool_name,
+                tool_target,
+                written_paths,
+                ..Default::default()
+            })
+        }
+        "Stop" => {
+            let reason_kind = text("terminationReason");
+            let (mapped_event, reason, last_assistant_message) = match reason_kind.as_deref() {
+                Some("USER_CANCELED") => ("Interrupt".into(), None, None),
+                Some("ERROR") => {
+                    let err = text("error").and_then(|e| {
+                        e.lines()
+                            .next()
+                            .map(|l| l.trim().chars().take(TOOL_TARGET_CHARS).collect())
+                    });
+                    ("StopFailure".into(), err, None)
+                }
+                _ => {
+                    let reply = antigravity_last_reply(
+                        text("transcriptPath").as_deref(),
+                        session_id.as_deref(),
+                    )
+                    .map(|m| truncate(m, LAST_REPLY_BYTES));
+                    ("Stop".into(), None, reply)
+                }
+            };
+            Some(AgentSignal {
+                event: mapped_event,
+                session_id,
+                model,
+                reason,
+                last_assistant_message,
+                ..Default::default()
+            })
+        }
+        _ => None,
+    }
+}
+
+fn antigravity_last_reply(
+    transcript_path: Option<&str>,
+    conversation_id: Option<&str>,
+) -> Option<String> {
+    use hyprlayer_core::runtime::agent_control::antigravity::{
+        brain_transcript_path, last_reply_from_transcript,
+    };
+
+    if let Some(path) = transcript_path.map(Path::new) {
+        if let Some(reply) = last_reply_from_transcript(path) {
+            return Some(reply);
+        }
+    }
+    let home = dirs::home_dir()?;
+    let conv_id = conversation_id?;
+    last_reply_from_transcript(&brain_transcript_path(&home, conv_id))
+}
+
+fn antigravity_written_paths(
+    tool_name: Option<&str>,
+    args: Option<&Value>,
+    cwd: Option<&str>,
+) -> Vec<String> {
+    let Some(
+        "write_file"
+        | "edit_file"
+        | "write_to_file"
+        | "replace_file_content"
+        | "multi_replace_file_content",
+    ) = tool_name
+    else {
+        return Vec::new();
+    };
+    let Some(args) = args else {
+        return Vec::new();
+    };
+    let cwd = cwd.map(Path::new);
+    ["Path", "TargetFile", "file_path"]
+        .iter()
+        .filter_map(|key| args.get(key)?.as_str())
+        .filter_map(|p| match cwd {
+            Some(cwd) => Some(cwd.join(p).to_string_lossy().into_owned()),
+            None if Path::new(p).is_absolute() => Some(p.to_string()),
+            None => None,
+        })
+        .collect()
 }
 
 fn written_paths(payload: &serde_json::Map<String, Value>) -> Vec<String> {
@@ -1960,5 +2122,123 @@ mod tests {
             .is_some());
         let read = serde_json::json!({ "tool_name": "Bash", "cwd": p.repo, "tool_input": { "command": "rg -n 'a > b' src 2>/dev/null" } });
         assert_eq!(strict.refusal(read.to_string().as_bytes(), false), None);
+    }
+
+    #[test]
+    fn antigravity_hooks_fold_camel_case_payloads_and_read_last_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("transcript.jsonl");
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"hello"}"#,
+                "\n",
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"done!"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let start = serde_json::json!({
+            "conversationId": "conv-1",
+            "modelName": "gemini-4-neon-high",
+            "hookEventName": "SessionStart",
+        });
+        let sig = trim(
+            start.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("SessionStart".into()),
+        )
+        .unwrap();
+        assert_eq!(sig.event, "SessionStart");
+        assert_eq!(sig.session_id.as_deref(), Some("conv-1"));
+        assert_eq!(sig.model.as_deref(), Some("gemini-4-neon-high"));
+
+        let first_inv = serde_json::json!({
+            "conversationId": "conv-1",
+            "invocationNum": 0,
+            "lastUserInput": "Fix the build",
+            "hookEventName": "PreInvocation",
+        });
+        let sig = trim(
+            first_inv.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("PreInvocation".into()),
+        )
+        .unwrap();
+        assert_eq!(sig.event, "UserPromptSubmit");
+        assert_eq!(sig.prompt.as_deref(), Some("Fix the build"));
+
+        let second_inv = serde_json::json!({
+            "conversationId": "conv-1",
+            "invocationNum": 2,
+            "hookEventName": "PreInvocation",
+        });
+        assert!(trim(
+            second_inv.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("PreInvocation".into()),
+        )
+        .is_none());
+
+        let post = serde_json::json!({
+            "conversationId": "conv-1",
+            "cwd": "/ws",
+            "toolCall": {
+                "id": "t1",
+                "name": "edit_file",
+                "args": { "Path": "src/main.rs" }
+            },
+        });
+        let sig = trim(
+            post.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("PostToolUse".into()),
+        )
+        .unwrap();
+        assert_eq!(sig.event, "PostToolUse");
+        assert_eq!(sig.tool_name.as_deref(), Some("edit_file"));
+        assert_eq!(sig.tool_target.as_deref(), Some("src/main.rs"));
+        assert_eq!(sig.written_paths, vec!["/ws/src/main.rs".to_string()]);
+
+        let stop = serde_json::json!({
+            "conversationId": "conv-1",
+            "terminationReason": "NO_TOOL_CALL",
+            "transcriptPath": transcript,
+        });
+        let sig = trim(
+            stop.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("Stop".into()),
+        )
+        .unwrap();
+        assert_eq!(sig.event, "Stop");
+        assert_eq!(sig.last_assistant_message.as_deref(), Some("done!"));
+
+        let cancel = serde_json::json!({
+            "conversationId": "conv-1",
+            "terminationReason": "USER_CANCELED",
+        });
+        let sig = trim(
+            cancel.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("Stop".into()),
+        )
+        .unwrap();
+        assert_eq!(sig.event, "Interrupt");
+
+        let err = serde_json::json!({
+            "conversationId": "conv-1",
+            "terminationReason": "ERROR",
+            "error": "rate limit\ndetails",
+        });
+        let sig = trim(
+            err.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("Stop".into()),
+        )
+        .unwrap();
+        assert_eq!(sig.event, "StopFailure");
+        assert_eq!(sig.reason.as_deref(), Some("rate limit"));
     }
 }

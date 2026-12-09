@@ -1,6 +1,6 @@
 //! Caller identity and the control-level policy for agents that call back into the runtime.
 
-pub(crate) mod antigravity;
+pub mod antigravity;
 pub(crate) mod codex_remote;
 mod commit_sandbox;
 mod commit_signing;
