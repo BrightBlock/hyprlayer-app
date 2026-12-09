@@ -1,0 +1,385 @@
+use std::time::Instant;
+
+use gpui::Context;
+use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_core::{RuntimeEvent, SessionEvent, SessionState};
+use hyprlayer_models::ThoughtsIndexUpdateKind;
+use hyprlayer_proto::WireError;
+use hyprlayer_server::streams::SessionFrame;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use super::super::store::{self, Ctx, Link};
+use super::super::written;
+use super::effects::received;
+use super::{
+    mint, now_ms, FrameApplied, Msg, Opened, SessionModel, SessionNotice, StreamGuard, FRAME_BATCH,
+};
+use crate::connection::Notice;
+use crate::navigation::toast::Tone;
+
+fn frame_event(frame: &SessionFrame) -> &SessionEvent {
+    match frame {
+        SessionFrame::Bare(event) => event,
+        SessionFrame::Item(item) => &item.event,
+    }
+}
+
+impl SessionModel {
+    pub(super) fn notice(&mut self, notice: &Notice, cx: &mut Context<Self>) {
+        match notice {
+            // A dropped connection ends every stream without an `Exited`.
+            Notice::Connected => {
+                self.tail_reads = true;
+                if self.entry.is_some() {
+                    self.liveness(Msg::Reattach, cx);
+                } else if self.meta.is_some() {
+                    // The open read failed, or the link dropped under it.
+                    self.read_open(cx);
+                }
+            }
+            Notice::Runtime(event) => self.runtime(event, cx),
+            Notice::Lost | Notice::EventsMissed => {}
+        }
+    }
+
+    /// A session resumed by someone else while this tab was detached (a server restart's wake
+    /// lands just after the reconnect's own check): attach to it, as that check would have.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let detached = self
+            .entry
+            .as_ref()
+            .is_some_and(|e| e.link == Link::Detached);
+        if !detached || self.following {
+            return;
+        }
+        self.following = true;
+        self.liveness(Msg::Followed, cx);
+    }
+
+    fn runtime(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        match event {
+            RuntimeEvent::SessionRevised {
+                session_id,
+                rev,
+                turns,
+                author,
+                working,
+                ..
+            } if *session_id == self.id => {
+                self.step(cx, |e, ctx| {
+                    store::revised(e, *rev, turns, author.as_ref(), *working, ctx)
+                });
+                if *working {
+                    self.follow(cx);
+                }
+            }
+            RuntimeEvent::SessionReset {
+                session_id, rev, ..
+            } if *session_id == self.id => self.step(cx, |e, ctx| store::reset(e, *rev, ctx)),
+            RuntimeEvent::SessionViewers {
+                session_id,
+                viewers,
+            } if *session_id == self.id => {
+                self.viewers.heard(viewers);
+                self.structural_rev += 1;
+                cx.notify();
+            }
+            RuntimeEvent::SessionLifecycle {
+                session_id, state, ..
+            } if *session_id == self.id => {
+                if !is_terminal(*state) {
+                    self.follow(cx);
+                }
+                if self.synced(cx) {
+                    self.step(cx, |e, ctx| store::lifecycle(e, *state, ctx));
+                }
+            }
+            RuntimeEvent::ThoughtsIndexUpdated { update, ids } => match update {
+                ThoughtsIndexUpdateKind::Updated => {
+                    if let Some(ws) = self.credited() {
+                        written::record(ids, &ws, cx);
+                    }
+                }
+                ThoughtsIndexUpdateKind::Removed => written::forget(ids, cx),
+                ThoughtsIndexUpdateKind::Rescanned => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Lifecycle edge observers (`Composer`'s turn clock, `Ready`) transition on: a frame burst
+    /// flushes whenever this changes so no turn start, wait or end is coalesced away.
+    fn phase_key(&self) -> Option<(SessionState, bool, bool)> {
+        self.entry.as_ref().map(|e| {
+            (
+                e.view.state,
+                store::is_busy(&e.view),
+                store::is_working(&e.view),
+            )
+        })
+    }
+
+    /// Handles `first`, then drains consecutive queued `Frame`s up to `FRAME_BATCH` while the
+    /// lifecycle edge holds, settling acks, unsent persistence and notifications once for the
+    /// batch. A batch containing only in-place `PartialText` appends bumps `stream_rev` alone,
+    /// letting observers skip structural rebuilds. A peeked non-frame message is returned for the
+    /// next update.
+    pub(super) fn drain_batch(
+        &mut self,
+        first: Msg,
+        rx: &mut UnboundedReceiver<Msg>,
+        cx: &mut Context<Self>,
+    ) -> Option<Msg> {
+        let Msg::Frame(epoch, frame) = first else {
+            self.handle(first, cx);
+            return None;
+        };
+        let before = self.phase_key();
+        let (mut any_stream, mut any_structural) = (false, false);
+        let mut record = |res: FrameApplied| match res {
+            FrameApplied::Ignored => {}
+            FrameApplied::Stream => any_stream = true,
+            FrameApplied::Structural => any_structural = true,
+        };
+        record(self.apply_frame(epoch, frame, cx));
+        let mut next_non_frame = None;
+        if self.phase_key() == before {
+            for _ in 1..FRAME_BATCH {
+                let Ok(next) = rx.try_recv() else {
+                    break;
+                };
+                match next {
+                    Msg::Frame(epoch, frame) => {
+                        record(self.apply_frame(epoch, frame, cx));
+                        if self.phase_key() != before {
+                            break;
+                        }
+                    }
+                    other => {
+                        next_non_frame = Some(other);
+                        break;
+                    }
+                }
+            }
+        }
+        if any_structural {
+            self.structural_rev += 1;
+            self.finish_step(cx);
+        } else if any_stream {
+            self.stream_rev += 1;
+            if self
+                .entry
+                .as_ref()
+                .is_some_and(|e| store::is_working(&e.view))
+            {
+                self.worked_at = Some(Instant::now());
+            }
+            cx.notify();
+        }
+        next_non_frame
+    }
+
+    fn apply_frame(
+        &mut self,
+        epoch: u64,
+        frame: SessionFrame,
+        cx: &mut Context<Self>,
+    ) -> FrameApplied {
+        if epoch != self.epoch {
+            return FrameApplied::Ignored;
+        }
+        let partial = match frame_event(&frame) {
+            SessionEvent::PartialText { text, parent_id } => {
+                Some(!text.is_empty() && parent_id.as_deref().is_none_or(str::is_empty))
+            }
+            _ => None,
+        };
+        let before = self.entry.as_ref().map(StreamGuard::of);
+        let effects = {
+            let Some(entry) = self.entry.as_mut() else {
+                return FrameApplied::Ignored;
+            };
+            let ctx = Ctx {
+                now: now_ms(),
+                self_id: Some(&self.self_id),
+                mint: &mint,
+            };
+            store::dispatch(entry, frame, &ctx)
+        };
+        let effects_empty = effects.is_empty();
+        self.run(effects, cx);
+        let after = self.entry.as_ref().map(StreamGuard::of);
+        match (partial, effects_empty, before) {
+            (Some(true), true, Some(b)) if b.open_assistant.is_some() && Some(b) == after => {
+                FrameApplied::Stream
+            }
+            (Some(false), true, Some(b)) if Some(b) == after => FrameApplied::Ignored,
+            _ => FrameApplied::Structural,
+        }
+    }
+
+    pub(super) fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        match msg {
+            Msg::Opened(result) => self.opened(result, cx),
+            Msg::Read(purpose, Ok(fetched)) => {
+                self.step(cx, |e, ctx| store::read_landed(e, purpose, fetched, ctx))
+            }
+            Msg::Read(purpose, Err(error)) => {
+                self.step(cx, |e, ctx| store::read_failed(e, purpose, error, ctx))
+            }
+            Msg::Attached(_, Ok((attach, stream_id, mut events, client))) => {
+                if self.entry.is_none() {
+                    return;
+                }
+                let (replayed, drained) = received(&mut events);
+                self.pump(client, stream_id, events, drained);
+                self.step(cx, |e, ctx| store::attached(e, attach, replayed, ctx));
+            }
+            Msg::Attached(attempt, Err(error)) => {
+                self.step(cx, |e, ctx| store::attach_failed(e, error, attempt, ctx))
+            }
+            Msg::Restarted(resend, Ok((attach, stream_id, mut events, client))) => {
+                if self.entry.is_none() {
+                    return;
+                }
+                let (replayed, drained) = received(&mut events);
+                self.pump(client, stream_id, events, drained);
+                self.step(cx, |e, ctx| store::restarted(e, attach, replayed, ctx));
+                if let Some(message) = resend {
+                    self.step(cx, |e, ctx| store::send_message(e, message, false, ctx));
+                }
+            }
+            // Not attempt 1: a failed restart or rewind leaves the session idle rather than resuming it.
+            Msg::Restarted(_, Err(error)) | Msg::Rewound(_, Err(error)) => {
+                self.step(cx, |e, ctx| store::attach_failed(e, error, 0, ctx))
+            }
+            Msg::Rewound(user_turn, Ok((live_rewound, stream_id, mut events, client))) => {
+                if self.entry.is_none() {
+                    return;
+                }
+                if !live_rewound {
+                    cx.emit(SessionNotice::Toast {
+                        title: "Rewound the transcript only",
+                        body: "The agent still remembers the removed turns. Its memory couldn't be truncated in place.".into(),
+                        tone: Tone::Warn,
+                    });
+                }
+                let (replayed, drained) = received(&mut events);
+                self.pump(client, stream_id, events, drained);
+                self.step(cx, |e, ctx| {
+                    store::rewound(e, user_turn, live_rewound, replayed, ctx)
+                });
+            }
+            Msg::Frame(epoch, frame) if epoch == self.epoch => {
+                self.step(cx, |e, ctx| store::dispatch(e, frame, ctx))
+            }
+            Msg::Ended(epoch) if epoch == self.epoch => {
+                log::info!("session {}'s stream ended before it exited", self.id);
+                self.stream = None;
+                self.step(cx, |e, _| {
+                    store::stream_lost(e);
+                    Vec::new()
+                });
+            }
+            Msg::Frame(..) | Msg::Ended(_) => {}
+            Msg::Page(Ok(page)) => self.step(cx, |e, ctx| store::pull_page(e, page, ctx)),
+            Msg::Page(Err(error)) => self.step(cx, |e, ctx| store::pull_failed(e, error, ctx)),
+            Msg::Sent(send, result) => self.sent(send, result, cx),
+            Msg::Answered(_, _, Ok(())) => {}
+            Msg::Answered(undo, title, Err(error)) => {
+                cx.emit(SessionNotice::Toast {
+                    title,
+                    body: error.message.clone(),
+                    tone: Tone::Bad,
+                });
+                self.fail(error);
+                self.step(cx, |e, ctx| {
+                    store::reopen_ask(e, undo, ctx);
+                    Vec::new()
+                });
+            }
+            Msg::Cancelled(id, withdrawn) => self.step(cx, |e, _| {
+                store::cancelled(e, &id, withdrawn);
+                Vec::new()
+            }),
+            Msg::Withdrawn(taken) => self.step(cx, |e, ctx| store::withdrawn(e, &taken, ctx)),
+            Msg::StopDue => self.step(cx, store::stop_check),
+            Msg::Reload(Ok(live)) => self.step(cx, |e, _| store::reload(e, live)),
+            Msg::Reload(Err(error)) => self.step(cx, |e, ctx| store::reload_failed(e, error, ctx)),
+            Msg::Reattach(Ok(live)) => self.step(cx, |e, _| store::resync(e, live, true)),
+            Msg::Followed(result) => {
+                self.following = false;
+                match result {
+                    Ok(true) => self.step(cx, |e, _| store::follow(e)),
+                    Ok(false) => {}
+                    Err(error) => log::warn!(
+                        "checking whether {} runs again failed: {}",
+                        self.id,
+                        error.message
+                    ),
+                }
+            }
+            Msg::Reattach(Err(error)) => {
+                log::warn!(
+                    "reattaching {} after a reconnect failed: {}",
+                    self.id,
+                    error.message
+                )
+            }
+            Msg::RetryDue(retry) if retry == self.retry => self.step(cx, store::retry_due),
+            Msg::RetryDue(_) => {}
+            Msg::Unflash(device) => self.step(cx, |e, _| {
+                store::unflash(e, &device);
+                Vec::new()
+            }),
+            Msg::AuthChecked(check, result) => self.auth_checked(check, result, cx),
+            Msg::AuthDue(check) if check == self.auth_check => {
+                self.auth_polling = false;
+                self.watch_auth(cx);
+            }
+            Msg::AuthDue(_) => {}
+        }
+    }
+
+    pub(super) fn opened(&mut self, result: Result<Opened, WireError>, cx: &mut Context<Self>) {
+        let Some(mut meta) = self.meta.take() else {
+            return;
+        };
+        let opened = match result {
+            Ok(opened) => opened,
+            Err(error) => {
+                log::error!("restoring {} failed: {}", self.id, error.message);
+                self.fail(error);
+                self.meta = Some(meta);
+                self.structural_rev += 1;
+                cx.notify();
+                return;
+            }
+        };
+        self.error = None;
+        if opened.tail_refused {
+            self.tail_reads = false;
+        }
+        // A pick of the session's own: it relaunches in the mode it last asked for.
+        if opened.live {
+            meta.permission_mode = opened.requested;
+        }
+        let ctx = Ctx {
+            now: now_ms(),
+            self_id: Some(&self.self_id),
+            mint: &mint,
+        };
+        let (entry, effects) = store::restore(meta, &opened.read, opened.live, &ctx);
+        self.entry = Some(entry);
+        self.watch.update(cx, |w, _| w.schedule());
+        self.run(effects, cx);
+        self.keep_unsent(cx);
+        self.structural_rev += 1;
+        cx.notify();
+    }
+
+    pub(super) fn fail(&mut self, error: WireError) {
+        log::warn!("session {}: {}: {}", self.id, error.code, error.message);
+        self.error = Some(error.into());
+    }
+}
