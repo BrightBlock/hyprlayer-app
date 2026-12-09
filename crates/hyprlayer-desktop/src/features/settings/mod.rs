@@ -19,7 +19,7 @@ mod models;
 mod notifications;
 pub mod reauth;
 mod storage;
-pub mod store;
+pub use crate::settings_store as store;
 pub mod ui;
 pub mod updates;
 
@@ -59,28 +59,7 @@ pub const DEFAULT_HARNESSES: [(&str, &str); 4] = [
     ("ollama", "Ollama"),
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Section {
-    #[default]
-    General,
-    Appearance,
-    Keyboard,
-    Notifications,
-    Harnesses,
-    Lead,
-    AgentControl,
-    Goals,
-    /// Advanced held the multiplexer before it became CLI agents.
-    #[serde(alias = "advanced")]
-    CliAgents,
-    Git,
-    Storage,
-    Servers,
-    /// Shown as Tools.
-    Binaries,
-    About,
-}
+pub use crate::navigation::SettingsSection as Section;
 
 impl Section {
     /// `SettingsPageHeading`: the page's title and its one-line description.

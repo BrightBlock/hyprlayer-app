@@ -31,14 +31,7 @@ pub fn status(u: &Updates) -> String {
 
 /// On stable while this build is newer than stable: it stays until stable passes it.
 pub fn ahead(u: &Updates) -> Option<String> {
-    let current = &u.cfg.current;
-    let stable = u
-        .latest_stable
-        .as_ref()
-        .filter(|s| u.channel == ReleaseChannel::Stable && s.cmp_precedence(current).is_lt())?;
-    Some(format!(
-        "Stable is {stable}. You’ll move to stable at the first stable release above {current}. Nothing was uninstalled."
-    ))
+    u.ahead()
 }
 
 /// An AUR install's channel is its package; switching is a package swap.

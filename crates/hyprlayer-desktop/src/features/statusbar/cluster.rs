@@ -43,7 +43,7 @@ use crate::features::goals::permission_label;
 use crate::features::session::composer::{Composer, LaunchFor};
 use crate::features::session::tab::SessionTab;
 use crate::features::session_extras::pty;
-use crate::features::settings::Section;
+use crate::navigation::SettingsSection as Section;
 use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::services::Services;

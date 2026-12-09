@@ -24,9 +24,9 @@ use crate::catalog;
 use crate::connection::Connection;
 use crate::error::UiError;
 use crate::events::{self, Topic};
-use crate::features::settings::store::Settings;
 use crate::io::Io;
 use crate::query::{fetch, sign_in_stale, Fetch, Query};
+use crate::settings_store::Settings;
 
 #[derive(Default)]
 struct SharedCache {

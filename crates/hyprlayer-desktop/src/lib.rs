@@ -27,6 +27,7 @@ pub mod persist;
 pub mod query;
 pub mod relaunch;
 pub mod services;
+pub mod settings_store;
 pub mod shell;
 pub mod single_instance;
 pub mod state;

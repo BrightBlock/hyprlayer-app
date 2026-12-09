@@ -146,7 +146,7 @@ impl Scripts {
 struct LeadCard {
     leads: Entity<Query<(), Vec<LeadView>>>,
     /// The writer of `lead.projects`, the same one the Settings page used.
-    store: Entity<crate::features::settings::store::Settings>,
+    store: Entity<crate::settings_store::Settings>,
     save: Save,
 }
 

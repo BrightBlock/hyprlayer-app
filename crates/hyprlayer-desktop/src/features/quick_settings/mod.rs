@@ -35,12 +35,12 @@ use crate::connection::{Connection, Status};
 use crate::error::error_note;
 use crate::events::Topic;
 use crate::features::hosts::domain::{server_rows, RowState};
-use crate::features::settings::store::Settings;
 use crate::features::settings::DEFAULT_HARNESSES;
 use crate::io::Io;
 use crate::keymap::{self, Dismiss, NavSettings, OpenSettings};
 use crate::navigation::{Navigation, Overlay};
 use crate::query::{fetch, Query};
+use crate::settings_store::Settings;
 use crate::state::Toggles;
 
 pub use links::{register, Destination};

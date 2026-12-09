@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use hyprlayer_client::client_identity::{self, ClientIdentity};
 use hyprlayer_client::editors::EditorTarget;
@@ -9,10 +10,37 @@ use hyprlayer_client::hosts::{self, Target};
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::{Ssh, SshSetup};
 use hyprlayer_client::update::UpdateConfig;
+use hyprlayer_core::runtime::release_notes::parse as parse_release_notes;
 use hyprlayer_core::system::{self, FullDiskAccess};
+use hyprlayer_models::ReleaseNotes;
 use hyprlayer_server::APP_IDENTIFIER;
 
-use crate::features::tour::release_notes::Release;
+/// The product version the tour and updater compare against, as the webview's `getVersion()`.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+static BUNDLED_NOTES: LazyLock<Option<ReleaseNotes>> = LazyLock::new(|| {
+    parse_release_notes(include_str!("../../../changelog.json"))
+        .ok()?
+        .into_iter()
+        .find(|e| e.version == APP_VERSION)
+});
+
+/// The running build's version and its changelog entry. `main` takes the bundled one; a test
+/// brings its own, so What's New never depends on this crate's version having an entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub notes: Option<ReleaseNotes>,
+}
+
+impl Release {
+    pub fn bundled() -> Self {
+        Self {
+            version: APP_VERSION.to_string(),
+            notes: BUNDLED_NOTES.clone(),
+        }
+    }
+}
 
 /// A packaged build is the release app, on its profile. Any other build shares the Tauri dev
 /// app's, so both dev clients share one profile (ADR-0013), unless `HYPRLAYER_DESKTOP_IDENTIFIER`

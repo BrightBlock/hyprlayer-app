@@ -6,7 +6,7 @@ pub mod harness;
 pub mod meters;
 pub mod panel;
 pub mod phase;
-pub mod state;
+pub use crate::state::lead as state;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{

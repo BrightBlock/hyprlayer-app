@@ -2,7 +2,7 @@
 //! output, the workstream's shells, under the page or in a right column, and its status bar button.
 
 mod dock;
-pub mod state;
+pub use crate::state::scripts as state;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;

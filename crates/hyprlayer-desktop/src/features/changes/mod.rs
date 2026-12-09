@@ -71,12 +71,12 @@ use crate::features::session::tab::SessionTab;
 use crate::features::session::tools::doc_title;
 use crate::features::session::transcript::{harness_label, Transcript};
 use crate::features::session::{ready, rows};
-use crate::features::settings::store::Settings;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::list::changed_span;
 use crate::navigation::drawer::css;
 use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
+use crate::settings_store::Settings;
 use crate::state::{AsideView, AsideWidth};
 use crate::tabs::tree::TabSpec;
 

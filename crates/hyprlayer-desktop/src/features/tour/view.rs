@@ -22,7 +22,7 @@ use super::release_notes::SHOWN_NOTES;
 use super::steps::{self, Need, Side, Step, TourPath, TryIt};
 use super::{step_body, Frame, Search, Tour, Unmet};
 use crate::features::projects::add::Mode as AddMode;
-use crate::features::settings::Section;
+use crate::navigation::SettingsSection as Section;
 
 const WIDTH: f32 = 344.0;
 const INTRO_WIDTH: f32 = 480.0;

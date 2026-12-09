@@ -20,8 +20,8 @@ use serde_json::{json, Value};
 use super::System;
 use crate::effects::{self, Effect};
 use crate::error::UiError;
-use crate::features::settings::store;
 use crate::keymap::Dismiss;
+use crate::settings_store as store;
 use hyprlayer_ui::button::click;
 
 const TITLE: &str = "Quit Hyprlayer?";

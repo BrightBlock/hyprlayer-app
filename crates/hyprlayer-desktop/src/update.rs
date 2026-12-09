@@ -16,12 +16,12 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::config::APP_VERSION;
 use crate::error::UiError;
-use crate::features::settings::{updates as card, Section};
 use crate::format::now_ms;
 use crate::io::Io;
 use crate::navigation::toast::{Toast, Tone};
-use crate::navigation::Navigation;
+use crate::navigation::{Navigation, SettingsSection};
 
 const EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 const LOG_FILE: &str = "hyprlayer-native.log";
@@ -42,7 +42,7 @@ pub fn register(cx: &mut App) {
 }
 
 pub fn running() -> Version {
-    Version::parse(crate::features::tour::APP_VERSION).expect("the crate's version is semver")
+    Version::parse(APP_VERSION).expect("the crate's version is semver")
 }
 
 /// Only a packaged build reads its install source beside the binary. Any build may be pointed at a
@@ -196,6 +196,17 @@ impl Updates {
 
     pub fn checking(&self) -> bool {
         self.checking.is_some()
+    }
+
+    /// On stable while this build is newer than stable: it stays until stable passes it.
+    pub fn ahead(&self) -> Option<String> {
+        let current = &self.cfg.current;
+        let stable = self.latest_stable.as_ref().filter(|s| {
+            self.channel == ReleaseChannel::Stable && s.cmp_precedence(current).is_lt()
+        })?;
+        Some(format!(
+            "Stable is {stable}. You’ll move to stable at the first stable release above {current}. Nothing was uninstalled."
+        ))
     }
 
     pub fn busy(&self) -> bool {
@@ -420,7 +431,7 @@ pub fn toast(
             Answer::NoSource => Toast::new("This build doesn’t check for updates", Tone::Ok),
             Answer::UpToDate => {
                 let u = updates.read(cx);
-                let body = card::ahead(u).unwrap_or_else(|| {
+                let body = u.ahead().unwrap_or_else(|| {
                     format!(
                         "You’re running the latest version of Hyprlayer ({}).",
                         u.cfg.current
@@ -463,7 +474,9 @@ fn failure(title: &'static str, e: &UiError) -> Toast {
 /// Settings › About, where the Updates card is.
 fn open_settings(toast: Toast, nav: WeakEntity<Navigation>) -> Toast {
     toast.action("Open Settings", move |_, cx| {
-        let _ = nav.update(cx, |n, cx| n.open_settings(Section::About, None, cx));
+        let _ = nav.update(cx, |n, cx| {
+            n.open_settings(SettingsSection::About, None, cx)
+        });
     })
 }
 

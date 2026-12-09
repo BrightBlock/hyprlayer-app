@@ -17,9 +17,9 @@ use serde_json::{json, Value};
 
 use crate::connection::Connection;
 use crate::effects::{self, Effect};
-use crate::features::settings::store::Settings;
 use crate::io::Io;
 use crate::navigation::{Navigation, Toast};
+use crate::settings_store::Settings;
 
 actions!(hyprlayer, [Quit, RevealLogs, CopyDiagnostics]);
 

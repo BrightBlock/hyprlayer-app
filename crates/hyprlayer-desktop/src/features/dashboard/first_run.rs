@@ -15,8 +15,8 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::FirstRun;
 use super::{add_project, kbd, on_click, open_onboarding, Dashboard, Go, Mode};
-use crate::features::settings::Section;
 use crate::navigation::Navigation;
+use crate::navigation::SettingsSection as Section;
 
 const ART: &str = include_str!("first-run.svg");
 /// The art's one stroke colour; the page's ink takes its place, as the mask's fill does.

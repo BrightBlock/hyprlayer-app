@@ -78,6 +78,31 @@ const TOAST_LAYER: usize = 40;
 
 pub use drawer::Drawer;
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsSection {
+    #[default]
+    General,
+    Appearance,
+    Keyboard,
+    Notifications,
+    Harnesses,
+    Lead,
+    AgentControl,
+    Goals,
+    /// Advanced held the multiplexer before it became CLI agents.
+    #[serde(alias = "advanced")]
+    CliAgents,
+    Git,
+    Storage,
+    Servers,
+    /// Shown as Tools.
+    Binaries,
+    About,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Home,
