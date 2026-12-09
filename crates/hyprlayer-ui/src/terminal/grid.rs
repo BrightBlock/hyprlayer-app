@@ -197,8 +197,8 @@ fn paint(
 ) {
     let origin = m.place(bounds).origin;
     window.paint_quad(fill(bounds, colors.background));
-    for (y, runs) in s.lines.iter().enumerate() {
-        for run in runs {
+    for (y, row) in s.lines.iter().enumerate() {
+        for run in &row.runs {
             if let Some(bg) = run.bg {
                 window.paint_quad(fill(
                     cell_bounds(m, origin, run.col, y as u16, run.cells),
@@ -214,9 +214,9 @@ fn paint(
             colors.selection,
         ));
     }
-    for (y, runs) in s.lines.iter().enumerate() {
+    for (y, row) in s.lines.iter().enumerate() {
         let y = y as u16;
-        for run in runs {
+        for run in &row.runs {
             let cell = cell_bounds(m, origin, run.col, y, run.cells);
             if run.boxed {
                 boxdraw::paint(&run.text, cell, run.fg, window);
@@ -244,7 +244,7 @@ fn paint(
             }
         }
     }
-    let painted: Vec<String> = s.lines.iter().map(|runs| line_text(runs)).collect();
+    let painted: Vec<String> = s.lines.iter().map(|row| line_text(&row.runs)).collect();
     if let Some(link) = s.link {
         let cells = link.end.saturating_sub(link.start) + 1;
         let cell = cell_bounds(m, origin, link.start, link.row, cells);

@@ -26,7 +26,7 @@ use hyprlayer_server::client::{RawTerminalEvent, RpcClient, TerminalStream};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::terminal::{
-    grid, keys, select, Colors, Highlight, Metrics, PaintLog, Point, Snapshot,
+    grid, keys, select, Colors, Highlight, Metrics, PaintLog, Point, SnapshotCache,
 };
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -238,6 +238,7 @@ pub struct TerminalView {
     io: Io,
     terminal: Option<String>,
     screen: FrameScreen,
+    snapshot: SnapshotCache,
     link: Link,
     tx: UnboundedSender<Msg>,
     closed: watch::Sender<bool>,
@@ -371,6 +372,7 @@ impl TerminalView {
             io,
             terminal,
             screen: FrameScreen::new(80, 24).expect("a frame screen"),
+            snapshot: SnapshotCache::new(),
             link: Link::default(),
             tx,
             closed: watch::Sender::new(false),
@@ -1818,9 +1820,14 @@ impl Render for TerminalView {
         let colors = colors(&theme);
         let focused = self.focus.is_focused(window);
         let t = self.screen.terminal();
-        let mut snapshot = Snapshot::read(t, &colors, self.selection.map(|s| s.span(t)), focused);
-        snapshot.link = self.link_hover;
-        snapshot.preedit = self.preedit.clone();
+        let snapshot = self.snapshot.read(
+            t,
+            &colors,
+            self.selection.map(|s| s.span(t)),
+            self.link_hover,
+            self.preedit.clone(),
+            focused,
+        );
         let entity = cx.entity();
         let focus = self.focus.clone();
         let laid_out = {
