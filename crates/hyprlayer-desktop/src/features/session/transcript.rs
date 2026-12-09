@@ -64,6 +64,8 @@ use crate::keymap;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
+/// Share of the visible transcript height scrolled per Page Up / Page Down, keeping overlap.
+const PAGE_SCROLL_FRACTION: f32 = 0.88;
 /// Rows past `TAIL_ITEMS` a followed window takes on before it re-tails.
 const FOLLOW_SLACK: usize = 30;
 /// `useCopyFeedback`'s 1200ms.
@@ -857,15 +859,146 @@ impl Transcript {
         self.scroll.clone()
     }
 
-    /// Follows the tail again, as a send does.
+    /// Follows the tail again, as a send or Ctrl+End does.
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.stuck = true;
         self.away = None;
+        self.clear_scroll_targets();
+        self.last_offset = f32::from(self.scroll.offset().y);
         if self.until.take().is_some() {
             self.built.first = None;
+            self.divider_span.set(None);
             self.rebuild(cx);
+        } else {
+            self.restuck(cx);
         }
         cx.notify();
+    }
+
+    /// Jumps to the very top of the transcript, paging in the first window of history if needed.
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        let changed_window = if self.built.start > 0 {
+            let window = self.model.read(cx).entry().and_then(|entry| {
+                let top: Vec<&str> = entry
+                    .view
+                    .items
+                    .iter()
+                    .filter(|it| rows::is_top_level(it))
+                    .map(|it| it.id.as_str())
+                    .collect();
+                let first = (*top.first()?).to_string();
+                let until =
+                    (top.len() > rows::TAIL_ITEMS).then(|| top[rows::TAIL_ITEMS - 1].to_string());
+                Some((first, until))
+            });
+            if let Some((first, until)) = window {
+                self.built.first = Some(first);
+                self.until = until;
+                self.divider_span.set(None);
+                self.rebuild(cx);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let offset = self.scroll.offset();
+        self.clear_scroll_targets();
+        self.place.take();
+        self.scroll.set_offset(gpui::point(offset.x, gpui::px(0.)));
+        self.last_offset = 0.;
+        if changed_window || self.built.hidden() || f32::from(self.scroll.max_offset().y) > 2. {
+            self.stuck = false;
+            self.away.get_or_insert((self.local_rev, self.divider_seq));
+        }
+        if !changed_window {
+            self.check_divider_on_scroll(cx);
+        }
+        cx.notify();
+    }
+
+    /// Scrolls up by one viewport (with a line or two of overlap) and unpins follow mode.
+    pub fn scroll_page_up(&mut self, cx: &mut Context<Self>) {
+        let height = f32::from(self.scroll.bounds().size.height);
+        let max = f32::from(self.scroll.max_offset().y);
+        let offset = self.scroll.offset();
+        let current = f32::from(offset.y);
+        let step = (height * PAGE_SCROLL_FRACTION).max(0.);
+        let next = (current + step).min(0.);
+        if next <= current {
+            return;
+        }
+        self.clear_scroll_targets();
+        self.scroll
+            .set_offset(gpui::point(offset.x, gpui::px(next)));
+        self.last_offset = next;
+        if self.stuck && (max + next) > 2. {
+            self.stuck = false;
+            self.away.get_or_insert((self.local_rev, self.divider_seq));
+        }
+        self.check_divider_on_scroll(cx);
+        cx.notify();
+    }
+
+    /// Scrolls down by one viewport (with overlap); reaching the foot pages down or re-pins follow.
+    pub fn scroll_page_down(&mut self, cx: &mut Context<Self>) {
+        let height = f32::from(self.scroll.bounds().size.height);
+        let max = f32::from(self.scroll.max_offset().y);
+        let offset = self.scroll.offset();
+        let current = f32::from(offset.y);
+        let step = (height * PAGE_SCROLL_FRACTION).max(0.);
+        let next = (current - step).max(-max);
+        let gap = max + next;
+        let moved = next < current;
+        if moved {
+            self.clear_scroll_targets();
+            self.scroll
+                .set_offset(gpui::point(offset.x, gpui::px(next)));
+            self.last_offset = next;
+            self.check_divider_on_scroll(cx);
+        }
+        let mut changed = moved;
+        if !self.stuck && gap < RESTICK {
+            if self.built.hidden() {
+                self.page_down(cx);
+                return;
+            }
+            self.stuck = true;
+            self.away = None;
+            self.until = None;
+            self.restuck(cx);
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn clear_scroll_targets(&mut self) {
+        self.anchor = None;
+        self.anchor_at.set(None);
+        self.anchor_end = None;
+        self.anchor_end_at.set(None);
+        self.jump = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_state_for_test(&self) -> (f32, f32, f32, bool, usize, usize, usize) {
+        (
+            f32::from(self.scroll.offset().y),
+            f32::from(self.scroll.max_offset().y),
+            f32::from(self.scroll.bounds().size.height),
+            self.stuck,
+            self.built.start,
+            self.built.end,
+            self.built.top_level,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rebuilds_for_test(&self) -> u64 {
+        self.built_at
     }
 
     pub fn model(&self) -> &Entity<SessionModel> {
@@ -3903,7 +4036,7 @@ mod tests {
             dark: true,
         };
         let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
-        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
         let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
 
         let entry = restored(
@@ -4077,7 +4210,7 @@ mod tests {
             dark: true,
         };
         let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
-        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
         let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
 
         let entry = restored(
@@ -4251,7 +4384,7 @@ mod tests {
             dark: true,
         };
         let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
-        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
         let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
 
         let entry = restored(
@@ -4373,7 +4506,7 @@ mod tests {
             dark: true,
         };
         let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
-        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
         let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
 
         let edit_input = serde_json::json!({
