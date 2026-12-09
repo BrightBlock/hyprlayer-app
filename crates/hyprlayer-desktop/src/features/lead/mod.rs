@@ -128,7 +128,7 @@ impl gpui::Render for LeadAsk {
 
 impl Navigation {
     fn queued(&self, project: &str, cx: &App) -> Option<Vec<LeadQueueItem>> {
-        let (path, queue) = self.lead_queue.as_ref()?;
+        let (path, queue, _) = self.lead_queue.as_ref()?;
         if path != project {
             return None;
         }

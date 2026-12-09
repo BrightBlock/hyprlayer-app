@@ -210,7 +210,7 @@ pub struct Navigation {
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
     pub seeds: Seeds,
-    pub lead_queue: Option<(String, LeadQueue)>,
+    pub lead_queue: Option<(String, LeadQueue, Subscription)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     /// The shown workstream's newest written docs, for a tab's suggested chip.
     pub written: Option<crate::features::workstreams::Written>,
@@ -959,7 +959,7 @@ impl Navigation {
             self.lead_queue = None;
             return;
         };
-        if self.lead_queue.as_ref().is_some_and(|(p, _)| *p == path) {
+        if self.lead_queue.as_ref().is_some_and(|(p, _, _)| *p == path) {
             return;
         }
         let (connection, io) = (self.connection.clone(), self.io.clone());
@@ -971,8 +971,7 @@ impl Navigation {
                 .with_scope(crate::events::for_project(scope_path))
         });
         let observed = cx.observe(&queue, |_, _, cx| cx.notify());
-        self._subscriptions.push(observed);
-        self.lead_queue = Some((path, queue));
+        self.lead_queue = Some((path, queue, observed));
     }
 
     /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.
