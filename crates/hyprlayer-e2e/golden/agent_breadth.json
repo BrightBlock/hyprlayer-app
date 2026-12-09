@@ -435,6 +435,27 @@
           },
           "guard": "in bypass, a command-checked goal with no target runs on the caller's own session and meets",
           "ok": true
+        }
+      ],
+      "step": "start_goal on itself"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "named": {
+              "maxActiveSecs": 1800,
+              "maxCostUsd": 3.5,
+              "maxIterations": 2
+            },
+            "omitted": {
+              "maxActiveSecs": 1800,
+              "maxCostUsd": 3.5,
+              "maxIterations": 7
+            }
+          },
+          "guard": "a goal with no limits takes every one from Settings, and a named limit beats Settings for itself alone",
+          "ok": true
         },
         {
           "evidence": {
@@ -445,7 +466,7 @@
           "ok": true
         }
       ],
-      "step": "start_goal on itself"
+      "step": "start_goal takes a limit the agent omits from the Goals settings"
     },
     {
       "guards": [
