@@ -11,25 +11,23 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
-use base64::engine::general_purpose::STANDARD as B64;
-use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::runtime::avatars::{github_owner, AvatarFormat};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, Anchors, Carry};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
@@ -47,7 +45,7 @@ use crate::features::library::{Leave, Library};
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::projects::settings::ProjectSettings;
-use crate::features::projects::AVATAR_PX;
+use crate::features::projects::{Sidebar, SidebarDrawer, SidebarProps, RAIL_W};
 use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
@@ -176,10 +174,6 @@ pub(crate) struct TabScroll {
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
-/// An owner's avatar, decoded off the UI thread; `None` once the server has
-/// answered with no image, which is what draws the letter tile.
-pub type RepoAvatar = Entity<Query<String, Option<Arc<gpui::Image>>>>;
-
 /// What a tab pill draws of its tab: its session's dot, and its composer's mode.
 type Pill = (
     Option<(SessionState, bool)>,
@@ -270,10 +264,11 @@ pub struct Navigation {
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
     shown: Option<(String, u32)>,
-    /// One read per GitHub owner, shared by every row that shows it.
-    pub(crate) avatars: HashMap<String, RepoAvatar>,
-    /// Virtualized projects/workstreams sidebar list state.
-    pub(crate) projects_list: crate::features::projects::ProjectsList,
+    /// Dedicated projects/workstreams sidebar entity.
+    pub sidebar: Entity<Sidebar>,
+    pub(crate) sidebar_drawer: Entity<SidebarDrawer>,
+    sidebar_carry: Carry,
+    tab_activity_rev: u64,
     /// Written through `set_overlay`.
     pub overlay: Option<Overlay>,
     /// `layer_seq` when the overlay last opened; only meaningful while it is open.
@@ -338,32 +333,6 @@ impl Focusable for Navigation {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-/// Decoded here, on the io thread, so render never turns bytes into an image.
-/// Anything the server cannot answer is no picture, not an error: the row has a
-/// letter tile to fall back to.
-async fn read_avatar(
-    client: Arc<RpcClient>,
-    owner: String,
-) -> Result<Option<Arc<gpui::Image>>, WireError> {
-    if !client.server_features().repo_avatars {
-        return Ok(None);
-    }
-    // server-compat: gated on repo_avatars
-    let Some(found) = client.get_repo_avatar(owner, AVATAR_PX).await? else {
-        return Ok(None);
-    };
-    let Ok(bytes) = B64.decode(&found.data) else {
-        return Ok(None);
-    };
-    let format = match found.format {
-        AvatarFormat::Png => ImageFormat::Png,
-        AvatarFormat::Jpeg => ImageFormat::Jpeg,
-        AvatarFormat::Gif => ImageFormat::Gif,
-        AvatarFormat::Webp => ImageFormat::Webp,
-    };
-    Ok(Some(Arc::new(gpui::Image::from_bytes(format, bytes))))
 }
 
 fn list<T: Send + 'static>(
@@ -441,6 +410,14 @@ impl Navigation {
             cx.new(|cx| Scripts::new(dock, nav, focus, connection, io, cx))
         };
         let ptys = services.ptys.clone();
+        let sidebar = {
+            let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
+            cx.new(|cx| Sidebar::new(nav, services, leads, cx))
+        };
+        let sidebar_drawer = {
+            let sidebar = sidebar.clone();
+            cx.new(|_| SidebarDrawer::new(sidebar, crate::navigation::drawer::SIDEBAR_NARROW))
+        };
         let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, cx);
         let subscriptions = vec![
             // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
@@ -628,8 +605,10 @@ impl Navigation {
             split_from: None,
             tab_pills: HashMap::new(),
             tab_glides: false,
-            avatars: HashMap::new(),
-            projects_list: crate::features::projects::ProjectsList::default(),
+            sidebar,
+            sidebar_drawer,
+            sidebar_carry: Carry::default(),
+            tab_activity_rev: 0,
             controls: Default::default(),
             toast: None,
             lost_at: None,
@@ -932,24 +911,63 @@ impl Navigation {
         }
     }
 
-    /// A project's owner avatar, read once per owner however many rows show it.
-    /// `None` draws the letter tile: no GitHub origin, the read not yet landed,
-    /// or a server too old to know `get_repo_avatar`.
-    pub(crate) fn avatar_of(
-        &mut self,
-        project: Option<&ProjectView>,
-        cx: &mut Context<Self>,
-    ) -> Option<Arc<gpui::Image>> {
-        let owner = github_owner(project?.origin_url.as_deref()?)?;
-        if !self.avatars.contains_key(&owner) {
-            let (connection, io) = (self.connection.clone(), self.io.clone());
-            let read = fetch(|c: Arc<RpcClient>, owner: String| read_avatar(c, owner));
-            let query = cx.new(|cx| Query::new(owner.clone(), &[], read, connection, io, cx));
-            self._subscriptions
-                .push(cx.observe(&query, |_, _, cx| cx.notify()));
-            self.avatars.insert(owner.clone(), query);
+    pub(crate) fn sidebar_props(&self) -> SidebarProps {
+        SidebarProps {
+            route: self.route.clone(),
+            sidebar_width: self.sidebar_width(),
+            compact: self.compact(),
+            drawer_open: self.drawer == Some(Drawer::Project),
+            sidebar_collapsed: self.state.sidebar_collapsed,
+            setup_required: self.setup_required,
+            pins: self.state.pins.clone(),
+            pins_collapsed: self.state.pins_collapsed,
+            collapsed_projects: self.state.collapsed_projects.clone(),
+            collapsed_parents: self.state.collapsed_parents.clone(),
+            archiving: self.archiving.clone(),
+            tab_activity_rev: self.tab_activity_rev,
         }
-        self.avatars.get(&owner)?.read(cx).last().cloned().flatten()
+    }
+
+    fn render_sidebar_slot(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let props = self.sidebar_props();
+        let total_w = RAIL_W + props.sidebar_width.unwrap_or(0.0);
+        let handle = props
+            .sidebar_width
+            .filter(|_| !self.narrow())
+            .map(|w| self.sidebar_handle(w, cx));
+        self.sidebar.update(cx, |s, cx| s.sync(props, cx));
+        let sidebar = self.sidebar.clone();
+        let body: Vec<gpui::AnyElement> = if Anchors::active(cx) {
+            vec![div()
+                .w(zpx(total_w))
+                .h_full()
+                .flex_none()
+                .child(sidebar)
+                .into_any_element()]
+        } else {
+            let renders = sidebar.clone();
+            self.sidebar_carry
+                .around(
+                    AnyView::from(sidebar)
+                        .cached(
+                            StyleRefinement::default()
+                                .w(zpx(total_w))
+                                .h_full()
+                                .flex_none(),
+                        )
+                        .into_any_element(),
+                    move |cx| renders.read(cx).renders(),
+                )
+                .into_iter()
+                .collect()
+        };
+        div()
+            .relative()
+            .flex_none()
+            .h_full()
+            .flex()
+            .children(body)
+            .children(handle)
     }
 
     /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.
@@ -1324,6 +1342,7 @@ impl Navigation {
                     .and_then(|m| m.read(cx).entry().map(|e| (e.view.state, e.view.streaming)));
                 let pill = (dot, tab.composer(cx).map(|c| c.read(cx).stage()));
                 if this.tab_pills.insert(at.clone(), pill) != Some(pill) {
+                    this.tab_activity_rev += 1;
                     cx.notify();
                 }
             })
@@ -2053,7 +2072,7 @@ impl Render for Navigation {
                         MouseButton::Left,
                         cx.listener(|nav, _, _, _| nav.end_pane_drag()),
                     )
-                    .child(self.render_sidebar(cx))
+                    .child(self.render_sidebar_slot(cx))
                     .child(
                         div()
                             .flex_1()
