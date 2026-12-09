@@ -269,6 +269,7 @@ fn setup_shell(
                 sessions.clone(),
                 store,
                 updates,
+                window,
                 cx,
             )
         });
@@ -961,5 +962,54 @@ fn closing_working_tab_clears_sidebar_dot(cx: &mut gpui::TestAppContext) {
         sidebar.read_with(vcx, |s, _| s.last_rendered_activity("ws-a1")),
         None,
         "Sidebar dot must clear once the working tab is closed"
+    );
+}
+
+#[gpui::test]
+fn library_page_and_sync_run_on_route_change_not_render(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    // Before visiting Library, no LibraryPage exists.
+    assert!(h.nav.read_with(vcx, |n, _| n.library.page.is_none()));
+
+    // Navigating to Route::Library builds LibraryPage and syncs status via route observers.
+    h.nav.update(vcx, |n, cx| n.go(Route::Library, cx));
+    let page = h
+        .nav
+        .read_with(vcx, |n, _| n.library.page.clone())
+        .expect("LibraryPage must be constructed by the route observer before render");
+    let builds_before = h.nav.read_with(vcx, |n, _| n.library.page_builds);
+    let status_before = h.nav.read_with(vcx, |n, _| n.library.status_sync_updates);
+    let web_before = h.nav.read_with(vcx, |n, _| n.library.web_url_watches);
+    let page_sync_before = page.read_with(vcx, |p, _| p.sync_updates);
+    assert_eq!(builds_before, 1);
+
+    // Repeated renders must not rebuild LibraryPage, re-watch web_url, or re-run sync.follow.
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        h.nav.read_with(vcx, |n, _| n.library.page_builds),
+        builds_before
+    );
+    assert_eq!(
+        h.nav.read_with(vcx, |n, _| n.library.status_sync_updates),
+        status_before
+    );
+    assert_eq!(
+        h.nav.read_with(vcx, |n, _| n.library.web_url_watches),
+        web_before
+    );
+    assert_eq!(
+        page.read_with(vcx, |p, _| p.sync_updates),
+        page_sync_before,
+        "rendering LibraryPage must not call sync.follow on every frame"
     );
 }

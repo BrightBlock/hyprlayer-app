@@ -453,6 +453,7 @@ impl Navigation {
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
         store: ClientState,
         updates: Entity<crate::update::Updates>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
@@ -677,7 +678,7 @@ impl Navigation {
             }
         })
         .detach();
-        Self {
+        let mut this = Self {
             connection,
             hosts,
             updates,
@@ -766,7 +767,9 @@ impl Navigation {
             key_held: false,
             _tick: None,
             _subscriptions: subscriptions,
-        }
+        };
+        this.init_library(window, cx);
+        this
     }
 
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
@@ -979,6 +982,9 @@ impl Navigation {
         }
         let previous = std::mem::replace(&mut self.route, route);
         session_extras::sessions::follow(self.route.item(), cx);
+        if self.route == Route::Library {
+            self.poke_library(cx);
+        }
         previous
     }
 
@@ -1119,6 +1125,7 @@ impl Navigation {
     fn follow_project(&mut self, cx: &mut Context<Self>) {
         self.remember_project(cx);
         self.pause_library_sync(cx);
+        self.sync_thoughts_status(cx);
         let active_scripts = self.scripts_workstream(cx);
         self.scripts
             .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));
@@ -1971,7 +1978,7 @@ impl Navigation {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match self.route.clone() {
             Route::Home => self.dashboard.clone().into_any_element(),
-            Route::Library => self.render_library(window, cx),
+            Route::Library => self.render_library(),
             Route::Settings => self.settings_page(cx).into_any_element(),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
             Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),

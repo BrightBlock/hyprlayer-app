@@ -760,17 +760,6 @@ impl LibraryPage {
         self.list_entries = entries;
         self.list_keys = keys;
         self.row_slots = slots;
-        // Arriving puts the arrow keys on the list, unless a field already has focus.
-        if !self.arrived && !self.row_slots.is_empty() {
-            self.arrived = true;
-            let typing = [&self.search_input, &self.picker_input, &self.tag_input]
-                .iter()
-                .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
-            if !typing {
-                let focus = self.list_focus.clone();
-                window.defer(cx, move |window, cx| focus.focus(window, cx));
-            }
-        }
         let view = self.list_state.viewport_bounds().size.height;
         let max = self.list_state.max_offset_for_scrollbar().y;
         if view > gpui::px(0.0)

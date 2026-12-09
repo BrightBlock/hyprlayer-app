@@ -1680,7 +1680,7 @@ mod tests {
             theme::install(look.mode, look.tokens, cx);
         });
         let (_, vcx) = cx.add_window_view(|_, _| EmptyRoot);
-        let (nav, host) = vcx.update(|_, cx| {
+        let (nav, host) = vcx.update(|window, cx| {
             let host_id = config.target.profile_id();
             let store = crate::state::ClientState::load(&paths.config, &host_id, io.clone());
             let updates = {
@@ -1767,8 +1767,9 @@ mod tests {
                 ptys,
                 settings,
             );
-            let nav =
-                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
+            let nav = cx.new(|cx| {
+                Navigation::new(services, workstreams, sessions, store, updates, window, cx)
+            });
             let host = cx.new(|_| ProjectsHost(nav.clone()));
             (nav, host)
         });
@@ -1964,8 +1965,9 @@ mod tests {
                 settings,
             );
             cx.set_global(services.clone());
-            let nav =
-                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
+            let nav = cx.new(|cx| {
+                Navigation::new(services, workstreams, sessions, store, updates, window, cx)
+            });
             crate::features::session_extras::register(
                 connection.clone(),
                 io.clone(),

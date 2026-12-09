@@ -178,7 +178,7 @@ impl Desktop {
         crate::features::goals::register(services.clone(), cx);
         let navigation = cx.new(|cx| {
             let (w, s) = (workstreams.clone(), sessions.clone());
-            let mut nav = Navigation::new(services.clone(), w, s, store, updates, cx);
+            let mut nav = Navigation::new(services.clone(), w, s, store, updates, window, cx);
             nav.omarchy = omarchy;
             nav
         });
