@@ -47,7 +47,7 @@ describe("PathField", () => {
   it("opens the native dialog when the server is local", async () => {
     const { onChange } = setup(null);
     m.open.mockResolvedValue("/home/jane/repos");
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith("/home/jane/repos"));
     expect(m.browseDirectory).not.toHaveBeenCalled();
   });
@@ -55,7 +55,7 @@ describe("PathField", () => {
   it("opens the server-side picker when the server is remote", async () => {
     setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/srv", null, ["app"]) });
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     expect(await screen.findByText("app")).toBeTruthy();
     expect(screen.getByText("repo")).toBeTruthy();
     expect(m.browseDirectory).toHaveBeenCalledWith(null);
@@ -65,7 +65,7 @@ describe("PathField", () => {
   it("navigates with the entry's own server-joined path", async () => {
     setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/srv", null, ["work"]) });
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     fireEvent.click(await screen.findByText("work"));
     await waitFor(() => expect(m.browseDirectory).toHaveBeenLastCalledWith("/srv/work"));
   });
@@ -76,7 +76,7 @@ describe("PathField", () => {
       status: "ok",
       data: listing("/srv/work", "/srv", ["a.txt"]),
     });
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     // The listed path lives in the picker's own path input, not a label.
     await waitFor(() =>
       expect(pathInput().value).toBe("/srv/work/"),
@@ -91,7 +91,7 @@ describe("PathField", () => {
       status: "ok",
       data: listing("/srv", null, ["work", "warehouse", "logs"]),
     });
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     await screen.findByText("work");
     await waitFor(() => expect(pathInput().value).toBe("/srv/"));
     m.browseDirectory.mockClear();
@@ -113,7 +113,7 @@ describe("PathField", () => {
       status: "ok",
       data: listing("/srv", null, ["work", "logs"]),
     });
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     await screen.findByText("work");
 
     // The trailing segment names a real directory, so it is the target — the
@@ -127,7 +127,7 @@ describe("PathField", () => {
     setup(BUILDBOX);
     const many = Array.from({ length: 260 }, (_, i) => `dir${String(i).padStart(3, "0")}`);
     m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/srv", null, many) });
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     await screen.findByText("dir000");
 
     // 200 rendered, not 260 — the rest are behind the filter, not the scrollbar.
@@ -142,7 +142,7 @@ describe("PathField", () => {
       status: "ok",
       data: listing("/srv", null, [".cache", "work"]),
     });
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     await screen.findByText("work");
     expect(screen.queryByText(".cache")).toBeNull();
 
@@ -154,7 +154,7 @@ describe("PathField", () => {
     // The server supplies the parent, so no separator is guessed client-side.
     setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/home/dev/projects", "/home/dev", ["app"]) });
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
 
     // The button renders before the first listing resolves, so wait for the
     // parent to arrive rather than for the element.
@@ -172,7 +172,7 @@ describe("PathField", () => {
   it("disables Up at the filesystem root, where the server reports no parent", async () => {
     setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/", null, ["home"]) });
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
 
     const up = await screen.findByRole("button", { name: "Up one folder" });
     expect((up as HTMLButtonElement).disabled).toBe(true);
@@ -185,7 +185,7 @@ describe("PathField", () => {
         ? { status: "ok", data: listing("/srv", null, ["work"]) }
         : { status: "error", error: { code: "not_found", message: "No such directory", remedy: null } },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     await screen.findByText("work");
     fireEvent.change(pathInput(), { target: { value: "/srv/missing/" } });
     await screen.findByText("No such directory");

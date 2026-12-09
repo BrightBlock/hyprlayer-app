@@ -121,6 +121,17 @@ pub async fn get_app_settings(state: State<'_, AppState>) -> CmdResult<AppSettin
         .map_err(AppError::from)
 }
 
+/// The worktree root the running server opened with.
+#[tauri::command]
+#[specta::specta]
+pub async fn worktree_root(state: State<'_, AppState>) -> CmdResult<String> {
+    state
+        .client()?
+        .worktree_root()
+        .await
+        .map_err(AppError::from)
+}
+
 fn branch_prefix_changed(incoming: Option<&str>, current: Option<&str>) -> bool {
     incoming.map(str::trim) != current.map(str::trim)
 }

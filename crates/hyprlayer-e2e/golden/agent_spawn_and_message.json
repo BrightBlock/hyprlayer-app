@@ -153,9 +153,9 @@
         },
         {
           "evidence": {
-            "again": "agent_limit_reached: an agent limit was reached: Partner got 2 agent messages with no human turn between (Max agent hops)",
+            "again": "agent_limit_reached: an agent limit was reached: Partner got 2 agent messages with no human turn between (Max message hops)",
             "toLead": "idle",
-            "toPartner": "agent_limit_reached: an agent limit was reached: Partner got 2 agent messages with no human turn between (Max agent hops)"
+            "toPartner": "agent_limit_reached: an agent limit was reached: Partner got 2 agent messages with no human turn between (Max message hops)"
           },
           "guard": "the third message into the partner is agent_limit_reached; its third report to its spawner passes",
           "ok": true
@@ -202,7 +202,7 @@
             "toSibling": [
               "idle",
               "idle",
-              "agent_limit_reached: an agent limit was reached: Reviewer got 2 agent messages with no human turn between (Max agent hops)"
+              "agent_limit_reached: an agent limit was reached: Reviewer got 2 agent messages with no human turn between (Max message hops)"
             ]
           },
           "guard": "with Max agent hops at 2, the partner's third message to the Reviewer it did not spawn is agent_limit_reached",
@@ -243,7 +243,7 @@
         },
         {
           "evidence": {
-            "refusal": "agent_limit_reached: an agent limit was reached: this agent already has 2 live children, the Max live children"
+            "refusal": "agent_limit_reached: an agent limit was reached: this agent already has 2 live children, the Max live agents"
           },
           "guard": "with the child and the partner live, Max live children 2 refuses a third",
           "ok": true
@@ -306,7 +306,7 @@
       "guards": [
         {
           "evidence": {
-            "refusal": "agent_limit_reached: an agent limit was reached: this agent already has 1 live children, the Max live children",
+            "refusal": "agent_limit_reached: an agent limit was reached: this agent already has 1 live children, the Max live agents",
             "relaunched": false
           },
           "guard": "with the child live, Max live children 1 refuses the revive of the lead's dead partner",
@@ -439,8 +439,8 @@
         },
         {
           "evidence": {
-            "after": "agent_limit_reached: an agent limit was reached: this agent already has 2 live children, the Max live children",
-            "before": "agent_limit_reached: an agent limit was reached: this agent already has 2 live children, the Max live children"
+            "after": "agent_limit_reached: an agent limit was reached: this agent already has 2 live children, the Max live agents",
+            "before": "agent_limit_reached: an agent limit was reached: this agent already has 2 live children, the Max live agents"
           },
           "guard": "the link adds nothing to the implement agent's live children",
           "ok": true

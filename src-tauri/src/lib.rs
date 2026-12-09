@@ -187,6 +187,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::system::install_hyprlayer_cli,
             commands::system::get_app_settings,
             commands::system::set_app_settings,
+            commands::system::worktree_root,
             commands::system::detect_editors,
             commands::system::detect_browsers,
             commands::system::github_username,

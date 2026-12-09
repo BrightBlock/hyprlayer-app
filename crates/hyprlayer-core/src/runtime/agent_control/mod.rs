@@ -363,7 +363,7 @@ impl AgentControlService<'_> {
         }
         Err(CoreError::AgentLimitReached {
             detail: format!(
-                "{label} got {max} agent messages with no human turn between (Max agent hops)"
+                "{label} got {max} agent messages with no human turn between (Max message hops)"
             ),
         })
     }

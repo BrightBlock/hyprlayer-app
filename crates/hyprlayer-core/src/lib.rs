@@ -59,6 +59,7 @@ pub mod scripts;
 pub mod settings;
 pub mod skill_sources;
 pub mod skills;
+pub mod storage_path;
 pub mod store;
 pub mod system;
 pub mod terminal;

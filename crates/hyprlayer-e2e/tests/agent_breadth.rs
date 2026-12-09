@@ -1186,7 +1186,7 @@ async fn agent_breadth() {
         "a caller that is not a Lead is still refused its fifth child",
         grandchildren[..4].iter().all(|r| r == "ok")
             && grandchildren[4].starts_with("agent_limit_reached: ")
-            && grandchildren[4].contains("already has 4 live children, the Max live children"),
+            && grandchildren[4].contains("already has 4 live children, the Max live agents"),
         json!({ "spawns": grandchildren }),
     );
 

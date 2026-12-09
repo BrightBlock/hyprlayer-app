@@ -1,9 +1,7 @@
-import { useEffect, useState } from "react";
-import { create } from "zustand";
+import { useState } from "react";
 
-import type { AppSettings, ConnectionStatus } from "@/lib/bindings";
-import { onServerReconnected } from "@/lib/events";
-import { useConnectionStatus, useSetAppSettings } from "@/lib/queries";
+import type { AppSettings } from "@/lib/bindings";
+import { useRunningWorktreeRoot, useSetAppSettings } from "@/lib/queries";
 import { restartServer, useServerAutoUpdate } from "@/features/hosts/serverAutoUpdate";
 import { Icon } from "@/components/Icon";
 import { PathField } from "@/components/PathField";
@@ -11,6 +9,7 @@ import { Button, Callout, ErrorNote } from "@/components/ui";
 import { SettingsCard } from "@/components/SettingsCard";
 
 import { SettingsPageHeading } from "./SettingsPageHeading";
+import { isFullPath, namesRoot } from "./storagePath";
 
 type PathKey = "worktreeRoot" | "reposRoot";
 
@@ -19,24 +18,15 @@ function normalize(path: string | null | undefined): string | null {
   return path?.trim() || null;
 }
 
-function serverKey(status: ConnectionStatus | undefined): string | null {
-  if (!status || status.state !== "connected") return null;
-  return status.host?.destination ?? status.localServerName ?? "local";
-}
+const NOT_FULL_PATH = "Use a full path, like /home/you/worktrees or ~/worktrees.";
 
-// The worktree location each server was started with, as first read this session.
-const useStartedWith = create<Record<string, string | null>>(() => ({}));
-
-onServerReconnected(() => useStartedWith.setState({}, true));
-
-function useWorktreeRootStartedWith(saved: string | null): string | null | undefined {
-  const key = serverKey(useConnectionStatus().data);
-  const startedWith = useStartedWith((s) => (key === null ? undefined : s[key]));
-  const recorded = useStartedWith((s) => key !== null && key in s);
-  useEffect(() => {
-    if (key !== null && !recorded) useStartedWith.setState({ [key]: saved });
-  }, [key, recorded, saved]);
-  return recorded ? startedWith : undefined;
+/** The saved worktree location differs from the one the running server opened with. */
+function useRestartNeeded(saved: string | null): boolean {
+  const running = useRunningWorktreeRoot().data;
+  if (!running) return false;
+  if (saved !== null) return !namesRoot(saved, running.root);
+  // Blank is the default, so only a root the setting named at the time differs.
+  return running.setting != null && namesRoot(running.setting, running.root);
 }
 
 export function StorageSettings({
@@ -47,9 +37,7 @@ export function StorageSettings({
   defaultReposRoot: string;
 }) {
   const save = useSetAppSettings();
-  const savedWorktreeRoot = normalize(settings.worktreeRoot);
-  const startedWith = useWorktreeRootStartedWith(savedWorktreeRoot);
-  const needsRestart = startedWith !== undefined && startedWith !== savedWorktreeRoot;
+  const needsRestart = useRestartNeeded(normalize(settings.worktreeRoot));
 
   function commit(key: PathKey, value: string) {
     const next = normalize(value);
@@ -107,6 +95,18 @@ function PathRow({
   onCommit: (value: string) => void;
 }) {
   const [draft, setDraft] = useState(saved ?? "");
+  const [invalid, setInvalid] = useState(false);
+
+  function edit(value: string) {
+    setDraft(value);
+    setInvalid(false);
+  }
+
+  function commit(value: string) {
+    const full = isFullPath(value);
+    setInvalid(!full);
+    if (full) onCommit(value);
+  }
 
   return (
     <div className="py-3.5">
@@ -115,12 +115,13 @@ function PathRow({
       <div className="mt-2.5">
         <PathField
           value={draft}
-          onChange={setDraft}
-          onCommit={onCommit}
+          onChange={edit}
+          onCommit={commit}
           placeholder={placeholder}
           browseTitle={title}
           aria-label={title}
         />
+        {invalid && <p className="mt-1.5 text-ui text-bad">{NOT_FULL_PATH}</p>}
       </div>
     </div>
   );

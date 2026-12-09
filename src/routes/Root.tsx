@@ -1100,7 +1100,7 @@ export function Root() {
               className={railHomeClass}
               title={
                 mux.enabled
-                  ? "Home · Multiplexer mode on (Settings → Advanced)"
+                  ? "Home · Multiplexer mode on (Settings → CLI agents)"
                   : "Home"
               }
               aria-label={mux.enabled ? "Home (Multiplexer mode on)" : "Home"}

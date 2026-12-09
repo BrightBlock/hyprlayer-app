@@ -617,6 +617,26 @@ export function useSetAppSettings() {
   });
 }
 
+/**
+ * The worktree root the running server opened with, and the worktree setting as it stood
+ * when that was read, which tells a root the setting named from the server's default.
+ * Read once per connection: a restart is a reconnect, and a reconnect invalidates every query.
+ */
+export function useRunningWorktreeRoot() {
+  return useQuery({
+    queryKey: ["worktree-root"],
+    queryFn: async () => {
+      const [root, settings] = await Promise.all([
+        unwrap(commands.worktreeRoot()),
+        unwrap(commands.getAppSettings()),
+      ]);
+      return { root, setting: settings.worktreeRoot };
+    },
+    staleTime: Infinity,
+    gcTime: Infinity,
+  });
+}
+
 export function useGithubUsername() {
   return useQuery({
     queryKey: ["github-username"],

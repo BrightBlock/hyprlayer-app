@@ -330,24 +330,17 @@ impl Render for Binaries {
             let _ = this.update(cx, |this, cx| this.redetect(cx));
         });
         ui::card(cx)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(ui::card_title("Binaries", cx))
-                    .child(ui::button(
-                        "settings:binaries:redetect",
-                        if self.redetecting {
-                            "Re-detecting…"
-                        } else {
-                            "Re-detect"
-                        },
-                        self.redetecting,
-                        redetect,
-                        cx,
-                    )),
-            )
+            .child(div().flex().items_center().justify_end().child(ui::button(
+                "settings:binaries:redetect",
+                if self.redetecting {
+                    "Re-detecting…"
+                } else {
+                    "Re-detect"
+                },
+                self.redetecting,
+                redetect,
+                cx,
+            )))
             .child(
                 ui::card_desc(
                     "Hyprlayer finds these on your PATH. Locate one to override it.",

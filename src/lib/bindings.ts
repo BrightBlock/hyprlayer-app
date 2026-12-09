@@ -215,6 +215,8 @@ export const commands = {
 	installHyprlayerCli: (method: CliInstallMethodId) => typedError<null, AppError>(__TAURI_INVOKE("install_hyprlayer_cli", { method })),
 	getAppSettings: () => typedError<AppSettings, AppError>(__TAURI_INVOKE("get_app_settings")),
 	setAppSettings: (settings: AppSettings) => typedError<AppSettings, AppError>(__TAURI_INVOKE("set_app_settings", { settings })),
+	/**  The worktree root the running server opened with. */
+	worktreeRoot: () => typedError<string, AppError>(__TAURI_INVOKE("worktree_root")),
 	detectEditors: () => typedError<EditorTarget[], AppError>(__TAURI_INVOKE("detect_editors")),
 	detectBrowsers: () => typedError<EditorTarget[], AppError>(__TAURI_INVOKE("detect_browsers")),
 	githubUsername: () => typedError<string | null, AppError>(__TAURI_INVOKE("github_username")),

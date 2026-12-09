@@ -372,9 +372,11 @@ impl SettingsPage {
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         div()
+            .id("settings-nav")
             .w(zpx(246.0))
             .flex_none()
             .h_full()
+            .overflow_y_scroll()
             .p(zpx(8.0))
             .flex()
             .flex_col()
@@ -383,6 +385,7 @@ impl SettingsPage {
             .border_color(t.edge)
             .children(NAV.iter().enumerate().map(|(index, group)| {
                 div()
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .gap(zpx(2.0))
