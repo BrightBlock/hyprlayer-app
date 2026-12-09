@@ -1,8 +1,10 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, Anchor, Context, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
+use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Disableable as _;
 use hyprlayer_models::Stage;
@@ -40,6 +42,11 @@ impl Render for Composer {
         let can_submit = !text.trim().is_empty() || !self.attachments.is_empty();
         let asking = self.question.is_some();
         let menu = self.menu(cx);
+        let trigger_key = menu.as_ref().map(|(trigger, _)| trigger.key());
+        if trigger_key != self.menu.last_trigger {
+            self.menu.last_trigger = trigger_key;
+            self.reset_menu_scroll();
+        }
         if let Some((_, rows)) = &menu {
             self.menu.active = self.menu.active.min(rows.len().saturating_sub(1));
         }
@@ -113,6 +120,9 @@ impl Render for Composer {
                         }),
                 )
             });
+            let rem = window.rem_size();
+            let len = move |v: f32| zpx(v).to_pixels(rem);
+            let overflowing = self.menu.scroll.max_offset().y > Pixels::ZERO;
             div()
                 .absolute()
                 .bottom_full()
@@ -120,6 +130,8 @@ impl Render for Composer {
                 .mb(zpx(4.))
                 .w_full()
                 .max_w(zpx(448.))
+                .occlude()
+                .overflow_hidden()
                 .rounded(zpx(8.))
                 .border_1()
                 .border_color(t.edge)
@@ -139,20 +151,39 @@ impl Render for Composer {
                 )
                 .child(
                     div()
-                        .id("composer:menu")
-                        .max_h(zpx(256.))
-                        .overflow_y_scroll()
-                        .py(zpx(4.))
-                        .when(rows.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .px(zpx(12.))
-                                    .py(zpx(8.))
-                                    .text_color(t.ink_dim)
-                                    .child("Searching…"),
-                            )
-                        })
-                        .children(items),
+                        .relative()
+                        .child(
+                            div()
+                                .id("composer:menu")
+                                .max_h(zpx(256.))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.menu.scroll)
+                                .py(zpx(4.))
+                                .when(overflowing, |el| el.pr(zpx(8.)))
+                                .when(rows.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .px(zpx(12.))
+                                            .py(zpx(8.))
+                                            .text_color(t.ink_dim)
+                                            .child("Searching…"),
+                                    )
+                                })
+                                .children(items),
+                        )
+                        .child(
+                            Scrollbar::vertical(&self.menu.scroll)
+                                .mode(ScrollbarMode::Always)
+                                .styles(move |s| {
+                                    let thumb = |s: ScrollbarThumbStyle, c| {
+                                        s.bg(c).width(len(4.)).inset(len(2.)).radius(len(9999.))
+                                    };
+                                    s.track(|s| s.bg(gpui::transparent_black()).width(len(8.)))
+                                        .thumb(|s| thumb(s, t.panel_2))
+                                        .thumb_hover(|s| thumb(s, t.edge))
+                                        .thumb_active(|s| thumb(s, t.edge))
+                                }),
+                        ),
                 )
         });
         let files = (!self.attachments.is_empty()).then(|| {
@@ -411,18 +442,14 @@ impl Render for Composer {
                         .key_context("Composer")
                         .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
                             if open {
-                                let n = this.menu(cx).map_or(0, |(_, r)| r.len()).max(1);
-                                this.menu.active = (this.menu.active + n - 1) % n;
+                                this.step_menu(-1, cx);
                                 cx.stop_propagation();
-                                cx.notify();
                             }
                         }))
                         .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
                             if open {
-                                let n = this.menu(cx).map_or(0, |(_, r)| r.len()).max(1);
-                                this.menu.active = (this.menu.active + 1) % n;
+                                this.step_menu(1, cx);
                                 cx.stop_propagation();
-                                cx.notify();
                             }
                         }))
                         .capture_action(cx.listener(move |this, _: &Enter, window, cx| {

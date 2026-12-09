@@ -519,3 +519,289 @@ impl Composer {
         dump
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{look, ThemeMode};
+    use crate::config::Config;
+    use gpui::{
+        div, point, px, InteractiveElement as _, Modifiers, ParentElement as _, Pixels, Render,
+        ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+        TestAppContext, VisualTestContext,
+    };
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::skills::SlashKind;
+    use hyprlayer_models::{Stage, Workstream, WorkstreamStatus, WorktreeMode};
+    use hyprlayer_ui::theme;
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Host {
+        composer: Entity<Composer>,
+        behind: ScrollHandle,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("behind-transcript")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.behind)
+                        .children((0..40).map(|i| div().h(px(40.)).child(format!("line {i}")))),
+                )
+                .child(self.composer.clone())
+        }
+    }
+
+    struct TestComposer<'a> {
+        composer: Entity<Composer>,
+        behind: ScrollHandle,
+        vcx: &'a mut VisualTestContext,
+        _dir: TempDir,
+    }
+
+    impl TestComposer<'_> {
+        fn draw(&mut self) {
+            self.vcx.run_until_parked();
+            self.vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            self.vcx.run_until_parked();
+            self.vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            self.vcx.run_until_parked();
+        }
+
+        fn press(&mut self, keystrokes: &str) {
+            self.vcx.simulate_keystrokes(keystrokes);
+            self.draw();
+        }
+
+        fn active_row_visible(&self) -> (usize, Pixels, Pixels) {
+            self.composer.read_with(&*self.vcx, |c, _| {
+                let active = c.menu.active;
+                let viewport = c.menu.scroll.bounds();
+                let offset = c.menu.scroll.offset();
+                let row = c
+                    .menu
+                    .scroll
+                    .bounds_for_item(active)
+                    .expect("active row bounds");
+                let top = row.top() + offset.y;
+                let bottom = row.bottom() + offset.y;
+                assert!(
+                    top >= viewport.top() && bottom <= viewport.bottom(),
+                    "active row {active} ({top:?}..{bottom:?}) outside viewport ({:?}..{:?}), offset={:?}",
+                    viewport.top(),
+                    viewport.bottom(),
+                    offset.y,
+                );
+                (active, offset.y, c.menu.scroll.max_offset().y)
+            })
+        }
+    }
+
+    fn setup(cx: &mut TestAppContext) -> TestComposer<'_> {
+        let root = std::env::temp_dir().join(format!("hl-composer-test-{}", uuid::Uuid::new_v4()));
+        let dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.composer".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let look = look(ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::keymap::bind(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+        let drafts = cx.new(|_| Drafts::load(&paths.config, io.clone()));
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let behind = ScrollHandle::new();
+        let behind_for_host = behind.clone();
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            let composer = cx.new(|cx| {
+                Composer::new(
+                    None,
+                    Stage::General,
+                    "draft-1",
+                    ws,
+                    connection,
+                    io,
+                    drafts,
+                    window,
+                    cx,
+                )
+            });
+            Host {
+                composer,
+                behind: behind_for_host,
+            }
+        });
+        let composer = host.read_with(vcx, |h, _| h.composer.clone());
+        let mut t = TestComposer {
+            composer,
+            behind,
+            vcx,
+            _dir: dir,
+        };
+        t.draw();
+        t
+    }
+
+    #[gpui::test]
+    fn file_menu_scrolls_with_arrows_and_mouse_wheel(cx: &mut TestAppContext) {
+        let mut t = setup(cx);
+        let files: Vec<String> = (0..20)
+            .map(|i| format!("src/features/session/file_{i:02}.rs"))
+            .collect();
+        t.composer.update_in(t.vcx, |c, window, cx| {
+            c.type_text("@", window, cx);
+            c.set_files_for_test("", files, cx);
+        });
+        t.draw();
+
+        let (active, offset, max) = t.active_row_visible();
+        assert_eq!(active, 0);
+        assert_eq!(offset, px(0.));
+        assert!(max > px(0.), "20 rows should overflow the 256px menu");
+
+        // Move selection past the visible rows (~8 rows fit in 256px).
+        for _ in 0..12 {
+            t.press("down");
+        }
+        let (active, offset_after_down, _) = t.active_row_visible();
+        assert_eq!(active, 12);
+        assert!(
+            offset_after_down < px(0.),
+            "arrowing past visible rows should scroll the menu down, got {offset_after_down:?}"
+        );
+
+        // Move to the last row and wrap back to the top.
+        for _ in 0..7 {
+            t.press("down");
+        }
+        let (active, offset_bottom, max) = t.active_row_visible();
+        assert_eq!(active, 19);
+        assert_eq!(offset_bottom, -max);
+
+        t.press("down");
+        let (active, offset_wrapped, _) = t.active_row_visible();
+        assert_eq!(active, 0);
+        assert_eq!(offset_wrapped, px(0.));
+
+        // Wrap upward from row 0 to the last row, then move up past the viewport top.
+        t.press("up");
+        let (active, offset_up_wrap, max) = t.active_row_visible();
+        assert_eq!(active, 19);
+        assert_eq!(offset_up_wrap, -max);
+
+        for _ in 0..10 {
+            t.press("up");
+        }
+        let (active, offset_up, _) = t.active_row_visible();
+        assert_eq!(active, 9);
+        assert!(
+            offset_up > offset_up_wrap,
+            "arrowing up past visible rows should scroll upward ({offset_up_wrap:?} -> {offset_up:?})"
+        );
+
+        // Mouse wheel over the menu scrolls the menu and not the pane behind it.
+        let menu_bounds = t.composer.read_with(&*t.vcx, |c, _| c.menu.scroll.bounds());
+        let menu_before = t
+            .composer
+            .read_with(&*t.vcx, |c, _| c.menu.scroll.offset().y);
+        let behind_before = t.behind.offset().y;
+        t.vcx.simulate_event(ScrollEvent {
+            position: menu_bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-90.))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..ScrollEvent::default()
+        });
+        t.draw();
+        let menu_after = t
+            .composer
+            .read_with(&*t.vcx, |c, _| c.menu.scroll.offset().y);
+        assert!(
+            menu_after < menu_before,
+            "scroll wheel down should move menu offset ({menu_before:?} -> {menu_after:?})"
+        );
+        assert_eq!(
+            t.behind.offset().y,
+            behind_before,
+            "scrolling the menu must not scroll the transcript behind it"
+        );
+    }
+
+    #[gpui::test]
+    fn command_menu_scrolls_and_resets_when_query_changes(cx: &mut TestAppContext) {
+        let mut t = setup(cx);
+        let commands: Vec<SlashCommand> = (0..20)
+            .map(|i| SlashCommand {
+                name: format!("cmd-{i:02}"),
+                description: format!("Command number {i}"),
+                source: "builtin".into(),
+                kind: SlashKind::Command,
+            })
+            .collect();
+        t.composer.update_in(t.vcx, |c, window, cx| {
+            c.slash = Some(commands);
+            c.type_text("/", window, cx);
+        });
+        t.draw();
+
+        for _ in 0..12 {
+            t.press("down");
+        }
+        let (active, offset, _) = t.active_row_visible();
+        assert_eq!(active, 12);
+        assert!(offset < px(0.));
+
+        // Narrowing the query resets active row and scroll position to the top.
+        t.composer.update_in(t.vcx, |c, window, cx| {
+            c.type_text("cmd-", window, cx);
+        });
+        t.draw();
+        let (active, offset, _) = t.active_row_visible();
+        assert_eq!(active, 0);
+        assert_eq!(offset, px(0.));
+    }
+}

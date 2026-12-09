@@ -3,8 +3,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, Anchor, App, Context, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window,
+    ParentElement as _, Point, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window,
 };
 use gpui_component::popover::Popover;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind};
@@ -172,6 +172,9 @@ pub(super) enum Popup {
 #[derive(Default)]
 pub(super) struct Menu {
     pub(super) active: usize,
+    pub(super) scroll: ScrollHandle,
+    /// The trigger key last rendered while open, so changing tokens resets active and scroll.
+    pub(super) last_trigger: Option<String>,
     /// The trigger Esc closed the menu on; it stays closed until the token changes.
     pub(super) dismissed: Option<String>,
     /// Search results for `files_for`'s query.
@@ -302,7 +305,7 @@ impl Composer {
         }
         self.menu.files_for = Some(query.clone());
         self.menu.loading = true;
-        self.menu.active = 0;
+        self.reset_menu_scroll();
         self._file_search = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FILE_SEARCH_DEBOUNCE).await;
             let _ = this.update(cx, |this, cx| {
@@ -332,6 +335,43 @@ impl Composer {
         }));
     }
 
+    #[cfg(test)]
+    pub(super) fn set_files_for_test(
+        &mut self,
+        query: &str,
+        files: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self._file_search = None;
+        self.menu.files_for = Some(query.to_string());
+        self.menu.files = files;
+        self.menu.loading = false;
+        cx.notify();
+    }
+
+    pub(super) fn step_menu(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.menu(cx).map_or(0, |(_, r)| r.len());
+        if n == 0 {
+            return;
+        }
+        let next = (self.menu.active as isize + delta).rem_euclid(n as isize) as usize;
+        self.menu.active = next;
+        // Keep the top and bottom 4px list padding visible at the ends; scroll minimally elsewhere.
+        if next == 0 {
+            self.menu.scroll.set_offset(Point::default());
+        } else if next + 1 == n {
+            self.menu.scroll.scroll_to_bottom();
+        } else {
+            self.menu.scroll.scroll_to_item(next);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reset_menu_scroll(&mut self) {
+        self.menu.active = 0;
+        self.menu.scroll.set_offset(Point::default());
+    }
+
     pub(super) fn apply(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((trigger, rows)) = self.menu(cx) else {
             return;
@@ -344,7 +384,7 @@ impl Composer {
             self.input.read(cx).cursor().min(self.text(cx).len()),
         );
         self.menu.dismissed = None;
-        self.menu.active = 0;
+        self.reset_menu_scroll();
         if trigger.kind == TriggerKind::File {
             let mut end = caret;
             if text[..trigger.start].ends_with(' ') && text[end..].starts_with(' ') {
