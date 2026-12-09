@@ -3888,8 +3888,8 @@ mod tests {
     use crate::features::session::store::tests::restored;
     use gpui::AppContext as _;
     use hyprlayer_client::paths::AppPaths;
-    use hyprlayer_core::{SessionEvent, Stage};
-    use hyprlayer_models::{Rgb, TerminalTheme, Workstream, WorkstreamStatus, WorktreeMode};
+    use hyprlayer_core::SessionEvent;
+    use hyprlayer_models::{Rgb, TerminalTheme};
     use hyprlayer_server::streams::SessionFrame;
 
     struct TempDir(std::path::PathBuf);
@@ -3935,28 +3935,6 @@ mod tests {
         let model = cx.new(|cx| {
             SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
         });
-        let ws = Workstream {
-            id: "ws-1".into(),
-            project_path: "/repo".into(),
-            title: "t".into(),
-            slug: "t".into(),
-            branch: "main".into(),
-            worktree_path: "/repo".into(),
-            base_branch: "main".into(),
-            worktree_mode: WorktreeMode::Existing,
-            stage: Stage::General,
-            status: WorkstreamStatus::Active,
-            parent_workstream_id: None,
-            pr_number: None,
-            observed_pr: None,
-            observed_ref: None,
-            observed_pr_head: None,
-            observed_pr_tip: None,
-            created_at: 0.,
-            updated_at: 0.,
-            archived_at: None,
-        };
-        let _ = ws;
         let transcript = cx.new(|cx| {
             Transcript::new(
                 model.clone(),
@@ -4109,28 +4087,6 @@ mod tests {
         let model = cx.new(|cx| {
             SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
         });
-        let ws = Workstream {
-            id: "ws-1".into(),
-            project_path: "/repo".into(),
-            title: "t".into(),
-            slug: "t".into(),
-            branch: "main".into(),
-            worktree_path: "/repo".into(),
-            base_branch: "main".into(),
-            worktree_mode: WorktreeMode::Existing,
-            stage: Stage::General,
-            status: WorkstreamStatus::Active,
-            parent_workstream_id: None,
-            pr_number: None,
-            observed_pr: None,
-            observed_ref: None,
-            observed_pr_head: None,
-            observed_pr_tip: None,
-            created_at: 0.,
-            updated_at: 0.,
-            archived_at: None,
-        };
-        let _ = ws;
         let transcript = cx.new(|cx| {
             Transcript::new(
                 model.clone(),
@@ -4294,28 +4250,6 @@ mod tests {
         let model = cx.new(|cx| {
             SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
         });
-        let ws = Workstream {
-            id: "ws-1".into(),
-            project_path: "/repo".into(),
-            title: "t".into(),
-            slug: "t".into(),
-            branch: "main".into(),
-            worktree_path: "/repo".into(),
-            base_branch: "main".into(),
-            worktree_mode: WorktreeMode::Existing,
-            stage: Stage::General,
-            status: WorkstreamStatus::Active,
-            parent_workstream_id: None,
-            pr_number: None,
-            observed_pr: None,
-            observed_ref: None,
-            observed_pr_head: None,
-            observed_pr_tip: None,
-            created_at: 0.,
-            updated_at: 0.,
-            archived_at: None,
-        };
-        let _ = ws;
         let transcript = cx.new(|cx| {
             Transcript::new(
                 model.clone(),
@@ -4417,28 +4351,6 @@ mod tests {
         let model = cx.new(|cx| {
             SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
         });
-        let ws = Workstream {
-            id: "ws-1".into(),
-            project_path: "/repo".into(),
-            title: "t".into(),
-            slug: "t".into(),
-            branch: "main".into(),
-            worktree_path: "/repo".into(),
-            base_branch: "main".into(),
-            worktree_mode: WorktreeMode::Existing,
-            stage: Stage::General,
-            status: WorkstreamStatus::Active,
-            parent_workstream_id: None,
-            pr_number: None,
-            observed_pr: None,
-            observed_ref: None,
-            observed_pr_head: None,
-            observed_pr_tip: None,
-            created_at: 0.,
-            updated_at: 0.,
-            archived_at: None,
-        };
-        let _ = ws;
         let transcript = cx.new(|cx| {
             Transcript::new(
                 model.clone(),
