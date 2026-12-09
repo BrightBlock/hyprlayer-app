@@ -3375,8 +3375,7 @@ impl ChangesPanel {
         staged: bool,
         collapsed: &BTreeSet<(bool, String)>,
         entries: &[GitFileEntry],
-        items: &mut Vec<ChangeRow>,
-        keys: &mut Vec<String>,
+        out: &mut (Vec<ChangeRow>, Vec<String>),
     ) {
         let side = if staged { "s" } else { "u" };
         for ((_, _, Reverse(name)), child) in &node.children {
@@ -3390,8 +3389,8 @@ impl ChangesPanel {
                         .get(index)
                         .map(|e| e.path.as_str())
                         .unwrap_or_default();
-                    keys.push(format!("f:{side}:{depth}:{entry_path}"));
-                    items.push(ChangeRow::File {
+                    out.1.push(format!("f:{side}:{depth}:{entry_path}"));
+                    out.0.push(ChangeRow::File {
                         staged,
                         index,
                         depth,
@@ -3400,8 +3399,8 @@ impl ChangesPanel {
                 }
                 None => {
                     let open = !collapsed.contains(&(staged, path.clone()));
-                    keys.push(format!("d:{side}:{depth}:{open}:{path}"));
-                    items.push(ChangeRow::TreeDir {
+                    out.1.push(format!("d:{side}:{depth}:{open}:{path}"));
+                    out.0.push(ChangeRow::TreeDir {
                         staged,
                         name: name.clone(),
                         path: path.clone(),
@@ -3416,8 +3415,7 @@ impl ChangesPanel {
                             staged,
                             collapsed,
                             entries,
-                            items,
-                            keys,
+                            out,
                         );
                     }
                 }
@@ -3496,6 +3494,8 @@ impl ChangesPanel {
                                     } else {
                                         &trees.unstaged
                                     };
+                                    let mut out =
+                                        (std::mem::take(&mut items), std::mem::take(&mut keys));
                                     Self::push_tree_items(
                                         root,
                                         "",
@@ -3503,9 +3503,9 @@ impl ChangesPanel {
                                         staged,
                                         &self.collapsed,
                                         entries,
-                                        &mut items,
-                                        &mut keys,
+                                        &mut out,
                                     );
+                                    (items, keys) = out;
                                 }
                             }
                         }
@@ -3572,7 +3572,7 @@ impl ChangesPanel {
                     path,
                     open,
                     depth,
-                } => this.tree_dir(name, path, *open, *depth, *staged, &panel, cx),
+                } => Self::tree_dir(name, path, *open, *depth, *staged, &panel, cx),
                 ChangeRow::File {
                     staged,
                     index,
@@ -3833,7 +3833,6 @@ impl ChangesPanel {
     }
 
     fn tree_dir(
-        &self,
         name: &str,
         path: &str,
         open: bool,

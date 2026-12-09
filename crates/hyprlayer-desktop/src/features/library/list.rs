@@ -134,7 +134,7 @@ impl Render for LibraryListView {
                         .as_ref()
                         .or(doc.fm.project.as_ref())
                         .map(|p| labels.get(p).cloned().unwrap_or_else(|| p.clone()));
-                    this.mail_row(doc, project, mail_time(stamp, now), *divided, t, &page, cx)
+                    this.mail_row(doc, project, mail_time(stamp, now), *divided, &page, cx)
                 }
             }
         });
@@ -424,10 +424,10 @@ impl LibraryPage {
         project: Option<String>,
         time: String,
         divided: bool,
-        t: Tokens,
         weak: &WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
+        let t = tokens(cx);
         let selected = self.selected.as_ref() == Some(&doc.id);
         let from = from_label(doc);
         let related = doc.fm.related.len();
