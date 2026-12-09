@@ -250,6 +250,7 @@ pub struct SessionTab {
     successor: Option<String>,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
+    _workstreams: Subscription,
     _leads: Subscription,
     _model: Vec<Subscription>,
 }
@@ -289,8 +290,9 @@ impl SessionTab {
             successor: None,
             _composer: Vec::new(),
             _sessions: sessions,
+            _workstreams: workstreams,
             _leads: leads,
-            _model: vec![workstreams],
+            _model: Vec::new(),
         };
         this.successor = this.successor(cx);
         this.build(true, window, cx);
@@ -1496,6 +1498,7 @@ mod tests {
                 successor: None,
                 _composer: Vec::new(),
                 _sessions: cx.observe(&cx.entity(), |_, _, _| {}),
+                _workstreams: cx.observe(&cx.entity(), |_, _, _| {}),
                 _leads: cx.observe(&cx.entity(), |_, _, _| {}),
                 _model: Vec::new(),
             }
