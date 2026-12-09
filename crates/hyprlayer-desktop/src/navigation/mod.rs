@@ -1136,12 +1136,15 @@ impl Navigation {
             d.sync(dock_props, cx);
         });
         let on_board = self.route.project_path().is_some() && self.route.item().is_none();
-        self.board.update(cx, |b, _| {
-            b.set_project(project.as_deref());
-            if !on_board {
+        if on_board {
+            let board_props = self.board_props(project.as_deref().unwrap_or_default());
+            self.board.update(cx, |b, cx| b.sync(board_props, cx));
+        } else {
+            self.board.update(cx, |b, _| {
+                b.set_project(None);
                 b.clear_model_observers();
-            }
-        });
+            });
+        }
     }
 
     /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.

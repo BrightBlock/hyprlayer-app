@@ -1129,3 +1129,34 @@ fn lead_dock_ask_and_host_poll_created_outside_render(cx: &mut gpui::TestAppCont
         "rendering expanded LeadDockView must not restart HostPoll"
     );
 }
+
+#[gpui::test]
+fn board_card_queries_and_model_observers_run_outside_render(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let ws_a1 = sample_workstream(proj_a, "ws-a1", "PR Card", Stage::Validate, Some(42), None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_a1],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    let board = h.nav.read_with(vcx, |n, _| n.board.clone());
+    assert_eq!(board.read_with(vcx, |b, _| b.cards.counts()), (0, 0));
+
+    // Navigating to the board populates card PR queries before draw() via sync observer.
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    assert_eq!(board.read_with(vcx, |b, _| b.cards.counts()), (1, 0));
+    let syncs_before = board.read_with(vcx, |b, _| b.sync_runs);
+    assert!(syncs_before >= 1);
+
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        board.read_with(vcx, |b, _| b.sync_runs),
+        syncs_before,
+        "rendering BoardView must not re-run card query / model observer sync"
+    );
+}

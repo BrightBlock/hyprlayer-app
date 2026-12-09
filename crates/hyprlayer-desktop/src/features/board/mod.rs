@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use gpui::{
-    canvas, div, AnyElement, AnyView, App, Bounds, Context, Entity, EntityId, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
-    Window,
+    canvas, div, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, EntityId,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 use gpui_component::menu::PopupMenu;
 use hyprlayer_client::error::AppError;
@@ -285,10 +285,13 @@ pub struct BoardView {
     pub(crate) cards: Cards,
     pub(super) project_picker: Option<Bounds<Pixels>>,
     pub(super) props: BoardProps,
+    sync_signal: Entity<()>,
     renders: u64,
     model_observers: HashMap<EntityId, Subscription>,
     #[cfg(test)]
     pub(super) last_lines: std::cell::RefCell<HashMap<String, Option<String>>>,
+    #[cfg(test)]
+    pub(crate) sync_runs: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -300,14 +303,31 @@ impl BoardView {
         leads: Entity<Query<(), Vec<LeadView>>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let sync_signal = cx.new(|_| ());
         let subscriptions = vec![
+            cx.observe(&sync_signal, |this, _, cx| {
+                this.sync_subscriptions(cx);
+                cx.notify();
+            }),
             cx.observe(&services.bootstrap, |_, _, cx| cx.notify()),
-            cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
-            cx.observe(&services.sessions, |_, _, cx| cx.notify()),
-            cx.observe(&services.ptys, |_, _, cx| cx.notify()),
+            cx.observe(&services.workstreams, |this, _, cx| {
+                this.sync_subscriptions(cx);
+                cx.notify();
+            }),
+            cx.observe(&services.sessions, |this, _, cx| {
+                this.sync_subscriptions(cx);
+                cx.notify();
+            }),
+            cx.observe(&services.ptys, |this, _, cx| {
+                this.sync_subscriptions(cx);
+                cx.notify();
+            }),
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
             cx.observe(&archived, |_, _, cx| cx.notify()),
-            cx.observe(&leads, |_, _, cx| cx.notify()),
+            cx.observe(&leads, |this, _, cx| {
+                this.sync_subscriptions(cx);
+                cx.notify();
+            }),
         ];
         Self {
             nav,
@@ -317,11 +337,50 @@ impl BoardView {
             cards: Cards::default(),
             project_picker: None,
             props: BoardProps::default(),
+            sync_signal,
             renders: 0,
             model_observers: HashMap::new(),
             #[cfg(test)]
             last_lines: std::cell::RefCell::new(HashMap::new()),
+            #[cfg(test)]
+            sync_runs: 0,
             _subscriptions: subscriptions,
+        }
+    }
+
+    fn sync_subscriptions(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.sync_runs += 1;
+        }
+        let Some(project) = self.props.project.clone() else {
+            self.cards
+                .retain_workstreams(&HashSet::new(), &HashSet::new());
+            self.model_observers.clear();
+            return;
+        };
+        let (frame, open_models) = {
+            let nav_entity = self.nav.upgrade();
+            let nav = nav_entity.as_ref().map(|n| n.read(cx));
+            let frame = self.board_frame(&project, nav, cx);
+            let mut models = nav
+                .map(|n| crate::features::dashboard::open_models(n, cx))
+                .unwrap_or_default();
+            if let Some(lead_model) = self
+                .lead_for(&project, cx)
+                .and_then(|l| l.session_id)
+                .and_then(|id| live::get(&id, cx))
+            {
+                models.push(lead_model);
+            }
+            (frame, models)
+        };
+        self.sync_model_observers(&open_models, cx);
+        if frame.all.is_empty() {
+            self.cards
+                .retain_workstreams(&HashSet::new(), &HashSet::new());
+        } else {
+            self.want_card_reads(&project, &frame, cx);
         }
     }
 
@@ -375,11 +434,13 @@ impl BoardView {
                 }
             }
             self.props = props;
+            self.sync_signal.update(cx, |_, cx| cx.notify());
             cx.notify();
         }
     }
 
     pub(crate) fn set_project(&mut self, project: Option<&str>) {
+        self.props.project = project.map(str::to_string);
         self.cards.set_project(project);
     }
 
@@ -951,29 +1012,14 @@ impl Render for BoardView {
         let Some(project) = self.props.project.clone() else {
             return div().into_any_element();
         };
-        let (frame, open_models) = {
+        let frame = {
             let nav_entity = self.nav.upgrade();
             let nav = nav_entity.as_ref().map(|n| n.read(cx));
-            let frame = self.board_frame(&project, nav, cx);
-            let mut models = nav
-                .map(|n| crate::features::dashboard::open_models(n, cx))
-                .unwrap_or_default();
-            if let Some(lead_model) = self
-                .lead_for(&project, cx)
-                .and_then(|l| l.session_id)
-                .and_then(|id| live::get(&id, cx))
-            {
-                models.push(lead_model);
-            }
-            (frame, models)
+            self.board_frame(&project, nav, cx)
         };
-        self.sync_model_observers(&open_models, cx);
         if frame.all.is_empty() {
-            self.cards
-                .retain_workstreams(&HashSet::new(), &HashSet::new());
             return self.render_blank(&project, window, cx);
         }
-        self.want_card_reads(&project, &frame, cx);
         let t = tokens(cx);
         let name = self
             .project(&project, cx)
