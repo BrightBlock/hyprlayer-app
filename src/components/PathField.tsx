@@ -74,7 +74,7 @@ export function PathField({
           className="text-meta"
         />
         <Button type="button" onClick={() => void browse()} disabled={disabled}>
-          Browse
+          Browse…
         </Button>
       </div>
       {picking && (

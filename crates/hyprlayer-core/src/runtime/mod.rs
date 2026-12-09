@@ -259,11 +259,11 @@ impl HyprlayerRuntime {
         }
 
         let settings_snapshot = settings.get().await;
-        let worktree_root = settings_snapshot
-            .worktree_root
-            .as_deref()
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| paths.default_worktree_root.clone());
+        let worktree_root = crate::storage_path::worktree_root(
+            settings_snapshot.worktree_root.as_deref(),
+            &environment.home_dir,
+            &paths.default_worktree_root,
+        );
 
         tracing::info!(
             "runtime opened: data {}, worktrees {}, config {}",

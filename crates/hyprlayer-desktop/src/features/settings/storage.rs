@@ -11,7 +11,9 @@ use gpui::{
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_core::storage_path::{is_full_path, names_root};
 use hyprlayer_ui::fonts;
+use hyprlayer_ui::input::InputEvent;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -25,6 +27,7 @@ use crate::features::projects::browse;
 use crate::query::{fetch, Query};
 
 const DEFAULT: &str = "Default";
+const NOT_FULL_PATH: &str = "Use a full path, like /home/you/worktrees or ~/worktrees.";
 const RESTART_NOTE: &str = "The server uses the new location once it restarts. Restarting ends \
                             running chats and terminals; idle CLI agents come back.";
 
@@ -94,6 +97,8 @@ pub struct Storage {
     started: Option<Started>,
     /// Each field's placeholder as last set, by `Location::index`.
     placeholders: [String; 2],
+    /// The field's last committed text was not a full path, by `Location::index`.
+    invalid: [bool; 2],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -140,6 +145,15 @@ impl Storage {
                 follow(this, window, cx)
             }),
         ];
+        // An edit clears the error; the next commit checks the path again.
+        for (location, field) in [(Location::Worktree, &worktree), (Location::Repos, &repos)] {
+            let input = field.read(cx).input.clone();
+            subscriptions.push(cx.subscribe(&input, move |this, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.set_invalid(location, false, cx);
+                }
+            }));
+        }
         if let Some(hosts) = ctx.nav.upgrade().map(|nav| nav.read(cx).hosts.clone()) {
             subscriptions.push(cx.observe(&hosts, |_, _, cx| cx.notify()));
         }
@@ -151,6 +165,7 @@ impl Storage {
             running,
             started: None,
             placeholders: [DEFAULT.into(), DEFAULT.into()],
+            invalid: [false; 2],
             _subscriptions: subscriptions,
         };
         this.follow(window, cx);
@@ -187,8 +202,10 @@ impl Storage {
                 .as_ref()
                 .is_none_or(|s| s.generation != generation)
             {
-                let from_setting =
-                    view.worktree_root.as_deref().map(str::trim) == Some(root.as_str());
+                let from_setting = view
+                    .worktree_root
+                    .as_deref()
+                    .is_some_and(|saved| names_root(saved, &root));
                 self.started = Some(Started {
                     generation,
                     root,
@@ -237,7 +254,7 @@ impl Storage {
     fn restart_needed(&self, cx: &App) -> bool {
         let stored = self.ctx.settings.read(cx).view().map(|a| a.worktree_root);
         match (&self.started, stored) {
-            (Some(started), Some(Some(root))) => root.trim() != started.root,
+            (Some(started), Some(Some(root))) => !names_root(&root, &started.root),
             (Some(started), Some(None)) => started.from_setting,
             _ => false,
         }
@@ -250,6 +267,11 @@ impl Storage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let invalid = !is_full_path(text);
+        self.set_invalid(location, invalid, cx);
+        if invalid {
+            return;
+        }
         let value = chosen(text);
         let current = self
             .ctx
@@ -272,6 +294,12 @@ impl Storage {
         let shown = value.unwrap_or_default();
         self.field(location)
             .update(cx, |f, cx| f.sync(&shown, window, cx));
+    }
+
+    fn set_invalid(&mut self, location: Location, invalid: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.invalid[location.index()], invalid) != invalid {
+            cx.notify();
+        }
     }
 
     fn browse(&self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,6 +327,7 @@ impl Storage {
             let _ = this.update(cx, |s, cx| s.browse(location, window, cx));
         });
         let t = tokens(cx);
+        let invalid = self.invalid[location.index()];
         div()
             .flex()
             .flex_col()
@@ -334,6 +363,13 @@ impl Storage {
                         cx,
                     )),
             )
+            .when(invalid, |el| {
+                el.child(
+                    div()
+                        .mt(zpx(6.0))
+                        .child(ui::note(NOT_FULL_PATH, true, cx).max_w(zpx(330.0))),
+                )
+            })
     }
 
     fn restart_banner(&self, cx: &App) -> impl IntoElement {
@@ -396,6 +432,10 @@ impl Tab for Storage {
             "worktreeRoot": view.as_ref().and_then(|a| a.worktree_root.clone()),
             "reposRoot": view.as_ref().and_then(|a| a.repos_root.clone()),
             "restartNeeded": self.restart_needed(cx),
+            "invalid": {
+                "worktreeRoot": self.invalid[Location::Worktree.index()],
+                "reposRoot": self.invalid[Location::Repos.index()],
+            },
             "fields": {
                 "worktreeRoot": self.worktree.read(cx).dump(cx),
                 "reposRoot": self.repos.read(cx).dump(cx),
