@@ -5,11 +5,12 @@
 
 mod askpass;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
@@ -31,6 +32,8 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(95);
 /// `sun_path` holds 103 bytes, and ssh binds at the path plus 17 random bytes.
 const CONTROL_PATH_MAX: usize = 103 - 17;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Reuse `ssh -G` output across bursts of commands while still picking up `~/.ssh/config` edits.
+const RESOLVE_TTL: Duration = Duration::from_secs(60);
 
 pub struct SshSetup {
     pub program: PathBuf,
@@ -104,6 +107,7 @@ struct Shared {
     program: PathBuf,
     control_dir: Option<PathBuf>,
     askpass: Option<askpass::Askpass>,
+    resolved: Mutex<HashMap<String, (Instant, Resolved)>>,
 }
 
 /// A command up to the destination; the caller adds the remote command.
@@ -129,6 +133,7 @@ impl Ssh {
                 program: setup.program,
                 control_dir,
                 askpass,
+                resolved: Mutex::new(HashMap::new()),
             }),
             ask: true,
         }
@@ -254,6 +259,17 @@ impl Ssh {
 
     /// `ssh -G`: the config as ssh will apply it, without connecting.
     async fn resolve(&self, host: &Host) -> Option<Resolved> {
+        if let Some(cached) = self
+            .shared
+            .resolved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&host.destination)
+            .filter(|(at, _)| at.elapsed() < RESOLVE_TTL)
+            .map(|(_, resolved)| resolved.clone())
+        {
+            return Some(cached);
+        }
         let mut cmd = tokio::process::Command::new(&self.shared.program);
         hide_console(&mut cmd);
         cmd.arg("-G")
@@ -278,14 +294,21 @@ impl Ssh {
         let proxied = set("proxyjump") || set("proxycommand");
         // All of it, not `%C`'s inputs: two aliases that differ in host keys,
         // identities or auth must not ride one login. The user never opted in.
-        Some(Resolved {
+        let resolved = Resolved {
             theirs,
             proxied,
             key: text,
-        })
+        };
+        self.shared
+            .resolved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(host.destination.clone(), (Instant::now(), resolved.clone()));
+        Some(resolved)
     }
 }
 
+#[derive(Clone)]
 struct Resolved {
     theirs: bool,
     proxied: bool,
@@ -330,4 +353,46 @@ pub(crate) async fn unless_cancelled<F: Future>(
 /// The askpass run of this binary, when ssh started it; `main` exits with its code.
 pub fn askpass_helper() -> Option<i32> {
     askpass::helper()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn resolve_caches_ssh_g_across_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = dir.path().join("calls");
+        let script = dir.path().join("fake-ssh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho x >> \"{}\"\necho \"controlpath none\"\necho \"proxyjump none\"\n",
+                counter.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ssh = Ssh::new(SshSetup {
+            program: script,
+            askpass: None,
+            socket_dir: dir.path().to_path_buf(),
+            control_dir: None,
+            prompt_timeout: PROMPT_TIMEOUT,
+        });
+        let host = Host {
+            destination: "buildbox".into(),
+            label: "Buildbox".into(),
+        };
+
+        let _ = ssh.command(&host).await;
+        let _ = ssh.batch().command(&host).await;
+        let _ = ssh.command(&host).await;
+
+        let calls = std::fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(calls, 1, "expected ssh -G to run once and hit cache");
+    }
 }

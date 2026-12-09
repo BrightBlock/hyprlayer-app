@@ -144,7 +144,7 @@ pub async fn connect(
             }
             Outcome::Connected { client, .. } => {
                 let own = own_server();
-                let expected = provision::sha256_file(&own.path);
+                let expected = provision::sha256_file(own.path.clone()).await;
                 if replaces_own_build(
                     client.server_semver(),
                     &own.version,
@@ -307,29 +307,41 @@ pub async fn list_local_servers(app_data_dir: &Path) -> Vec<LocalServer> {
     else {
         return Vec::new();
     };
-    let mut found = Vec::new();
-    for dir in entries.flatten().map(|entry| entry.path()) {
-        let in_family = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|name| {
-                name == APP_IDENTIFIER
-                    || name
-                        .strip_prefix(APP_IDENTIFIER)
-                        .is_some_and(|rest| rest.starts_with('.'))
-            });
-        if !in_family || dir == app_data_dir {
-            continue;
-        }
-        let probe =
-            tokio::time::timeout(PROBE_TIMEOUT, peer_version(&socket::socket_path(&dir))).await;
-        if let Ok(Some(version)) = probe {
-            found.push(LocalServer {
+    let dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|dir| {
+            let in_family = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| {
+                    name == APP_IDENTIFIER
+                        || name
+                            .strip_prefix(APP_IDENTIFIER)
+                            .is_some_and(|rest| rest.starts_with('.'))
+                });
+            in_family && dir != app_data_dir
+        })
+        .collect();
+    let mut probes = tokio::task::JoinSet::new();
+    for dir in dirs {
+        probes.spawn(async move {
+            let version =
+                tokio::time::timeout(PROBE_TIMEOUT, peer_version(&socket::socket_path(&dir)))
+                    .await
+                    .ok()??;
+            Some(LocalServer {
                 data_dir: dir.display().to_string(),
                 name: hosts::server_name(&dir),
                 server_version: version,
                 error: check_version(version).err().map(AppError::from),
-            });
+            })
+        });
+    }
+    let mut found = Vec::new();
+    while let Some(res) = probes.join_next().await {
+        if let Ok(Some(server)) = res {
+            found.push(server);
         }
     }
     found.sort_by(|a, b| a.data_dir.cmp(&b.data_dir));
@@ -889,15 +901,13 @@ pub async fn outdated_host_activity(
     let read = async {
         let (client, mut relay, _) = ssh_relay_connect(host, app_data_dir, true, ssh).await?;
         let server_release = client.server_semver().map(str::to_string);
-        let read = async {
-            let active = client.list_active_sessions().await?;
-            let scripts = client.list_running_scripts().await?;
-            // A server too old to list these fails the whole read, so it is never updated unasked.
-            let ptys = client.list_pty_agents(None).await?;
-            let goals = client.list_goals(None, true).await?;
-            Ok::<_, WireError>((active, scripts, ptys, goals))
-        }
-        .await;
+        // A server too old to list any of these fails the whole read, so it is never updated unasked.
+        let read = tokio::try_join!(
+            client.list_active_sessions(),
+            client.list_running_scripts(),
+            client.list_pty_agents(None),
+            client.list_goals(None, true),
+        );
         drop(client);
         let _ = relay.child.kill().await;
         let (active, running_scripts, pty_agents, goals) = read.map_err(AppError::from)?;
@@ -1152,19 +1162,43 @@ pub(crate) fn hide_console(cmd: &mut tokio::process::Command) {
     let _ = cmd;
 }
 
-/// Drains a spawned child's stderr into a shared buffer, both to recognise a
+/// Maximum bytes kept from a relay's stderr tail; far larger than the 2000-byte excerpt logged
+/// on exit while preventing long-lived SSH relays from growing memory without bound.
+const STDERR_TAIL_BYTES: usize = 16 * 1024;
+
+async fn read_bounded_tail(mut reader: impl tokio::io::AsyncRead + Unpin) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > STDERR_TAIL_BYTES * 2 {
+                    let drop_bytes = buf.len() - STDERR_TAIL_BYTES;
+                    buf.drain(..drop_bytes);
+                }
+            }
+        }
+    }
+    if buf.len() > STDERR_TAIL_BYTES {
+        let drop_bytes = buf.len() - STDERR_TAIL_BYTES;
+        buf.drain(..drop_bytes);
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Drains a spawned child's stderr into a shared bounded tail buffer, both to recognise a
 /// `runtime_in_use` exit and so a *surviving* server never blocks writing to
 /// a full, unread pipe once this task is its only reader. The buffer is only
 /// filled at EOF, so a caller that saw the child exit must await the handle
 /// before reading it.
-fn drain_stderr(mut stderr: tokio::process::ChildStderr) -> (Arc<Mutex<String>>, JoinHandle<()>) {
+fn drain_stderr(stderr: tokio::process::ChildStderr) -> (Arc<Mutex<String>>, JoinHandle<()>) {
     let tail = Arc::new(Mutex::new(String::new()));
     let sink = tail.clone();
     let drained = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf).await;
-        *sink.lock().unwrap_or_else(PoisonError::into_inner) =
-            String::from_utf8_lossy(&buf).into_owned();
+        let text = read_bounded_tail(stderr).await;
+        *sink.lock().unwrap_or_else(PoisonError::into_inner) = text;
     });
     (tail, drained)
 }
@@ -1769,5 +1803,14 @@ mod tests {
             .await
             .unwrap();
         assert!(released_server.await.unwrap().unwrap());
+    }
+
+    #[tokio::test]
+    async fn read_bounded_tail_caps_memory_and_keeps_the_end() {
+        let mut input = vec![b'a'; STDERR_TAIL_BYTES * 8];
+        input.extend_from_slice(b"TAIL_MARKER");
+        let tail = read_bounded_tail(&input[..]).await;
+        assert!(tail.len() <= STDERR_TAIL_BYTES);
+        assert!(tail.ends_with("TAIL_MARKER"));
     }
 }
