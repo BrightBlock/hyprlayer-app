@@ -85,13 +85,9 @@ impl ChildNotices {
 /// notices whose prompt or state has already moved on are dropped at delivery time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NoticeGuard {
-    PtyPrompt {
-        terminal_id: String,
-        prompt_id: String,
-    },
-    PtyAsking {
-        terminal_id: String,
-    },
+    /// Any PTY prompt or ask notice; stays valid as long as the child is still asking, even if
+    /// `prompt_id` changes from a PTY resize or a chained prompt while remaining in asking.
+    PtyAsking { terminal_id: String },
     PtyIdle {
         terminal_id: String,
         spawner_id: String,
@@ -110,20 +106,6 @@ pub(crate) enum NoticeGuard {
 impl NoticeGuard {
     pub(crate) async fn still_valid(&self, rt: &HyprlayerRuntime) -> bool {
         match self {
-            NoticeGuard::PtyPrompt {
-                terminal_id,
-                prompt_id,
-            } => {
-                let Some(now) = rt.pty_agents.snapshot(terminal_id) else {
-                    return false;
-                };
-                if !asking(now.agent.state) {
-                    return false;
-                }
-                shown_prompt(&now)
-                    .await
-                    .is_ok_and(|prompt| prompt.prompt_id == *prompt_id)
-            }
             NoticeGuard::PtyAsking { terminal_id } => rt
                 .pty_agents
                 .snapshot(terminal_id)
@@ -137,11 +119,12 @@ impl NoticeGuard {
                     return false;
                 }
                 match rt.pty_agents.snapshot(terminal_id) {
-                    Some(now) => {
-                        now.agent.state == PtyAgentState::Idle
-                            && !now.prompt_owed
-                            && now.turn == *turn
-                    }
+                    Some(now) => match now.agent.state {
+                        PtyAgentState::Idle => !now.prompt_owed && now.turn == *turn,
+                        // Between SessionEnd and PTY release, the child is already Exited.
+                        PtyAgentState::Exited => now.turn == *turn,
+                        _ => false,
+                    },
                     // The child exited after finishing its turn: keep delivering its final report.
                     None => true,
                 }
@@ -149,11 +132,10 @@ impl NoticeGuard {
             NoticeGuard::SessionPrompt {
                 session_id,
                 request_id: wanted,
-            } => rt
-                .agent_control()
-                .open_session_prompts(session_id)
-                .await
-                .is_ok_and(|prompts| prompts.iter().any(|p| request_id(p) == wanted)),
+            } => match rt.agent_control().open_session_prompts(session_id).await {
+                Ok(prompts) => prompts.iter().any(|p| request_id(p) == wanted),
+                Err(_) => true,
+            },
             NoticeGuard::SessionIdle {
                 session_id,
                 spawner_id,
@@ -176,9 +158,8 @@ pub(crate) fn guard_from_notice_text(text: &str) -> Option<NoticeGuard> {
         "terminal" if body.starts_with("is asking:\n\n") => {
             let tail = body.rsplit_once("Answer with answer_prompt (prompt_id ")?.1;
             let prompt_id = tail.strip_suffix("), or relay it to the user.")?;
-            (!prompt_id.is_empty()).then(|| NoticeGuard::PtyPrompt {
+            (!prompt_id.is_empty()).then(|| NoticeGuard::PtyAsking {
                 terminal_id: id.to_string(),
-                prompt_id: prompt_id.to_string(),
             })
         }
         "terminal"
@@ -586,9 +567,8 @@ async fn pty_ask(
                 .iter()
                 .map(|o| format!("{}. {}", o.number, o.label))
                 .collect();
-            let guard = NoticeGuard::PtyPrompt {
+            let guard = NoticeGuard::PtyAsking {
                 terminal_id: now.agent.terminal_id.clone(),
-                prompt_id: prompt.prompt_id.clone(),
             };
             let body = format!(
                 "is asking:\n\n{}\n\nOptions: {}\n\nAnswer with answer_prompt (prompt_id {}), or relay it to the user.",
@@ -896,9 +876,8 @@ mod tests {
         );
         assert_eq!(
             guard_from_notice_text(&pty_prompt),
-            Some(NoticeGuard::PtyPrompt {
+            Some(NoticeGuard::PtyAsking {
                 terminal_id: "t-1".into(),
-                prompt_id: "pid-99".into(),
             })
         );
 
@@ -1064,7 +1043,7 @@ mod tests {
             terminal_id: parent_id.clone(),
         };
 
-        // Queue three notices while parent is busy: a PtyPrompt, a PtyAsking, and a turn-1 PtyIdle.
+        // Queue three notices while parent is busy: a prompt_id ask, an unshown ask, and turn-1 idle.
         rt.agent_control().notify_spawner_guarded(
             spawner.clone(),
             ws.project_path.clone(),
@@ -1074,9 +1053,8 @@ mod tests {
                 &child_id,
                 "is asking:\n\n```\nSTALE_PROMPT_BODY\n```\n\nOptions: 1. Yes\n\nAnswer with answer_prompt (prompt_id stale-pid), or relay it to the user.",
             ),
-            Some(NoticeGuard::PtyPrompt {
+            Some(NoticeGuard::PtyAsking {
                 terminal_id: child_id.clone(),
-                prompt_id: "stale-pid".into(),
             }),
         );
         rt.agent_control().notify_spawner_guarded(
@@ -1222,6 +1200,234 @@ mod tests {
         assert!(
             rt.db.held_messages("lead").unwrap().is_empty(),
             "stale held prompt notice must be released instead of sent"
+        );
+
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prompt_notice_delivers_when_prompt_id_changes_while_still_asking_and_exited_idle_delivers(
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        use hyprlayer_models::PtyLaunchSession;
+
+        use crate::runtime::terminals::LaunchAgentRequest;
+
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime_hooked(root.path()).await;
+
+        let project = root.path().join("repo");
+        std::fs::create_dir_all(&project).unwrap();
+        let ws = rt
+            .db
+            .insert_workstream(NewWorkstream {
+                project_path: project.display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: project.display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Inplace,
+            })
+            .unwrap();
+
+        let stub = root.path().join("claude-stub");
+        let parent_stdin = root.path().join("parent-stdin.log");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.340 (Claude Code)'; exit 0; fi\nprintf '────────────────────────────────────────\\r\\n❯ \\r\\n────────────────────────────────────────\\r\\n'\nexec cat >> '{}'\n",
+                parent_stdin.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        rt.settings
+            .update(|s| {
+                let engine = s
+                    .multiplexer
+                    .engines
+                    .iter_mut()
+                    .find(|e| e.id == "claude-code")
+                    .unwrap();
+                engine.command = stub.display().to_string();
+                engine.args = Vec::new();
+            })
+            .await
+            .unwrap();
+
+        let (_, parent) = rt
+            .terminals()
+            .launch_agent(LaunchAgentRequest {
+                workstream_id: ws.id.clone(),
+                engine_id: "claude-code".into(),
+                session: PtyLaunchSession::default(),
+                cols: 100,
+                rows: 30,
+                lineage: None,
+                resume_of: None,
+            })
+            .await
+            .unwrap();
+        let (_, child) = rt
+            .terminals()
+            .launch_agent(LaunchAgentRequest {
+                workstream_id: ws.id.clone(),
+                engine_id: "claude-code".into(),
+                session: PtyLaunchSession::default(),
+                cols: 100,
+                rows: 30,
+                lineage: None,
+                resume_of: None,
+            })
+            .await
+            .unwrap();
+        let parent_id = parent.terminal_id;
+        let child_id = child.terminal_id;
+
+        // Parent is busy; child is asking with prompt A (whose prompt_id will not match what's on screen).
+        rt.pty_agents.apply(
+            &parent_id,
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("p-sess".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &parent_id,
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("c-sess".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "PermissionRequest".into(),
+                tool_name: Some("Bash".into()),
+                ..Default::default()
+            },
+        );
+
+        let ask_notice = notice(
+            "Child",
+            "terminal",
+            &child_id,
+            "is asking:\n\n```\nLIVE_PROMPT_BODY\n```\n\nOptions: 1. Yes\n\nAnswer with answer_prompt (prompt_id old-prompt-a), or relay it to the user.",
+        );
+        // Simulate a PTY resize / chained prompt B: the screen no longer matches `old-prompt-a`,
+        // yet the child is still in AwaitingPermission.
+        let guard = guard_from_notice_text(&ask_notice).expect("ask guard parsed");
+        assert_eq!(
+            guard,
+            NoticeGuard::PtyAsking {
+                terminal_id: child_id.clone(),
+            }
+        );
+        assert!(
+            !is_stale_notice(&rt, &ask_notice).await,
+            "held prompt notice must stay live when prompt_id changes while child is still asking"
+        );
+
+        let spawner = AgentCaller::Terminal {
+            terminal_id: parent_id.clone(),
+        };
+        rt.agent_control().notify_spawner_guarded(
+            spawner,
+            ws.project_path.clone(),
+            ask_notice,
+            Some(guard),
+        );
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        rt.pty_agents.apply(
+            &parent_id,
+            &AgentSignal {
+                event: "Stop".into(),
+                ..Default::default()
+            },
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let delivered = loop {
+            let text = std::fs::read_to_string(&parent_stdin).unwrap_or_default();
+            if text.contains("LIVE_PROMPT_BODY") || Instant::now() >= deadline {
+                break text;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(
+            delivered.contains("LIVE_PROMPT_BODY"),
+            "live prompt notice must still deliver after prompt_id changes: {delivered:?}"
+        );
+
+        // PtyIdle must also accept Exited (between SessionEnd and PTY release) for the finished turn,
+        // while still rejecting a superseded earlier turn.
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                tool_name: Some("Bash".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "Stop".into(),
+                last_assistant_message: Some("final report".into()),
+                ..Default::default()
+            },
+        );
+        let finished_turn = rt.pty_agents.snapshot(&child_id).unwrap().turn;
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "SessionEnd".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rt.pty_agents.snapshot(&child_id).unwrap().agent.state,
+            PtyAgentState::Exited
+        );
+        assert!(
+            NoticeGuard::PtyIdle {
+                terminal_id: child_id.clone(),
+                spawner_id: parent_id.clone(),
+                turn: finished_turn,
+            }
+            .still_valid(&rt)
+            .await,
+            "final report must still deliver while child is Exited before PTY release"
+        );
+        assert!(
+            !NoticeGuard::PtyIdle {
+                terminal_id: child_id,
+                spawner_id: parent_id,
+                turn: finished_turn.saturating_sub(1),
+            }
+            .still_valid(&rt)
+            .await,
+            "superseded earlier turn report must remain stale even when Exited"
         );
 
         rt.shutdown().await;

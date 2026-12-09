@@ -29,10 +29,12 @@ VARIABLES
   taken,     \* how often a harness took each notice in
   given,     \* how many harnesses were given each notice
   gaveUp,    \* notices dropped after their one resend
+  stale,     \* notices whose child is no longer asking (or session prompt closed)
+  dropped,   \* notices released unsent by is_stale_notice (send_notices / send_again)
   deaths, restarts, refusals
 
 vars == <<cur, arrived, row, resent, recover, alive, due, handed, pipe, tries, switch,
-          taken, given, gaveUp, deaths, restarts, refusals>>
+          taken, given, gaveUp, deaths, restarts, refusals, stale, dropped>>
 
 Init ==
   /\ cur = "old" /\ arrived = {} /\ row = [n \in Notices |-> None]
@@ -41,6 +43,7 @@ Init ==
   /\ tries = [l \in Leads |-> 0] /\ switch = "idle"
   /\ taken = [n \in Notices |-> 0] /\ given = [n \in Notices |-> 0]
   /\ gaveUp = {} /\ deaths = 0 /\ restarts = 0 /\ refusals = 0
+  /\ stale = {} /\ dropped = {}
 
 \* keep_notice -> keep_for_relaunch: the row is written, then recover_late_hold runs.
 Keep(n) ==
@@ -199,11 +202,34 @@ Quiet ==
 
 Done == Quiet /\ UNCHANGED vars
 
-Next ==
+\* The child is no longer asking (or its session prompt closed); a prompt_id change while still
+\* asking does not fire Resolve, so the notice stays live until the child leaves asking.
+Resolve(n) ==
+  /\ n \in arrived /\ n \notin stale
+  /\ stale' = stale \cup {n}
+  /\ UNCHANGED <<cur, arrived, row, resent, recover, alive, due, handed, pipe, tries, switch,
+                 taken, given, gaveUp, deaths, restarts, refusals, dropped>>
+
+\* send_notices / send_again: a held notice whose child is no longer asking is released before any
+\* claim, whether or not a harness already holds it. Enabled at any time (a superset of the code).
+DropStale(n) ==
+  /\ row[n] /= None /\ n \in stale
+  /\ row' = [row EXCEPT ![n] = None]
+  /\ resent' = resent \ {n}
+  /\ dropped' = dropped \cup {n}
+  /\ UNCHANGED <<cur, arrived, recover, alive, due, handed, pipe, tries, switch,
+                 taken, given, gaveUp, deaths, restarts, refusals, stale>>
+
+Old ==
   \/ Progress
   \/ \E n \in Notices : Keep(n)
   \/ \E l \in Leads : Relaunch(l) \/ Die(l)
-  \/ Restart \/ SwitchStart \/ Done
+  \/ Restart \/ SwitchStart
+
+Next ==
+  \/ Old /\ UNCHANGED <<stale, dropped>>
+  \/ \E n \in Notices : Resolve(n) \/ DropStale(n)
+  \/ Done
 
 Spec == Init /\ [][Next]_vars
 
@@ -212,10 +238,17 @@ TypeOK ==
   /\ resent \subseteq Notices /\ recover \subseteq Notices /\ alive \subseteq Leads
   /\ due \subseteq alive /\ \A l \in Leads : pipe[l] \subseteq handed[l]
   /\ switch \in {"idle", "launching", "done"} /\ gaveUp \subseteq Notices
+  /\ stale \subseteq Notices /\ dropped \subseteq Notices
 
-\* A notice is taken in, still held for whoever is Lead now, or dropped after its resend.
+\* A notice is taken in, still held for whoever is Lead now, dropped after its resend, or dropped stale.
 NoLostNotice ==
-  \A n \in arrived : taken[n] > 0 \/ row[n] = cur \/ n \in gaveUp
+  \A n \in arrived : taken[n] > 0 \/ row[n] = cur \/ n \in gaveUp \/ n \in dropped
+
+\* Only a notice whose child is no longer asking (or session prompt closed) is released unsent.
+DroppedOnlyWhenStale == dropped \subseteq stale
+
+\* A notice while the child is still asking (or session prompt still open) is never dropped unread.
+LiveNeverDropped == \A n \in arrived \ stale : taken[n] > 0 \/ row[n] = cur \/ n \in gaveUp
 
 \* Only one a harness was given and went without reading is dropped.
 DroppedOnlyAfterSend == \A n \in gaveUp : given[n] >= 1

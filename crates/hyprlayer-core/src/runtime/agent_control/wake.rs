@@ -172,7 +172,7 @@ impl AgentControlService<'_> {
     }
 
     /// Delivers `text` to `spawner` at its next turn boundary, as no wake and no agent hop.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn notify_spawner(&self, spawner: AgentCaller, project: String, text: String) {
         self.notify_spawner_guarded(spawner, project, text, None);
     }
@@ -1283,6 +1283,14 @@ impl Waiter {
                     rt.wakes.clear(terminal_id);
                     return true;
                 };
+                if self.notice && self.is_stale().await {
+                    tracing::debug!(
+                        "dropping stale notice for terminal {}: {:?}",
+                        terminal_id,
+                        self.notice_guard
+                    );
+                    return true;
+                }
                 let _input = snapshot.input.lock().await;
                 // Again under the lock: a message or bar change that held it may have moved the agent on.
                 if snapshot.agent.hooked
@@ -1291,14 +1299,6 @@ impl Waiter {
                     return false;
                 }
                 if self.notice {
-                    if self.is_stale().await {
-                        tracing::debug!(
-                            "dropping stale notice for terminal {}: {:?}",
-                            terminal_id,
-                            self.notice_guard
-                        );
-                        return true;
-                    }
                     rt.pty_agents.owe_prompt(terminal_id, PROMPT_ACK);
                     if let Err(e) =
                         paste(&rt.pty_agents, terminal_id, &snapshot.session, text).await
