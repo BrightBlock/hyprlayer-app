@@ -91,6 +91,7 @@ pub(crate) struct SidebarProps {
     pub collapsed_parents: BTreeSet<String>,
     pub archiving: BTreeSet<String>,
     pub tab_activity_rev: u64,
+    pub tabs_rev: u64,
 }
 
 impl Default for SidebarProps {
@@ -108,6 +109,7 @@ impl Default for SidebarProps {
             collapsed_parents: BTreeSet::new(),
             archiving: BTreeSet::new(),
             tab_activity_rev: 0,
+            tabs_rev: 0,
         }
     }
 }
@@ -120,6 +122,8 @@ pub struct Sidebar {
     avatars: HashMap<String, (RepoAvatar, Subscription)>,
     props: SidebarProps,
     renders: u64,
+    #[cfg(test)]
+    last_activity: std::cell::RefCell<HashMap<String, Option<Activity>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -428,6 +432,8 @@ impl Sidebar {
             avatars: HashMap::new(),
             props: SidebarProps::default(),
             renders: 0,
+            #[cfg(test)]
+            last_activity: std::cell::RefCell::new(HashMap::new()),
             _subscriptions: subscriptions,
         }
     }
@@ -441,6 +447,15 @@ impl Sidebar {
 
     pub fn renders(&self) -> u64 {
         self.renders
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_rendered_activity(&self, workstream: &str) -> Option<Activity> {
+        self.last_activity
+            .borrow()
+            .get(workstream)
+            .copied()
+            .flatten()
     }
 
     fn projects<'a>(&self, cx: &'a App) -> Option<&'a [ProjectView]> {
@@ -483,6 +498,10 @@ impl Sidebar {
             .nav
             .upgrade()
             .and_then(|n| n.read(cx).row_activity(workstream, cx));
+        #[cfg(test)]
+        self.last_activity
+            .borrow_mut()
+            .insert(workstream.to_string(), activity);
         let fill = activity_fill(activity, t);
         dashboard::dot(key, 6.0, fill, activity.is_some_and(Activity::running))
     }

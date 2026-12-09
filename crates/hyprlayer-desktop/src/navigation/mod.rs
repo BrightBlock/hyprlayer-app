@@ -176,9 +176,10 @@ pub(crate) struct TabScroll {
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
-/// What a tab pill draws of its tab: its session's dot, and its composer's mode.
+/// What a tab pill and sidebar dot read from a session tab: bound model, state/activity, and stage.
 type Pill = (
-    Option<(SessionState, bool)>,
+    Option<gpui::EntityId>,
+    Option<(SessionState, bool, Option<dashboard::fleet::Activity>)>,
     Option<hyprlayer_models::Stage>,
 );
 
@@ -950,6 +951,7 @@ impl Navigation {
             collapsed_parents: self.state.collapsed_parents.clone(),
             archiving: self.archiving.clone(),
             tab_activity_rev: self.tab_activity_rev,
+            tabs_rev: self.tabs_rev,
         }
     }
 
@@ -1117,6 +1119,8 @@ impl Navigation {
         // A restored tab never shown has no view, yet still runs, so its kind always hears.
         let view = self.views.remove(&(workstream.to_string(), tab.id));
         self.tab_pills.remove(&(workstream.to_string(), tab.id));
+        self.tabs_rev += 1;
+        self.tab_activity_rev += 1;
         let project = self
             .workstream(workstream, cx)
             .map(|w| w.item.project_path)
@@ -1371,10 +1375,23 @@ impl Navigation {
             let at = key.clone();
             cx.observe(&session, move |this, session, cx| {
                 let tab = session.read(cx);
-                let dot = (tab.model())
-                    .and_then(|m| m.read(cx).entry().map(|e| (e.view.state, e.view.streaming)));
-                let pill = (dot, tab.composer(cx).map(|c| c.read(cx).stage()));
-                if this.tab_pills.insert(at.clone(), pill) != Some(pill) {
+                let model = tab.model();
+                let model_id = model.map(Entity::entity_id);
+                let dot = model.and_then(|m| {
+                    m.read(cx).entry().map(|e| {
+                        (
+                            e.view.state,
+                            e.view.streaming,
+                            dashboard::fleet::classify(e, None),
+                        )
+                    })
+                });
+                let pill = (model_id, dot, tab.composer(cx).map(|c| c.read(cx).stage()));
+                let prev = this.tab_pills.insert(at.clone(), pill);
+                if prev != Some(pill) {
+                    if prev.map(|(m, _, _)| m) != Some(model_id) {
+                        this.tabs_rev += 1;
+                    }
                     this.tab_activity_rev += 1;
                     cx.notify();
                 }
@@ -1382,10 +1399,15 @@ impl Navigation {
             .detach();
         }
         if let Ok(terminal) = view.clone().downcast::<TerminalView>() {
-            cx.subscribe(&terminal, |_, _, _: &Detected, cx| cx.notify())
-                .detach();
+            cx.subscribe(&terminal, |this, _, _: &Detected, cx| {
+                this.tab_activity_rev += 1;
+                cx.notify();
+            })
+            .detach();
         }
         self.views.insert(key, view.clone());
+        self.tabs_rev += 1;
+        self.tab_activity_rev += 1;
         view
     }
 

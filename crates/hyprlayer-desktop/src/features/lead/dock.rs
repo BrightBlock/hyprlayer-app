@@ -1524,6 +1524,7 @@ impl Navigation {
                     ..Default::default()
                 });
                 let tab = tabs.tabs.iter().find(|t| t.id == id).cloned();
+                self.tabs_rev += 1;
                 self.save();
                 tab
             }
