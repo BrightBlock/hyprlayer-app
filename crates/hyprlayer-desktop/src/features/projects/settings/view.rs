@@ -342,6 +342,16 @@ impl ProjectSettings {
             ui::click(move |_, cx| cx.open_with_system(std::path::Path::new(&rules))),
             cx,
         );
+        let follows_file = self.follows_rules_file(cx);
+        let follows = ui::switch(
+            "psettings-lead:rules-file",
+            follows_file.unwrap_or(false),
+            follows_file.is_none(),
+            self.on(move |this, _, cx| {
+                this.set_follows_rules_file(!follows_file.unwrap_or(false), cx)
+            }),
+            cx,
+        );
         let code = |text: &'static str| {
             div()
                 .font_family(fonts::MONO)
@@ -379,18 +389,23 @@ impl ProjectSettings {
                     )
                     .into_any_element(),
                     ui::row_with(
-                        "Guardrails",
+                        "Also follow this project's rules file",
                         Some(
                             div()
                                 .flex()
-                                .child(ui::copy("The global rules, plus ", cx))
+                                .child(ui::copy("Adds ", cx))
                                 .child(
                                     ui::copy("", cx).child(code(".claude/agents/lead-engineer.md")),
                                 )
-                                .child(ui::copy(".", cx))
+                                .child(ui::copy(" to the global rules.", cx))
                                 .into_any_element(),
                         ),
-                        open,
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(12.0))
+                            .child(open)
+                            .child(follows),
                         cx,
                     )
                     .into_any_element(),

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::Focusable as _;
 use hyprlayer_core::branch_prefix::BranchPrefix;
 use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_core::settings::LeadRuleScope;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -233,6 +234,35 @@ fn gpui_project_settings() {
             "serverOnDefault": on_default,
             "serverRemote": remembered,
         }),
+    );
+
+    let scope = |io: &Io, client: &RpcClient, path: &str| {
+        io.handle()
+            .block_on(client.get_app_settings())
+            .ok()
+            .and_then(|s| s.agent_control.lead().projects.get(path).copied())
+    };
+    let before = ps(&shell
+        .wait(SETTLE, |d| ps(d)["lead"]["followsRulesFile"].is_boolean())
+        .1)["lead"]["followsRulesFile"]
+        .clone();
+    shell.click("psettings-lead:rules-file");
+    let (followed_file, _) =
+        shell.wait(SETTLE, |d| ps(d)["lead"]["followsRulesFile"] == json!(true));
+    let on = scope(&io, &client, &project);
+    shell.click("psettings-lead:rules-file");
+    let (inherit_only, _) = shell.wait(SETTLE, |d| {
+        ps(d)["lead"]["followsRulesFile"] == json!(false)
+    });
+    let off = scope(&io, &client, &project);
+    j.guard(
+        "the rules-file switch starts off and stores inherit_and_file, then inherit_only, for the project",
+        before == json!(false)
+            && followed_file
+            && inherit_only
+            && on == Some(LeadRuleScope::InheritAndFile)
+            && off == Some(LeadRuleScope::InheritOnly),
+        json!({ "before": before, "on": on, "off": off }),
     );
 
     j.step("a pattern added with Enter, one with the button, and one removed");

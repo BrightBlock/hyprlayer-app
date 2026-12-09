@@ -54,6 +54,15 @@
           },
           "guard": "Codex, then Default, and Remote Control on then off, each reach the server's Lead view",
           "ok": true
+        },
+        {
+          "evidence": {
+            "before": false,
+            "off": "inherit_only",
+            "on": "inherit_and_file"
+          },
+          "guard": "the rules-file switch starts off and stores inherit_and_file, then inherit_only, for the project",
+          "ok": true
         }
       ],
       "step": "the Lead section sets the project's harness and Remote Control on the dock's own state"

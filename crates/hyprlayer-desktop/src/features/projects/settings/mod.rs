@@ -19,7 +19,7 @@ use hyprlayer_client::error::AppError;
 use hyprlayer_core::branch_prefix::{BranchPrefix, PrefixSource};
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::runtime::projects::{BackendHealth, ProjectInspection};
-use hyprlayer_core::settings::AppSettings;
+use hyprlayer_core::settings::{AppSettings, LeadRuleScope};
 use hyprlayer_core::{CoreError, ScriptKind};
 use hyprlayer_models::{Harness, LeadView};
 use hyprlayer_proto::WireError;
@@ -146,6 +146,8 @@ impl Scripts {
 struct LeadCard {
     leads: Entity<Query<(), Vec<LeadView>>>,
     settings: Entity<Query<(), AppSettings>>,
+    /// The writer of `lead.projects`, the same one the Settings page used.
+    store: Entity<crate::features::settings::store::Settings>,
     save: Save,
 }
 
@@ -213,6 +215,7 @@ impl ProjectSettings {
             lead: LeadCard {
                 leads: nav.leads.clone(),
                 settings: nav.settings.clone(),
+                store: nav.services.settings.clone(),
                 save: Save::Idle,
             },
             body: ScrollHandle::new(),
@@ -237,6 +240,7 @@ impl ProjectSettings {
         let watched = [
             cx.observe(&this.lead.leads, |_, _, cx| cx.notify()),
             cx.observe(&this.lead.settings, |_, _, cx| cx.notify()),
+            cx.observe(&this.lead.store, |_, _, cx| cx.notify()),
         ];
         this._subs.extend(watched);
         this.load_detail(window, cx);
@@ -387,6 +391,32 @@ impl ProjectSettings {
             cx,
         );
         cx.notify();
+    }
+
+    /// Whether the Lead also follows the project's own rules file (`InheritAndFile`).
+    fn follows_rules_file(&self, cx: &App) -> Option<bool> {
+        let lead = self.lead.store.read(cx).view()?.agent_control.lead?;
+        let scope = lead.projects.get(&self.path).copied().unwrap_or_default();
+        Some(scope == LeadRuleScope::InheritAndFile)
+    }
+
+    fn set_follows_rules_file(&mut self, on: bool, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let scope = if on {
+            LeadRuleScope::InheritAndFile
+        } else {
+            LeadRuleScope::InheritOnly
+        };
+        self.lead.store.update(cx, |store, cx| {
+            store.save(
+                move |a| {
+                    if let Some(lead) = a.agent_control.lead.as_mut() {
+                        lead.projects.insert(path.clone(), scope);
+                    }
+                },
+                cx,
+            )
+        });
     }
 
     fn load_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -757,6 +787,7 @@ impl ProjectSettings {
                 "harness": self.own_harness(cx),
                 "globalHarness": self.global_harness(cx),
                 "remoteControl": self.lead_view(cx).map(|l| l.remote_control),
+                "followsRulesFile": self.follows_rules_file(cx),
                 "saving": self.lead.save.pending(),
                 "saveError": error(self.lead.save.error()),
             },
