@@ -527,7 +527,7 @@ impl HostsLayer {
                                         .collect(),
                                     ..h.file.clone()
                                 };
-                                h.save(file, cx);
+                                h.save(file, cx).detach();
                             }
                             Confirm::Update => {
                                 h.confirm = None;

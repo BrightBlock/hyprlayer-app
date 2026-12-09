@@ -97,6 +97,7 @@ pub struct Hosts {
     config_dir: PathBuf,
     data_dir: PathBuf,
     pub file: HostsFile,
+    file_rev: u64,
     pub save_error: Option<UiError>,
     pub checks: HashMap<String, Check>,
     pub testing: Option<String>,
@@ -174,10 +175,11 @@ impl Hosts {
         })
         .detach();
         let ticker = update::start(cx);
-        Self {
+        let mut this = Self {
             connection,
             io,
-            file: hosts::load(&config_dir),
+            file: HostsFile::default(),
+            file_rev: 0,
             config_dir,
             data_dir,
             save_error: None,
@@ -205,7 +207,9 @@ impl Hosts {
             swapped: Vec::new(),
             auto: AutoUpdate::default(),
             _tasks: vec![watch, ticker],
-        }
+        };
+        this.reload(cx);
+        this
     }
 
     /// `None` until the launch attempt reports, as `connection_status` has no data yet.
@@ -317,34 +321,70 @@ impl Hosts {
     // hosts.json
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.file = hosts::load(&self.config_dir);
-        cx.notify();
+        self.file_rev += 1;
+        let rev = self.file_rev;
+        let dir = self.config_dir.clone();
+        let read = self.io.spawn(async move {
+            tokio::task::spawn_blocking(move || hosts::load(&dir))
+                .await
+                .unwrap_or_default()
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(file) = read.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.file_rev == rev {
+                    this.file = file;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
-    /// Merges into the file on disk: another desktop client may share it.
-    pub fn save(&mut self, file: HostsFile, cx: &mut Context<Self>) -> bool {
-        match hosts::save(&self.config_dir, &file) {
-            Ok(()) => {
-                log::info!(
-                    "saved {} host(s); active: {}",
-                    file.hosts.len(),
-                    file.active.as_deref().unwrap_or("this machine")
-                );
-                self.file = file;
-                self.save_error = None;
-                cx.notify();
-                true
-            }
-            Err(e) => {
-                self.save_error = Some(UiError {
-                    code: "internal".into(),
-                    message: format!("could not write hosts.json: {e}"),
-                    remedy: None,
-                });
-                cx.notify();
-                false
-            }
-        }
+    /// Merges into the file on disk off the UI thread: another desktop client may share it.
+    pub fn save(&mut self, file: HostsFile, cx: &mut Context<Self>) -> Task<bool> {
+        self.file_rev += 1;
+        let rev = self.file_rev;
+        let dir = self.config_dir.clone();
+        let to_write = file.clone();
+        let written = self.io.spawn(async move {
+            tokio::task::spawn_blocking(move || hosts::save(&dir, &to_write))
+                .await
+                .map_err(|e| std::io::Error::other(e.to_string()))?
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = written
+                .await
+                .map_err(|_| std::io::Error::other("hosts save cancelled"))
+                .and_then(|res| res);
+            this.update(cx, |this, cx| match outcome {
+                Ok(()) => {
+                    log::info!(
+                        "saved {} host(s); active: {}",
+                        file.hosts.len(),
+                        file.active.as_deref().unwrap_or("this machine")
+                    );
+                    if this.file_rev == rev {
+                        this.file = file;
+                    }
+                    this.save_error = None;
+                    cx.notify();
+                    true
+                }
+                Err(e) => {
+                    this.save_error = Some(UiError {
+                        code: "internal".into(),
+                        message: format!("could not write hosts.json: {e}"),
+                        remedy: None,
+                    });
+                    cx.notify();
+                    false
+                }
+            })
+            .unwrap_or(false)
+        })
     }
 
     pub fn request_switch(&mut self, file: HostsFile, cx: &mut Context<Self>) {
@@ -358,9 +398,13 @@ impl Hosts {
         let Some(Confirm::Switch(file)) = self.confirm.take() else {
             return;
         };
-        if self.save(file, cx) {
-            crate::relaunch::relaunch(cx);
-        }
+        let saved = self.save(file, cx);
+        cx.spawn(async move |_, cx| {
+            if saved.await {
+                cx.update(crate::relaunch::relaunch);
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -846,4 +890,94 @@ impl Hosts {
 pub fn new(connection: &Entity<Connection>, io: &Io, cx: &mut App) -> Entity<Hosts> {
     let (connection, io) = (connection.clone(), io.clone());
     cx.new(|cx| Hosts::new(connection, io, cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use gpui::TestAppContext;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme::Mode;
+
+    use super::*;
+    use crate::appearance::{self, ThemeMode};
+    use crate::config::Config;
+
+    #[test]
+    fn hosts_save_runs_off_the_ui_thread() {
+        let dir = std::env::temp_dir().join(format!(
+            "hyprlayer-hosts-save-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new(
+            "ai.brightblock.hyprlayer.unit".into(),
+            paths.clone(),
+            Some(Target::LocalProfile(dir.join("absent"))),
+        )
+        .expect("prepare test profile");
+        let io = Io::start();
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+
+        let terminal = appearance::look(ThemeMode::Dark, Mode::Dark, None).terminal;
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
+        let hosts = cx.update(|cx| new(&connection, &io, cx));
+
+        // Hold the lock from another handle so a synchronous UI-thread save would deadlock here.
+        std::fs::create_dir_all(&paths.config).unwrap();
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(paths.config.join("hosts.json.lock"))
+            .unwrap();
+        lock_file.lock().unwrap();
+
+        let target_file = HostsFile {
+            hosts: vec![Host {
+                destination: "buildbox".into(),
+                label: "Buildbox".into(),
+            }],
+            active: Some("buildbox".into()),
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let save_task = hosts.update(&mut cx, |h, cx| h.save(target_file.clone(), cx));
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "Hosts::save must return immediately without blocking on disk/lock"
+        );
+        // The file is not written while the lock is held.
+        assert!(!paths.config.join("hosts.json").exists());
+
+        let result = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let (result_bg, done_bg) = (result.clone(), done.clone());
+        cx.spawn(async move |_| {
+            result_bg.store(save_task.await, Ordering::SeqCst);
+            done_bg.store(true, Ordering::SeqCst);
+        })
+        .detach();
+
+        // Release the lock so the background save finishes.
+        drop(lock_file);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done.load(Ordering::SeqCst) && Instant::now() < deadline {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(result.load(Ordering::SeqCst), "expected async save to succeed once lock released");
+        assert_eq!(hosts::load(&paths.config), target_file);
+        assert_eq!(hosts.read_with(&cx, |h, _| h.file.clone()), target_file);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

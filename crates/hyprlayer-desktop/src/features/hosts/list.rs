@@ -127,9 +127,17 @@ impl HostList {
             return;
         }
         // Only a write that landed is what the list now shows; a failed one keeps the draft.
-        if self.hosts.update(cx, |h, cx| h.save(file.clone(), cx)) {
-            self.sent = file;
-        }
+        let save = self.hosts.update(cx, |h, cx| h.save(file.clone(), cx));
+        cx.spawn(async move |this, cx| {
+            if !save.await {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.sent = file;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn editor(
