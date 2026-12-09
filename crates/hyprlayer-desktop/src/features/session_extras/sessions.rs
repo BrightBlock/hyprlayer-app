@@ -1019,9 +1019,10 @@ fn render_current_row(
             })
             .when_some(archive, |el, a| el.child(hover_actions(vec![a], t)))
         }
-        Current::Pty { agent, title } => el
-            .child(dot(agent_dot(agent, t)))
-            .child(titled(title.clone(), None, t)),
+        Current::Pty { agent, title } => {
+            el.child(dot(agent_dot(agent, t)))
+                .child(titled(title.clone(), None, t))
+        }
     };
     let click_row = row.clone();
     tracked(
@@ -1109,9 +1110,12 @@ impl AgentSessions {
         let container = {
             let height = self.current_list_height.clone();
             container.child(
-                canvas(move |bounds, _, _| height.set(bounds.size.height), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
+                canvas(
+                    move |bounds, _, _| height.set(bounds.size.height),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
         };
         container.into_any_element()
@@ -1459,7 +1463,11 @@ mod tests {
         current: usize,
         archived: usize,
         cx: &mut TestAppContext,
-    ) -> (Entity<AgentSessions>, Entity<PanelHost>, &mut gpui::VisualTestContext) {
+    ) -> (
+        Entity<AgentSessions>,
+        Entity<PanelHost>,
+        &mut gpui::VisualTestContext,
+    ) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -1541,8 +1549,9 @@ mod tests {
         let (entity, host, cx) = setup_sessions(200, 0, cx);
         let viewport = size(px(500.), px(1500.));
         cx.simulate_resize(viewport);
-        let expected_max_h =
-            cx.update(|window, _| window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size()));
+        let expected_max_h = cx.update(|window, _| {
+            window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size())
+        });
 
         entity.update(cx, |s, _| s.built_current.set(0));
         cx.draw(point(px(0.), px(0.)), viewport, |_, _| {

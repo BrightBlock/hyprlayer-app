@@ -1400,7 +1400,8 @@ mod tests {
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let config = crate::config::Config::new("test".into(), paths.clone(), None).expect("config");
+        let config =
+            crate::config::Config::new("test".into(), paths.clone(), None).expect("config");
         let io = Io::start();
         let look =
             crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
@@ -1466,7 +1467,15 @@ mod tests {
                 settings,
             };
             let nav = cx.new(|cx| {
-                Navigation::new(services, projects, workstreams, sessions, store, updates, cx)
+                Navigation::new(
+                    services,
+                    projects,
+                    workstreams,
+                    sessions,
+                    store,
+                    updates,
+                    cx,
+                )
             });
             let host = cx.new(|_| ProjectsHost(nav.clone()));
             (nav, host)
