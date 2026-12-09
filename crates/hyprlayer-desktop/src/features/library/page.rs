@@ -7,8 +7,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
     deferred, div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
@@ -149,10 +150,17 @@ pub struct LibraryPage {
     pub popup: Popup,
     pub picker_active: usize,
     pub menu: Option<RowMenu>,
-    pub(super) scroll: ScrollHandle,
+    pub(super) list_state: ListState,
+    pub(super) list_view: Entity<super::list::LibraryListView>,
+    pub(super) list_entries: Vec<super::list::ListEntry>,
+    pub(super) list_keys: Vec<String>,
     pub(super) anchors: Anchors,
     /// Each painted row's id and its child index in the scroller.
     pub(super) row_slots: Vec<(String, usize)>,
+    #[cfg(test)]
+    pub(super) built_rows: std::rc::Rc<std::cell::Cell<usize>>,
+    #[cfg(test)]
+    pub(super) test_result: Option<QueryResult>,
     pub(super) list_focus: FocusHandle,
     pub(super) nav_scroll: ScrollHandle,
     /// Whether the nav and the list overflowed last frame, so their scrollbar takes width.
@@ -230,6 +238,38 @@ impl LibraryPage {
             fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await.map(|b| b.config) }),
             cx,
         );
+        let list_state = ListState::new(0, ListAlignment::Top, gpui::px(200.0))
+            .with_uniform_item_height(gpui::px(88.0));
+        {
+            let weak = cx.weak_entity();
+            let metrics = list_state.clone();
+            list_state.set_scroll_handler(move |event, _, cx| {
+                // `gpui::List` passes pre-scroll `visible_range`, so widen the fast gate and
+                // check the post-scroll pixel distance once the borrow drops.
+                if event.count > 0 && event.visible_range.end + 12 >= event.count {
+                    let weak = weak.clone();
+                    let metrics = metrics.clone();
+                    cx.defer(move |cx| {
+                        let (max, offset) = (
+                            metrics.max_offset_for_scrollbar().y,
+                            metrics.scroll_px_offset_for_scrollbar().y,
+                        );
+                        if max <= gpui::px(0.5) || f32::from(max + offset) < 200.0 {
+                            let _ = weak.update(cx, |this, cx| {
+                                if this.has_more(cx) && !this.loading(cx) {
+                                    this.next_page(cx);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+        }
+        let list_view = {
+            let page = cx.weak_entity();
+            let state = list_state.clone();
+            cx.new(|_| super::list::LibraryListView::new(page, state))
+        };
         Self {
             nav,
             search: Search::default(),
@@ -252,9 +292,16 @@ impl LibraryPage {
             popup: Popup::None,
             picker_active: 0,
             menu: None,
-            scroll: ScrollHandle::new(),
+            list_state,
+            list_view,
+            list_entries: Vec::new(),
+            list_keys: Vec::new(),
             anchors: Anchors::default(),
             row_slots: Vec::new(),
+            #[cfg(test)]
+            built_rows: std::rc::Rc::default(),
+            #[cfg(test)]
+            test_result: None,
             list_focus: cx.focus_handle(),
             nav_scroll: ScrollHandle::new(),
             gutters: [false; 2],
@@ -600,7 +647,7 @@ impl LibraryPage {
             });
         }
         self.pages = 1;
-        self.scroll.set_offset(Point::default());
+        self.list_state.scroll_to(ListOffset::default());
         let search = self.search.clone();
         if let Some(project) = &search.project {
             self.memory.last_project = Some(project.clone());
@@ -680,8 +727,10 @@ impl LibraryPage {
         let weak = cx.weak_entity();
         move |over, cx| {
             let _ = weak.update(cx, |this, cx| {
-                this.gutters[which] = over;
-                cx.notify();
+                if this.gutters[which] != over {
+                    this.gutters[which] = over;
+                    cx.notify();
+                }
             });
         }
     }
@@ -693,8 +742,17 @@ impl LibraryPage {
 
     /// The list's last read, or the one before it while the new key loads.
     pub fn result<'a>(&'a self, cx: &'a App) -> Option<&'a QueryResult> {
+        #[cfg(test)]
+        if let Some(result) = &self.test_result {
+            return Some(result);
+        }
         let current = self.list.as_ref().and_then(|(_, _, q)| q.read(cx).last());
         current.or_else(|| self.stale.as_ref().and_then(|q| q.read(cx).last()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn pages(&self) -> u32 {
+        self.pages
     }
 
     pub(super) fn loading(&self, cx: &App) -> bool {
