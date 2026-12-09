@@ -383,6 +383,50 @@ struct Menu {
     loading: bool,
 }
 
+/// Child view for the activity bar above the composer so its 1s elapsed timer re-renders
+/// only this strip, not `Composer` or `SessionTab`.
+#[derive(Default)]
+struct ActivityBarView {
+    activity: Option<Activity>,
+    tick: Option<GpuiTask<()>>,
+}
+
+impl ActivityBarView {
+    fn set(&mut self, next: Option<Activity>, cx: &mut Context<Self>) {
+        if self.activity == next {
+            return;
+        }
+        let ticking = next.as_ref().is_some_and(|a| a.since.is_some());
+        self.activity = next;
+        match (ticking, self.tick.is_some()) {
+            (true, false) => {
+                self.tick = Some(cx.spawn(async move |this, cx| loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }));
+            }
+            (false, true) => self.tick = None,
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn is_shown(&self) -> bool {
+        self.activity.is_some()
+    }
+}
+
+impl Render for ActivityBarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.activity {
+            Some(a) => activity::bar(a, format::now_ms(), cx).into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+}
+
 pub struct Composer {
     /// `None` until the first send starts one (`handleStart`).
     session: Option<Entity<SessionModel>>,
@@ -423,6 +467,7 @@ pub struct Composer {
     /// The session row's; the entry learns it only once its stream attaches.
     harness: Option<Harness>,
     clock: Clock,
+    activity_bar: Entity<ActivityBarView>,
     drawer: Entity<Drawer>,
     _file_search: Option<GpuiTask<()>>,
     _tick: Option<GpuiTask<()>>,
@@ -453,6 +498,7 @@ impl Composer {
                 .default_value(draft.clone())
         });
         let drawer = cx.new(|cx| Drawer::new(workstream.worktree_path.clone(), cx));
+        let activity_bar = cx.new(|_| ActivityBarView::default());
         let subscriptions =
             vec![
                 cx.subscribe(&drawer, |_, _, event: &DrawerEvent, cx| {
@@ -499,6 +545,7 @@ impl Composer {
             hovered: None,
             harness: None,
             clock: Clock::default(),
+            activity_bar,
             drawer,
             _file_search: None,
             _tick: None,
@@ -567,6 +614,7 @@ impl Composer {
     pub fn set_session(&mut self, session: &Session, cx: &mut Context<Self>) {
         self.set_harness(session.harness);
         self.drawer.update(cx, |d, cx| d.set_session(session, cx));
+        self.sync_activity(cx);
     }
 
     pub fn set_harness(&mut self, harness: Harness) {
@@ -588,6 +636,7 @@ impl Composer {
         self.clock = Clock::default();
         self.open = Popup::None;
         self._tick = None;
+        self.activity_bar.update(cx, |b, cx| b.set(None, cx));
         cx.notify();
     }
 
@@ -772,6 +821,7 @@ impl Composer {
             self.unmark_after_pull = false;
             self.update_session(cx, |m, cx| m.clear_divider(cx));
         }
+        self.sync_activity(cx);
         self.retick(cx);
         cx.notify();
     }
@@ -788,6 +838,7 @@ impl Composer {
             move |this, result, cx| {
                 let text = result.ok().flatten().filter(|t| !t.trim().is_empty());
                 if text.is_some_and(|text| this.clock.set_recap(text, ended_at)) {
+                    this.sync_activity(cx);
                     cx.notify();
                 }
             },
@@ -831,10 +882,15 @@ impl Composer {
         }
     }
 
-    /// The bar's elapsed time, the task list's tick and a held notice's age, only while one shows.
+    fn sync_activity(&self, cx: &mut Context<Self>) {
+        let next = self.activity(cx);
+        self.activity_bar.update(cx, |bar, cx| bar.set(next, cx));
+    }
+
+    /// The task list's tick and a held notice's age, only while one shows; the activity bar
+    /// ticks inside its own `ActivityBarView` child entity.
     fn retick(&mut self, cx: &mut Context<Self>) {
-        let ticking = self.activity(cx).is_some_and(|a| a.since.is_some())
-            || (self.open == Popup::Background && !self.background(cx).is_empty())
+        let ticking = (self.open == Popup::Background && !self.background(cx).is_empty())
             || matches!(
                 self.sync_notice(cx),
                 Some(Notice::Behind { at: Some(_), .. })
@@ -1262,6 +1318,7 @@ impl Composer {
             return;
         };
         self.starting = true;
+        self.sync_activity(cx);
         let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
         // The tab's chips go ahead of the user's own attachments, as `handleStart` orders them.
@@ -1285,6 +1342,7 @@ impl Composer {
                 .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.starting = false;
+                this.sync_activity(cx);
                 match result {
                     Ok((session, stream)) => {
                         this.attachments.clear();
@@ -2240,8 +2298,10 @@ impl Render for Composer {
             });
         let now = format::now_ms();
         let status = self
-            .activity(cx)
-            .map(|a| activity::bar(&a, now, cx).into_any_element());
+            .activity_bar
+            .read(cx)
+            .is_shown()
+            .then(|| self.activity_bar.clone());
         let tasks = self.background(cx).to_vec();
         let chip = (!tasks.is_empty()).then(|| self.background_popover(&tasks, now, cx));
         let started = self.session.is_some();
