@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use hyprlayer_models::{AgentSignal, PtyAgentState};
+use hyprlayer_models::{AgentSignal, AgentTask, PtyAgentState};
 use regex::Regex;
 
 use super::pty_agents::{truncate_last_reply, ANTIGRAVITY_ENGINE, LAST_REPLY_BYTES};
@@ -319,6 +319,202 @@ fn open_full_transcript_reader(compact_path: &Path) -> Option<Box<dyn std::io::R
     .find_map(|p| open_jsonl_reader(p))
 }
 
+const TASK_LABEL_CHARS: usize = 80;
+const BG_TASK_PREFIX: &str = "Tool is running as a background task with task id:";
+const BG_TASK_DESC_PREFIX: &str = "Task Description:";
+const SERVER_RESTART_STOPPED: &str = "All your subagents and background tasks have been stopped";
+
+/// Extracts running background tasks listed under Antigravity's input box (e.g.
+/// `● [12:12:43] cargo test running`, or a footer `· N task(s) · /tasks`).
+pub(super) fn screen_pending_tasks(rows: &[String]) -> Vec<AgentTask> {
+    let trimmed: Vec<&str> = rows
+        .iter()
+        .map(|r| r.trim_end())
+        .filter(|r| !r.is_empty())
+        .collect();
+    let rules: Vec<usize> = (0..trimmed.len())
+        .filter(|&i| is_rule(trimmed[i]))
+        .collect();
+    let Some((footer, between)) = rules.windows(2).rev().find_map(|pair| {
+        let tail = &trimmed[pair[1] + 1..];
+        let (footer, between) = match tail.split_last() {
+            Some((footer, between)) => (Some(*footer), between),
+            None => (None, tail),
+        };
+        let boxed = trimmed[pair[0] + 1].starts_with('>')
+            && between
+                .iter()
+                .all(|r| is_rule(r) || r.trim_start().starts_with(TASK_ROW))
+            && footer.is_none_or(|f| !f.contains(MENU_KEYS) && !f.contains(COMPLETION_KEY));
+        boxed.then_some((footer, between))
+    }) else {
+        return Vec::new();
+    };
+    let tasks: Vec<AgentTask> = between
+        .iter()
+        .filter_map(|row| parse_screen_task_row(row))
+        .collect();
+    if !tasks.is_empty() {
+        return tasks;
+    }
+    if footer.is_some_and(footer_has_tasks) {
+        return vec![AgentTask {
+            id: "screen:task".into(),
+            label: String::new(),
+        }];
+    }
+    Vec::new()
+}
+
+fn parse_screen_task_row(row: &str) -> Option<AgentTask> {
+    let rest = row.trim().strip_prefix(TASK_ROW)?;
+    let (_, after_bracket) = rest.split_once(']')?;
+    let body = after_bracket.trim();
+    let desc = body.strip_suffix(" running")?.trim();
+    let label: String = desc.chars().take(TASK_LABEL_CHARS).collect();
+    Some(AgentTask {
+        id: format!("screen:{label}"),
+        label,
+    })
+}
+
+fn footer_has_tasks(footer: &str) -> bool {
+    let Some((before, _)) = footer.split_once(" task(s)") else {
+        return false;
+    };
+    before
+        .split_whitespace()
+        .next_back()
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|count| count > 0)
+}
+
+/// Reads both the latest turn's assistant reply and the currently pending background tasks from an
+/// Antigravity `transcript.jsonl` (or chunked transcript directory) in a single pass.
+/// Returns `None` only when the transcript cannot be opened.
+pub fn transcript_stop_state(path: &Path) -> Option<(Option<String>, Vec<AgentTask>)> {
+    let reader = open_jsonl_reader(path)?;
+    let mut last: Option<(usize, String, bool)> = None;
+    let mut pending: Vec<AgentTask> = Vec::new();
+    for (idx, line) in std::io::BufReader::new(reader)
+        .lines()
+        .map_while(Result::ok)
+        .enumerate()
+    {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let kind = v.get("type").and_then(serde_json::Value::as_str);
+        match kind {
+            Some("USER_INPUT") => last = None,
+            Some("PLANNER_RESPONSE")
+                if v.get("source").and_then(serde_json::Value::as_str) == Some("MODEL") =>
+            {
+                if let Some(content) = v
+                    .get("content")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                {
+                    let truncated = v
+                        .get("truncated_fields")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|arr| arr.iter().any(|f| f.as_str() == Some("content")));
+                    last = Some((idx, content.to_string(), truncated));
+                }
+            }
+            Some("GENERIC") => fold_generic_task(&v, &mut pending),
+            Some("SYSTEM_MESSAGE") => fold_system_task(&v, &mut pending),
+            _ => {}
+        }
+    }
+    let reply = last.map(|(idx, content, truncated)| {
+        if truncated {
+            full_transcript_content(path, idx).unwrap_or(content)
+        } else {
+            content
+        }
+    });
+    Some((reply, pending))
+}
+
+/// Open background task ids currently recorded in an Antigravity transcript on disk.
+pub(crate) fn open_task_ids_from_transcript(path: &Path) -> Vec<String> {
+    transcript_stop_state(path)
+        .map(|(_, tasks)| tasks.into_iter().map(|t| t.id).collect())
+        .unwrap_or_default()
+}
+
+fn fold_generic_task(v: &serde_json::Value, pending: &mut Vec<AgentTask>) {
+    let Some(content) = v.get("content").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    match v.get("status").and_then(serde_json::Value::as_str) {
+        Some("RUNNING") => {
+            let Some(id) = content.lines().find_map(|line| {
+                line.trim_start()
+                    .strip_prefix(BG_TASK_PREFIX)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            }) else {
+                return;
+            };
+            let label = content
+                .lines()
+                .find_map(|line| {
+                    line.trim_start()
+                        .strip_prefix(BG_TASK_DESC_PREFIX)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(|s| s.chars().take(TASK_LABEL_CHARS).collect::<String>())
+                .unwrap_or_else(|| id.to_string());
+            if !pending.iter().any(|t| t.id == id) {
+                pending.push(AgentTask {
+                    id: id.to_string(),
+                    label,
+                });
+            }
+        }
+        Some("DONE") => {
+            for line in content.lines() {
+                if let Some(rest) = line.trim().strip_prefix("Task \"") {
+                    if let Some((id, tail)) = rest.split_once('"') {
+                        if matches!(tail.trim(), "cancelled." | "canceled.") {
+                            pending.retain(|t| t.id != id);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn fold_system_task(v: &serde_json::Value, pending: &mut Vec<AgentTask>) {
+    let Some(content) = v.get("content").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    if content.contains(SERVER_RESTART_STOPPED) {
+        pending.clear();
+    }
+    let mut rest = content;
+    while let Some(at) = rest.find("Task id \"") {
+        let after = &rest[at + "Task id \"".len()..];
+        let Some((id, tail)) = after.split_once('"') else {
+            break;
+        };
+        let tail_trimmed = tail.trim_start();
+        if tail_trimmed.starts_with("finished")
+            || tail_trimmed.starts_with("was canceled")
+            || tail_trimmed.starts_with("was cancelled")
+        {
+            pending.retain(|t| t.id != id);
+        }
+        rest = tail;
+    }
+}
+
 /// Reads the latest assistant reply after the last user input from an Antigravity `transcript.jsonl`
 /// (or a directory of ordered `.jsonl` chunks). Falls back to the matching line in `transcript_full`
 /// (joined across chunk files if chunked) when `content` was truncated.
@@ -460,25 +656,37 @@ pub(crate) fn watch(
                 {
                     continue;
                 }
-                let last_assistant_message = if event == "Stop" {
+                let (last_assistant_message, pending_tasks) = if event == "Stop" {
+                    let screen_tasks = screen_pending_tasks(&rows);
                     match current
                         .as_ref()
                         .and_then(|s| s.agent.provider_session_id.as_deref())
                     {
                         Some(sid) => {
                             let path = brain_transcript_path(&rt.environment.home_dir, sid);
-                            tokio::task::spawn_blocking(move || {
-                                last_reply_from_transcript(&path)
-                                    .map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES))
-                            })
-                            .await
-                            .ok()
-                            .flatten()
+                            match tokio::task::spawn_blocking(move || transcript_stop_state(&path))
+                                .await
+                                .ok()
+                                .flatten()
+                            {
+                                Some((reply, tasks)) => {
+                                    let tasks = if tasks.is_empty() {
+                                        screen_tasks
+                                    } else {
+                                        tasks
+                                    };
+                                    (
+                                        reply.map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES)),
+                                        Some(tasks),
+                                    )
+                                }
+                                None => (None, Some(screen_tasks)),
+                            }
                         }
-                        None => None,
+                        None => (None, Some(screen_tasks)),
                     }
                 } else {
-                    None
+                    (None, None)
                 };
                 let tool_name = match event {
                     "PermissionRequest" => numbered_prompt(&rows)
@@ -490,6 +698,7 @@ pub(crate) fn watch(
                     event: event.to_string(),
                     tool_name,
                     last_assistant_message,
+                    pending_tasks,
                     ..Default::default()
                 };
                 rt.agent_control().report_pty_signal(&terminal_id, &signal);
@@ -931,6 +1140,125 @@ mod tests {
     }
 
     #[test]
+    fn transcript_stop_state_and_screen_track_pending_background_tasks() {
+        assert_eq!(
+            screen_pending_tasks(&background_task()),
+            vec![AgentTask {
+                id: "screen:rm -i outside.txt".into(),
+                label: "rm -i outside.txt".into(),
+            }]
+        );
+        assert!(screen_pending_tasks(&ready()).is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let compact = dir.path().join("transcript.jsonl");
+        let lines = [
+            serde_json::json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "run checks"
+            }),
+            // A DONE tool output quoting the background phrase must NOT count as a running task.
+            serde_json::json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Tool is running as a background task with task id: fake/task-0\nTask Description: quoted"
+            }),
+            serde_json::json!({
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Created At: now\nTool is running as a background task with task id: c1/task-2\nTask Description: cargo test\n"
+            }),
+            serde_json::json!({
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Created At: now\nTool is running as a background task with task id: c1/task-3\nTask Description: pnpm lint\n"
+            }),
+            serde_json::json!({
+                "step_index": 4,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Created At: now\nTool is running as a background task with task id: c1/task-4\nTask Description: sleep 60\n"
+            }),
+            // Progress notice leaves task-2 pending.
+            serde_json::json!({
+                "step_index": 5,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "[Message] sender=c1/task-2 content=Background command is still running after 120s: cargo test"
+            }),
+            // task-3 finished via SYSTEM_MESSAGE.
+            serde_json::json!({
+                "step_index": 6,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "[Message] sender=c1/task-3 content=Task id \"c1/task-3\" finished with result:\nexit 0"
+            }),
+            // task-4 cancelled via manage_task.
+            serde_json::json!({
+                "step_index": 7,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Created At: now\nCompleted At: now\nTask \"c1/task-4\" cancelled."
+            }),
+            serde_json::json!({
+                "step_index": 8,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Waiting on cargo test."
+            }),
+        ];
+        std::fs::write(
+            &compact,
+            lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .unwrap();
+
+        let (reply, pending) = transcript_stop_state(&compact).unwrap();
+        assert_eq!(reply.as_deref(), Some("Waiting on cargo test."));
+        assert_eq!(
+            pending,
+            vec![AgentTask {
+                id: "c1/task-2".into(),
+                label: "cargo test".into(),
+            }]
+        );
+
+        // Server-restart notice clears all prior pending tasks.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&compact)
+            .unwrap();
+        let notice = serde_json::json!({
+            "step_index": 9,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "[Message] sender=system content=[Notice] All your subagents and background tasks have been stopped due to server restart."
+        });
+        std::io::Write::write_all(&mut file, format!("{notice}\n").as_bytes()).unwrap();
+        let (_, after_notice) = transcript_stop_state(&compact).unwrap();
+        assert!(after_notice.is_empty());
+    }
+
+    #[test]
     fn permission_tool_identifies_known_prompts_and_fails_closed_on_unknown() {
         assert_eq!(
             permission_tool("Requesting permission for:\nrm probe.txt\nRun this command?"),
@@ -1051,15 +1379,26 @@ def paint_working():
         f"esc to cancel{MODEL}",
     ])
 
-def paint_ready(interrupted=False):
+def paint_ready(interrupted=False, bg_task=None):
     top = ["  ⎿  Interrupted · What should Antigravity CLI do instead?"] if interrupted else []
-    paint([
-        *top,
-        RULE,
-        ">",
-        RULE,
-        f"? for shortcuts{MODEL}",
-    ])
+    if bg_task:
+        paint([
+            *top,
+            RULE,
+            ">",
+            RULE,
+            f"  ● [12:12:43] {bg_task} running",
+            RULE,
+            f"? for shortcuts{MODEL} · 1 task(s) · /tasks",
+        ])
+    else:
+        paint([
+            *top,
+            RULE,
+            ">",
+            RULE,
+            f"? for shortcuts{MODEL}",
+        ])
 
 def paint_perm(idx, unknown=False):
     if unknown:
@@ -1253,6 +1592,22 @@ try:
                         paint_perm(perm_idx, False)
                     elif "STAY_BUSY" in prompt:
                         state = "busy"
+                    elif "BG_TASK" in prompt:
+                        time.sleep(0.15)
+                        append_transcript({
+                            "source": "MODEL",
+                            "type": "GENERIC",
+                            "status": "RUNNING",
+                            "content": f"Created At: now\nTool is running as a background task with task id: {conv_id}/task-9\nTask Description: cargo test -j 4\n",
+                        })
+                        append_transcript({
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "content": "Waiting on cargo test -j 4 in the background.",
+                        })
+                        state = "ready"
+                        paint_ready(bg_task="cargo test -j 4")
                     else:
                         time.sleep(0.15)
                         first_line = prompt.splitlines()[0]
@@ -1988,5 +2343,166 @@ finally:
             .expect("denying unknown tool prompt succeeds");
 
         rt.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn antigravity_server_restart_resumes_background_task_waiter_and_preserves_reply_and_status(
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let log_dir = root.path().join("logs");
+        let fake_agy = install_fake_agy(root.path(), &log_dir);
+
+        let rt1 = open_runtime(root.path(), true).await;
+        let (_main, child_ws, lead) =
+            setup_engine_and_workstreams(&rt1, root.path(), &fake_agy).await;
+
+        let agent = rt1
+            .agent_control()
+            .spawn_pty_agent(
+                &lead,
+                SpawnPtyAgentRequest {
+                    workstream_id: child_ws.clone(),
+                    engine_id: "antigravity".into(),
+                    stage: None,
+                    attached_docs: Vec::new(),
+                    prompt: Some("BG_TASK run cargo".into()),
+                    bypass: false,
+                    permission_mode: Some(PermissionMode::Auto),
+                    model: None,
+                    effort: None,
+                    title: Some("BG waiter agy".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let tid = agent.terminal_id.clone();
+
+        // Wait until the turn ends IDLE while waiting on the background task AND session id is captured.
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                rt1.pty_agents.snapshot(&tid).is_some_and(|s| {
+                    s.agent.state == PtyAgentState::Idle
+                        && s.agent.provider_session_id.as_deref() == Some(CONV_ID)
+                        && s.agent
+                            .last_reply
+                            .as_deref()
+                            .is_some_and(|r| r.contains("Waiting on cargo test"))
+                })
+            })
+            .await,
+            "agent entered Idle with lastReply and captured conversation id"
+        );
+
+        // Report statusLine model/effort/context/mode before shutdown.
+        let status_ctx = hyprlayer_models::PtyAgentContext {
+            tokens: 55_000,
+            window: 1_048_576,
+            percent: Some(5),
+        };
+        rt1.pty_agents.report_status(
+            &tid,
+            hyprlayer_models::AgentStatusReport {
+                model: Some("Gemini 4 Neon (High)".into()),
+                effort: Some("high".into()),
+                context: Some(status_ctx.clone()),
+                session_id: Some(CONV_ID.into()),
+                permission_mode: Some("acceptEdits".into()),
+            },
+        );
+
+        // Simulate server stop while the agent is IDLE waiting on its background task.
+        rt1.pty_agents.server_stopping();
+        let stored_before_restart = rt1.db.pty_agent(&tid).unwrap().unwrap();
+        assert!(!stored_before_restart.working);
+        assert_eq!(stored_before_restart.pending_tasks.len(), 1);
+        assert_eq!(
+            stored_before_restart.pending_tasks[0].label,
+            "cargo test -j 4"
+        );
+        rt1.shutdown().await;
+        drop(rt1);
+
+        // Restart #1: agent must resume automatically with the background-work nudge AND preserve
+        // lastReply and status even when agy's authenticating statusLine sends nulls.
+        let rt2 = open_runtime(root.path(), true).await;
+        let _ = rt2.overlay_arrived.send(true);
+        resume::resume_after_restart(&rt2.handle).await;
+
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                read_jsonl(&log_dir.join("launches.jsonl")).len() >= 2
+            })
+            .await,
+            "background-task waiter relaunched after restart"
+        );
+        // Simulate agy's startup authenticating statusLine with all None fields.
+        rt2.pty_agents
+            .report_status(&tid, hyprlayer_models::AgentStatusReport::default());
+        let snap = rt2.pty_agents.snapshot(&tid).unwrap();
+        assert_eq!(
+            snap.agent.status.model.as_deref(),
+            Some("Gemini 4 Neon (High)")
+        );
+        assert_eq!(snap.agent.status.effort.as_deref(), Some("high"));
+        assert_eq!(snap.agent.status.context, Some(status_ctx.clone()));
+        assert_eq!(
+            snap.agent.status.permission_mode.as_deref(),
+            Some("acceptEdits")
+        );
+
+        // Nudge must name the stopped background work, and the resumed agent finishes cleanly.
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                read_jsonl(&log_dir.join("submitted.jsonl"))
+                    .iter()
+                    .any(|v| {
+                        v.as_str().is_some_and(|s| {
+                            s.contains("waiting on background work (cargo test -j 4)")
+                                && s.contains("Re-run what you still need and carry on.")
+                        })
+                    })
+            })
+            .await,
+            "resumed agy agent received background-work nudge"
+        );
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                rt2.pty_agents.snapshot(&tid).is_some_and(|s| {
+                    s.agent.state == PtyAgentState::Idle
+                        && s.agent
+                            .last_reply
+                            .as_deref()
+                            .is_some_and(|r| r.starts_with("reply to:"))
+                })
+            })
+            .await,
+            "resumed agent finished its recovery turn cleanly"
+        );
+
+        // Restart #2: old pre-restart task-9 was retired, so the now-idle agent stays exited!
+        rt2.pty_agents.server_stopping();
+        let row_after_recovery = rt2.db.pty_agent(&tid).unwrap().unwrap();
+        assert!(!row_after_recovery.working);
+        assert!(
+            row_after_recovery.pending_tasks.is_empty(),
+            "dead pre-restart task must not resurface: {:?}",
+            row_after_recovery.pending_tasks
+        );
+        rt2.shutdown().await;
+        drop(rt2);
+
+        let rt3 = open_runtime(root.path(), true).await;
+        let _ = rt3.overlay_arrived.send(true);
+        resume::resume_after_restart(&rt3.handle).await;
+        assert!(rt3.pty_agents.snapshot(&tid).is_none());
+        let stopped = rt3.agent_control().list_stopped_pty_agents().await.unwrap();
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0].terminal_id, tid);
+        assert!(stopped[0]
+            .last_reply
+            .as_deref()
+            .is_some_and(|r| r.starts_with("reply to:")));
+        assert_eq!(stopped[0].status.context, Some(status_ctx));
+        rt3.shutdown().await;
     }
 }

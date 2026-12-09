@@ -7,8 +7,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use hyprlayer_models::{
-    PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus, PtyLaunchSession, RuntimeEvent,
-    UiRequest, WorkstreamStatus,
+    AgentTask, PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus, PtyLaunchSession,
+    RuntimeEvent, UiRequest, WorkstreamStatus,
 };
 use tokio::time::Instant;
 
@@ -65,13 +65,13 @@ impl Skip {
     }
 }
 
-/// Whether a restart resumes a stored agent: only one cut off mid-turn, in a live workstream,
-/// with a conversation, under the depth limit and the resume bound.
+/// Whether a restart resumes a stored agent: only one cut off mid-turn or waiting on pending
+/// background work, in a live workstream, with a conversation, under the depth limit and bound.
 pub(crate) fn restart_skip(row: &PtyAgentRow, archived: bool, max_depth: u32) -> Option<Skip> {
     if archived {
         return Some(Skip::Archived);
     }
-    if !row.working {
+    if !row.needs_restart_resume() {
         return Some(Skip::Idle);
     }
     if row.provider_session_id.is_none() {
@@ -93,6 +93,25 @@ pub(crate) fn nudge_text() -> String {
     "[from hyprlayer]\n\nThe hyprlayer server restarted and stopped this agent mid-turn. \
      Carry on where you left off."
         .into()
+}
+
+pub(crate) fn background_nudge_text(tasks: &[AgentTask]) -> String {
+    let mut labels: Vec<&str> = Vec::new();
+    for task in tasks {
+        let label = task.label.trim();
+        if !label.is_empty() && !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    let detail = match labels.len() {
+        0 => String::new(),
+        1..=4 => format!(" ({})", labels.join(", ")),
+        n => format!(" ({}, +{} more)", labels[..4].join(", "), n - 4),
+    };
+    format!(
+        "[from hyprlayer]\n\nThe hyprlayer server restarted while you were waiting on background \
+         work{detail}; those tasks were stopped. Re-run what you still need and carry on."
+    )
 }
 
 /// The spawn lineage of agents a stopped server left, so their spawners still own them.
@@ -322,6 +341,7 @@ impl AgentControlService<'_> {
                     true => PtyAgentRow {
                         resumes: 0,
                         working: false,
+                        pending_tasks: Vec::new(),
                         ..row.clone()
                     },
                     false => PtyAgentRow {
@@ -356,7 +376,8 @@ impl AgentControlService<'_> {
             return Err(denied("it exited as soon as it was resumed"));
         };
         let text = match cause {
-            ResumeCause::Restart => Some(nudge_text()),
+            ResumeCause::Restart if row.working => Some(nudge_text()),
+            ResumeCause::Restart => Some(background_nudge_text(&row.pending_tasks)),
             ResumeCause::Message(text) => Some(text),
             ResumeCause::User => None,
         };
@@ -660,7 +681,7 @@ pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
             return;
         }
     };
-    if !rows.iter().any(|row| row.working) {
+    if !rows.iter().any(PtyAgentRow::needs_restart_resume) {
         return;
     }
     let mut arrived = rt.overlay_arrived.subscribe();
@@ -742,9 +763,19 @@ mod tests {
     }
 
     #[test]
-    fn only_an_agent_cut_off_mid_turn_resumes() {
+    fn only_an_agent_cut_off_mid_turn_or_waiting_on_background_work_resumes() {
         assert_eq!(restart_skip(&row(true), false, 3), None);
         assert_eq!(restart_skip(&row(false), false, 3), Some(Skip::Idle));
+        let mut waiting = row(false);
+        waiting.pending_tasks = vec![AgentTask {
+            id: "b1".into(),
+            label: "cargo test".into(),
+        }];
+        assert_eq!(restart_skip(&waiting, false, 3), None);
+        assert!(background_nudge_text(&waiting.pending_tasks)
+            .contains("waiting on background work (cargo test); those tasks were stopped."));
+        assert!(background_nudge_text(&[])
+            .contains("waiting on background work; those tasks were stopped."));
     }
 
     #[test]
@@ -1243,6 +1274,190 @@ mod tests {
             assert_eq!(snap.agent.status.context, saved_status.context);
 
             rt.shutdown().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn claude_background_task_waiter_resumes_with_task_nudge_and_completed_stays_idle() {
+            use hyprlayer_models::{AgentSignal, AgentTask};
+
+            let root = tempfile::tempdir().unwrap();
+            let rt1 = super::super::super::test_runtime_hooked(root.path()).await;
+            let id = stored_agent(&rt1, root.path()).await;
+            let base = rt1.db.pty_agent(&id).unwrap().unwrap();
+            let ws = rt1.db.get_workstream(&base.workstream_id).unwrap().unwrap();
+            let transcript = rt1
+                .paths
+                .claude_config_dir
+                .join("projects")
+                .join(project_key(&canonical(Path::new(&ws.worktree_path))))
+                .join(format!("{SID}.jsonl"));
+
+            // Replace stub with one that answers `--version`, paints claude's ready box, and logs stdin.
+            let stub_path = root.path().join("claude-stub");
+            let log = root.path().join("launches");
+            let stdin_log = root.path().join("stdin.log");
+            std::fs::write(
+                &stub_path,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.340 (Claude Code)'; exit 0; fi\necho \"$@\" >> '{}'\nprintf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'\nexec cat > '{}'\n",
+                    log.display(),
+                    stdin_log.display()
+                ),
+            )
+            .unwrap();
+
+            // Launch live Claude agent, report background Bash + Monitor tasks, then Stop (Idle).
+            rt1.agent_control()
+                .resume_pty(&id, ResumeCause::User)
+                .await
+                .unwrap();
+            assert!(eventually(|| !launches(root.path()).is_empty()).await);
+            rt1.pty_agents.apply(
+                &id,
+                &AgentSignal {
+                    event: "SessionStart".into(),
+                    session_id: Some(SID.into()),
+                    ..Default::default()
+                },
+            );
+            rt1.pty_agents.apply(
+                &id,
+                &AgentSignal {
+                    event: "UserPromptSubmit".into(),
+                    ..Default::default()
+                },
+            );
+            rt1.pty_agents.apply(
+                &id,
+                &AgentSignal {
+                    event: "PostToolUse".into(),
+                    tool_name: Some("Bash".into()),
+                    task_started: Some(AgentTask {
+                        id: "b-cargo".into(),
+                        label: "cargo clippy".into(),
+                    }),
+                    ..Default::default()
+                },
+            );
+            rt1.pty_agents.apply(
+                &id,
+                &AgentSignal {
+                    event: "PostToolUse".into(),
+                    tool_name: Some("Monitor".into()),
+                    task_started: Some(AgentTask {
+                        id: "m-ci".into(),
+                        label: "Monitor: CI checks".into(),
+                    }),
+                    ..Default::default()
+                },
+            );
+            rt1.pty_agents.apply(
+                &id,
+                &AgentSignal {
+                    event: "Stop".into(),
+                    last_assistant_message: Some("Waiting for background checks.".into()),
+                    ..Default::default()
+                },
+            );
+            rt1.pty_agents.server_stopping();
+
+            let persisted = rt1.db.pty_agent(&id).unwrap().unwrap();
+            assert!(!persisted.working);
+            assert_eq!(persisted.pending_tasks.len(), 2);
+            assert_eq!(
+                persisted.last_reply.as_deref(),
+                Some("Waiting for background checks.")
+            );
+            assert_eq!(super::super::restart_skip(&persisted, false, 3), None);
+            rt1.shutdown().await;
+            drop(rt1);
+
+            // Real restart: open a fresh runtime on the same data dir and run resume_after_restart.
+            let rt2 = super::super::super::test_runtime_hooked(root.path()).await;
+            let _ = rt2.overlay_arrived.send(true);
+            super::super::resume_after_restart(&rt2.handle).await;
+
+            assert!(
+                eventually(|| launches(root.path()).len() >= 2).await,
+                "launches={:?} snap={:?} row={:?}",
+                launches(root.path()),
+                rt2.pty_agents.snapshot(&id).map(|s| s.agent),
+                rt2.db.pty_agent(&id)
+            );
+            // Send SessionStart so send_first_prompt pastes the background-work nudge into the stub.
+            rt2.pty_agents.apply(
+                &id,
+                &AgentSignal {
+                    event: "SessionStart".into(),
+                    session_id: Some(SID.into()),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                eventually(|| {
+                    std::fs::read_to_string(&stdin_log).is_ok_and(|s| {
+                        s.contains("waiting on background work (cargo clippy, Monitor: CI checks)")
+                            && s.contains("Re-run what you still need and carry on.")
+                    })
+                })
+                .await,
+                "claude background waiter must receive the background-work nudge"
+            );
+
+            // Now simulate a new task that completes via <task-notification> in the transcript
+            // before Stop -> pending_tasks clears and restart_skip returns Skip::Idle.
+            rt2.pty_agents.apply(
+                &id,
+                &AgentSignal {
+                    event: "UserPromptSubmit".into(),
+                    ..Default::default()
+                },
+            );
+            rt2.pty_agents.apply(
+                &id,
+                &AgentSignal {
+                    event: "PostToolUse".into(),
+                    tool_name: Some("Bash".into()),
+                    task_started: Some(AgentTask {
+                        id: "b-done".into(),
+                        label: "cargo test".into(),
+                    }),
+                    ..Default::default()
+                },
+            );
+            let notif = serde_json::json!({
+                "type": "queue-operation",
+                "operation": "enqueue",
+                "content": "<task-notification>\n<task-id>b-done</task-id>\n<status>completed</status>\n</task-notification>"
+            });
+            std::fs::write(&transcript, format!("{notif}\n")).unwrap();
+            rt2.pty_agents.apply(
+                &id,
+                &AgentSignal {
+                    event: "Stop".into(),
+                    transcript_path: Some(transcript.display().to_string()),
+                    last_assistant_message: Some("All green.".into()),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                eventually(|| {
+                    rt2.pty_agents.flush_store();
+                    rt2.db
+                        .pty_agent(&id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| !r.working && r.pending_tasks.is_empty())
+                })
+                .await,
+                "completed task notification cleared pending_tasks"
+            );
+            let done_row = rt2.db.pty_agent(&id).unwrap().unwrap();
+            assert_eq!(
+                super::super::restart_skip(&done_row, false, 3),
+                Some(super::super::Skip::Idle)
+            );
+            rt2.shutdown().await;
         }
     }
 

@@ -1,6 +1,6 @@
 //! Server-launched PTY agents: hook signals folded into state, broadcast as `PtyAgentChanged`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
@@ -12,6 +12,7 @@ use hyprlayer_models::{
 };
 use tokio::sync::broadcast;
 
+use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
 use super::pty_controls::{footer_mode, ready};
@@ -49,6 +50,10 @@ pub(crate) struct PtyLaunchEntry {
     /// True when the launch enforced its requested permission mode (hooked claude/codex, or
     /// Antigravity with injected `--settings`).
     pub mode_held: bool,
+    /// Pre-restart background task ids already dead before this process started.
+    pub dead_task_ids: HashSet<String>,
+    /// Incremental Claude transcript reader, seeded at EOF on resume.
+    pub claude_tasks: Option<ClaudeTaskTail>,
 }
 
 /// What a launch's codex supports.
@@ -81,6 +86,12 @@ struct Entry {
     title_tries: u8,
     /// Shared with the blocking reader, which holds it for the whole read so reads stay in order.
     rollout: Arc<Mutex<RolloutTail>>,
+    /// Hooked claude only: incremental background-task reader over the session `.jsonl`.
+    claude_tasks: Arc<Mutex<ClaudeTaskTail>>,
+    /// Live background tasks started by this process that have not completed yet.
+    pending_tasks: Vec<AgentTask>,
+    /// Pre-restart background task ids that died with an earlier process and must never resurface.
+    dead_task_ids: HashSet<String>,
     /// Hooked claude only: what the change driver reads.
     screen: Option<Arc<Screen>>,
     /// Held by an agent's message or a change from the bar, so their keystrokes never interleave.
@@ -269,6 +280,8 @@ impl PtyAgents {
             record,
             nudge_owed,
             mode_held,
+            dead_task_ids,
+            claude_tasks,
         } = launch;
         let screen = (agent.hooked && agent.engine_id == CLAUDE_ENGINE).then(|| session.screen());
         agent.status.controllable = screen.is_some() || remote.is_some();
@@ -303,6 +316,9 @@ impl PtyAgents {
                 title_busy: false,
                 title_tries: 0,
                 rollout: Arc::default(),
+                claude_tasks: Arc::new(Mutex::new(claude_tasks.unwrap_or_default())),
+                pending_tasks: Vec::new(),
+                dead_task_ids,
                 screen,
                 input: Arc::default(),
                 footer_watch: None,
@@ -615,6 +631,7 @@ impl PtyAgents {
             entry.switched_to = signal.to_model.clone();
         }
         let before = entry.agent.clone();
+        let tasks_before = entry.pending_tasks.clone();
         if std::mem::take(&mut entry.startup_prompt) {
             unprompt(&mut entry.agent);
         }
@@ -623,6 +640,8 @@ impl PtyAgents {
             &mut entry.agent,
             &mut entry.asks,
             &mut entry.session_id_captured,
+            &mut entry.pending_tasks,
+            &entry.dead_task_ids,
             signal,
         );
         let hook_mode = remote.as_ref().is_none_or(|r| !r.mode_reported());
@@ -632,10 +651,29 @@ impl PtyAgents {
             .as_ref()
             .filter(|_| entry.agent.engine_id == "codex" && remote.is_none())
             .map(|path| (entry.rollout.clone(), PathBuf::from(path)));
-        self.publish(entry, terminal_id, &before);
+        let claude_tasks = signal
+            .transcript_path
+            .as_ref()
+            .filter(|_| {
+                entry.agent.engine_id == CLAUDE_ENGINE
+                    && matches!(
+                        signal.event.as_str(),
+                        "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure" | "Interrupt"
+                    )
+            })
+            .map(|path| (entry.claude_tasks.clone(), PathBuf::from(path)));
+        let tasks_changed = entry.pending_tasks != tasks_before;
+        if entry.agent != before {
+            self.publish(entry, terminal_id, &before);
+        } else if tasks_changed {
+            self.save(entry);
+        }
         drop(entries);
         if let Some((tail, path)) = rollout {
             self.read_rollout(terminal_id, tail, path);
+        }
+        if let Some((tail, path)) = claude_tasks {
+            self.read_claude_tasks(terminal_id, tail, path);
         }
         let started = signal
             .session_id
@@ -806,6 +844,38 @@ impl PtyAgents {
         });
     }
 
+    /// Off the async runtime: reads newly appended Claude transcript lines for background tasks.
+    fn read_claude_tasks(
+        self: &Arc<Self>,
+        terminal_id: &str,
+        tail: Arc<Mutex<ClaudeTaskTail>>,
+        path: PathBuf,
+    ) {
+        let agents = self.clone();
+        let id = terminal_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut tail = lock(&tail);
+            let delta = match tail.read(&path) {
+                Ok(delta) => delta,
+                Err(e) => {
+                    tracing::debug!("claude transcript {} unread: {e}", path.display());
+                    return;
+                }
+            };
+            if delta.is_empty() {
+                return;
+            }
+            let mut entries = lock(&agents.entries);
+            if let Some(entry) = entries.get_mut(&id) {
+                let before = entry.pending_tasks.clone();
+                delta.apply(&mut entry.pending_tasks, &entry.dead_task_ids);
+                if entry.pending_tasks != before {
+                    agents.save(entry);
+                }
+            }
+        });
+    }
+
     /// Emits a change at once, except one only in activity or status, which goes out at most every 500 ms.
     fn publish(self: &Arc<Self>, entry: &mut Entry, terminal_id: &str, before: &PtyAgent) {
         if entry.agent == *before {
@@ -955,7 +1025,8 @@ impl PtyAgents {
         if mid_turn(entry.agent.state) {
             entry.nudge_owed = false;
         }
-        let Some(next) = next_saved(saved, &entry.agent, &[], entry.nudge_owed) else {
+        let Some(next) = next_saved(saved, &entry.agent, &entry.pending_tasks, entry.nudge_owed)
+        else {
             return;
         };
         let sync = next.clone();
@@ -1125,6 +1196,8 @@ fn fold(
     agent: &mut PtyAgent,
     asks: &mut Vec<ToolKey>,
     session_id_captured: &mut bool,
+    pending_tasks: &mut Vec<AgentTask>,
+    dead_task_ids: &HashSet<String>,
     signal: &AgentSignal,
 ) {
     let was_asking = asking(agent.state);
@@ -1158,6 +1231,7 @@ fn fold(
                 agent.last_reply = None;
                 agent.last_reply_stale = false;
                 agent.status.context = None;
+                pending_tasks.clear();
             }
             agent.provider_session_id = Some(id.clone());
             *session_id_captured = false;
@@ -1245,6 +1319,23 @@ fn fold(
     }
     if !asking(agent.state) {
         asks.clear();
+    }
+    if let Some(task) = &signal.task_started {
+        if !dead_task_ids.contains(&task.id)
+            && !pending_tasks.iter().any(|existing| existing.id == task.id)
+        {
+            pending_tasks.push(task.clone());
+        }
+    }
+    if let Some(id) = &signal.task_stopped {
+        pending_tasks.retain(|task| task.id != *id);
+    }
+    if let Some(tasks) = &signal.pending_tasks {
+        *pending_tasks = tasks
+            .iter()
+            .filter(|task| !dead_task_ids.contains(&task.id))
+            .cloned()
+            .collect();
     }
 }
 
@@ -1461,6 +1552,17 @@ mod tests {
         assert!(!next.working && !next.turn_done);
     }
 
+    fn fold_signal(
+        agent: &mut PtyAgent,
+        asks: &mut Vec<ToolKey>,
+        captured: &mut bool,
+        signal: &AgentSignal,
+    ) {
+        let mut pending = Vec::new();
+        let dead = HashSet::new();
+        fold(agent, asks, captured, &mut pending, &dead, signal);
+    }
+
     #[test]
     fn fold_captures_session_id_on_first_signal_and_updates_on_session_start() {
         let mut agy = agent(PtyAgentState::Idle);
@@ -1469,7 +1571,7 @@ mod tests {
         let mut asks = Vec::new();
         let mut captured = false;
 
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1483,7 +1585,7 @@ mod tests {
         assert_eq!(agy.provider_session_id.as_deref(), Some("conv-1"));
         assert!(!captured);
 
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1506,7 +1608,7 @@ mod tests {
         let mut captured = true;
 
         // PreInvocation (`UserPromptSubmit`) carrying the agent's real conversationId must correct it.
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1520,7 +1622,7 @@ mod tests {
         assert!(!captured);
 
         // Once authoritative, a non-SessionStart signal does not clobber it.
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1540,7 +1642,7 @@ mod tests {
         let mut asks = vec![("AskUserQuestion".into(), None)];
         let mut captured = false;
 
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1616,7 +1718,7 @@ mod tests {
         let mut captured = false;
 
         // First turn finishes with a reply -> fresh.
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1630,7 +1732,7 @@ mod tests {
         assert!(!agy.last_reply_stale);
 
         // Next turn starts -> old reply stays visible, marked stale.
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1643,7 +1745,7 @@ mod tests {
         assert!(agy.last_reply_stale);
 
         // Permission prompt during turn 2 keeps it stale.
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1657,7 +1759,7 @@ mod tests {
         assert!(agy.last_reply_stale);
 
         // Interrupting without a new reply leaves the earlier reply marked stale.
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1670,7 +1772,7 @@ mod tests {
         assert!(agy.last_reply_stale);
 
         // Turn 3 finishes with a new reply -> fresh again.
-        fold(
+        fold_signal(
             &mut agy,
             &mut asks,
             &mut captured,
@@ -1682,5 +1784,60 @@ mod tests {
         );
         assert_eq!(agy.last_reply.as_deref(), Some("Turn 3 complete"));
         assert!(!agy.last_reply_stale);
+    }
+
+    #[test]
+    fn pending_tasks_keep_an_idle_agent_resumable_and_dead_ids_never_resurface() {
+        let task = AgentTask {
+            id: "conv/task-1".into(),
+            label: "cargo test".into(),
+        };
+        // Ending a turn with a pending task keeps the row active (working=false, turn_done=false).
+        let after_stop = next_saved(
+            &saved(true),
+            &agent(PtyAgentState::Idle),
+            std::slice::from_ref(&task),
+            false,
+        )
+        .unwrap();
+        assert!(!after_stop.working);
+        assert!(!after_stop.turn_done);
+        assert_eq!(after_stop.pending_tasks, vec![task.clone()]);
+
+        // While a restart nudge is owed, SessionStart's Idle preserves pending_tasks.
+        assert_eq!(
+            next_saved(&after_stop, &agent(PtyAgentState::Idle), &[], true),
+            None
+        );
+
+        // Once the nudge lands and the agent finishes with no pending tasks, turn_done resets resumes.
+        let working = next_saved(&after_stop, &agent(PtyAgentState::Working), &[], false).unwrap();
+        assert!(working.working && working.pending_tasks.is_empty());
+        let done = next_saved(&working, &agent(PtyAgentState::Idle), &[], false).unwrap();
+        assert!(!done.working && done.turn_done && done.pending_tasks.is_empty());
+
+        // fold filters pre-restart dead task ids out of transcript snapshots.
+        let mut agy = agent(PtyAgentState::Working);
+        let mut asks = Vec::new();
+        let mut captured = false;
+        let mut pending = Vec::new();
+        let dead = HashSet::from([task.id.clone()]);
+        let fresh = AgentTask {
+            id: "conv/task-2".into(),
+            label: "pnpm lint".into(),
+        };
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &mut pending,
+            &dead,
+            &AgentSignal {
+                event: "Stop".into(),
+                pending_tasks: Some(vec![task, fresh.clone()]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(pending, vec![fresh]);
     }
 }
