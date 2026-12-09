@@ -126,8 +126,12 @@ pub struct Transcript {
     /// The row whose bottom keeps its place when a page drops rows above it, and its column child.
     anchor_end: Option<String>,
     anchor_end_at: Rc<Cell<Option<usize>>>,
-    /// Bumped per rebuild; `painted` is the one the last frame drew.
+    /// Last `SessionModel::structural_rev` observed; unchanged means a stream-only tail update.
+    last_structural_rev: u64,
+    /// Bumped per full rebuild (`rebuilds` in `dump()`).
     built_at: u64,
+    /// Bumped per full rebuild or streaming tail update; `painted` tracks the last drawn one.
+    rows_rev: u64,
     painted: u64,
     renders: u64,
     /// A row `scroll_to_tool` brings into view on the next frame.
@@ -189,6 +193,7 @@ impl Transcript {
             goal.as_ref()
                 .map(|g| cx.observe(g, |this, _, cx| this.place_goal(cx))),
         );
+        let last_structural_rev = model.read(cx).structural_rev();
         let mut this = Self {
             model,
             ready,
@@ -220,7 +225,9 @@ impl Transcript {
             anchor: None,
             anchor_end: None,
             anchor_end_at: Rc::default(),
+            last_structural_rev,
             built_at: 0,
+            rows_rev: 0,
             painted: 0,
             renders: 0,
             jump: None,
@@ -317,9 +324,54 @@ impl Transcript {
             .retain(|id, _| mounted_tools.contains(id));
         self.built = built;
         self.built_at += 1;
+        self.rows_rev += 1;
         self.read_plans(cx);
         self.place_ready(cx);
         self.place_goal(cx);
+    }
+
+    /// Streaming fast path for a `PartialText`-only batch: updates just the tail assistant row
+    /// and its `TextViewState`, skipping `rows::build`, `subagents::lines`, `read_plans`,
+    /// `place_ready` and `place_goal`.
+    fn try_stream_tail(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.built.hidden() {
+            return true;
+        }
+        let (id, text) = {
+            let model = self.model.read(cx);
+            let Some(entry) = model.entry() else {
+                return false;
+            };
+            let Some(idx) = entry.view.open_assistant_index() else {
+                return false;
+            };
+            let Some(item) = entry.view.items.get(idx) else {
+                return false;
+            };
+            let ItemKind::Assistant { text, .. } = &item.kind else {
+                return false;
+            };
+            (item.id.clone(), text.clone())
+        };
+        let Some(last) = self.built.rows.last_mut() else {
+            return false;
+        };
+        if last.id != id {
+            return false;
+        }
+        let Body::Assistant {
+            text: row_text,
+            streaming: true,
+            ..
+        } = &mut last.body
+        else {
+            return false;
+        };
+        *row_text = text;
+        self.store.sync(&id, row_text, cx);
+        self.rows_rev += 1;
+        cx.notify();
+        true
     }
 
     /// `goalEndAnchor`.
@@ -582,8 +634,13 @@ impl Transcript {
     }
 
     /// Rebuilds from the model while keeping the mounted window bounded even when a whole turn
-    /// lands in one batch.
+    /// lands in one batch. A `PartialText`-only update patches the tail row in place.
     fn on_model(&mut self, cx: &mut Context<Self>) {
+        let structural = self.model.read(cx).structural_rev();
+        if structural == self.last_structural_rev && self.try_stream_tail(cx) {
+            return;
+        }
+        self.last_structural_rev = structural;
         let prev_last = self.built.last.clone();
         self.retail(prev_last.clone());
         self.rebuild(cx);
@@ -672,7 +729,7 @@ impl Transcript {
 
     /// The rows the last frame drew; `None` while newer ones wait for a frame.
     pub fn painted_rows(&self) -> Option<&[Row]> {
-        (self.painted == self.built_at).then_some(self.built.rows.as_slice())
+        (self.painted == self.rows_rev).then_some(self.built.rows.as_slice())
     }
 
     /// The rendered rows for the drive bridge and the E2E.
@@ -741,7 +798,7 @@ impl Transcript {
                 "first": self.built.first,
             },
             "following": self.stuck,
-            "painted": self.painted == self.built_at,
+            "painted": self.painted == self.rows_rev,
             "rebuilds": self.built_at,
             "renders": self.renders,
             "divider": self.divider.as_ref().map(|(_, device)| device),
@@ -3284,7 +3341,7 @@ impl Render for Transcript {
             children.push(div().mt(zpx(16.)).child(card).into_any_element());
         }
         self.built.rows = rows;
-        self.painted = self.built_at;
+        self.painted = self.rows_rev;
         if self.held && !held_below {
             // The bars' column: the 90% content column less the avatar and its gap.
             let pane = self.scroll.bounds().size.width - zpx(40.).to_pixels(window.rem_size());
@@ -3544,4 +3601,196 @@ fn latest_pill(label: String, cx: &mut Context<Transcript>) -> impl IntoElement 
                 .child(icon(Key::ArrowDown, Size::Xs))
                 .child(label),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::features::session::kept::Kept;
+    use crate::features::session::model::Watch;
+    use crate::features::session::store::tests::restored;
+    use gpui::AppContext as _;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::{SessionEvent, Stage};
+    use hyprlayer_models::{Rgb, TerminalTheme, WorkstreamStatus, WorktreeMode};
+    use hyprlayer_server::streams::SessionFrame;
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[gpui::test]
+    fn partial_text_batch_updates_tail_row_without_rebuilding(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("hl-stream-test-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.stream".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let theme = TerminalTheme {
+            foreground: Rgb(255, 255, 255),
+            background: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            ansi: [Rgb(0, 0, 0); 16],
+            dark: true,
+        };
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+
+        let entry = restored(
+            vec![SessionEvent::UserMessage {
+                text: "hi".into(),
+                stage: None,
+                prompt_name: None,
+                client_message_id: None,
+                author: None,
+            }],
+            true,
+        );
+
+        let model = cx.new(|cx| {
+            SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
+        });
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
+        let transcript = cx.new(|cx| {
+            Transcript::new(
+                model.clone(),
+                ready,
+                None,
+                "/repo".into(),
+                (connection.clone(), io.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        // Opening PartialText creates a new streaming assistant row (structural).
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::PartialText {
+                    text: "Hello".into(),
+                    parent_id: None,
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let (tail_id, rebuilds_before, struct_before, stream_before) = cx.read(|cx| {
+            let tail_id = transcript
+                .read(cx)
+                .built
+                .rows
+                .last()
+                .expect("tail assistant row")
+                .id
+                .clone();
+            (
+                tail_id,
+                transcript.read(cx).built_at,
+                model.read(cx).structural_rev(),
+                model.read(cx).stream_rev(),
+            )
+        });
+
+        // A batch of PartialText deltas into the open row must take the streaming fast path.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![
+                    SessionFrame::Bare(SessionEvent::PartialText {
+                        text: " world".into(),
+                        parent_id: None,
+                    }),
+                    SessionFrame::Bare(SessionEvent::PartialText {
+                        text: "!".into(),
+                        parent_id: None,
+                    }),
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert_eq!(model.read(cx).structural_rev(), struct_before);
+            assert_eq!(model.read(cx).stream_rev(), stream_before + 1);
+            let t = transcript.read(cx);
+            assert_eq!(t.built_at, rebuilds_before);
+            let last = t.built.rows.last().expect("tail row");
+            assert_eq!(last.id, tail_id);
+            match &last.body {
+                Body::Assistant {
+                    text, streaming, ..
+                } => {
+                    assert_eq!(text, "Hello world!");
+                    assert!(streaming);
+                }
+                other => panic!("expected streaming assistant row, got {other:?}"),
+            }
+            let rendered = t
+                .store
+                .get(&tail_id)
+                .expect("tail TextViewState synced")
+                .read(cx)
+                .rendered_text()
+                .as_str()
+                .trim_end()
+                .to_string();
+            assert_eq!(rendered, "Hello world!");
+        });
+
+        // A structural event (TurnDone) advances structural_rev and triggers a full rebuild.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::TurnDone {
+                    cost_usd: None,
+                    num_turns: None,
+                    context_tokens: None,
+                    turn_status: None,
+                    thread_tokens: None,
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert_eq!(model.read(cx).structural_rev(), struct_before + 1);
+            let t = transcript.read(cx);
+            assert_eq!(t.built_at, rebuilds_before + 1);
+            match &t.built.rows.last().expect("tail row").body {
+                Body::Assistant { streaming, .. } => assert!(!streaming),
+                other => panic!("expected finalized assistant row, got {other:?}"),
+            }
+        });
+    }
 }

@@ -221,9 +221,16 @@ impl Drawer {
     }
 
     pub fn follow(&mut self, model: Option<Entity<SessionModel>>, cx: &mut Context<Self>) {
-        self._model = model
-            .as_ref()
-            .map(|m| cx.observe(m, |this, _, cx| this.refresh(cx)));
+        self._model = model.as_ref().map(|m| {
+            let mut last_rev = m.read(cx).structural_rev();
+            cx.observe(m, move |this, m, cx| {
+                let rev = m.read(cx).structural_rev();
+                if rev != last_rev {
+                    last_rev = rev;
+                    this.refresh(cx);
+                }
+            })
+        });
         self.lead = None;
         self.harness = None;
         self.model = model;
@@ -312,7 +319,14 @@ impl Drawer {
                 continue;
             }
             if let Some(model) = live::restore(child, cx) {
-                let follow = cx.observe(&model, |this, _, cx| this.refresh(cx));
+                let mut last_rev = model.read(cx).structural_rev();
+                let follow = cx.observe(&model, move |this, m, cx| {
+                    let rev = m.read(cx).structural_rev();
+                    if rev != last_rev {
+                        last_rev = rev;
+                        this.refresh(cx);
+                    }
+                });
                 self.spawned.insert(child.id.clone(), (model, follow));
             }
         }
