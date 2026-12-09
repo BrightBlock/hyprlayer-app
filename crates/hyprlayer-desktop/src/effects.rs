@@ -241,15 +241,15 @@ fn perform(effect: Effect, identifier: &str, cx: &mut App) -> Result<(), String>
             app: Some(app),
         } => {
             let what = format!("opening {} in {app}", path.display());
-            spawn_off_thread(what, open_with(&path, &app), cx);
+            return spawn(&what, open_with(&path, &app));
         }
         Effect::Reveal { path } => cx.reveal_path(&path),
         Effect::OpenUrl { url, browser: None } => cx.open_url(&url),
         Effect::OpenUrl {
             url,
             browser: Some(browser),
-        } => in_browser(&url, &browser, cx),
-        Effect::Sound => sound(cx),
+        } => return in_browser(&url, &browser),
+        Effect::Sound => return sound(),
         Effect::Notify {
             title,
             body,
@@ -288,47 +288,59 @@ fn open_with(path: &Path, app: &str) -> Command {
 }
 
 /// `open -a` starts even for a missing app and then fails, so macOS falls back from its exit.
-fn in_browser(url: &str, browser: &str, cx: &App) {
+fn in_browser(url: &str, browser: &str) -> Result<(), String> {
     let what = format!("opening {url} in {browser}");
-    let mut command = open_with(Path::new(url), browser);
+    let mut child = open_with(Path::new(url), browser)
+        .spawn()
+        .map_err(|e| format!("{what} failed: {e}"))?;
     let url = url.to_string();
-    cx.background_executor()
-        .spawn(async move {
-            let outcome = command.spawn().and_then(|mut child| child.wait());
-            match outcome {
-                Ok(status) if status.success() => {}
-                failed => {
-                    log::warn!("{what} failed ({failed:?}), using the system default");
-                    if cfg!(target_os = "macos") {
-                        let _ = Command::new("/usr/bin/open").arg(&url).status();
-                    }
-                }
+    drop(std::thread::spawn(move || match child.wait() {
+        Ok(status) if status.success() => {}
+        failed => {
+            log::warn!("{what} failed ({failed:?}), using the system default");
+            if cfg!(target_os = "macos") {
+                let _ = Command::new("/usr/bin/open").arg(&url).status();
             }
-        })
-        .detach();
+        }
+    }));
+    Ok(())
 }
 
-fn sound(cx: &App) {
+fn sound() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let mut afplay = Command::new("/usr/bin/afplay");
         afplay.arg("/System/Library/Sounds/Funk.aiff");
-        spawn_off_thread("afplay".into(), afplay, cx);
+        spawn("afplay", afplay)
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = cx;
+    Ok(())
 }
 
-/// Spawns and reaps a subprocess off the UI thread so neither fork/exec nor exit waiting stalls
-/// rendering, and finished children leave no zombie.
-fn spawn_off_thread(what: String, mut command: Command, cx: &App) {
-    cx.background_executor()
-        .spawn(async move {
-            match command.spawn().and_then(|mut child| child.wait()) {
-                Ok(status) if !status.success() => log::warn!("{what} failed: {status}"),
-                Ok(_) => {}
-                Err(e) => log::warn!("{what} failed: {e}"),
-            }
-        })
-        .detach();
+/// Spawns synchronously so ENOENT reaches callers, then reaps on a dedicated thread so long-lived
+/// children neither leave zombies nor pin GPUI's background-executor pool.
+fn spawn(what: &str, mut command: Command) -> Result<(), String> {
+    let mut child = command.spawn().map_err(|e| format!("{what} failed: {e}"))?;
+    let what = what.to_string();
+    drop(std::thread::spawn(move || match child.wait() {
+        Ok(status) if !status.success() => log::warn!("{what} failed: {status}"),
+        Ok(_) => {}
+        Err(e) => log::warn!("{what} failed: {e}"),
+    }));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_reports_missing_binary_synchronously() {
+        let err = spawn(
+            "opening file in missing app",
+            Command::new("/nonexistent/hyprlayer-missing-binary-for-test"),
+        )
+        .expect_err("missing binary must return an error to the caller");
+        assert!(err.contains("opening file in missing app failed"));
+    }
 }
