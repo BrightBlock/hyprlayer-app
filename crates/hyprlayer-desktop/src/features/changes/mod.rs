@@ -293,6 +293,7 @@ pub struct ChangesPanel {
     test_gate: Option<Option<ship::Gate>>,
     discarding: bool,
     discard_error: Option<UiError>,
+    workstreams: Read<(), Vec<WorkstreamView>>,
     sessions: Read<(), Vec<ActiveSession>>,
     pr: Option<Read<String, PrLookup>>,
     /// Read when the ship check opens, as `useReview` is.
@@ -319,10 +320,15 @@ pub fn aside(
     {
         let services = cx.global::<Services>().clone();
         let folder = view.item.worktree_mode == WorktreeMode::Folder;
-        let (ws, sessions) = (workstream.to_string(), nav.sessions.clone());
+        let (ws, workstreams, sessions) = (
+            workstream.to_string(),
+            nav.workstreams.clone(),
+            nav.sessions.clone(),
+        );
         let settings = nav.services.settings.clone();
-        nav.changes =
-            Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, settings, cx)));
+        nav.changes = Some(cx.new(|cx| {
+            ChangesPanel::new(services, ws, folder, workstreams, sessions, settings, cx)
+        }));
     }
     if !shows(nav) {
         // The Lead panel's host poll stops with the panel, except while the drawer still shows it.
@@ -1160,10 +1166,12 @@ fn git_button(
 }
 
 impl ChangesPanel {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         services: Services,
         workstream: String,
         folder: bool,
+        workstreams: Read<(), Vec<WorkstreamView>>,
         sessions: Read<(), Vec<ActiveSession>>,
         settings: Entity<Settings>,
         cx: &mut Context<Self>,
@@ -1309,6 +1317,7 @@ impl ChangesPanel {
             test_gate: None,
             discarding: false,
             discard_error: None,
+            workstreams,
             sessions,
             pr,
             review: None,
@@ -1416,10 +1425,7 @@ impl ChangesPanel {
     /// lookup when `pr`.
     fn reread_git(&mut self, pr: bool, cx: &mut Context<Self>) {
         self.refresh(cx);
-        if let Some(nav) = self.services.nav.upgrade() {
-            let lists = nav.read(cx).workstreams.clone();
-            lists.update(cx, |q, cx| q.invalidate(cx));
-        }
+        self.workstreams.update(cx, |q, cx| q.invalidate(cx));
         if let Some(q) = self.pr.as_ref().filter(|_| pr) {
             q.update(cx, |q, cx| q.invalidate(cx));
         }
@@ -1717,10 +1723,10 @@ impl ChangesPanel {
     }
 
     fn view(&self, cx: &App) -> Option<WorkstreamView> {
-        self.services
-            .nav
-            .upgrade()
-            .and_then(|n| n.read(cx).workstream(&self.workstream, cx))
+        self.workstreams
+            .read(cx)
+            .last()
+            .and_then(|list| list.iter().find(|w| w.item.id == self.workstream).cloned())
     }
 
     fn git_status<'a>(&'a self, cx: &'a App) -> Option<&'a WorktreeGitStatus> {
@@ -1803,11 +1809,7 @@ impl ChangesPanel {
 
     /// `actionAgentDefaults(settings).harness`, as the Ship check names it.
     fn ship_harness(&self, cx: &App) -> &'static str {
-        let settings = self
-            .services
-            .nav
-            .upgrade()
-            .and_then(|n| n.read(cx).services.settings.read(cx).view());
+        let settings = self.settings.read(cx).view();
         harness_label(settings.and_then(|s| commit::launch_opts(&s).harness))
     }
 
@@ -4511,6 +4513,16 @@ mod tests {
                 connection: connection.clone(),
                 io: io.clone(),
             };
+            let workstreams = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_all_workstreams().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
             let sessions = cx.new(|cx| {
                 Query::new(
                     (),
@@ -4533,7 +4545,15 @@ mod tests {
             });
             let settings = cx.new(|cx| Settings::new(bootstrap, connection, io, cx));
             cx.new(|cx| {
-                ChangesPanel::new(services, "ws-test".into(), false, sessions, settings, cx)
+                ChangesPanel::new(
+                    services,
+                    "ws-test".into(),
+                    false,
+                    workstreams,
+                    sessions,
+                    settings,
+                    cx,
+                )
             })
         });
         (panel, vcx)

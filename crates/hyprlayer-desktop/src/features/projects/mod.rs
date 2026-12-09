@@ -139,6 +139,7 @@ fn head_frame(id: SharedString) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
+        .w_full()
         .flex_none()
         .flex()
         .items_center()
@@ -510,6 +511,7 @@ impl Navigation {
                         this.render_sidebar_row(row, &projects, &all, &nav_entity, cx)
                     })
                 })
+                .w_full()
                 .flex_1()
                 .min_h_0()
                 .px(zpx(8.0))
@@ -722,6 +724,7 @@ impl Navigation {
                     .child("PINNED");
                 if collapsed {
                     div()
+                        .w_full()
                         .mb(zpx(4.0))
                         .pb(zpx(6.0))
                         .border_b_1()
@@ -752,6 +755,7 @@ impl Navigation {
                     div()
                         .id(SharedString::from(key))
                         .relative()
+                        .w_full()
                         .flex()
                         .items_center()
                         .gap(zpx(8.0))
@@ -802,6 +806,7 @@ impl Navigation {
                 );
                 if last {
                     div()
+                        .w_full()
                         .mb(zpx(4.0))
                         .pb(zpx(6.0))
                         .border_b_1()
@@ -1025,7 +1030,9 @@ impl Navigation {
                         ),
                     )
             });
-        tracked(key.clone(), anchor(key, head, cx)).into_any_element()
+        tracked(key.clone(), anchor(key, head, cx))
+            .w_full()
+            .into_any_element()
     }
 
     fn render_workstream_row(
@@ -1078,6 +1085,7 @@ impl Navigation {
         let el = div()
             .id(SharedString::from(key.clone()))
             .relative()
+            .w_full()
             .h(Tier::Standard.height())
             .rounded(zpx(8.0))
             .overflow_hidden()
@@ -1183,7 +1191,8 @@ impl Navigation {
             });
         div()
             .relative()
-            .child(tracked(key, el))
+            .w_full()
+            .child(tracked(key, el.w_full()))
             .children(toggle)
             .into_any_element()
     }
@@ -1550,5 +1559,323 @@ mod tests {
             assert!(Tracker::find(cx, "workstreams:ws-000").is_some());
             assert!(Tracker::find(cx, "workstreams:ws-499").is_none());
         });
+    }
+
+    fn sample_pty_agent(
+        workstream_id: &str,
+        terminal_id: &str,
+        engine_id: &str,
+    ) -> hyprlayer_models::PtyAgent {
+        hyprlayer_models::PtyAgent {
+            terminal_id: terminal_id.into(),
+            workstream_id: workstream_id.into(),
+            engine_id: engine_id.into(),
+            state: hyprlayer_models::PtyAgentState::Working,
+            hooked: true,
+            title: Some(format!("{engine_id} agent")),
+            provider_session_id: None,
+            activity: None,
+            last_reply: None,
+            spawned_by: None,
+            status: Default::default(),
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_workstream_and_pty_agent_tabs_does_not_reenter_navigation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hl-projects-click-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config =
+            crate::config::Config::new("test".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let project_path = "/tmp/producer";
+        let projects_data = vec![sample_project(project_path, "producer")];
+        let workstreams_data = sample_workstreams(project_path, 2);
+        let pty_agents = vec![
+            sample_pty_agent("ws-000", "term-agy", "antigravity"),
+            sample_pty_agent("ws-000", "term-claude", "claude-code"),
+        ];
+        cx.update(crate::shell::init);
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| theme::install(look.mode, look.tokens, cx));
+
+        let mut nav_slot = None;
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            let host_id = config.target.profile_id();
+            let store = crate::state::ClientState::load(&paths.config, &host_id, io.clone());
+            let updates = {
+                let (cfg, memory, io) = (config.updates.clone(), store.updates(), io.clone());
+                cx.new(|cx| crate::update::Updates::new(cfg, &paths, memory, io, cx))
+            };
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let bootstrap = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::Bootstrap],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(
+                    hyprlayer_core::runtime::projects::BootstrapResult {
+                        config: hyprlayer_core::runtime::projects::ConfigSummary::Ready {
+                            path: "/tmp/config.json".into(),
+                            user: "tester".into(),
+                            backend_kind: "git".into(),
+                            configured: true,
+                        },
+                        projects: projects_data,
+                        binaries: Vec::new(),
+                        settings: hyprlayer_core::settings::AppSettings::default(),
+                        default_repos_root: "/tmp".into(),
+                    },
+                    cx,
+                );
+                q
+            });
+            let workstreams = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::Workstreams],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_all_workstreams().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(workstreams_data, cx);
+                q
+            });
+            let sessions = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::ActiveSessions],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(Vec::new(), cx);
+                q
+            });
+            let ptys = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::PtyAgents],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(pty_agents, cx);
+                q
+            });
+            let settings = cx.new(|cx| {
+                crate::features::settings::store::Settings::new(
+                    bootstrap.clone(),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let services = Services::new(
+                connection.clone(),
+                io.clone(),
+                bootstrap,
+                workstreams.clone(),
+                sessions.clone(),
+                ptys,
+                settings,
+            );
+            cx.set_global(services.clone());
+            let nav =
+                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
+            crate::features::session_extras::register(
+                connection.clone(),
+                io.clone(),
+                nav.downgrade(),
+                cx,
+            );
+            crate::features::terminal::register(connection, io, cx);
+            nav.update(cx, |n, cx| {
+                let tabs = n.tabs("ws-000");
+                tabs.append(crate::features::terminal::attached_tab(
+                    "term-agy",
+                    "antigravity agent".into(),
+                ));
+                tabs.append(crate::features::terminal::attached_tab(
+                    "term-claude",
+                    "claude-code agent".into(),
+                ));
+                n.go(Route::project(project_path), cx);
+            });
+            nav_slot = Some(nav.clone());
+            gpui_component::Root::new(nav, window, cx)
+        });
+        let nav = nav_slot.expect("nav created");
+
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                Tracker::clear(cx);
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+        };
+        let click_tracked = |vcx: &mut gpui::VisualTestContext, id: &str| {
+            let bounds = vcx
+                .update(|_, cx| Tracker::find(cx, id))
+                .unwrap_or_else(|| panic!("expected tracked element {id}"));
+            let center = bounds.center();
+            vcx.simulate_mouse_move(center, None, gpui::Modifiers::default());
+            vcx.simulate_mouse_down(center, gpui::MouseButton::Left, gpui::Modifiers::default());
+            vcx.simulate_mouse_up(center, gpui::MouseButton::Left, gpui::Modifiers::default());
+            vcx.run_until_parked();
+        };
+
+        draw(vcx);
+
+        // Click the workstream row in the virtualized sidebar.
+        click_tracked(vcx, "workstreams:ws-000");
+        draw(vcx);
+
+        assert_eq!(
+            nav.read_with(vcx, |n, _| n.route.item().map(str::to_string)),
+            Some("ws-000".to_string())
+        );
+        assert!(
+            nav.read_with(vcx, |n, cx| {
+                n.changes
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).workstream == "ws-000")
+            }),
+            "selecting ws-000 must build its ChangesPanel"
+        );
+
+        // Click each PTY agent tab (antigravity and claude-code) in the tab strip.
+        let tab_ids: Vec<(u32, u32)> = nav.read_with(vcx, |n, _| {
+            let tabs = n.state.tabs.get("ws-000").expect("ws-000 tabs");
+            let pane = tabs.focused;
+            tabs.in_pane(pane)
+                .into_iter()
+                .map(|t| (pane, t.id))
+                .collect()
+        });
+        assert!(tab_ids.len() >= 2, "expected both PTY agent tabs");
+        for (pane, id) in tab_ids {
+            click_tracked(vcx, &format!("tab:{pane}:{id}"));
+            draw(vcx);
+            let active = nav.read_with(vcx, |n, _| {
+                n.state
+                    .tabs
+                    .get("ws-000")
+                    .and_then(|t| t.active_tab())
+                    .map(|t| t.id)
+            });
+            assert_eq!(active, Some(id));
+        }
+
+        // Switching to another workstream from the sidebar rebuilds ChangesPanel cleanly.
+        click_tracked(vcx, "workstreams:ws-001");
+        draw(vcx);
+        assert_eq!(
+            nav.read_with(vcx, |n, _| n.route.item().map(str::to_string)),
+            Some("ws-001".to_string())
+        );
+        assert!(
+            nav.read_with(vcx, |n, cx| {
+                n.changes
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).workstream == "ws-001")
+            }),
+            "selecting ws-001 must build its ChangesPanel"
+        );
+    }
+
+    #[gpui::test]
+    fn sidebar_rows_fill_list_width(cx: &mut gpui::TestAppContext) {
+        let project_path = "/tmp/producer";
+        let other_path = "/tmp/other";
+        let (nav, host, cx) = setup_sidebar(
+            vec![
+                sample_project(project_path, "producer"),
+                sample_project(other_path, "other"),
+            ],
+            sample_workstreams(project_path, 3),
+            cx,
+        );
+        nav.update(cx, |n, cx| {
+            n.state.pins.push("ws-000".into());
+            n.state.pins.push("ws-001".into());
+            n.go(Route::project(project_path), cx);
+        });
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), size(px(280.), px(480.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        let (panel, selected_header, other_header, add_btn, workstream, pinned_first, pinned_last) =
+            cx.update(|_, cx| {
+                (
+                    Tracker::find(cx, "projects").expect("projects panel"),
+                    Tracker::find(cx, "projects:/tmp/producer").expect("selected project header"),
+                    Tracker::find(cx, "projects:/tmp/other").expect("other project header"),
+                    Tracker::find(cx, "projects-new:/tmp/producer").expect("project add button"),
+                    Tracker::find(cx, "workstreams:ws-000").expect("workstream row"),
+                    Tracker::find(cx, "pins:ws-000").expect("first pinned row"),
+                    Tracker::find(cx, "pins:ws-001").expect("last pinned row"),
+                )
+            });
+        // Panel has px(8) horizontal padding on the list (16px total).
+        let expected = panel.size.width - px(16.0);
+        for (name, bounds) in [
+            ("selected project header", selected_header),
+            ("other project header", other_header),
+            ("workstream row", workstream),
+            ("first pinned row", pinned_first),
+            ("last pinned row", pinned_last),
+        ] {
+            assert!(
+                (bounds.size.width - expected).abs() < px(1.0),
+                "{name} width {:?} did not fill sidebar list width {:?}",
+                bounds.size.width,
+                expected
+            );
+        }
+        // `projects-new` sits at right(4px) inside `head_frame`, proving the highlighted frame
+        // itself (not only an outer wrapper) spans the full list width.
+        let expected_add_right = selected_header.right() - px(4.0);
+        assert!(
+            (add_btn.right() - expected_add_right).abs() < px(1.0),
+            "head_frame right edge shrunk: add button right {:?}, expected {:?}",
+            add_btn.right(),
+            expected_add_right
+        );
+
+        // Also check a selected workstream row spans full width.
+        nav.update(cx, |n, cx| n.open_workstream("ws-000", cx));
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), size(px(280.), px(480.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        let selected_ws = cx
+            .update(|_, cx| Tracker::find(cx, "workstreams:ws-000"))
+            .expect("selected workstream row");
+        assert!(
+            (selected_ws.size.width - expected).abs() < px(1.0),
+            "selected workstream row width {:?} did not fill sidebar list width {:?}",
+            selected_ws.size.width,
+            expected
+        );
     }
 }

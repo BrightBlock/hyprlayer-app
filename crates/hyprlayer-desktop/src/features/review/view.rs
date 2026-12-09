@@ -345,10 +345,8 @@ impl ReviewTab {
     }
 
     fn workstream(&self, cx: &App) -> Option<WorkstreamView> {
-        self.services
-            .nav
-            .upgrade()
-            .and_then(|n| n.read(cx).workstream(&self.ws, cx))
+        cx.try_global::<crate::services::Services>()
+            .and_then(|s| s.workstream(&self.ws, cx))
     }
 
     /// `Open`: the file in the default editor; a deleted file has nothing to open.

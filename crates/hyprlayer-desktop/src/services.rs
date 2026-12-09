@@ -84,6 +84,22 @@ impl Services {
             .map(|b| b.projects.as_slice())
     }
 
+    pub fn workstream(&self, id: &str, cx: &App) -> Option<WorkstreamView> {
+        self.workstreams
+            .read(cx)
+            .last()
+            .and_then(|list| list.iter().find(|w| w.item.id == id).cloned())
+    }
+
+    pub fn pty_agent(&self, workstream: &str, terminal: &str, cx: &App) -> Option<PtyAgent> {
+        self.ptys
+            .read(cx)
+            .last()?
+            .iter()
+            .find(|a| a.workstream_id == workstream && a.terminal_id == terminal)
+            .cloned()
+    }
+
     /// One shared `claude_probe` across status bar, Settings, and Agents; created lazily on first read.
     /// Re-reads when another view opens after it settled, while deduplicating concurrent opens onto
     /// the single in-flight request.
