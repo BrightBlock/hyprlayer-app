@@ -24,7 +24,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-pub use dock::LeadDock;
+pub use dock::{LeadDock, LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
 
 use crate::navigation::Navigation;
 
@@ -32,14 +32,14 @@ use crate::navigation::Navigation;
 pub struct LeadAsk {
     pub input: Entity<InputState>,
     pub sending: bool,
-    nav: WeakEntity<Navigation>,
+    dock: WeakEntity<LeadDockView>,
     project: String,
     _input: Subscription,
 }
 
 impl LeadAsk {
     pub fn new(
-        nav: WeakEntity<Navigation>,
+        dock: WeakEntity<LeadDockView>,
         project: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -60,7 +60,7 @@ impl LeadAsk {
         Self {
             input,
             sending: false,
-            nav,
+            dock,
             project,
             _input: typed,
         }
@@ -77,10 +77,10 @@ impl LeadAsk {
         }
         self.sending = true;
         cx.notify();
-        let (nav, project, ask) = (self.nav.clone(), self.project.clone(), cx.weak_entity());
-        // Deferred: with no client, `rpc` answers at once and updates this entity.
+        let (dock, project, ask) = (self.dock.clone(), self.project.clone(), cx.weak_entity());
+        // Deferred: with no client, `call` answers at once and updates this entity.
         window.defer(cx, move |window, cx| {
-            let _ = nav.update(cx, |n, cx| n.message_lead(project, text, ask, window, cx));
+            let _ = dock.update(cx, |d, cx| d.message_lead(project, text, ask, window, cx));
         });
     }
 }
@@ -126,8 +126,8 @@ impl gpui::Render for LeadAsk {
     }
 }
 
-impl Navigation {
-    fn queued(&self, project: &str, cx: &App) -> Option<Vec<LeadQueueItem>> {
+impl LeadDockView {
+    pub(super) fn queued(&self, project: &str, cx: &App) -> Option<Vec<LeadQueueItem>> {
         let (path, queue, _) = self.lead_queue.as_ref()?;
         if path != project {
             return None;
@@ -143,6 +143,142 @@ impl Navigation {
         Some(items)
     }
 
+    /// `offerLeadDraft`: puts `text` in the project's ask field and focuses it.
+    pub fn offer_lead_draft(
+        &mut self,
+        project: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = match &self.lead_ask {
+            Some((p, ask)) if p == project => ask.clone(),
+            _ => {
+                let (dock, path) = (cx.weak_entity(), project.to_string());
+                let ask = cx.new(|cx| LeadAsk::new(dock, path.clone(), window, cx));
+                self.lead_ask = Some((path, ask.clone()));
+                ask
+            }
+        };
+        let input = ask.read(cx).input.clone();
+        input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn message_lead(
+        &mut self,
+        project: String,
+        text: String,
+        ask: WeakEntity<LeadAsk>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = project.clone();
+        self.services.call_in(
+            move |c| async move { c.message_lead(project, text).await },
+            move |this: &mut Self, result, window, cx| {
+                let sent = result.is_ok();
+                if sent {
+                    let _ = this.nav.update(cx, |_, cx| {
+                        cx.emit(crate::navigation::NavEvent::LeadMessaged(path.clone()))
+                    });
+                }
+                let _ = ask.update(cx, |a, cx| {
+                    a.sending = false;
+                    if sent {
+                        a.input.update(cx, |i, cx| i.set_value("", window, cx));
+                    }
+                    cx.notify();
+                });
+                match result {
+                    Ok(_) => {
+                        let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
+                        this.dock.clear_note(ws.as_deref());
+                        this.dock.expand_on_send = Some(path);
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        let _ = this.nav.update(cx, |n, cx| n.fail(&e, cx));
+                    }
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub fn reorder_lead_queue(
+        &mut self,
+        project: &str,
+        ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let project = project.to_string();
+        self.services.call(
+            move |c| async move { c.reorder_lead_queue(project, ids).await },
+            |this: &mut Self, result, cx| {
+                if let Err(e) = result {
+                    let _ = this.nav.update(cx, |n, cx| n.fail(&e, cx));
+                }
+            },
+            cx,
+        );
+    }
+
+    pub fn remove_lead_item(&mut self, project: &str, id: &str, cx: &mut Context<Self>) {
+        let (project, id) = (project.to_string(), id.to_string());
+        self.services.call(
+            move |c| async move { c.remove_lead_queue_item(project, id).await },
+            |this: &mut Self, result, cx| {
+                if let Err(e) = result {
+                    let _ = this.nav.update(cx, |n, cx| n.fail(&e, cx));
+                }
+            },
+            cx,
+        );
+    }
+
+    pub fn dump(&self, project: Option<&str>, cx: &App) -> Value {
+        let Some(project) = project else {
+            return Value::Null;
+        };
+        let Some(lead) = self.lead_for(project, cx) else {
+            return Value::Null;
+        };
+        let ask = self
+            .lead_ask
+            .as_ref()
+            .filter(|(p, _)| p == project)
+            .map(|(_, a)| a.read(cx));
+        let note = self.dock.note(lead.workstream_id.as_deref());
+        json!({
+            "ask": ask.map(|a| a.input.read(cx).value().to_string()),
+            "sending": ask.is_some_and(|a| a.sending),
+            "workstream": lead.workstream_id,
+            "session": lead.session_id,
+            "driving": lead.driving,
+            "panel": !self.props.lead_panel_hidden,
+            "queue": self.queued(project, cx).map(|q| q.iter().map(|i| i.id.clone()).collect::<Vec<_>>()),
+            "dock": self.dock.phase.name(),
+            "reply": self.lead_reply(cx),
+            "chat": self.chat_dump(cx),
+            "busy": self.lead_model(cx).and_then(|m| {
+                m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
+            }),
+            "question": self.question_dump(cx),
+            "note": note.map(|n| json!({ "title": n.title, "body": n.body })),
+            "width": self.props.lead_state.width,
+            "running": self.driving(project, &lead, cx).iter().map(|w| w.item.id.clone()).collect::<Vec<_>>(),
+            "host": self.host_dump(cx),
+            "remoteControl": lead.remote_control,
+            "remoteUrl": lead.remote_control_url,
+            "harness": lead.harness.as_str(),
+        })
+    }
+}
+
+impl Navigation {
     /// "Lead" or "Lead · driving N of M", M counting every workstream but the Lead's own.
     pub fn render_lead_chip(&self, project: &str, cx: &App) -> Option<AnyElement> {
         let lead = self.lead_for(project, cx)?;
@@ -189,7 +325,6 @@ impl Navigation {
         )
     }
 
-    /// `offerLeadDraft`: puts `text` in the project's ask field and focuses it.
     pub fn offer_lead_draft(
         &mut self,
         project: &str,
@@ -197,134 +332,13 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ask = match &self.lead_ask {
-            Some((p, ask)) if p == project => ask.clone(),
-            _ => {
-                let (nav, path) = (cx.entity().downgrade(), project.to_string());
-                let ask = cx.new(|cx| LeadAsk::new(nav, path.clone(), window, cx));
-                self.lead_ask = Some((path, ask.clone()));
-                ask
-            }
-        };
-        let input = ask.read(cx).input.clone();
-        input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
-        input.read(cx).focus_handle(cx).focus(window, cx);
-        cx.notify();
-    }
-
-    pub fn message_lead(
-        &mut self,
-        project: String,
-        text: String,
-        ask: WeakEntity<LeadAsk>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let path = project.clone();
-        self.rpc(
-            move |c| async move { c.message_lead(project, text).await },
-            move |this, result, window, cx| {
-                let sent = result.is_ok();
-                if sent {
-                    cx.emit(crate::navigation::NavEvent::LeadMessaged(path.clone()));
-                }
-                let _ = ask.update(cx, |a, cx| {
-                    a.sending = false;
-                    if sent {
-                        a.input.update(cx, |i, cx| i.set_value("", window, cx));
-                    }
-                    cx.notify();
-                });
-                match result {
-                    Ok(_) => {
-                        let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
-                        this.lead.clear_note(ws.as_deref());
-                        this.lead.expand_on_send = Some(path);
-                        cx.notify();
-                    }
-                    Err(e) => this.fail(&e, cx),
-                }
-            },
-            window,
-            cx,
-        );
-    }
-
-    pub fn reorder_lead_queue(
-        &mut self,
-        project: &str,
-        ids: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let project = project.to_string();
-        self.rpc(
-            move |c| async move { c.reorder_lead_queue(project, ids).await },
-            |this, result, _, cx| {
-                if let Err(e) = result {
-                    this.fail(&e, cx);
-                }
-            },
-            window,
-            cx,
-        );
-    }
-
-    pub fn remove_lead_item(
-        &mut self,
-        project: &str,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (project, id) = (project.to_string(), id.to_string());
-        self.rpc(
-            move |c| async move { c.remove_lead_queue_item(project, id).await },
-            |this, result, _, cx| {
-                if let Err(e) = result {
-                    this.fail(&e, cx);
-                }
-            },
-            window,
-            cx,
-        );
+        self.lead_dock
+            .update(cx, |d, cx| d.offer_lead_draft(project, text, window, cx));
     }
 
     pub fn lead_dump(&self, cx: &App) -> Value {
-        let Some(project) = self.route.project_path() else {
-            return Value::Null;
-        };
-        let Some(lead) = self.lead_for(project, cx) else {
-            return Value::Null;
-        };
-        let ask = self
-            .lead_ask
-            .as_ref()
-            .filter(|(p, _)| p == project)
-            .map(|(_, a)| a.read(cx));
-        let note = self.lead.note(lead.workstream_id.as_deref());
-        json!({
-            "ask": ask.map(|a| a.input.read(cx).value().to_string()),
-            "sending": ask.is_some_and(|a| a.sending),
-            "workstream": lead.workstream_id,
-            "session": lead.session_id,
-            "driving": lead.driving,
-            "panel": !self.state.lead_panel_hidden,
-            "queue": self.queued(project, cx).map(|q| q.iter().map(|i| i.id.clone()).collect::<Vec<_>>()),
-            "dock": self.lead.phase.name(),
-            "reply": self.lead_reply(cx),
-            "chat": self.chat_dump(cx),
-            "busy": self.lead_model(cx).and_then(|m| {
-                m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
-            }),
-            "question": self.question_dump(cx),
-            "note": note.map(|n| json!({ "title": n.title, "body": n.body })),
-            "width": self.state.lead.width,
-            "running": self.driving(project, &lead, cx).iter().map(|w| w.item.id.clone()).collect::<Vec<_>>(),
-            "host": self.host_dump(cx),
-            "remoteControl": lead.remote_control,
-            "remoteUrl": lead.remote_control_url,
-            "harness": lead.harness.as_str(),
-        })
+        self.lead_dock
+            .read(cx)
+            .dump(self.route.project_path(), cx)
     }
 }

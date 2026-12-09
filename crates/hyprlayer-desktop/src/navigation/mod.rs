@@ -41,6 +41,7 @@ use crate::features::archive::ArchivePanel;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::lead::phase::{DockEvent, DockPhase};
+use crate::features::lead::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
 use crate::features::library::{Leave, Library};
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
@@ -204,11 +205,11 @@ pub struct Navigation {
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
     pub seeds: Seeds,
-    pub lead_queue: Option<(String, LeadQueue, Subscription)>,
-    pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     /// The shown workstream's newest written docs, for a tab's suggested chip.
     pub written: Option<crate::features::workstreams::Written>,
-    pub lead: crate::features::lead::LeadDock,
+    pub lead_dock: Entity<LeadDockView>,
+    pub(crate) lead_overlay: Entity<LeadDockOverlay>,
+    pub(crate) lead_panel: Entity<LeadPanelView>,
     pub scripts: Entity<Scripts>,
     /// The shown workstream's PR, which archives it once merged when Archive on merge is on.
     pub merge_watch: Option<crate::features::workstreams::MergeWatch>,
@@ -418,6 +419,18 @@ impl Navigation {
             let sidebar = sidebar.clone();
             cx.new(|_| SidebarDrawer::new(sidebar, crate::navigation::drawer::SIDEBAR_NARROW))
         };
+        let lead_dock = {
+            let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
+            cx.new(|cx| LeadDockView::new(nav, services, leads, cx))
+        };
+        let lead_overlay = {
+            let dock = lead_dock.clone();
+            cx.new(|cx| LeadDockOverlay::new(dock, cx))
+        };
+        let lead_panel = {
+            let dock = lead_dock.clone();
+            cx.new(|cx| LeadPanelView::new(dock, cx))
+        };
         let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, cx);
         let subscriptions = vec![
             // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
@@ -556,10 +569,10 @@ impl Navigation {
             archived,
             leads,
             seeds: Seeds::default(),
-            lead_queue: None,
-            lead_ask: None,
             written: None,
-            lead: Default::default(),
+            lead_dock,
+            lead_overlay,
+            lead_panel,
             scripts,
             merge_watch: None,
             changes: None,
@@ -970,6 +983,18 @@ impl Navigation {
             .children(handle)
     }
 
+    pub(crate) fn lead_dock_props(&self) -> LeadDockProps {
+        LeadDockProps {
+            project: self
+                .route
+                .project_path()
+                .filter(|_| self.route.item().is_none())
+                .map(str::to_string),
+            lead_panel_hidden: self.state.lead_panel_hidden,
+            lead_state: self.state.lead.clone(),
+        }
+    }
+
     /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.
     fn follow_project(&mut self, cx: &mut Context<Self>) {
         self.remember_project(cx);
@@ -977,25 +1002,10 @@ impl Navigation {
         let active_scripts = self.scripts_workstream(cx);
         self.scripts
             .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));
-        self.lead.stop_host();
+        let project = self.route.project_path().map(str::to_string);
+        self.lead_dock
+            .update(cx, |d, cx| d.follow_project(project.as_deref(), cx));
         self.cards.set_project(self.route.project_path());
-        let Some(path) = self.route.project_path().map(str::to_string) else {
-            self.lead_queue = None;
-            return;
-        };
-        if self.lead_queue.as_ref().is_some_and(|(p, _, _)| *p == path) {
-            return;
-        }
-        let (connection, io) = (self.connection.clone(), self.io.clone());
-        let read =
-            fetch(|c: Arc<RpcClient>, path: String| async move { c.list_lead_queue(path).await });
-        let scope_path = path.clone();
-        let queue = cx.new(|cx| {
-            Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx)
-                .with_scope(crate::events::for_project(scope_path))
-        });
-        let observed = cx.observe(&queue, |_, _, cx| cx.notify());
-        self.lead_queue = Some((path, queue, observed));
     }
 
     /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.
@@ -1691,7 +1701,10 @@ impl Navigation {
             page.update(cx, |p, cx| p.dismiss(cx));
         }
         let on_board = matches!(self.route, Route::Project { item: None, .. });
-        let lead_open = matches!(self.lead.phase, DockPhase::Open | DockPhase::Growing);
+        let lead_open = matches!(
+            self.lead_dock.read(cx).phase(),
+            DockPhase::Open | DockPhase::Growing
+        );
         if self.overlay.is_none() && on_board && lead_open {
             return self.lead_go(DockEvent::Minimize, window, cx);
         }

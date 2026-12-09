@@ -630,9 +630,11 @@ impl Navigation {
             BoardView::Triage => self.render_triage(&frame, cx),
             BoardView::Table => self.render_table(&frame, cx),
         };
-        let dock = self.render_lead_dock(project, window, cx);
-        let overlay = self.render_lead_overlay(project, window, cx);
-        let board_height = self.lead.board_height.clone();
+        let props = self.lead_dock_props();
+        self.lead_dock.update(cx, |d, cx| d.sync(props, cx));
+        let board_height = self.lead_dock.read(cx).board_height();
+        let dock = self.lead_dock.clone();
+        let overlay = self.lead_overlay.clone();
         tracked(
             "board-page",
             div()
@@ -678,8 +680,8 @@ impl Navigation {
                         .child(icon(Key::Branch, Size::Xs))
                         .child(line)
                 }))
-                .children(dock)
-                .children(overlay),
+                .child(dock)
+                .child(overlay),
         )
         .into_any_element()
     }

@@ -5,20 +5,23 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, radians, svg, Animation, AnimationExt as _, AnyElement, AnyView, App,
     AppContext as _, Context, DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
-    TimedTransformation, Transformation, Window,
+    TimedTransformation, Transformation, WeakEntity, Window,
 };
 use gpui_component::{IconName, IconNamed as _};
+use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_core::models::{RuntimeEvent, UiRequest};
-use hyprlayer_models::{HostStats, LeadView};
+use hyprlayer_models::{HostStats, LeadView, WorkstreamStatus};
+use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis, Extent};
@@ -29,14 +32,16 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::harness;
 use super::phase::{DockEvent, DockPhase, QUICK};
 use super::state::{max_beside, WIDTH_MIN};
+use crate::events::Topic;
 use crate::features::session::model::SessionModel;
 use crate::features::session::question::Question;
 use crate::features::session::store;
 use crate::features::session::tab::SessionTab;
-use crate::navigation::Navigation;
+use crate::navigation::{LeadQueue, Navigation};
 use crate::query::{fetch, Query};
+use crate::services::Services;
 use crate::tabs::kinds;
-use crate::tabs::tree::{Tab, TabSpec, SESSION};
+use crate::tabs::tree::SESSION;
 
 /// `useHostStats`'s refetch interval.
 const HOST_POLL: Duration = Duration::from_secs(3);
@@ -117,8 +122,103 @@ impl LeadDock {
         }
     }
 
-    fn mounted(&self) -> bool {
+    pub(super) fn mounted(&self) -> bool {
         matches!(self.phase, DockPhase::Open | DockPhase::Fading)
+    }
+}
+
+/// Shell state synced into `LeadDockView` without reading `Navigation` in `new()`.
+#[derive(Clone, Default, PartialEq)]
+pub struct LeadDockProps {
+    pub project: Option<String>,
+    pub lead_panel_hidden: bool,
+    pub lead_state: super::state::Dock,
+}
+
+/// Dedicated GPUI view entity for the board's Lead dock; owns `HostPoll` (3s poll), `lead_queue`,
+/// `lead_ask`, and dock animation/resize state so its updates stay scoped here.
+pub struct LeadDockView {
+    pub(super) nav: WeakEntity<Navigation>,
+    pub(super) services: Services,
+    pub(super) leads: Entity<Query<(), Vec<LeadView>>>,
+    pub(crate) dock: LeadDock,
+    pub(super) lead_queue: Option<(String, LeadQueue, Subscription)>,
+    pub(super) lead_ask: Option<(String, Entity<super::LeadAsk>)>,
+    pub(super) props: LeadDockProps,
+    renders: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Sibling overlay view mounted above the board while the Lead dock is open/animating.
+pub struct LeadDockOverlay {
+    dock: Entity<LeadDockView>,
+    renders: u64,
+    _observe: Subscription,
+}
+
+impl LeadDockOverlay {
+    pub(crate) fn new(dock: Entity<LeadDockView>, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&dock, |_, _, cx| cx.notify());
+        Self {
+            dock,
+            renders: 0,
+            _observe: observe,
+        }
+    }
+
+    pub fn renders(&self) -> u64 {
+        self.renders
+    }
+}
+
+impl Render for LeadDockOverlay {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let overlay = self
+            .dock
+            .update(cx, |d, cx| d.render_overlay(window, cx));
+        match overlay {
+            Some(el) => el,
+            None => div().absolute().size_0().into_any_element(),
+        }
+    }
+}
+
+/// Aside view mounted in the workstream's Changes sidebar when the focused tab is the Lead's.
+pub struct LeadPanelView {
+    dock: Entity<LeadDockView>,
+    project: Option<String>,
+    _observe: Subscription,
+}
+
+impl LeadPanelView {
+    pub(crate) fn new(dock: Entity<LeadDockView>, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&dock, |_, _, cx| cx.notify());
+        Self {
+            dock,
+            project: None,
+            _observe: observe,
+        }
+    }
+
+    pub(crate) fn set_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        if self.project != project {
+            self.project = project;
+            cx.notify();
+        }
+    }
+}
+
+impl Render for LeadPanelView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(project) = self.project.clone() else {
+            return div().into_any_element();
+        };
+        let panel = self.dock.update(cx, |d, cx| {
+            let lead = d.lead_for(&project, cx)?;
+            Some(d.render_lead_panel(&project, &lead, cx))
+        });
+        panel.unwrap_or_else(|| div().into_any_element())
     }
 }
 
@@ -246,49 +346,134 @@ fn icon_button(id: impl Into<SharedString>, active: bool, t: Tokens) -> gpui::St
         })
 }
 
-impl Navigation {
-    /// The tour's `setLeadDockExpanded` on the project's board; the dock jumps there next render.
-    pub(crate) fn reveal_lead(&mut self, project: &str, expanded: bool, cx: &mut Context<Self>) {
-        if self.route.project_path() != Some(project) || self.route.item().is_some() {
-            self.go(crate::navigation::Route::project(project), cx);
+impl LeadDockView {
+    pub(crate) fn new(
+        nav: WeakEntity<Navigation>,
+        services: Services,
+        leads: Entity<Query<(), Vec<LeadView>>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.observe(&leads, |_, _, cx| cx.notify()),
+            cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
+            cx.observe(&services.sessions, |_, _, cx| cx.notify()),
+            cx.observe(&services.settings, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            nav,
+            services,
+            leads,
+            dock: LeadDock::default(),
+            lead_queue: None,
+            lead_ask: None,
+            props: LeadDockProps::default(),
+            renders: 0,
+            _subscriptions: subscriptions,
         }
-        self.state.lead.set_expanded(project, expanded);
-        self.save();
-        cx.notify();
     }
 
-    /// `useLeadDockExpanded`, for a Lead with a session.
-    pub(crate) fn lead_expanded(&self, project: &str, lead: &LeadView) -> bool {
-        self.state.lead.expanded.contains(project) && lead.session_id.is_some()
+    pub fn renders(&self) -> u64 {
+        self.renders
     }
 
-    /// `leadMainId`: the expanded Lead's workstream, while the board shows no item.
-    pub(crate) fn lead_main_workstream(&self, cx: &App) -> Option<String> {
-        let project = self
-            .route
-            .project_path()
-            .filter(|_| self.route.item().is_none())?;
-        let lead = self.lead_for(project, cx)?;
-        self.lead_expanded(project, &lead)
-            .then_some(lead.workstream_id)
-            .flatten()
+    #[cfg(test)]
+    pub(crate) fn subscription_count(&self) -> usize {
+        self._subscriptions.len()
     }
 
-    /// `leadMainId`'s view: the expanded Lead's chat.
-    pub(crate) fn lead_main_view(&self, cx: &App) -> Option<AnyView> {
-        let ws = self.lead_main_workstream(cx)?;
-        let chat = self.lead.chat.as_ref()?;
+    #[cfg(test)]
+    pub(crate) fn host_poll_query(&self) -> Option<Entity<Query<(), HostStats>>> {
+        self.dock.host.as_ref().map(|h| h.query.clone())
+    }
+
+    pub(crate) fn board_height(&self) -> Rc<Cell<f32>> {
+        self.dock.board_height.clone()
+    }
+
+    pub(crate) fn phase(&self) -> DockPhase {
+        self.dock.phase
+    }
+
+    pub(crate) fn stop_host(&mut self) {
+        self.dock.stop_host();
+    }
+
+    pub(crate) fn sync(&mut self, props: LeadDockProps, cx: &mut Context<Self>) {
+        if self.props != props {
+            if props.lead_panel_hidden {
+                self.dock.stop_host();
+            }
+            self.props = props;
+            if let Some(project) = self.props.project.clone() {
+                if let Some(lead) = self.lead_for(&project, cx) {
+                    self.sync_lead_phase(&project, &lead);
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    /// Follows the shown project's lead queue, replacing any previous queue observer cleanly.
+    pub(crate) fn follow_project(&mut self, project: Option<&str>, cx: &mut Context<Self>) {
+        self.dock.stop_host();
+        let Some(path) = project.map(str::to_string) else {
+            self.lead_queue = None;
+            return;
+        };
+        if self
+            .lead_queue
+            .as_ref()
+            .is_some_and(|(p, _, _)| *p == path)
+        {
+            return;
+        }
+        let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
+        let read =
+            fetch(|c: Arc<RpcClient>, path: String| async move { c.list_lead_queue(path).await });
+        let scope_path = path.clone();
+        let queue = cx.new(|cx| {
+            Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx)
+                .with_scope(crate::events::for_project(scope_path))
+        });
+        let observed = cx.observe(&queue, |_, _, cx| cx.notify());
+        self.lead_queue = Some((path, queue, observed));
+    }
+
+    pub(super) fn lead_for(&self, project: &str, cx: &App) -> Option<LeadView> {
+        self.leads
+            .read(cx)
+            .last()?
+            .iter()
+            .find(|l| l.project_path == project)
+            .cloned()
+    }
+
+    pub(super) fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
+        let mut list: Vec<WorkstreamView> = self
+            .services
+            .workstreams
+            .read(cx)
+            .last()
+            .map(|l| {
+                l.iter()
+                    .filter(|w| {
+                        w.item.project_path == project && w.item.status == WorkstreamStatus::Active
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        list.sort_by(|a, b| b.item.updated_at.total_cmp(&a.item.updated_at));
+        list
+    }
+
+    pub(crate) fn lead_main_view(&self, ws: &str) -> Option<AnyView> {
+        let chat = self.dock.chat.as_ref()?;
         (chat.workstream == ws).then(|| chat.view.clone())
     }
 
-    /// The dock is up over the board, so its header and Remote Control are the panel's.
-    pub(crate) fn lead_dock_open(&self) -> bool {
-        self.lead.phase != DockPhase::Closed
-    }
-
-    /// The Lead's open question, docked or in its chat.
     pub(crate) fn lead_asking(&self, cx: &App) -> bool {
-        self.lead.question.is_some()
+        self.dock.question.is_some()
             || self.lead_model(cx).is_some_and(|m| {
                 m.read(cx)
                     .entry()
@@ -298,15 +483,15 @@ impl Navigation {
 
     /// The saved state rules a project shown afresh; a change from elsewhere jumps without motion.
     fn sync_lead_phase(&mut self, project: &str, lead: &LeadView) {
-        let saved = self.state.lead.expanded.contains(project) && lead.session_id.is_some();
-        if self.lead.project.as_deref() != Some(project) {
-            self.lead.project = Some(project.to_string());
-            self.lead.phase = if saved {
+        let saved = self.props.lead_state.expanded.contains(project) && lead.session_id.is_some();
+        if self.dock.project.as_deref() != Some(project) {
+            self.dock.project = Some(project.to_string());
+            self.dock.phase = if saved {
                 DockPhase::Open
             } else {
                 DockPhase::Closed
             };
-            self.lead.settle = None;
+            self.dock.settle = None;
             return;
         }
         let event = if saved {
@@ -314,7 +499,7 @@ impl Navigation {
         } else {
             DockEvent::Dropped
         };
-        self.lead.phase = self.lead.phase.next(event);
+        self.dock.phase = self.dock.phase.next(event);
     }
 
     /// A send for another project is dropped; one whose Lead has no session yet waits for it.
@@ -325,51 +510,54 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending = self.lead.expand_on_send.take().filter(|p| p == project);
+        let pending = self.dock.expand_on_send.take().filter(|p| p == project);
         match (pending, &lead.session_id) {
             (Some(_), Some(_)) => cx.defer_in(window, |this, window, cx| {
                 this.lead_go(DockEvent::Expand, window, cx)
             }),
-            (pending, _) => self.lead.expand_on_send = pending,
+            (pending, _) => self.dock.expand_on_send = pending,
         }
     }
 
     /// Board height less the docked dock's: where the sliding panel's top starts or ends.
     fn measure_rise(&self) -> f32 {
-        (self.lead.board_height.get() - self.lead.dock_height.get()).max(0.0)
+        (self.dock.board_height.get() - self.dock.dock_height.get()).max(0.0)
     }
 
     pub fn lead_go(&mut self, event: DockEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.route.project_path().map(str::to_string) else {
+        let Some(project) = self.props.project.clone() else {
             return;
         };
         let Some(lead) = self.lead_for(&project, cx) else {
             return;
         };
-        let (from, next) = (self.lead.phase, self.lead.phase.next(event));
+        let (from, next) = (self.dock.phase, self.dock.phase.next(event));
         if next == from {
             return;
         }
         if matches!(next, DockPhase::Growing | DockPhase::Shrinking) {
-            self.lead.rise = self.measure_rise();
+            self.dock.rise = self.measure_rise();
         }
+        let mut notify_nav = (from == DockPhase::Closed) != (next == DockPhase::Closed);
+        let mut persist_expanded: Option<bool> = None;
+        let mut select_tab: Option<(String, String)> = None;
+        let mut focus_nav = false;
         if next == DockPhase::Growing {
-            if let (Some(ws), Some(session)) = (&lead.workstream_id, &lead.session_id) {
-                self.select_agent_tab(ws, session, "Lead Engineer", cx);
-            }
-            self.state.lead.set_expanded(&project, true);
-            self.save();
-            self.lead.focus_chat = true;
+            select_tab = lead.workstream_id.clone().zip(lead.session_id.clone());
+            self.props.lead_state.set_expanded(&project, true);
+            persist_expanded = Some(true);
+            self.dock.focus_chat = true;
+            notify_nav = true;
         }
         if from == DockPhase::Shrinking && next == DockPhase::Closed {
-            self.state.lead.set_expanded(&project, false);
-            self.save();
-            let focus = gpui::Focusable::focus_handle(self, cx);
-            window.defer(cx, move |window, cx| focus.focus(window, cx));
+            self.props.lead_state.set_expanded(&project, false);
+            persist_expanded = Some(false);
+            focus_nav = true;
+            notify_nav = true;
         }
-        self.lead.phase = next;
-        self.lead.motion += 1;
-        self.lead.settle = next.motion().map(|wait| {
+        self.dock.phase = next;
+        self.dock.motion += 1;
+        self.dock.settle = next.motion().map(|wait| {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -377,31 +565,28 @@ impl Navigation {
                 });
             })
         });
+        if notify_nav || persist_expanded.is_some() || select_tab.is_some() || focus_nav {
+            let nav = self.nav.clone();
+            let project = project.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = nav.update(cx, |n, cx| {
+                    if let Some((ws, session)) = select_tab {
+                        n.select_agent_tab(&ws, &session, "Lead Engineer", cx);
+                    }
+                    if let Some(expanded) = persist_expanded {
+                        n.state.lead.set_expanded(&project, expanded);
+                        n.save();
+                    }
+                    if focus_nav {
+                        gpui::Focusable::focus_handle(n, cx).focus(window, cx);
+                    }
+                    if notify_nav {
+                        cx.notify();
+                    }
+                });
+            });
+        }
         cx.notify();
-    }
-
-    /// The Lead's tab in its workstream, added in the background on first sight; one the user
-    /// archived stays archived until the dock expands.
-    fn lead_tab(&mut self, workstream: &str, session: &str) -> Option<Tab> {
-        let same = |spec: &TabSpec| spec.kind == SESSION && spec.key.as_deref() == Some(session);
-        let tabs = self.tabs(workstream);
-        if let Some(tab) = tabs.tabs.iter().find(|t| same(&t.spec)) {
-            return Some(tab.clone());
-        }
-        if tabs.archived.iter().any(|a| same(&a.spec)) {
-            return None;
-        }
-        let id = tabs.append_background(TabSpec {
-            kind: SESSION.into(),
-            key: Some(session.to_string()),
-            title: "Lead Engineer".into(),
-            adopted: true,
-            origin: None,
-            ..Default::default()
-        });
-        let tab = tabs.tabs.iter().find(|t| t.id == id).cloned();
-        self.save();
-        tab
     }
 
     /// `useFollowLead`: the Lead's chat is its tab's view, built once the session is listed so its
@@ -409,47 +594,53 @@ impl Navigation {
     fn follow_lead(&mut self, lead: &LeadView, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(ws), Some(session)) = (lead.workstream_id.clone(), lead.session_id.clone())
         else {
-            self.lead.chat = None;
+            self.dock.chat = None;
             return;
         };
-        let Some(tab) = self.lead_tab(&ws, &session) else {
-            self.lead.chat = None;
+        let listed = (self.services.sessions.read(cx).current(cx))
+            .is_some_and(|rows| rows.iter().any(|a| a.session.id == session));
+        self.relist(&session, listed, cx);
+        let can_build = listed || self.services.sessions.read(cx).current(cx).is_some();
+        let current_tab = self
+            .dock
+            .chat
+            .as_ref()
+            .filter(|c| c.workstream == ws)
+            .map(|c| c.tab);
+        let built = self
+            .nav
+            .update(cx, |n, cx| {
+                n.ensure_lead_chat(&ws, &session, current_tab, can_build, window, cx)
+            })
+            .ok()
+            .flatten();
+        let Some((tab_id, view)) = built else {
+            // None means archived or not yet ready; keep existing if unchanged.
+            if self
+                .dock
+                .chat
+                .as_ref()
+                .is_some_and(|c| c.workstream != ws)
+            {
+                self.dock.chat = None;
+            }
             return;
         };
         if self
-            .lead
+            .dock
             .chat
             .as_ref()
-            .is_some_and(|c| c.workstream == ws && c.tab == tab.id)
+            .is_some_and(|c| c.workstream == ws && c.tab == tab_id)
         {
             return;
         }
-        let listed = (self.sessions.read(cx).current(cx))
-            .is_some_and(|rows| rows.iter().any(|a| a.session.id == session));
-        self.relist(&session, listed, cx);
-        let view = match self.built_view(&ws, tab.id) {
-            Some(view) => view,
-            None => {
-                // An unlisted Lead's tab reads its log once the list is in, if it has ended.
-                if !listed && self.sessions.read(cx).current(cx).is_none() {
-                    return;
-                }
-                let focused = window.focused(cx);
-                let view = self.tab_view(&ws, &tab, window, cx);
-                let shell = gpui::Focusable::focus_handle(self, cx);
-                window.defer(cx, move |window, cx| {
-                    focused.unwrap_or(shell).focus(window, cx)
-                });
-                view
-            }
-        };
         let Some(entity) = SessionTab::of(&view) else {
             return;
         };
         let observe = cx.observe(&entity, |_, _, cx| cx.notify());
-        self.lead.chat = Some(Chat {
+        self.dock.chat = Some(Chat {
             workstream: ws,
-            tab: tab.id,
+            tab: tab_id,
             view,
             _observe: observe,
         });
@@ -458,7 +649,7 @@ impl Navigation {
     /// The live list missed a running Lead in 2 of 9 E2E runs, likely a read landing before its
     /// registration with no later event to re-read it, so a missed session is re-read for a while.
     fn relist(&mut self, session: &str, listed: bool, cx: &mut Context<Self>) {
-        match &mut self.lead.relist {
+        match &mut self.dock.relist {
             Some((id, task)) if id == session => {
                 if listed {
                     *task = None;
@@ -466,7 +657,7 @@ impl Navigation {
             }
             _ if listed => {}
             _ => {
-                let sessions = self.sessions.downgrade();
+                let sessions = self.services.sessions.downgrade();
                 let task = cx.spawn(async move |_, cx| {
                     for _ in 0..RELISTS {
                         cx.background_executor().timer(RELIST_EVERY).await;
@@ -475,13 +666,13 @@ impl Navigation {
                         }
                     }
                 });
-                self.lead.relist = Some((session.to_string(), Some(task)));
+                self.dock.relist = Some((session.to_string(), Some(task)));
             }
         }
     }
 
     pub(crate) fn lead_model(&self, cx: &App) -> Option<Entity<SessionModel>> {
-        let chat = self.lead.chat.as_ref()?;
+        let chat = self.dock.chat.as_ref()?;
         SessionTab::of(&chat.view)?.read(cx).model().cloned()
     }
 
@@ -493,7 +684,7 @@ impl Navigation {
     fn lead_working(&self, lead: &LeadView, cx: &App) -> bool {
         let row = || {
             let session = lead.session_id.as_deref()?;
-            let rows = self.sessions.read(cx).current(cx)?;
+            let rows = self.services.sessions.read(cx).current(cx)?;
             rows.iter()
                 .find(|a| a.session.id == session)
                 .map(|a| a.session.working)
@@ -509,7 +700,7 @@ impl Navigation {
 
     fn lead_last_active(&self, lead: &LeadView, cx: &App) -> Option<f64> {
         let session = lead.session_id.as_deref()?;
-        let rows = self.sessions.read(cx).current(cx)?;
+        let rows = self.services.sessions.read(cx).current(cx)?;
         rows.iter()
             .find(|a| a.session.id == session)
             .and_then(|a| a.session.last_active_at)
@@ -524,15 +715,15 @@ impl Navigation {
         match (pending, model) {
             (Some(p), Some(model))
                 if self
-                    .lead
+                    .dock
                     .question
                     .as_ref()
                     .map(|q| q.read(cx).request_id().to_string())
                     != Some(p.request_id.clone()) =>
             {
-                self.lead.question = Some(cx.new(|_| Question::new(model, p)));
+                self.dock.question = Some(cx.new(|_| Question::new(model, p)));
             }
-            (None, _) => self.lead.question = None,
+            (None, _) => self.dock.question = None,
             _ => {}
         }
     }
@@ -554,7 +745,7 @@ impl Navigation {
                 title: title.clone(),
                 body: body.clone(),
             };
-            self.lead.notes.insert(workstream_id.clone(), note);
+            self.dock.notes.insert(workstream_id.clone(), note);
             cx.notify();
         }
     }
@@ -611,7 +802,7 @@ impl Navigation {
                     .child(line),
             )
             .children(working.then(|| spinner(t)));
-        let turned = !expanded || self.lead.phase == DockPhase::Shrinking;
+        let turned = !expanded || self.dock.phase == DockPhase::Shrinking;
         let chevron = started.then(|| {
             let id = if expanded {
                 "lead-dock-minimize"
@@ -665,7 +856,7 @@ impl Navigation {
         let on = lead.remote_control;
         let link = lead.remote_control_url.clone().filter(|_| on);
         let link_shown = link.is_some();
-        let pending = self.lead.remote_pending;
+        let pending = self.dock.remote_pending;
         let actions = link.map(|url| {
             let (title, open_url, copy_url) = (url.clone(), url.clone(), url);
             let open_id = format!("{prefix}-open");
@@ -719,8 +910,8 @@ impl Navigation {
                     })
                     .when(!pending, |el| {
                         let glyph = if on { Key::LeadRemote } else { Key::LeadLocal };
-                        el.on_click(cx.listener(move |this, _, window, cx| {
-                            this.toggle_remote_control(!on, window, cx)
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_remote_control(!on, cx)
                         }))
                         .child(icon(glyph, Size::Xs))
                     }),
@@ -737,48 +928,44 @@ impl Navigation {
             .into_any_element()
     }
 
-    pub fn toggle_remote_control(
-        &mut self,
-        enabled: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.route.project_path().map(str::to_string) else {
+    pub fn toggle_remote_control(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(project) = self.props.project.clone() else {
             return;
         };
-        self.lead.remote_pending = true;
+        self.dock.remote_pending = true;
         cx.notify();
-        self.rpc(
+        self.services.call(
             move |c| async move { c.set_lead_remote_control(project, enabled).await },
-            move |this, result, _, cx| {
-                this.lead.remote_pending = false;
+            move |this: &mut Self, result, cx| {
+                this.dock.remote_pending = false;
                 this.leads.update(cx, |q, cx| q.invalidate(cx));
                 if let Err(e) = result {
                     let verb = if enabled { "on" } else { "off" };
-                    this.fail(
-                        &crate::error::UiError {
-                            message: format!("Couldn't turn Remote Control {verb}: {}", e.message),
-                            ..e
-                        },
-                        cx,
-                    );
+                    let err = crate::error::UiError {
+                        message: format!("Couldn't turn Remote Control {verb}: {}", e.message),
+                        ..e
+                    };
+                    let _ = this.nav.update(cx, |n, cx| n.fail(&err, cx));
                 }
                 cx.notify();
             },
-            window,
             cx,
         );
     }
 
     pub fn copy_remote_link(&mut self, url: String, cx: &mut Context<Self>) {
         match crate::effects::try_run(crate::effects::Effect::Copy { text: url }, cx) {
-            Ok(()) => self.note("Remote Control link copied", cx),
+            Ok(()) => {
+                let _ = self
+                    .nav
+                    .update(cx, |n, cx| n.note("Remote Control link copied", cx));
+            }
             Err(e) => log::warn!("{e}"),
         }
     }
 
     fn note_strip(&self, workstream: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let note = self.lead.note(workstream)?.clone();
+        let note = self.dock.note(workstream)?.clone();
         let ws = workstream.map(str::to_string);
         let t = tokens(cx);
         Some(
@@ -816,7 +1003,7 @@ impl Navigation {
                     .child(
                         icon_button("lead-note-dismiss", false, t)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.lead.clear_note(ws.as_deref());
+                                this.dock.clear_note(ws.as_deref());
                                 cx.notify();
                             }))
                             .child(icon(Key::Close, Size::Xs)),
@@ -827,21 +1014,17 @@ impl Navigation {
     }
 
     /// The docked dock: its header, the Lead's question, and the ask bar.
-    pub fn render_lead_dock(
-        &mut self,
-        project: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let lead = self.lead_for(project, cx)?;
-        self.sync_lead_phase(project, &lead);
-        self.expand_after_send(project, &lead, window, cx);
+    fn render_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let project = self.props.project.clone()?;
+        let lead = self.lead_for(&project, cx)?;
+        self.sync_lead_phase(&project, &lead);
+        self.expand_after_send(&project, &lead, window, cx);
         self.follow_lead(&lead, window, cx);
         self.follow_lead_question(cx);
         let t = tokens(cx);
-        if self.lead_ask.as_ref().is_none_or(|(p, _)| p != project) {
-            let (nav, path) = (cx.entity().downgrade(), project.to_string());
-            let ask = cx.new(|cx| super::LeadAsk::new(nav, path.clone(), window, cx));
+        if self.lead_ask.as_ref().is_none_or(|(p, _)| *p != project) {
+            let (dock, path) = (cx.weak_entity(), project.clone());
+            let ask = cx.new(|cx| super::LeadAsk::new(dock, path.clone(), window, cx));
             self.lead_ask = Some((path, ask));
         }
         let ask = self.lead_ask.as_ref().map(|(_, a)| a.clone())?;
@@ -849,7 +1032,7 @@ impl Navigation {
             gpui::Focusable::focus_handle(ask.read(cx).input.read(cx), cx).is_focused(window);
         let header = self.header(&lead, false, cx);
         let note = self.note_strip(lead.workstream_id.as_deref(), cx);
-        let question = self.lead.question.clone();
+        let question = self.dock.question.clone();
         let effective = lead.harness;
         let session_harness = self
             .lead_model(cx)
@@ -872,7 +1055,7 @@ impl Navigation {
                     )),
             )
         });
-        let dock_height = self.lead.dock_height.clone();
+        let dock_height = self.dock.dock_height.clone();
         Some(
             tracked(
                 "lead-dock",
@@ -944,23 +1127,19 @@ impl Navigation {
     }
 
     /// The expanded dock: the panel slides up over the board, then shows the chat and the Lead panel.
-    pub fn render_lead_overlay(
-        &mut self,
-        project: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let lead = self.lead_for(project, cx)?;
-        let phase = self.lead.phase;
+    fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let project = self.props.project.clone()?;
+        let lead = self.lead_for(&project, cx)?;
+        let phase = self.dock.phase;
         if phase == DockPhase::Closed {
-            self.lead.stop_host();
+            self.dock.stop_host();
             return None;
         }
         let t = tokens(cx);
         let header = self.header(&lead, true, cx);
-        let content = self.lead.mounted().then(|| {
+        let content = self.dock.mounted().then(|| {
             let note = self.note_strip(lead.workstream_id.as_deref(), cx);
-            let split = self.render_split(project, &lead, cx);
+            let split = self.render_split(&project, &lead, cx);
             let body = div()
                 .flex_1()
                 .min_h_0()
@@ -968,7 +1147,7 @@ impl Navigation {
                 .flex_col()
                 .children(note)
                 .child(split);
-            let id = ("lead-dock-fade", self.lead.motion as usize);
+            let id = ("lead-dock-fade", self.dock.motion as usize);
             match phase {
                 DockPhase::Fading => body
                     .with_animation(id, Animation::new(QUICK).with_easing(ease_in), |el, d| {
@@ -982,19 +1161,19 @@ impl Navigation {
                     .into_any_element(),
             }
         });
-        if !self.lead.mounted() {
-            self.lead.stop_host();
+        if !self.dock.mounted() {
+            self.dock.stop_host();
         }
-        if self.lead.focus_chat && phase == DockPhase::Open {
-            if let Some(chat) = self.lead.chat.as_ref().map(|c| c.view.clone()) {
-                self.lead.focus_chat = false;
+        if self.dock.focus_chat && phase == DockPhase::Open {
+            if let Some(chat) = self.dock.chat.as_ref().map(|c| c.view.clone()) {
+                self.dock.focus_chat = false;
                 if let Some(kind) = kinds::get(SESSION, cx) {
                     kind.focus(&chat, window, cx);
                 }
             }
         }
         // `down` runs from 0, open, to 1, where the docked dock's top edge is.
-        let rise = self.lead.rise;
+        let rise = self.dock.rise;
         let top = move |down: f32| gpui::px(REST_TOP + (rise - REST_TOP) * down);
         let panel = tracked(
             "lead-dock-panel",
@@ -1015,7 +1194,7 @@ impl Navigation {
                 .child(header)
                 .children(content),
         );
-        let id = ("lead-dock-slide", self.lead.motion as usize);
+        let id = ("lead-dock-slide", self.dock.motion as usize);
         let gentle = phase.motion().unwrap_or_default();
         Some(match phase {
             DockPhase::Growing => panel
@@ -1042,23 +1221,26 @@ impl Navigation {
     }
 
     fn resize_lead(&mut self, x: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((width, from)) = self.lead.resize_from else {
+        let Some((width, from)) = self.dock.resize_from else {
             return;
         };
-        let max = max_beside(self.lead.split.get());
+        let max = max_beside(self.dock.split.get());
         // The panel sits right of the edge, so dragging left widens it.
         let next = (width - (x - from) / Self::css_px(window)).clamp(WIDTH_MIN, max);
-        if self.lead.dragging != Some(next) {
-            self.lead.dragging = Some(next);
+        if self.dock.dragging != Some(next) {
+            self.dock.dragging = Some(next);
             cx.notify();
         }
     }
 
     fn end_resize(&mut self, cx: &mut Context<Self>) {
-        self.lead.resize_from = None;
-        if let Some(width) = self.lead.dragging.take() {
-            self.state.lead.width = width;
-            self.save();
+        self.dock.resize_from = None;
+        if let Some(width) = self.dock.dragging.take() {
+            self.props.lead_state.width = width;
+            let _ = self.nav.update(cx, |n, _| {
+                n.state.lead.width = width;
+                n.save();
+            });
             cx.notify();
         }
     }
@@ -1071,20 +1253,20 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let row = self.lead.split.get();
+        let row = self.dock.split.get();
         let width = self
-            .lead
+            .dock
             .dragging
-            .unwrap_or_else(|| self.state.lead.width_in(row));
+            .unwrap_or_else(|| self.props.lead_state.width_in(row));
         // Read in render, the tracker is empty; the row's width comes from the last prepaint.
         let measure = {
-            let (split, nav) = (self.lead.split.clone(), cx.entity_id());
+            let (split, view) = (self.dock.split.clone(), cx.entity_id());
             canvas(
                 move |bounds, window, cx| {
                     let row = f32::from(bounds.size.width) / Self::css_px(window);
                     if (split.get() - row).abs() > 0.5 {
                         split.set(row);
-                        cx.defer(move |cx| cx.notify(nav));
+                        cx.defer(move |cx| cx.notify(view));
                     }
                 },
                 |_, _, _, _| {},
@@ -1094,7 +1276,7 @@ impl Navigation {
         };
         // A tab still waiting on its row keeps the spinner, not the tab's placeholder.
         let opened = self.lead_model(cx).is_some();
-        let chat = match self.lead.chat.as_ref().filter(|_| opened) {
+        let chat = match self.dock.chat.as_ref().filter(|_| opened) {
             Some(chat) => chat.view.clone().into_any_element(),
             None => div()
                 .flex_1()
@@ -1104,21 +1286,24 @@ impl Navigation {
                 .child(spinner(t))
                 .into_any_element(),
         };
-        if self.state.lead_panel_hidden {
-            self.lead.stop_host();
+        if self.props.lead_panel_hidden {
+            self.dock.stop_host();
         }
-        let panel = (!self.state.lead_panel_hidden).then(|| {
+        let panel = (!self.props.lead_panel_hidden).then(|| {
             let extent = Extent {
                 size: width,
                 min: WIDTH_MIN,
-                max: max_beside(self.lead.split.get()),
+                max: max_beside(self.dock.split.get()),
                 grows: -1.0,
             };
             let this = cx.weak_entity();
             let resize = move |next, _: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |this, cx| {
-                    this.state.lead.width = next;
-                    this.save();
+                    this.props.lead_state.width = next;
+                    let _ = this.nav.update(cx, |n, _| {
+                        n.state.lead.width = next;
+                        n.save();
+                    });
                     cx.notify();
                 });
             };
@@ -1134,7 +1319,7 @@ impl Navigation {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, e: &MouseDownEvent, _, _| {
-                                this.lead.resize_from = Some((width, f32::from(e.position.x)));
+                                this.dock.resize_from = Some((width, f32::from(e.position.x)));
                             }),
                         )
                         .on_drag(ResizeLead, |_, _, _, cx| cx.new(|_| EmptyView)),
@@ -1202,13 +1387,9 @@ impl Navigation {
 
     /// `useHostStats`: read every 3 s while the Host section shows.
     pub(super) fn host_stats(&mut self, cx: &mut Context<Self>) -> Option<HostStats> {
-        if self.lead.host.is_none() {
-            let (connection, io) = (self.connection.clone(), self.io.clone());
-            let read = fetch(
-                |c: std::sync::Arc<hyprlayer_client::client::RpcClient>, ()| async move {
-                    c.host_stats().await
-                },
-            );
+        if self.dock.host.is_none() {
+            let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
+            let read = fetch(|c: Arc<RpcClient>, ()| async move { c.host_stats().await });
             let query = cx.new(|cx| Query::new((), &[], read, connection, io, cx));
             let observe = cx.observe(&query, |_, _, cx| cx.notify());
             let polled = query.downgrade();
@@ -1218,19 +1399,19 @@ impl Navigation {
                     return;
                 }
             });
-            self.lead.host = Some(HostPoll {
+            self.dock.host = Some(HostPoll {
                 query,
                 _observe: observe,
                 _poll: poll,
             });
         }
-        let host = self.lead.host.as_ref()?;
+        let host = self.dock.host.as_ref()?;
         host.query.read(cx).last().cloned()
     }
 
     pub(super) fn host_dump(&self, cx: &App) -> serde_json::Value {
         let stats = self
-            .lead
+            .dock
             .host
             .as_ref()
             .and_then(|h| h.query.read(cx).last().cloned());
@@ -1243,19 +1424,148 @@ impl Navigation {
     /// The mounted chat's rows, as its view drew them.
     pub(super) fn chat_dump(&self, cx: &App) -> serde_json::Value {
         let rows = self
-            .lead
+            .dock
             .chat
             .as_ref()
-            .filter(|_| self.lead.mounted())
+            .filter(|_| self.dock.mounted())
             .and_then(|chat| Some(kinds::get(SESSION, cx)?.dump(&chat.view, cx)))
             .map(|dump| dump["rows"].clone());
         rows.unwrap_or(serde_json::Value::Null)
     }
 
     pub(super) fn question_dump(&self, cx: &App) -> Option<String> {
-        self.lead
+        self.dock
             .question
             .as_ref()
             .map(|q| q.read(cx).request_id().to_string())
+    }
+}
+
+impl Render for LeadDockView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        match self.render_dock(window, cx) {
+            Some(el) => el,
+            None => div().into_any_element(),
+        }
+    }
+}
+
+impl Navigation {
+    /// The tour's `setLeadDockExpanded` on the project's board; the dock jumps there next render.
+    pub(crate) fn reveal_lead(&mut self, project: &str, expanded: bool, cx: &mut Context<Self>) {
+        if self.route.project_path() != Some(project) || self.route.item().is_some() {
+            self.go(crate::navigation::Route::project(project), cx);
+        }
+        self.state.lead.set_expanded(project, expanded);
+        self.save();
+        cx.notify();
+    }
+
+    /// `useLeadDockExpanded`, for a Lead with a session.
+    pub(crate) fn lead_expanded(&self, project: &str, lead: &LeadView) -> bool {
+        self.state.lead.expanded.contains(project) && lead.session_id.is_some()
+    }
+
+    /// `leadMainId`: the expanded Lead's workstream, while the board shows no item.
+    pub(crate) fn lead_main_workstream(&self, cx: &App) -> Option<String> {
+        let project = self
+            .route
+            .project_path()
+            .filter(|_| self.route.item().is_none())?;
+        let lead = self.lead_for(project, cx)?;
+        self.lead_expanded(project, &lead)
+            .then_some(lead.workstream_id)
+            .flatten()
+    }
+
+    /// `leadMainId`'s view: the expanded Lead's chat.
+    pub(crate) fn lead_main_view(&self, cx: &App) -> Option<AnyView> {
+        let ws = self.lead_main_workstream(cx)?;
+        self.lead_dock.read(cx).lead_main_view(&ws)
+    }
+
+    /// The dock is up over the board, so its header and Remote Control are the panel's.
+    pub(crate) fn lead_dock_open(&self, cx: &App) -> bool {
+        self.lead_dock.read(cx).phase() != DockPhase::Closed
+    }
+
+    /// The Lead's open question, docked or in its chat.
+    pub(crate) fn lead_asking(&self, cx: &App) -> bool {
+        self.lead_dock.read(cx).lead_asking(cx)
+    }
+
+    /// The Lead's live session model, when its chat view is built.
+    pub(crate) fn lead_model(&self, cx: &App) -> Option<Entity<SessionModel>> {
+        self.lead_dock.read(cx).lead_model(cx)
+    }
+
+    pub fn lead_go(&mut self, event: DockEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let props = self.lead_dock_props();
+        self.lead_dock.update(cx, |d, cx| {
+            d.sync(props, cx);
+            d.lead_go(event, window, cx);
+        });
+    }
+
+    pub fn follow_lead_note(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        self.lead_dock
+            .update(cx, |d, cx| d.follow_lead_note(event, cx));
+    }
+
+    /// The Lead's tab in its workstream, built on demand for `LeadDockView::follow_lead`.
+    pub(super) fn ensure_lead_chat(
+        &mut self,
+        workstream: &str,
+        session: &str,
+        current_tab: Option<u32>,
+        can_build: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(u32, AnyView)> {
+        let same = |spec: &crate::tabs::tree::TabSpec| {
+            spec.kind == SESSION && spec.key.as_deref() == Some(session)
+        };
+        let tab = {
+            let tabs = self.tabs(workstream);
+            if let Some(tab) = tabs.tabs.iter().find(|t| same(&t.spec)) {
+                Some(tab.clone())
+            } else if tabs.archived.iter().any(|a| same(&a.spec)) {
+                None
+            } else {
+                let id = tabs.append_background(crate::tabs::tree::TabSpec {
+                    kind: SESSION.into(),
+                    key: Some(session.to_string()),
+                    title: "Lead Engineer".into(),
+                    adopted: true,
+                    origin: None,
+                    ..Default::default()
+                });
+                let tab = tabs.tabs.iter().find(|t| t.id == id).cloned();
+                self.save();
+                tab
+            }
+        }?;
+        if current_tab == Some(tab.id) {
+            if let Some(view) = self.built_view(workstream, tab.id) {
+                return Some((tab.id, view));
+            }
+        }
+        let view = match self.built_view(workstream, tab.id) {
+            Some(view) => view,
+            None => {
+                if !can_build {
+                    return None;
+                }
+                let focused = window.focused(cx);
+                let view = self.tab_view(workstream, &tab, window, cx);
+                let shell = gpui::Focusable::focus_handle(self, cx);
+                window.defer(cx, move |window, cx| {
+                    focused.unwrap_or(shell).focus(window, cx)
+                });
+                view
+            }
+        };
+        Some((tab.id, view))
     }
 }

@@ -150,9 +150,12 @@ impl Navigation {
     pub(super) fn render_blank(
         &mut self,
         project: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let props = self.lead_dock_props();
+        self.lead_dock.update(cx, |d, cx| d.sync(props, cx));
+        let dock = self.lead_dock.clone();
         let t = tokens(cx);
         let blank = self.blank(project, cx);
         let chord = self.new_chord(cx);
@@ -263,7 +266,7 @@ impl Navigation {
                             .children(hint),
                     ),
             ))
-            .children(self.render_lead_dock(project, window, cx))
+            .child(dock)
             .into_any_element()
     }
 
