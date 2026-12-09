@@ -97,13 +97,20 @@ pub fn load(app_config_dir: &Path) -> HostsFile {
     })
 }
 
-/// Read, merge, write: two clients write this file, so keys this writer does not own
-/// survive. Tmp-then-rename, like every other config write in this tree.
+/// Read, merge, write under an advisory lock: two clients may share this file, so keys this
+/// writer does not own survive, and each write uses a unique temp file before atomic rename.
 pub fn save(app_config_dir: &Path, file: &HostsFile) -> std::io::Result<()> {
     let path = hosts_path(app_config_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let lock_path = app_config_dir.join("hosts.json.lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)?;
+    lock_file.lock()?;
     let mut merged = match std::fs::read(&path) {
         Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(serde_json::Value::Object(map)) => map,
@@ -117,9 +124,16 @@ pub fn save(app_config_dir: &Path, file: &HostsFile) -> std::io::Result<()> {
         merged.extend(owned);
     }
     let json = serde_json::to_string_pretty(&merged).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, path)
+    let tmp = app_config_dir.join(format!(
+        "hosts.json.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    if let Err(err) = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// An active destination that names no listed host counts as no host.
@@ -244,5 +258,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(target(dir.path()), Target::Own);
+    }
+
+    #[test]
+    fn concurrent_saves_use_unique_temp_files_and_preserve_unowned_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("hosts.json"),
+            r#"{"hosts":[],"active":null,"localProfile":null,"theirs":{"keep":true}}"#,
+        )
+        .unwrap();
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let path = dir.path().to_path_buf();
+                std::thread::spawn(move || {
+                    for j in 0..5 {
+                        save(
+                            &path,
+                            &HostsFile {
+                                hosts: vec![Host {
+                                    destination: format!("host-{i}-{j}"),
+                                    label: format!("Host {i}-{j}"),
+                                }],
+                                active: Some(format!("host-{i}-{j}")),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("hosts.json")).unwrap()).unwrap();
+        assert_eq!(raw["theirs"]["keep"], true);
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
     }
 }

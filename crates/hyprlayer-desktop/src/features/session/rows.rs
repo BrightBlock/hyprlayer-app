@@ -150,18 +150,30 @@ pub struct User {
 #[serde(rename_all = "camelCase")]
 pub struct Tool {
     pub tool_use_id: String,
+    pub name: String,
     pub label: String,
     pub file: Option<String>,
-    /// An Edit's or MultiEdit's diff, shown over its file card.
-    pub diff: Option<tools::EditDiff>,
+    /// True when an Edit's or MultiEdit's diff is available on hover over its file card.
+    pub has_diff: bool,
     pub args: String,
     pub status: Status,
     /// The collapsed `⎿` line.
     pub line: Option<ResultLine>,
+    /// Raw JSON input; pretty-printed lazily when the tool row expands.
     pub input: String,
     pub skill_body: Option<String>,
     /// Shown when expanded; a Skill's result is its instructions, so it has none.
     pub result: Option<ToolResult>,
+}
+
+impl Tool {
+    pub fn pretty_input(&self, naming: Naming) -> String {
+        if self.input.is_empty() || self.input == "{}" {
+            String::new()
+        } else {
+            tools::pretty_input(&self.name, &self.input, naming)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -724,8 +736,14 @@ impl<'a> Fold<'a> {
             None if self.ctx.busy => Status::Running,
             None => Status::Pending,
         };
+        let has_diff = if name == "Edit" && file.is_some() {
+            true
+        } else {
+            tools::has_edit_diff(name, input)
+        };
         Some(Tool {
             tool_use_id: tool_use_id.clone(),
+            name: name.clone(),
             label: if subagent.is_empty() {
                 tools::display_name(name, naming)
             } else {
@@ -736,7 +754,7 @@ impl<'a> Fold<'a> {
             } else {
                 String::new()
             },
-            diff: tools::edit_diff(name, input),
+            has_diff,
             file,
             status,
             line: result
@@ -746,7 +764,7 @@ impl<'a> Fold<'a> {
             input: if input.is_empty() || input == "{}" {
                 String::new()
             } else {
-                tools::pretty_input(name, input, naming)
+                input.clone()
             },
             skill_body: skill_body.clone(),
             result: result.clone().filter(|_| name != "Skill"),
@@ -1308,4 +1326,80 @@ pub fn mounted_ids(rows: &[Row]) -> HashSet<String> {
     let mut out = HashSet::new();
     walk(rows, &mut out);
     out
+}
+
+/// The `tool_use_id`s mounted in `rows`, nested rows included: what the diff cache keeps.
+pub fn mounted_tool_use_ids(rows: &[Row]) -> HashSet<String> {
+    fn walk(rows: &[Row], out: &mut HashSet<String>) {
+        for row in rows {
+            match &row.body {
+                Body::Tool(tool) => {
+                    out.insert(tool.tool_use_id.clone());
+                }
+                Body::Group { members, .. } => walk(members, out),
+                Body::Subagent { tool, children, .. } | Body::Agent { tool, children, .. } => {
+                    out.insert(tool.tool_use_id.clone());
+                    walk(children, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    walk(rows, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn building_edit_rows_defers_diff_and_pretty_print_until_requested() {
+        let raw_input =
+            r#"{"file_path":"/repo/a.rs","old_string":"old\nline","new_string":"new\nline"}"#;
+        let items = vec![TranscriptItem {
+            id: "i0".into(),
+            seq: Some(1),
+            kind: ItemKind::Tool {
+                tool_use_id: "tu-edit".into(),
+                name: "Edit".into(),
+                input: raw_input.into(),
+                result: Some(ToolResult {
+                    content: "ok".into(),
+                    is_error: false,
+                }),
+                skill_body: None,
+                parent_id: None,
+            },
+        }];
+        let ctx = Ctx {
+            self_id: None,
+            busy: false,
+            naming: Naming::default(),
+            harness_label: "Claude Code",
+            auth_open: None,
+            compacting: false,
+            agents: None,
+        };
+        let before = tools::edit_diff_calls();
+        let built = build(&items, None, None, ctx);
+        assert_eq!(tools::edit_diff_calls(), before);
+        let Body::Tool(tool) = &built.rows[0].body else {
+            panic!("expected a Tool row");
+        };
+        assert!(tool.has_diff);
+        // Raw JSON is kept verbatim; pretty-printing happens only on expand.
+        assert_eq!(tool.input, raw_input);
+        assert!(tool.pretty_input(Naming::default()).contains('\n'));
+
+        let mut cache = tools::DiffCache::default();
+        let diff = cache
+            .get_or_compute(&tool.tool_use_id, &tool.name, &tool.input)
+            .expect("lazy edit diff");
+        assert_eq!(cache.computations(), 1);
+        assert_eq!(tools::edit_diff_calls(), before + 1);
+        assert_eq!(diff.additions, 1);
+        assert_eq!(diff.deletions, 1);
+    }
 }

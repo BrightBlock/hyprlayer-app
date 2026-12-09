@@ -5,6 +5,7 @@
 //! packaged server on the host keeps `PATH` for headless use; the two never
 //! collide.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -165,8 +166,9 @@ pub async fn update(
     on_step: impl Fn(ProvisionStep),
     ssh: &Ssh,
 ) -> Result<(), AppError> {
-    if readiness(host, app_data_dir, ssh).await?.state != HostServerState::Ready {
-        provision(host, app_data_dir, &on_step, ssh).await?;
+    let ready = readiness(host, app_data_dir, ssh).await?;
+    if ready.state != HostServerState::Ready {
+        provision_for_triple(host, app_data_dir, Some(&ready.triple), &on_step, ssh).await?;
     }
     log::warn!(
         "stopping the server on {} to start {SERVER_VERSION}; its sessions and terminals end",
@@ -286,8 +288,27 @@ fn usable_version(state: HostServerState, installed: &[String]) -> Option<String
     }
 }
 
-pub(crate) fn sha256_file(path: &Path) -> Option<String> {
-    Some(format!("{:x}", Sha256::digest(std::fs::read(path).ok()?)))
+const HASH_CHUNK: usize = 64 * 1024;
+
+fn sha256_file_sync(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; HASH_CHUNK];
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+pub(crate) async fn sha256_file(path: PathBuf) -> Option<String> {
+    tokio::task::spawn_blocking(move || sha256_file_sync(&path).ok())
+        .await
+        .ok()
+        .flatten()
 }
 
 /// What the connect path checks before it relays, and what the install offer
@@ -311,10 +332,10 @@ pub async fn inspect(
     let seen = parse_inspect(&stdout);
     let triple = supervisor::triple_for_uname(host, &seen.uname)?;
     let local = resolve_local(app_data_dir, exe_dir().as_deref(), triple);
-    let local_sha = local
-        .as_ref()
-        .filter(|_| seen.installed)
-        .and_then(|found| sha256_file(&found.path));
+    let local_sha = match local.as_ref().filter(|_| seen.installed) {
+        Some(found) => sha256_file(found.path.clone()).await,
+        None => None,
+    };
     let state = state_for(seen.installed, seen.sha.as_deref(), local_sha.as_deref());
     let provisioning = HostProvisioning {
         version: SERVER_VERSION.to_string(),
@@ -337,9 +358,19 @@ pub async fn provision(
     on_step: impl Fn(ProvisionStep),
     ssh: &Ssh,
 ) -> Result<(), AppError> {
+    provision_for_triple(host, app_data_dir, None, on_step, ssh).await
+}
+
+async fn provision_for_triple(
+    host: &Host,
+    app_data_dir: &Path,
+    known_triple: Option<&str>,
+    on_step: impl Fn(ProvisionStep),
+    ssh: &Ssh,
+) -> Result<(), AppError> {
     let started = std::time::Instant::now();
     let current = std::sync::Mutex::new(ProvisionStep::Probe);
-    let result = install(host, app_data_dir, ssh, |step| {
+    let result = install(host, app_data_dir, known_triple, ssh, |step| {
         log::info!(
             "installing hyprlayer-server {SERVER_VERSION} on {}: {step:?}",
             host.destination
@@ -372,12 +403,18 @@ pub async fn provision(
 async fn install(
     host: &Host,
     app_data_dir: &Path,
+    known_triple: Option<&str>,
     ssh: &Ssh,
     on_step: impl Fn(ProvisionStep),
 ) -> Result<(), AppError> {
     on_step(ProvisionStep::Probe);
-    let uname = supervisor::ssh_capture(host, "uname -sm", ssh).await?;
-    let triple = supervisor::triple_for_uname(host, &uname)?;
+    let triple = match known_triple {
+        Some(triple) => triple,
+        None => {
+            let uname = supervisor::ssh_capture(host, "uname -sm", ssh).await?;
+            supervisor::triple_for_uname(host, &uname)?
+        }
+    };
 
     let local = match resolve_local(app_data_dir, exe_dir().as_deref(), triple) {
         Some(found) => {
@@ -390,7 +427,8 @@ async fn install(
         }
         None => download_into_cache(app_data_dir, triple, &on_step).await?,
     };
-    let bytes = std::fs::metadata(&local)
+    let bytes = tokio::fs::metadata(&local)
+        .await
         .map_err(|e| AppError::internal(format!("could not read {}: {e}", local.display())))?
         .len();
 
@@ -445,7 +483,10 @@ async fn download_into_cache(
             format!("{SUMS_ASSET} lists no checksum for {asset}"),
         ));
     };
-    verify_and_store(&part, &dest, expected)?;
+    let (part_path, dest_path, expected) = (part, dest.clone(), expected.to_string());
+    tokio::task::spawn_blocking(move || verify_and_store(&part_path, &dest_path, &expected))
+        .await
+        .map_err(|e| AppError::internal(format!("checksum verification failed: {e}")))??;
     Ok(dest)
 }
 
@@ -460,9 +501,8 @@ fn expected_sha<'a>(sums: &'a str, asset: &str) -> Option<&'a str> {
 /// unverified: a mismatch deletes the partial download and writes nothing, so
 /// the cache can never hold bytes that failed their checksum.
 fn verify_and_store(part: &Path, dest: &Path, expected: &str) -> Result<(), AppError> {
-    let bytes = std::fs::read(part)
+    let actual = sha256_file_sync(part)
         .map_err(|e| AppError::internal(format!("could not read {}: {e}", part.display())))?;
-    let actual = format!("{:x}", Sha256::digest(&bytes));
     if !actual.eq_ignore_ascii_case(expected.trim()) {
         let _ = std::fs::remove_file(part);
         return Err(AppError::internal(format!(
@@ -733,5 +773,42 @@ mod tests {
         // it must not be treated as a mismatch, and nothing fetches it.
         assert_eq!(state_for(true, Some("aaa"), None), HostServerState::Ready);
         assert_eq!(state_for(false, None, None), HostServerState::Missing);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sha256_file_streams_large_file_without_blocking_the_runtime() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.bin");
+        let chunk = vec![0xA5u8; 1024 * 1024];
+        let mut expected_hasher = Sha256::new();
+        {
+            use std::io::Write as _;
+            let mut file = std::fs::File::create(&path).unwrap();
+            for _ in 0..16 {
+                file.write_all(&chunk).unwrap();
+                expected_hasher.update(&chunk);
+            }
+        }
+        let expected = format!("{:x}", expected_hasher.finalize());
+
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticks_bg = ticks.clone();
+        let hash_task = tokio::spawn(sha256_file(path));
+        let ticker = tokio::spawn(async move {
+            for _ in 0..10 {
+                ticks_bg.fetch_add(1, Ordering::Relaxed);
+                tokio::task::yield_now().await;
+            }
+        });
+        let (actual, _) = tokio::join!(hash_task, ticker);
+        assert_eq!(actual.unwrap().as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            ticks.load(Ordering::Relaxed),
+            10,
+            "current_thread runtime kept polling tasks while sha256_file ran on spawn_blocking"
+        );
     }
 }

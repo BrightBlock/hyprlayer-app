@@ -49,4 +49,16 @@ impl Io {
         });
         rx
     }
+
+    /// Runs `fut` on the io thread and returns an abort handle so callers can cancel on drop.
+    pub fn spawn_abortable<T: Send + 'static>(
+        &self,
+        fut: impl Future<Output = T> + Send + 'static,
+    ) -> (oneshot::Receiver<T>, tokio::task::AbortHandle) {
+        let (tx, rx) = oneshot::channel();
+        let handle = self.handle.spawn(async move {
+            let _ = tx.send(fut.await);
+        });
+        (rx, handle.abort_handle())
+    }
 }

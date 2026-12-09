@@ -1060,11 +1060,15 @@ fn gpui_agent_tab() {
     io.handle()
         .block_on(client.set_app_settings(settings))
         .expect("set_app_settings");
-    shell.nav(|n, _, cx| n.settings.update(cx, |q, cx| q.invalidate(cx)));
+    shell.nav(|n, _, cx| n.services.settings.update(cx, |s, cx| s.refresh(cx)));
     // The open menu keeps the engines it opened with, so it opens once the client has the change.
     let default_id = |shell: &mut Shell| {
         shell.nav(|n, _, cx| {
-            (n.settings.read(cx).last()).map(|s| s.multiplexer.default_engine_id.clone())
+            n.services
+                .settings
+                .read(cx)
+                .view()
+                .map(|s| s.multiplexer.default_engine_id)
         })
     };
     let deadline = Instant::now() + SETTLE;

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    canvas, div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::menu::PopupMenu;
@@ -502,9 +502,7 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let known = self
-            .projects
-            .read(cx)
-            .last()
+            .projects(cx)
             .map(|list| list.iter().any(|p| p.path == project));
         if known == Some(false) {
             return not_found(project, cx);
@@ -587,6 +585,7 @@ impl Navigation {
         };
         let dock = self.render_lead_dock(project, window, cx);
         let overlay = self.render_lead_overlay(project, window, cx);
+        let board_height = self.lead.board_height.clone();
         tracked(
             "board-page",
             div()
@@ -595,6 +594,21 @@ impl Navigation {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
+                .child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let visible = bounds.intersect(&window.content_mask().bounds);
+                            board_height.set(if visible.is_empty() {
+                                0.0
+                            } else {
+                                f32::from(visible.size.height)
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .child(header)
                 .child(
                     div()

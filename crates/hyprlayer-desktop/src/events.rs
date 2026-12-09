@@ -1,12 +1,14 @@
 //! Which cached reads a runtime event invalidates; the table `src/lib/events.ts` encodes in its listeners.
 
 use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_core::ScriptKind;
 use hyprlayer_models::DocStateChange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Topic {
     Bootstrap,
     Workstreams,
+    Worktree,
     ActiveSessions,
     LeadQueue,
     Docs,
@@ -31,6 +33,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         E::ConfigChanged | E::ProjectsChanged => &[Topic::Bootstrap],
         E::BinariesChanged => &[Topic::Bootstrap, Topic::Binaries],
         E::WorkstreamsChanged { .. } | E::WorkstreamBranchChanged { .. } => &[Topic::Workstreams],
+        E::WorktreeChanged { .. } => &[Topic::Worktree],
         // CI churn would recompute git status for every worktree; only an observed change re-reads the lists.
         E::PrStatusChanged {
             observed_pr_changed: true,
@@ -54,5 +57,70 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         E::AccountChanged => &[Topic::Account],
         E::SettingsChanged => &[Topic::Settings],
         _ => &[],
+    }
+}
+
+/// Scope predicate matching events for one workstream; events without a workstream id pass through.
+pub fn for_workstream(ws: impl Into<String>) -> impl Fn(&RuntimeEvent) -> bool {
+    let ws = ws.into();
+    move |event| match event {
+        RuntimeEvent::WorkstreamArchiving { workstream_id, .. }
+        | RuntimeEvent::PrStatusChanged { workstream_id, .. }
+        | RuntimeEvent::WorktreeChanged { workstream_id }
+        | RuntimeEvent::ReviewChanged { workstream_id }
+        | RuntimeEvent::WorkstreamBranchChanged { workstream_id, .. }
+        | RuntimeEvent::SessionLifecycle { workstream_id, .. }
+        | RuntimeEvent::SessionRevised { workstream_id, .. }
+        | RuntimeEvent::SessionReset { workstream_id, .. }
+        | RuntimeEvent::SessionWorking { workstream_id, .. }
+        | RuntimeEvent::ScriptRunChanged { workstream_id, .. }
+        | RuntimeEvent::GoalChanged { workstream_id, .. }
+        | RuntimeEvent::PtyAgentChanged { workstream_id, .. } => workstream_id == &ws,
+        _ => true,
+    }
+}
+
+/// Scope predicate matching `ScriptRunChanged` events for one `(workstream_id, kind)`.
+pub fn for_script(ws: impl Into<String>, kind: ScriptKind) -> impl Fn(&RuntimeEvent) -> bool {
+    let ws = ws.into();
+    move |event| match event {
+        RuntimeEvent::ScriptRunChanged {
+            workstream_id,
+            kind: k,
+            ..
+        } => workstream_id == &ws && *k == kind,
+        _ => true,
+    }
+}
+
+/// Scope predicate matching events for one project path; global events pass through.
+pub fn for_project(path: impl Into<String>) -> impl Fn(&RuntimeEvent) -> bool {
+    let path = path.into();
+    move |event| match event {
+        RuntimeEvent::WorkstreamsChanged { project_path }
+        | RuntimeEvent::WorkstreamArchiving { project_path, .. }
+        | RuntimeEvent::LeadQueueChanged { project_path } => project_path == &path,
+        _ => true,
+    }
+}
+
+/// Scope predicate matching `GoalChanged` events for one goal id; non-goal events pass through.
+pub fn for_goal(goal: impl Into<String>) -> impl Fn(&RuntimeEvent) -> bool {
+    let goal = goal.into();
+    move |event| match event {
+        RuntimeEvent::GoalChanged { goal_id, .. } => goal_id == &goal,
+        _ => true,
+    }
+}
+
+/// Scope predicate matching document events touching `id` (or full-index updates with empty `ids`).
+pub fn for_doc(id: impl Into<String>) -> impl Fn(&RuntimeEvent) -> bool {
+    let id = id.into();
+    move |event| match event {
+        RuntimeEvent::ThoughtsIndexUpdated { ids, .. }
+        | RuntimeEvent::DocStateChanged { ids, .. } => {
+            ids.is_empty() || ids.iter().any(|d| d == &id)
+        }
+        _ => true,
     }
 }

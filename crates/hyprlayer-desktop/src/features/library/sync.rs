@@ -142,23 +142,34 @@ impl ThoughtsSync {
             let observed = cx.observe(&query, |this, _, cx| this.on_status(cx));
             (query, observed)
         });
-        self._poll = self.status.is_some().then(|| {
-            cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(POLL).await;
-                let alive = this.update(cx, |this, cx| {
-                    // `refetchInterval` stops while the read errors.
-                    if let Some((q, _)) = &this.status {
-                        if q.read(cx).error().is_none() {
-                            q.update(cx, |q, cx| q.invalidate(cx));
-                        }
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            })
-        });
         self.on_status(cx);
+    }
+
+    fn sync_poll(&mut self, cx: &mut Context<Self>) {
+        // Only poll while attached to a path and not in an error state (e.g. non-git backend).
+        let want = self.status.is_some() && self.error(cx).is_none();
+        if !want {
+            self._poll = None;
+            return;
+        }
+        if self._poll.is_some() {
+            return;
+        }
+        self._poll = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(POLL).await;
+            let alive = this.update(cx, |this, cx| {
+                if let Some((q, _)) = &this.status {
+                    if q.read(cx).error().is_none() {
+                        q.update(cx, |q, cx| q.invalidate(cx));
+                    } else {
+                        this._poll = None;
+                    }
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        }));
     }
 
     /// A fresh visit runs the auto-sync check again, as the remounted button's effect does.
@@ -190,6 +201,7 @@ impl ThoughtsSync {
             }
         }
         self.syncable = syncable;
+        self.sync_poll(cx);
         cx.notify();
     }
 

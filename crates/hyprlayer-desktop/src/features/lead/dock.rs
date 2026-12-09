@@ -23,7 +23,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{tip, tracked, Tracker};
+use hyprlayer_ui::track::{anchor, tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::harness;
@@ -85,6 +85,9 @@ pub struct LeadDock {
     dragging: Option<f32>,
     /// The split row's width in css px, measured each prepaint; 0 until it lays out.
     split: Rc<Cell<f32>>,
+    /// The board and docked Lead dock's heights in window px, measured each prepaint.
+    pub(crate) board_height: Rc<Cell<f32>>,
+    dock_height: Rc<Cell<f32>>,
     host: Option<HostPoll>,
     chat: Option<Chat>,
     question: Option<Entity<Question>>,
@@ -332,9 +335,8 @@ impl Navigation {
     }
 
     /// Board height less the docked dock's: where the sliding panel's top starts or ends.
-    fn measure_rise(&self, cx: &App) -> f32 {
-        let height = |id: &str| Tracker::find(cx, id).map_or(0.0, |b| f32::from(b.size.height));
-        (height("board-page") - height("lead-dock")).max(0.0)
+    fn measure_rise(&self) -> f32 {
+        (self.lead.board_height.get() - self.lead.dock_height.get()).max(0.0)
     }
 
     pub fn lead_go(&mut self, event: DockEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -349,7 +351,7 @@ impl Navigation {
             return;
         }
         if matches!(next, DockPhase::Growing | DockPhase::Shrinking) {
-            self.lead.rise = self.measure_rise(cx);
+            self.lead.rise = self.measure_rise();
         }
         if next == DockPhase::Growing {
             if let (Some(ws), Some(session)) = (&lead.workstream_id, &lead.session_id) {
@@ -616,29 +618,26 @@ impl Navigation {
             } else {
                 "lead-dock-expand"
             };
-            tracked(
-                id,
-                div()
-                    .id(id)
-                    .relative()
-                    .size(zpx(24.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(zpx(3.0))
-                    .text_color(t.ink_dim)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.lead_go(event, window, cx)),
-                    )
-                    .child(icon(Key::ChevronDown, Size::Xs).rotate(radians(if turned {
-                        PI
-                    } else {
-                        0.0
-                    }))),
-            )
+            let el = div()
+                .id(id)
+                .relative()
+                .size(zpx(24.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(3.0))
+                .text_color(t.ink_dim)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
+                .on_click(cx.listener(move |this, _, window, cx| this.lead_go(event, window, cx)))
+                .child(icon(Key::ChevronDown, Size::Xs).rotate(radians(if turned {
+                    PI
+                } else {
+                    0.0
+                })));
+            let el = if expanded { el } else { anchor(id, el, cx) };
+            tracked(id, el)
         });
         let row = div()
             .relative()
@@ -652,7 +651,12 @@ impl Navigation {
             .child(title)
             .child(self.remote_control(lead, prefix, cx))
             .children(chevron);
-        tracked(format!("{prefix}-header"), row).into_any_element()
+        let header_id = if expanded {
+            "lead-dock-panel-header"
+        } else {
+            "lead-dock-header"
+        };
+        tracked(header_id, anchor(header_id, row, cx)).into_any_element()
     }
 
     /// `RemoteControl`: Open in Claude and Copy link while a link exists, then the toggle.
@@ -694,26 +698,34 @@ impl Navigation {
                 .into_any_element(),
             ]
         });
-        let toggle_id = format!("{prefix}-remote");
+        let toggle_id = if prefix == "lead-dock-panel" {
+            "lead-dock-panel-remote"
+        } else {
+            "lead-dock-remote"
+        };
         let title = match (on, link_shown) {
             (false, _) => "Turn on Remote Control to reach this Lead from the Claude app",
             (true, true) => "Remote Control is on. Click to turn it off.",
             (true, false) => "Remote Control is on. The Claude app link appears when the Lead is running. Click to turn it off.",
         };
         let toggle = tracked(
-            toggle_id.clone(),
-            icon_button(toggle_id, on, t)
-                .tooltip(tip(title))
-                .when(pending, |el| {
-                    el.opacity(0.5).cursor_default().child(spinner(t))
-                })
-                .when(!pending, |el| {
-                    let glyph = if on { Key::LeadRemote } else { Key::LeadLocal };
-                    el.on_click(cx.listener(move |this, _, window, cx| {
-                        this.toggle_remote_control(!on, window, cx)
-                    }))
-                    .child(icon(glyph, Size::Xs))
-                }),
+            toggle_id,
+            anchor(
+                toggle_id,
+                icon_button(toggle_id, on, t)
+                    .tooltip(tip(title))
+                    .when(pending, |el| {
+                        el.opacity(0.5).cursor_default().child(spinner(t))
+                    })
+                    .when(!pending, |el| {
+                        let glyph = if on { Key::LeadRemote } else { Key::LeadLocal };
+                        el.on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_remote_control(!on, window, cx)
+                        }))
+                        .child(icon(glyph, Size::Xs))
+                    }),
+                cx,
+            ),
         );
         div()
             .flex_none()
@@ -860,48 +872,72 @@ impl Navigation {
                     )),
             )
         });
+        let dock_height = self.lead.dock_height.clone();
         Some(
             tracked(
                 "lead-dock",
-                div()
-                    .relative()
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .child(header)
-                    .child(
-                        div()
-                            .px(zpx(24.0))
-                            .pt(zpx(4.0))
-                            .pb(zpx(14.0))
-                            .flex()
-                            .flex_col()
-                            .gap(zpx(10.0))
-                            .children(question)
-                            .child(tracked(
-                                "lead-dock-input",
-                                div()
-                                    .relative()
-                                    .rounded(zpx(5.0))
-                                    .border_1()
-                                    .border_color(if focused {
-                                        t.ink_dim.opacity(0.7)
+                anchor(
+                    "lead-dock",
+                    div()
+                        .relative()
+                        .flex_none()
+                        .border_t_1()
+                        .border_color(t.edge)
+                        .bg(t.panel)
+                        .child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    let visible = bounds.intersect(&window.content_mask().bounds);
+                                    dock_height.set(if visible.is_empty() {
+                                        0.0
                                     } else {
-                                        t.edge
-                                    })
-                                    .bg(t.surface)
-                                    .children(note)
-                                    .children(pending_switch)
-                                    .child(
+                                        f32::from(visible.size.height)
+                                    });
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(header)
+                        .child(
+                            div()
+                                .px(zpx(24.0))
+                                .pt(zpx(4.0))
+                                .pb(zpx(14.0))
+                                .flex()
+                                .flex_col()
+                                .gap(zpx(10.0))
+                                .children(question)
+                                .child(tracked(
+                                    "lead-dock-input",
+                                    anchor(
+                                        "lead-dock-input",
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .pl(zpx(8.0))
-                                            .child(div().flex_1().min_w_0().child(ask)),
+                                            .relative()
+                                            .rounded(zpx(5.0))
+                                            .border_1()
+                                            .border_color(if focused {
+                                                t.ink_dim.opacity(0.7)
+                                            } else {
+                                                t.edge
+                                            })
+                                            .bg(t.surface)
+                                            .children(note)
+                                            .children(pending_switch)
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .pl(zpx(8.0))
+                                                    .child(div().flex_1().min_w_0().child(ask)),
+                                            ),
+                                        cx,
                                     ),
-                            )),
-                    ),
+                                )),
+                        ),
+                    cx,
+                ),
             )
             .into_any_element(),
         )
@@ -1088,32 +1124,40 @@ impl Navigation {
             };
             let edge = tracked(
                 "lead-panel-edge",
-                splitter::keyed("lead-panel-edge", Axis::X, extent, resize, cx)
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(zpx(-5.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, e: &MouseDownEvent, _, _| {
-                            this.lead.resize_from = Some((width, f32::from(e.position.x)));
-                        }),
-                    )
-                    .on_drag(ResizeLead, |_, _, _, cx| cx.new(|_| EmptyView)),
+                anchor(
+                    "lead-panel-edge",
+                    splitter::keyed("lead-panel-edge", Axis::X, extent, resize, cx)
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(zpx(-5.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                                this.lead.resize_from = Some((width, f32::from(e.position.x)));
+                            }),
+                        )
+                        .on_drag(ResizeLead, |_, _, _, cx| cx.new(|_| EmptyView)),
+                    cx,
+                ),
             );
             tracked(
                 "lead-panel",
-                div()
-                    .relative()
-                    .w(zpx(width))
-                    .flex_none()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .border_l_1()
-                    .border_color(t.edge)
-                    .child(self.render_lead_panel(project, lead, cx))
-                    .child(edge),
+                anchor(
+                    "lead-panel",
+                    div()
+                        .relative()
+                        .w(zpx(width))
+                        .flex_none()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .border_l_1()
+                        .border_color(t.edge)
+                        .child(self.render_lead_panel(project, lead, cx))
+                        .child(edge),
+                    cx,
+                ),
             )
         });
         tracked(

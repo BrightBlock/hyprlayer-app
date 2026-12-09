@@ -47,7 +47,7 @@ impl Navigation {
                 _subscriptions: [
                     changed,
                     cx.observe(&pr, |_, _, cx| cx.notify()),
-                    cx.observe(&self.settings, |_, _, cx| cx.notify()),
+                    cx.observe(&self.services.settings, |_, _, cx| cx.notify()),
                 ],
                 pr,
                 attempts,
@@ -101,7 +101,10 @@ impl Navigation {
     /// The PR read that found the shown workstream merged, while Archive on merge is on and the
     /// workstream has a worktree to archive.
     fn merged_read(&self, id: &str, cx: &Context<Self>) -> Option<u64> {
-        let wanted = (self.settings.read(cx).current(cx)).is_some_and(|s| s.git.archive_on_merge);
+        let wanted = self.services.bootstrap.read(cx).current(cx).is_some()
+            && self
+                .app_settings(cx)
+                .is_some_and(|s| s.git.archive_on_merge);
         let worktree = self.workstream(id, cx).is_some_and(|w| !w.item.is_folder());
         let pr = self.merge_watch.as_ref()?.pr.read(cx);
         let merged = (pr.current(cx).and_then(PrLookup::known))

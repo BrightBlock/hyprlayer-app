@@ -443,7 +443,7 @@ fn gpui_lead_ask() {
         update_settings(&mut j, &client, |s| s.multiplexer.enabled = true).await;
     });
     // The server announces no settings change, so the shell re-reads as its own Settings save does.
-    shell.nav(|n, _, cx| n.settings.update(cx, |q, cx| q.invalidate(cx)));
+    shell.nav(|n, _, cx| n.services.settings.update(cx, |s, cx| s.refresh(cx)));
     // A Lead's agents run in other workstreams; this one is shown, so its tabs are this desktop's.
     let driven_row = format!("workstreams:{ws}");
     let shown_ws = shell.wait(SETTLE, |d| painted(d, &driven_row)).0

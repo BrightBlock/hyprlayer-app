@@ -13,7 +13,7 @@ use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{anchor, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::meters::{host_meters, host_rows};
@@ -304,9 +304,7 @@ impl Navigation {
             .filter(|w| Some(&w.item.id) != lead.workstream_id.as_ref())
             .collect();
         let max = self
-            .settings
-            .read(cx)
-            .last()
+            .app_settings(cx)
             .map_or(0, |s| s.agent_control.lead().max_live_children);
         let stat_rows = vec![
             ("Agents", format!("{}/{max}", lead.live_children)),
@@ -356,28 +354,36 @@ impl Navigation {
                 queue,
                 t,
             ))
-            .child(section(
+            .child(anchor(
                 "lead-panel-running",
-                "Running",
-                Some(driving.len().to_string()),
-                false,
-                running,
-                t,
+                section(
+                    "lead-panel-running",
+                    "Running",
+                    Some(driving.len().to_string()),
+                    false,
+                    running,
+                    t,
+                ),
+                cx,
             ))
             .child(tracked(
                 "lead-panel-host",
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(section(
-                        "lead-panel-stats",
-                        "Stats",
-                        None,
-                        stats_last,
-                        stat_list(stat_rows, t),
-                        t,
-                    ))
-                    .children(host_section),
+                anchor(
+                    "lead-panel-host",
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(section(
+                            "lead-panel-stats",
+                            "Stats",
+                            None,
+                            stats_last,
+                            stat_list(stat_rows, t),
+                            t,
+                        ))
+                        .children(host_section),
+                    cx,
+                ),
             ))
             .into_any_element()
     }

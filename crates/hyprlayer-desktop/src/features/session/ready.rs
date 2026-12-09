@@ -143,19 +143,25 @@ impl Ready {
             .as_ref()
             .map(|r| flow::sessions_query(&r.services, &workstream.id, cx));
         let goals = review.as_ref().map(|r| {
-            r.services.query(
+            r.services.scoped_query(
                 workstream.id.clone(),
                 &[Topic::Goals],
+                crate::events::for_workstream(workstream.id.clone()),
                 fetch(|c: Arc<RpcClient>, ws: String| async move {
                     c.list_goals(Some(ws), false).await
                 }),
                 cx,
             )
         });
+        let mut last_rev = model.read(cx).structural_rev();
         let mut subscriptions = vec![
-            cx.observe(&model, |this, _, cx| {
-                this.check(cx);
-                this.follow(cx);
+            cx.observe(&model, move |this, model, cx| {
+                let rev = model.read(cx).structural_rev();
+                if rev != last_rev {
+                    last_rev = rev;
+                    this.check(cx);
+                    this.follow(cx);
+                }
             }),
             // TS refetches the review on `reviewChanged` and with the worktree.
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| {

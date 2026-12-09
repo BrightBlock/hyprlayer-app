@@ -139,14 +139,19 @@ impl ServersPage {
                 .collect(),
             ..current
         };
-        let saved = self.hosts.update(cx, |h, cx| h.save(file, cx));
-        if !saved {
-            return;
-        }
-        for input in [&self.add.destination, &self.add.label] {
-            input.update(cx, |i, cx| i.set_value("", window, cx));
-        }
-        self.hosts.update(cx, |h, cx| h.test(host, cx).detach());
+        let save = self.hosts.update(cx, |h, cx| h.save(file, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            if !save.await {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                for input in [&this.add.destination, &this.add.label] {
+                    input.update(cx, |i, cx| i.set_value("", window, cx));
+                }
+                this.hosts.update(cx, |h, cx| h.test(host, cx).detach());
+            });
+        })
+        .detach();
     }
 
     fn edit_problem(&self, cx: &App) -> Option<String> {
@@ -182,9 +187,17 @@ impl ServersPage {
                 .collect(),
             ..current
         };
-        if self.hosts.update(cx, |h, cx| h.save(file, cx)) {
-            self.editing = None;
-        }
+        let save = self.hosts.update(cx, |h, cx| h.save(file, cx));
+        cx.spawn(async move |this, cx| {
+            if !save.await {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.editing = None;
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 

@@ -1091,7 +1091,7 @@ impl AddProject {
     fn succeed(&mut self, project: ProjectView, window: &mut Window, cx: &mut Context<Self>) {
         window.close_dialog(cx);
         let _ = self.nav.update(cx, |n, cx| {
-            n.projects.update(cx, |q, cx| q.invalidate(cx));
+            n.services.bootstrap.update(cx, |q, cx| q.invalidate(cx));
             n.leads.update(cx, |q, cx| q.invalidate(cx));
             n.go(Route::project(&project.path), cx);
         });

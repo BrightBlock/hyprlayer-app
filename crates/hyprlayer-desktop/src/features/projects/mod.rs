@@ -1,13 +1,16 @@
 //! The sidebar (`Root.tsx`'s rail and project panel) and Open Project.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, Image, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    div, list, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, Image,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_core::repos::RepoPathStatus;
@@ -20,12 +23,13 @@ use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tip, tracked};
+use hyprlayer_ui::track::{anchor, danger_menu_item, menu_item, sized_menu, tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::dashboard::{self, fleet::Activity};
 use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
+use crate::list::changed_span;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 
 pub mod add;
@@ -37,6 +41,46 @@ pub mod settings;
 pub use add::Mode;
 
 const RAIL_W: f32 = 48.0;
+
+pub(crate) struct ProjectsList {
+    state: ListState,
+    keys: Vec<String>,
+    #[cfg(test)]
+    built_rows: Rc<Cell<usize>>,
+}
+
+impl Default for ProjectsList {
+    fn default() -> Self {
+        Self {
+            state: ListState::new(0, ListAlignment::Top, gpui::px(200.0)),
+            keys: Vec::new(),
+            #[cfg(test)]
+            built_rows: Rc::default(),
+        }
+    }
+}
+
+enum SidebarRow {
+    PinsHeader {
+        collapsed: bool,
+    },
+    Pinned {
+        ws_idx: usize,
+        project_idx: Option<usize>,
+        last: bool,
+    },
+    ProjectHeader {
+        project_idx: usize,
+        count: usize,
+        collapsed: bool,
+    },
+    Workstream {
+        ws_idx: usize,
+        depth: usize,
+        children: usize,
+    },
+    ProjectGap,
+}
 
 /// `WorkstreamGitChip`: unreadable, then the diff, then dirty, then unpushed; only the diff is meta.
 pub fn git_chip_typed(view: &WorkstreamView) -> Option<(String, Type)> {
@@ -268,7 +312,7 @@ impl Navigation {
             self.route == Route::Library,
             self.route.project_path().is_some(),
         );
-        let multiplexed = (self.settings.read(cx).last()).is_some_and(|s| s.multiplexer.enabled);
+        let multiplexed = self.app_settings(cx).is_some_and(|s| s.multiplexer.enabled);
         let (home, home_title) = match multiplexed {
             true => (
                 Key::Multiplexer,
@@ -323,8 +367,7 @@ impl Navigation {
                             } else {
                                 n.state.sidebar_collapsed = false;
                                 n.save();
-                                let first =
-                                    n.projects.read(cx).last().and_then(|p| p.first().cloned());
+                                let first = n.projects(cx).and_then(|p| p.first().cloned());
                                 if let Some(p) = first {
                                     n.go(Route::project(&p.path), cx);
                                     // Compact, the panel is a drawer, so the button opens that.
@@ -371,7 +414,7 @@ impl Navigation {
     pub(crate) fn render_panel(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let nav = cx.entity();
-        let projects = self.projects.read(cx).last().cloned();
+        let projects = self.projects(cx).map(<[_]>::to_vec);
         let all = self
             .workstreams
             .read(cx)
@@ -394,46 +437,86 @@ impl Navigation {
             )
             .child(tracked(
                 "projects-add",
-                div()
-                    .id("projects-add")
-                    .relative()
-                    .size(zpx(24.0))
-                    .rounded(zpx(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(t.ink_dim)
-                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.add_project(Mode::Clone, None, window, cx)
-                    }))
-                    .child(icon(Key::Add, Size::Sm)),
+                anchor(
+                    "projects-add",
+                    div()
+                        .id("projects-add")
+                        .relative()
+                        .size(zpx(24.0))
+                        .rounded(zpx(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(t.ink_dim)
+                        .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.add_project(Mode::Clone, None, window, cx)
+                        }))
+                        .child(icon(Key::Add, Size::Sm)),
+                    cx,
+                ),
             ));
-        let mut body = div()
-            .id("projects-rows")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(zpx(8.0))
-            .pt(zpx(8.0))
-            .flex()
-            .flex_col();
-        match projects {
-            None => body = body.child(self.empty(t, "Loading…", Type::Ui)),
-            Some(p) if p.is_empty() && self.setup_required => {
-                body = body.child(self.setup_link(t, cx))
-            }
-            Some(p) if p.is_empty() => {
-                body = body.child(self.empty(t, "No projects mapped yet.", Type::Body))
-            }
+        let body: AnyElement = match projects {
+            None => div()
+                .id("projects-rows")
+                .flex_1()
+                .min_h_0()
+                .px(zpx(8.0))
+                .pt(zpx(8.0))
+                .flex()
+                .flex_col()
+                .child(self.empty(t, "Loading…", Type::Ui))
+                .into_any_element(),
+            Some(p) if p.is_empty() && self.setup_required => div()
+                .id("projects-rows")
+                .flex_1()
+                .min_h_0()
+                .px(zpx(8.0))
+                .pt(zpx(8.0))
+                .flex()
+                .flex_col()
+                .child(self.setup_link(t, cx))
+                .into_any_element(),
+            Some(p) if p.is_empty() => div()
+                .id("projects-rows")
+                .flex_1()
+                .min_h_0()
+                .px(zpx(8.0))
+                .pt(zpx(8.0))
+                .flex()
+                .flex_col()
+                .child(self.empty(t, "No projects mapped yet.", Type::Body))
+                .into_any_element(),
             Some(projects) => {
-                body = body.children(self.render_pins(&all, &projects, cx));
-                for project in &projects {
-                    body = body.children(self.render_project(project, &all, nav.clone(), cx));
+                let (rows, keys) = self.build_sidebar_rows(&projects, &all, cx);
+                if let Some((range, count)) = changed_span(&self.projects_list.keys, &keys) {
+                    self.projects_list.state.splice(range, count);
+                    self.projects_list.keys = keys;
                 }
+                let rows = Rc::new(rows);
+                let projects = Rc::new(projects);
+                let all = Rc::new(all);
+                let nav_entity = nav.clone();
+                #[cfg(test)]
+                let built = self.projects_list.built_rows.clone();
+                list(self.projects_list.state.clone(), move |ix, _window, cx| {
+                    let Some(row) = rows.get(ix) else {
+                        return div().into_any_element();
+                    };
+                    #[cfg(test)]
+                    built.set(built.get() + 1);
+                    nav_entity.update(cx, |this, cx| {
+                        this.render_sidebar_row(row, &projects, &all, &nav_entity, cx)
+                    })
+                })
+                .flex_1()
+                .min_h_0()
+                .px(zpx(8.0))
+                .pt(zpx(8.0))
+                .into_any_element()
             }
-        }
+        };
         tracked(
             "projects",
             div()
@@ -492,144 +575,281 @@ impl Navigation {
             .into_any_element()
     }
 
-    fn render_pins(
-        &mut self,
-        all: &[WorkstreamView],
+    fn build_sidebar_rows(
+        &self,
         projects: &[ProjectView],
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let t = tokens(cx);
-        let pinned: Vec<&WorkstreamView> = self
+        all: &[WorkstreamView],
+        cx: &App,
+    ) -> (Vec<SidebarRow>, Vec<String>) {
+        let mut rows = Vec::new();
+        let mut keys = Vec::new();
+        let ws_by_id: HashMap<&str, usize> = all
+            .iter()
+            .enumerate()
+            .map(|(i, w)| (w.item.id.as_str(), i))
+            .collect();
+        let proj_by_path: HashMap<&str, usize> = projects
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.path.as_str(), i))
+            .collect();
+
+        let pinned: Vec<usize> = self
             .state
             .pins
             .iter()
-            .filter_map(|id| all.iter().find(|w| &w.item.id == id))
+            .filter_map(|id| ws_by_id.get(id.as_str()).copied())
             .collect();
-        if pinned.is_empty() {
-            return Vec::new();
-        }
-        let collapsed = self.state.pins_collapsed;
-        // The rows' closure cannot take `&mut self`, so the reads start here.
-        let mut pictures: HashMap<String, Option<Arc<Image>>> = HashMap::new();
-        for w in &pinned {
-            let path = &w.item.project_path;
-            if !pictures.contains_key(path) {
-                let picture = self.avatar_of(projects.iter().find(|p| &p.path == path), cx);
-                pictures.insert(path.clone(), picture);
+        if !pinned.is_empty() {
+            let collapsed = self.state.pins_collapsed;
+            keys.push(format!("pins-head:{collapsed}"));
+            rows.push(SidebarRow::PinsHeader { collapsed });
+            if !collapsed {
+                let last_ix = pinned.len() - 1;
+                for (i, ws_idx) in pinned.into_iter().enumerate() {
+                    let w = &all[ws_idx];
+                    let project_idx = proj_by_path.get(w.item.project_path.as_str()).copied();
+                    let last = i == last_ix;
+                    keys.push(format!("pin:{}:{last}", w.item.id));
+                    rows.push(SidebarRow::Pinned {
+                        ws_idx,
+                        project_idx,
+                        last,
+                    });
+                }
             }
         }
-        let header = div()
-            .id("pins-header")
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(zpx(6.0))
-            .px(zpx(8.0))
-            .py(zpx(4.0))
-            .rounded(zpx(6.0))
-            .cursor_pointer()
-            .typed(Type::Label)
-            .text_color(t.ink_dim)
-            .hover(move |s| s.text_color(t.ink))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.state.pins_collapsed = !this.state.pins_collapsed;
-                this.save();
-                cx.notify();
-            }))
-            .child(icon(
-                if collapsed {
-                    Key::ChevronRight
-                } else {
-                    Key::ChevronDown
-                },
-                Size::Xs,
-            ))
-            .child(icon(Key::Pin, Size::Xs))
-            .child("PINNED");
-        let rows = pinned.into_iter().filter(|_| !collapsed).map(|w| {
-            let id = w.item.id.clone();
-            let picture = pictures.get(&w.item.project_path).cloned().flatten();
-            let project = projects
-                .iter()
-                .find(|p| p.path == w.item.project_path)
-                .map(|p| p.mapped_name.clone())
-                .unwrap_or_default();
-            let active = self.route.item() == Some(id.as_str());
-            let dot = self.row_dot(&id, format!("pins-dot:{id}"), &t, cx);
-            let key = format!("pins:{id}");
-            tracked(
-                key.clone(),
-                div()
-                    .id(SharedString::from(key))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(8.0))
-                    .px(zpx(8.0))
-                    .py(zpx(6.0))
-                    .rounded(zpx(8.0))
-                    .cursor_pointer()
-                    .typed(Type::Body)
-                    .when_else(
-                        active,
-                        |el| el.bg(t.accent.opacity(0.15)).text_color(t.ink),
-                        |el| el.text_color(t.ink_dim),
-                    )
-                    .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_workstream(&id, cx)))
-                    .child(dot)
-                    .child(avatar(&project, picture, 16.0, 4.0, "pin", &w.item.id, t))
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(zpx(96.0))
-                            .truncate()
-                            .text_color(t.ink_dim.opacity(0.7))
-                            .child(project),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(t.ink_dim.opacity(0.7))
-                            .child(icon(Key::ChevronRight, Size::Xs)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(w.item.title.clone()),
-                    )
-                    .children(git_chip_view(t, w)),
-            )
-            .into_any_element()
-        });
-        vec![div()
-            .mb(zpx(4.0))
-            .pb(zpx(6.0))
-            .border_b_1()
-            .border_color(t.edge.opacity(0.6))
-            .child(header)
-            .children(rows.collect::<Vec<_>>())
-            .into_any_element()]
+
+        for (project_idx, project) in projects.iter().enumerate() {
+            let path = project.path.as_str();
+            let lead_ws = self.lead_for(path, cx).and_then(|l| l.workstream_id);
+            let ordered = tree(path, all, lead_ws.as_deref());
+            let collapsed = self.state.collapsed_projects.contains(path);
+            keys.push(format!("proj:{path}:{collapsed}"));
+            rows.push(SidebarRow::ProjectHeader {
+                project_idx,
+                count: ordered.len(),
+                collapsed,
+            });
+            if !collapsed {
+                let mut child_counts: HashMap<&str, usize> = HashMap::new();
+                for (_, w) in &ordered {
+                    if let Some(p) = w.item.parent_workstream_id.as_deref() {
+                        *child_counts.entry(p).or_default() += 1;
+                    }
+                }
+                let hidden_parent = |w: &WorkstreamView| {
+                    let mut p = w
+                        .item
+                        .parent_workstream_id
+                        .as_deref()
+                        .filter(|p| lead_ws.as_deref() != Some(*p));
+                    let mut seen = vec![w.item.id.as_str()];
+                    while let Some(id) = p {
+                        if self.state.collapsed_parents.contains(id) {
+                            return true;
+                        }
+                        if seen.contains(&id) {
+                            return false;
+                        }
+                        seen.push(id);
+                        p = ws_by_id
+                            .get(id)
+                            .and_then(|&idx| all[idx].item.parent_workstream_id.as_deref())
+                            .filter(|p| lead_ws.as_deref() != Some(*p));
+                    }
+                    false
+                };
+                for (depth, w) in &ordered {
+                    if hidden_parent(w) {
+                        continue;
+                    }
+                    if let Some(&ws_idx) = ws_by_id.get(w.item.id.as_str()) {
+                        let children = child_counts.get(w.item.id.as_str()).copied().unwrap_or(0);
+                        keys.push(format!("ws:{}:{depth}", w.item.id));
+                        rows.push(SidebarRow::Workstream {
+                            ws_idx,
+                            depth: *depth,
+                            children,
+                        });
+                    }
+                }
+            }
+            keys.push(format!("gap:{path}"));
+            rows.push(SidebarRow::ProjectGap);
+        }
+        (rows, keys)
     }
 
-    fn render_project(
+    fn render_sidebar_row(
+        &mut self,
+        row: &SidebarRow,
+        projects: &[ProjectView],
+        all: &[WorkstreamView],
+        nav: &Entity<Navigation>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        match *row {
+            SidebarRow::PinsHeader { collapsed } => {
+                let header = div()
+                    .id("pins-header")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.0))
+                    .px(zpx(8.0))
+                    .py(zpx(4.0))
+                    .rounded(zpx(6.0))
+                    .cursor_pointer()
+                    .typed(Type::Label)
+                    .text_color(t.ink_dim)
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.pins_collapsed = !this.state.pins_collapsed;
+                        this.save();
+                        cx.notify();
+                    }))
+                    .child(icon(
+                        if collapsed {
+                            Key::ChevronRight
+                        } else {
+                            Key::ChevronDown
+                        },
+                        Size::Xs,
+                    ))
+                    .child(icon(Key::Pin, Size::Xs))
+                    .child("PINNED");
+                if collapsed {
+                    div()
+                        .mb(zpx(4.0))
+                        .pb(zpx(6.0))
+                        .border_b_1()
+                        .border_color(t.edge.opacity(0.6))
+                        .child(header)
+                        .into_any_element()
+                } else {
+                    header.into_any_element()
+                }
+            }
+            SidebarRow::Pinned {
+                ws_idx,
+                project_idx,
+                last,
+            } => {
+                let Some(w) = all.get(ws_idx) else {
+                    return div().into_any_element();
+                };
+                let project = project_idx.and_then(|i| projects.get(i));
+                let picture = self.avatar_of(project, cx);
+                let project_name = project.map(|p| p.mapped_name.clone()).unwrap_or_default();
+                let id = w.item.id.clone();
+                let active = self.route.item() == Some(id.as_str());
+                let dot = self.row_dot(&id, format!("pins-dot:{id}"), &t, cx);
+                let key = format!("pins:{id}");
+                let el = tracked(
+                    key.clone(),
+                    div()
+                        .id(SharedString::from(key))
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .px(zpx(8.0))
+                        .py(zpx(6.0))
+                        .rounded(zpx(8.0))
+                        .cursor_pointer()
+                        .typed(Type::Body)
+                        .when_else(
+                            active,
+                            |el| el.bg(t.accent.opacity(0.15)).text_color(t.ink),
+                            |el| el.text_color(t.ink_dim),
+                        )
+                        .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_workstream(&id, cx)))
+                        .child(dot)
+                        .child(avatar(
+                            &project_name,
+                            picture,
+                            16.0,
+                            4.0,
+                            "pin",
+                            &w.item.id,
+                            t,
+                        ))
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(zpx(96.0))
+                                .truncate()
+                                .text_color(t.ink_dim.opacity(0.7))
+                                .child(project_name),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(t.ink_dim.opacity(0.7))
+                                .child(icon(Key::ChevronRight, Size::Xs)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(w.item.title.clone()),
+                        )
+                        .children(git_chip_view(t, w)),
+                );
+                if last {
+                    div()
+                        .mb(zpx(4.0))
+                        .pb(zpx(6.0))
+                        .border_b_1()
+                        .border_color(t.edge.opacity(0.6))
+                        .child(el)
+                        .into_any_element()
+                } else {
+                    el.into_any_element()
+                }
+            }
+            SidebarRow::ProjectHeader {
+                project_idx,
+                count,
+                collapsed,
+            } => {
+                let Some(project) = projects.get(project_idx) else {
+                    return div().into_any_element();
+                };
+                self.render_project_header(project, count, collapsed, nav.clone(), cx)
+            }
+            SidebarRow::Workstream {
+                ws_idx,
+                depth,
+                children,
+            } => {
+                let Some(w) = all.get(ws_idx) else {
+                    return div().into_any_element();
+                };
+                self.render_workstream_row(depth, w, children, nav.clone(), cx)
+            }
+            SidebarRow::ProjectGap => div().h(zpx(2.0)).into_any_element(),
+        }
+    }
+
+    fn render_project_header(
         &mut self,
         project: &ProjectView,
-        all: &[WorkstreamView],
+        count: usize,
+        collapsed: bool,
         nav: gpui::Entity<Navigation>,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> AnyElement {
         let t = tokens(cx);
         let path = project.path.clone();
         let picture = self.avatar_of(Some(project), cx);
-        let lead_ws = self.lead_for(&path, cx).and_then(|l| l.workstream_id);
-        let rows = tree(&path, all, lead_ws.as_deref());
-        let collapsed = self.state.collapsed_projects.contains(&path);
         let current =
             self.route.project_path() == Some(path.as_str()) && self.route.item().is_none();
-        let key = format!("projects:{path}");
+        let key: SharedString = format!("projects:{path}").into();
         let toggle = {
             let path = path.clone();
             cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
@@ -644,7 +864,7 @@ impl Navigation {
         let menu_path = path.clone();
         let row_group = SharedString::from(format!("project-row:{path}"));
         let add_id = SharedString::from(format!("projects-new:{path}"));
-        let head = head_frame(SharedString::from(key.clone()))
+        let head = head_frame(key.clone())
             .group(row_group.clone())
             .typed(Type::Body)
             .when_else(
@@ -682,7 +902,7 @@ impl Navigation {
                     .justify_center()
                     .text_color(t.ink_dim)
                     .hover(move |s| s.text_color(t.ink))
-                    .when(!rows.is_empty(), |el| {
+                    .when(count > 0, |el| {
                         el.on_click(toggle).child(icon(
                             if collapsed {
                                 Key::ChevronRight
@@ -736,7 +956,7 @@ impl Navigation {
                     .tabular()
                     .text_color(t.ink_dim.opacity(0.6))
                     .group_hover(row_group.clone(), |s| s.invisible())
-                    .child(rows.len().to_string()),
+                    .child(count.to_string()),
             )
             .child(tracked(
                 add_id.clone(),
@@ -805,51 +1025,14 @@ impl Navigation {
                         ),
                     )
             });
-        // The project's `mb-0.5` falls after its workstreams.
-        let gap = || div().h(zpx(2.0)).into_any_element();
-        let mut out = vec![tracked(key, head).into_any_element()];
-        if collapsed {
-            out.push(gap());
-            return out;
-        }
-        let hidden_parent = |w: &WorkstreamView, state: &crate::state::HostState| {
-            let mut p = w
-                .item
-                .parent_workstream_id
-                .clone()
-                .filter(|p| lead_ws.as_ref() != Some(p));
-            let mut seen = vec![w.item.id.clone()];
-            while let Some(id) = p {
-                if state.collapsed_parents.contains(&id) {
-                    return true;
-                }
-                if seen.contains(&id) {
-                    return false;
-                }
-                seen.push(id.clone());
-                p = all
-                    .iter()
-                    .find(|o| o.item.id == id)
-                    .and_then(|o| o.item.parent_workstream_id.clone())
-                    .filter(|p| lead_ws.as_ref() != Some(p));
-            }
-            false
-        };
-        for (depth, w) in &rows {
-            if hidden_parent(w, &self.state) {
-                continue;
-            }
-            out.push(self.render_workstream_row(*depth, w, &rows, nav.clone(), cx));
-        }
-        out.push(gap());
-        out
+        tracked(key.clone(), anchor(key, head, cx)).into_any_element()
     }
 
     fn render_workstream_row(
         &mut self,
         depth: usize,
         w: &WorkstreamView,
-        rows: &[(usize, &WorkstreamView)],
+        children: usize,
         nav: gpui::Entity<Navigation>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -857,10 +1040,6 @@ impl Navigation {
         let id = w.item.id.clone();
         let key = format!("workstreams:{id}");
         let active = self.route.item() == Some(id.as_str());
-        let children = rows
-            .iter()
-            .filter(|(_, c)| c.item.parent_workstream_id.as_deref() == Some(id.as_str()))
-            .count();
         let collapsed = self.state.collapsed_parents.contains(&id);
         let pinned = self.state.pins.contains(&id);
         let archiving = self.archiving.contains(&id);
@@ -1113,50 +1292,263 @@ pub fn pr_items(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
 
     use super::*;
-    use gpui::{canvas, point, px, size, Pixels, Render};
+    use gpui::{point, px, size, AppContext as _, Entity, Render};
+    use hyprlayer_client::client::RpcClient;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+    use hyprlayer_ui::track::Tracker;
+    use serde_json::json;
 
-    struct Panel(Rc<Cell<Pixels>>);
+    use crate::connection::Connection;
+    use crate::events::Topic;
+    use crate::io::Io;
+    use crate::query::{fetch, Query};
+    use crate::services::Services;
 
-    impl Render for Panel {
+    struct EmptyRoot;
+    impl Render for EmptyRoot {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let seen = self.0.clone();
             div()
-                .id("rows")
-                .size_full()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .child(
-                    head_frame("head".into())
-                        .child(div().py(px(8.)).child("producer"))
-                        .child(
-                            canvas(
-                                move |bounds, _, _| seen.set(bounds.size.height),
-                                |_, _: (), _, _| {},
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                )
-                .children((0..30).map(|_| div().relative().child(div().h(px(36.)))))
         }
+    }
+
+    struct ProjectsHost(Entity<Navigation>);
+    impl Render for ProjectsHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let panel = self.0.update(cx, |n, cx| n.render_panel(240., cx));
+            div().size_full().flex().child(panel)
+        }
+    }
+
+    fn sample_project(path: &str, name: &str) -> ProjectView {
+        serde_json::from_value(json!({
+            "path": path,
+            "mapped_name": name,
+            "thoughts_project": name,
+            "profile": null,
+            "backend_kind": "git",
+            "exists_on_disk": true,
+            "origin_url": null,
+            "source": "disk",
+        }))
+        .expect("project view json")
+    }
+
+    fn sample_workstreams(project_path: &str, n: usize) -> Vec<WorkstreamView> {
+        (0..n)
+            .map(|i| {
+                serde_json::from_value(json!({
+                    "item": {
+                        "id": format!("ws-{i:03}"),
+                        "projectPath": project_path,
+                        "title": format!("Workstream {i}"),
+                        "slug": format!("workstream-{i:03}"),
+                        "branch": format!("feat/ws-{i:03}"),
+                        "worktreePath": format!("/tmp/wt/{i:03}"),
+                        "baseBranch": "main",
+                        "worktreeMode": "isolated",
+                        "stage": "implement",
+                        "status": "active",
+                        "prNumber": null,
+                        "createdAt": 1_760_000_000_000.0,
+                        "updatedAt": 1_760_000_000_000.0,
+                        "archivedAt": null,
+                    },
+                    "git": {
+                        "exists": true,
+                        "branch": format!("feat/ws-{i:03}"),
+                        "dirty": 0,
+                        "additions": 0,
+                        "deletions": 0,
+                        "untracked": 0,
+                        "base": { "ahead": 0, "behind": 0 },
+                        "upstream": null,
+                        "unpushed": 0,
+                        "thoughts": "ok",
+                        "unreadable": null,
+                    },
+                    "seed": null,
+                    "setup_refused": null,
+                }))
+                .expect("workstream view json")
+            })
+            .collect()
+    }
+
+    fn setup_sidebar(
+        projects_data: Vec<ProjectView>,
+        workstreams_data: Vec<WorkstreamView>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<Navigation>,
+        Entity<ProjectsHost>,
+        &mut gpui::VisualTestContext,
+    ) {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hl-projects-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config =
+            crate::config::Config::new("test".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let (_, vcx) = cx.add_window_view(|_, _| EmptyRoot);
+        let (nav, host) = vcx.update(|_, cx| {
+            let host_id = config.target.profile_id();
+            let store = crate::state::ClientState::load(&paths.config, &host_id, io.clone());
+            let updates = {
+                let (cfg, memory, io) = (config.updates.clone(), store.updates(), io.clone());
+                cx.new(|cx| crate::update::Updates::new(cfg, &paths, memory, io, cx))
+            };
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let bootstrap = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::Bootstrap],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(
+                    hyprlayer_core::runtime::projects::BootstrapResult {
+                        config: hyprlayer_core::runtime::projects::ConfigSummary::Ready {
+                            path: "/tmp/config.json".into(),
+                            user: "tester".into(),
+                            backend_kind: "git".into(),
+                            configured: true,
+                        },
+                        projects: projects_data,
+                        binaries: Vec::new(),
+                        settings: hyprlayer_core::settings::AppSettings::default(),
+                        default_repos_root: "/tmp".into(),
+                    },
+                    cx,
+                );
+                q
+            });
+            let workstreams = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::Workstreams],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_all_workstreams().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(workstreams_data, cx);
+                q
+            });
+            let sessions = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::ActiveSessions],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(Vec::new(), cx);
+                q
+            });
+            let ptys = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::PtyAgents],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(Vec::new(), cx);
+                q
+            });
+            let settings = cx.new(|cx| {
+                crate::features::settings::store::Settings::new(
+                    bootstrap.clone(),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let services = Services::new(
+                connection.clone(),
+                io.clone(),
+                bootstrap,
+                workstreams.clone(),
+                sessions.clone(),
+                ptys,
+                settings,
+            );
+            let nav =
+                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
+            let host = cx.new(|_| ProjectsHost(nav.clone()));
+            (nav, host)
+        });
+        (nav, host, vcx)
     }
 
     #[gpui::test]
     fn a_project_header_keeps_its_height_when_the_rows_overflow(cx: &mut gpui::TestAppContext) {
-        let height = Rc::new(Cell::new(px(-1.)));
-        let (panel, cx) = cx.add_window_view(|_, _| Panel(height.clone()));
-        cx.draw(point(px(0.), px(0.)), size(px(240.), px(200.)), |_, _| {
-            div().size_full().child(panel)
-        });
-        assert!(
-            height.get() >= px(16.),
-            "the header collapsed to {:?}",
-            height.get()
+        let project_path = "/tmp/producer";
+        let (_nav, host, cx) = setup_sidebar(
+            vec![sample_project(project_path, "producer")],
+            sample_workstreams(project_path, 30),
+            cx,
         );
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), size(px(240.), px(200.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        let bounds = cx
+            .update(|_, cx| Tracker::find(cx, "projects:/tmp/producer"))
+            .expect("project header must be tracked in the virtualized sidebar");
+        assert!(
+            bounds.size.height >= px(16.),
+            "the header collapsed to {:?}",
+            bounds.size.height
+        );
+    }
+
+    #[gpui::test]
+    fn projects_list_virtualizes_500_sidebar_rows(cx: &mut gpui::TestAppContext) {
+        let project_path = "/tmp/producer";
+        let (nav, host, cx) = setup_sidebar(
+            vec![sample_project(project_path, "producer")],
+            sample_workstreams(project_path, 500),
+            cx,
+        );
+        cx.update(|_, cx| Tracker::clear(cx));
+        nav.update(cx, |n, _| n.projects_list.built_rows.set(0));
+        cx.draw(point(px(0.), px(0.)), size(px(240.), px(600.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+
+        let built = nav.read_with(cx, |n, _| n.projects_list.built_rows.get());
+        assert!(
+            built > 0 && built < 40,
+            "expected only visible + overdraw rows for 500 sidebar rows, got {built}"
+        );
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "projects:/tmp/producer").is_some());
+            assert!(Tracker::find(cx, "workstreams:ws-000").is_some());
+            assert!(Tracker::find(cx, "workstreams:ws-499").is_none());
+        });
     }
 }

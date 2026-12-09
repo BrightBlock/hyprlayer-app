@@ -545,7 +545,8 @@ impl Navigation {
         if codex && self.controls.codex.is_none() {
             self.controls.codex = Some(catalog::codex_probe(&self.connection, &self.io, cx));
         }
-        let opencode = (self.settings.read(cx).last())
+        let opencode = self
+            .app_settings(cx)
             .is_some_and(|s| !s.providers.opencode.selected_models.is_empty());
         if opencode && self.controls.opencode.is_none() {
             self.controls.opencode =
@@ -583,8 +584,9 @@ impl Navigation {
             entry: t.model().and_then(|m| m.read(cx).entry()),
             stage,
         };
+        let settings = self.app_settings(cx);
         let sources = Sources {
-            settings: self.settings.read(cx).last(),
+            settings: settings.as_ref(),
             claude: &claude,
             codex,
             opencode,
@@ -618,7 +620,8 @@ impl Navigation {
         let codex = (self.controls.codex.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |p| p.models.as_slice());
-        let providers = self.settings.read(cx).last().map(|s| &s.providers);
+        let settings = self.app_settings(cx);
+        let providers = settings.as_ref().map(|s| &s.providers);
         let catalogs = pty::Catalogs {
             claude: &claude,
             visible: providers.and_then(|p| p.claude.visible_models.as_deref()),

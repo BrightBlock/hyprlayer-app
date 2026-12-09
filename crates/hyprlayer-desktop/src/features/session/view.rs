@@ -140,7 +140,7 @@ impl SessionView {
                     ComposerEvent::ShowAsk(item) => this
                         .transcript
                         .update(cx, |t, cx| t.scroll_to_item(item, cx)),
-                    ComposerEvent::Started(_)
+                    ComposerEvent::Started(..)
                     | ComposerEvent::DismissNudge
                     | ComposerEvent::ClearAndResume
                     | ComposerEvent::Goal(_)
@@ -152,7 +152,16 @@ impl SessionView {
                     | ComposerEvent::Mode(_) => {}
                 },
             ),
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            {
+                let mut last_rev = model.read(cx).structural_rev();
+                cx.observe(&model, move |_, model, cx| {
+                    let rev = model.read(cx).structural_rev();
+                    if rev != last_rev {
+                        last_rev = rev;
+                        cx.notify();
+                    }
+                })
+            },
         ];
         subscriptions.extend(card_events);
         Self {

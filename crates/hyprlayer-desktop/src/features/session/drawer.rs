@@ -127,18 +127,22 @@ fn busy(session: &Session) -> bool {
 pub type History = Query<String, Vec<Session>>;
 
 pub fn history(workstream: String, cx: &mut App) -> Option<Entity<History>> {
+    if let Some(services) = cx.try_global::<crate::services::Services>().cloned() {
+        return Some(services.workstream_sessions(&workstream, cx));
+    }
     let (connection, io) = cx
         .try_global::<Sources>()
         .map(|s| (s.connection.clone(), s.io.clone()))?;
     Some(cx.new(|cx| {
         Query::new(
-            workstream,
+            workstream.clone(),
             &[Topic::Sessions, Topic::ActiveSessions],
             fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await }),
             connection,
             io,
             cx,
         )
+        .with_scope(crate::events::for_workstream(workstream))
     }))
 }
 
@@ -221,9 +225,16 @@ impl Drawer {
     }
 
     pub fn follow(&mut self, model: Option<Entity<SessionModel>>, cx: &mut Context<Self>) {
-        self._model = model
-            .as_ref()
-            .map(|m| cx.observe(m, |this, _, cx| this.refresh(cx)));
+        self._model = model.as_ref().map(|m| {
+            let mut last_rev = m.read(cx).structural_rev();
+            cx.observe(m, move |this, m, cx| {
+                let rev = m.read(cx).structural_rev();
+                if rev != last_rev {
+                    last_rev = rev;
+                    this.refresh(cx);
+                }
+            })
+        });
         self.lead = None;
         self.harness = None;
         self.model = model;
@@ -312,7 +323,14 @@ impl Drawer {
                 continue;
             }
             if let Some(model) = live::restore(child, cx) {
-                let follow = cx.observe(&model, |this, _, cx| this.refresh(cx));
+                let mut last_rev = model.read(cx).structural_rev();
+                let follow = cx.observe(&model, move |this, m, cx| {
+                    let rev = m.read(cx).structural_rev();
+                    if rev != last_rev {
+                        last_rev = rev;
+                        this.refresh(cx);
+                    }
+                });
                 self.spawned.insert(child.id.clone(), (model, follow));
             }
         }

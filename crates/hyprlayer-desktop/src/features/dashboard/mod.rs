@@ -123,7 +123,7 @@ pub struct Dashboard {
     /// The open Discover dialog, for the dump.
     discover: Option<WeakEntity<Discover>>,
     _nav: Option<Subscription>,
-    _tick: Task<()>,
+    _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,18 +137,20 @@ pub fn new(
     connection: &Entity<Connection>,
     io: &Io,
     settings: &Entity<Settings>,
+    ptys: &Entity<Query<(), Vec<PtyAgent>>>,
     cx: &mut Context<Navigation>,
 ) -> Entity<Dashboard> {
     let nav = cx.weak_entity();
     let bootstrap = settings.read(cx).bootstrap.clone();
-    let (connection, io) = (connection.clone(), io.clone());
-    cx.new(|cx| Dashboard::new(nav, bootstrap, connection, io, cx))
+    let (connection, io, ptys) = (connection.clone(), io.clone(), ptys.clone());
+    cx.new(|cx| Dashboard::new(nav, bootstrap, ptys, connection, io, cx))
 }
 
 impl Dashboard {
     fn new(
         nav: WeakEntity<Navigation>,
         bootstrap: Entity<Query<(), BootstrapResult>>,
+        ptys: Entity<Query<(), Vec<PtyAgent>>>,
         connection: Entity<Connection>,
         io: Io,
         cx: &mut Context<Self>,
@@ -166,10 +168,6 @@ impl Dashboard {
             cx.new(|cx| Query::new((), &[Topic::Docs], read, connection, io, cx))
         };
         let recents = cx.new(|cx| Recents::new(connection.clone(), io.clone(), cx));
-        let ptys = {
-            let read = fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await });
-            cx.new(|cx| Query::new((), &[Topic::PtyAgents], read, connection, io, cx))
-        };
         let subscriptions = vec![
             cx.observe(&bootstrap, |this, _, cx| {
                 this.show_graph(cx);
@@ -190,18 +188,7 @@ impl Dashboard {
             let nav = nav.clone();
             cx.new(|cx| KnowledgeGraph::new(nav, cx))
         };
-        let tick = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(SLOW_NOW).await;
-            let ticked = this.update(cx, |this, cx| {
-                this.now = now_ms();
-                this.ticks += 1;
-                cx.notify();
-            });
-            if ticked.is_err() {
-                return;
-            }
-        });
-        Self {
+        let mut this = Self {
             nav,
             bootstrap,
             docs,
@@ -221,16 +208,41 @@ impl Dashboard {
             recents,
             discover: None,
             _nav: None,
-            _tick: tick,
+            _tick: None,
             _subscriptions: subscriptions,
+        };
+        this.sync_tick(true, cx);
+        this
+    }
+
+    fn sync_tick(&mut self, on_home: bool, cx: &mut Context<Self>) {
+        if !on_home {
+            self._tick = None;
+            return;
         }
+        if self._tick.is_some() {
+            return;
+        }
+        self._tick = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(SLOW_NOW).await;
+            let ticked = this.update(cx, |this, cx| {
+                this.now = now_ms();
+                this.ticks += 1;
+                cx.notify();
+            });
+            if ticked.is_err() {
+                return;
+            }
+        }));
     }
 
     /// Observes every open session's model, re-picking only when what a card shows changes.
     fn follow(&mut self, nav: &Entity<Navigation>, cx: &mut Context<Self>) {
         if self._nav.is_none() {
             self._nav = Some(cx.observe(nav, |this, nav, cx| {
-                this.away |= nav.read(cx).route != Route::Home;
+                let on_home = nav.read(cx).route == Route::Home;
+                this.away |= !on_home;
+                this.sync_tick(on_home, cx);
             }));
         }
         let models = open_models(nav.read(cx), cx);
@@ -299,14 +311,6 @@ fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
 pub(crate) fn ptys<'a>(nav: &Navigation, cx: &'a App) -> &'a [PtyAgent] {
     let query = &nav.dashboard.read(cx).ptys;
     query.read(cx).last().map_or(&[][..], Vec::as_slice)
-}
-
-/// The list `ptys` reads, for a view that folds it to follow.
-pub(crate) fn ptys_query(
-    dashboard: &Entity<Dashboard>,
-    cx: &App,
-) -> Entity<Query<(), Vec<PtyAgent>>> {
-    dashboard.read(cx).ptys.clone()
 }
 
 /// The open entries' picks, each classified with its registry row's goal brief.

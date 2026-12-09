@@ -4,7 +4,7 @@
 use gpui::Focusable as _;
 use gpui_component::Sizable as _;
 use hyprlayer_ui::scale::zpx;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -61,6 +61,9 @@ pub struct HostList {
     /// `(label, destination)` as edited; the file it was read from, to notice outside writes.
     draft: Vec<Row>,
     sent: HostsFile,
+    /// Writes this list has sent whose `Hosts::save` has not settled yet, so their notify does not
+    /// look like an outside edit and wipe an open editor.
+    pending_saves: VecDeque<HostsFile>,
     editing: HashMap<usize, Editor>,
     adding: Option<Editor>,
     menu_for: Option<usize>,
@@ -81,7 +84,7 @@ impl HostList {
         let sent = hosts.read(cx).file.clone();
         cx.observe(&hosts, |this, hosts, cx| {
             let file = hosts.read(cx).file.clone();
-            if file != this.sent {
+            if file != this.sent && !this.pending_saves.contains(&file) {
                 this.draft = rows(&file);
                 this.sent = file;
                 this.editing.clear();
@@ -92,6 +95,7 @@ impl HostList {
         Self {
             draft: rows(&sent),
             sent,
+            pending_saves: VecDeque::new(),
             hosts,
             editing: HashMap::new(),
             adding: None,
@@ -120,16 +124,29 @@ impl HostList {
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {
+        if !self.hosts.read(cx).is_loaded() {
+            return;
+        }
         let Some(file) = self.build(&self.draft, self.active().as_deref()) else {
             return;
         };
-        if file == self.sent {
+        if self.pending_saves.back().unwrap_or(&self.sent) == &file {
             return;
         }
         // Only a write that landed is what the list now shows; a failed one keeps the draft.
-        if self.hosts.update(cx, |h, cx| h.save(file.clone(), cx)) {
-            self.sent = file;
-        }
+        self.pending_saves.push_back(file.clone());
+        let save = self.hosts.update(cx, |h, cx| h.save(file.clone(), cx));
+        cx.spawn(async move |this, cx| {
+            let ok = save.await;
+            let _ = this.update(cx, |this, cx| {
+                this.pending_saves.pop_front();
+                if ok {
+                    this.sent = file;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn editor(

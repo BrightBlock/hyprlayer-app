@@ -95,7 +95,7 @@ enum Msg {
     Event(u64, RuntimeEvent),
     Missed(u64),
     Ended(u64),
-    ReconnectDue,
+    ReconnectDue(u64),
 }
 
 pub struct Connection {
@@ -113,6 +113,10 @@ pub struct Connection {
     /// A user's retry pressed while another attempt ran.
     retry_queued: bool,
     pacer: Option<JoinHandle<()>>,
+    /// Bumped whenever a pacer is cancelled or replaced so queued ticks from older pacers are dropped.
+    pacer_gen: u64,
+    /// Next index in `RECONNECT_DELAYS`; only advances once a failed attempt schedules the next retry.
+    pacer_step: usize,
     terminal: TerminalTheme,
     transcript_sync: bool,
     connects: u64,
@@ -142,6 +146,8 @@ impl Connection {
             signed_in_after_launch: false,
             retry_queued: false,
             pacer: None,
+            pacer_gen: 0,
+            pacer_step: 0,
             terminal,
             transcript_sync: false,
             connects: 0,
@@ -238,6 +244,7 @@ impl Connection {
         if self.attempting || self.client.is_some() {
             return;
         }
+        self.stop_pacer();
         self.attempting = true;
         self.generation += 1;
         cx.notify();
@@ -301,11 +308,16 @@ impl Connection {
         self.io.handle().spawn(async move {
             if flipped {
                 let overlay = [colorfgbg(terminal.dark)].into();
-                if let Err(e) = client.set_env_overlay(overlay).await {
+                let (overlay_res, ()) = tokio::join!(
+                    client.set_env_overlay(overlay),
+                    send_theme(&client, terminal)
+                );
+                if let Err(e) = overlay_res {
                     log::warn!("could not send the colour scheme: {}", e.message);
                 }
+            } else {
+                send_theme(&client, terminal).await;
             }
-            send_theme(&client, terminal).await;
         });
         cx.notify();
     }
@@ -332,6 +344,7 @@ impl Connection {
                 self.retry_queued = false;
                 self.halted = None;
                 self.stop_pacer();
+                self.pacer_step = 0;
                 self.client = Some(client);
                 self.transcript_sync = transcript_sync;
                 self.connects += 1;
@@ -353,25 +366,29 @@ impl Connection {
                     Status::Lost { .. } => Status::Lost { error: Some(error) },
                     _ => Status::Blocked { title, error },
                 };
-                match halt {
-                    Some(halt) => {
-                        log::error!(
-                            "stopped retrying ({halt:?}): only the user can clear this failure"
-                        );
-                        self.halted = Some(halt);
-                        self.stop_pacer();
-                    }
-                    None if self.pacer.is_none() => self.start_pacer(),
-                    None => {}
+                if let Some(halt) = halt {
+                    log::error!(
+                        "stopped retrying ({halt:?}): only the user can clear this failure"
+                    );
+                    self.halted = Some(halt);
+                    self.stop_pacer();
+                    self.pacer_step = 0;
                 }
-                match (std::mem::take(&mut self.retry_queued), launch_sign_in) {
-                    (true, _) => self.retry(cx),
+                let immediate = match (std::mem::take(&mut self.retry_queued), launch_sign_in) {
+                    (true, _) => {
+                        self.retry(cx);
+                        true
+                    }
                     // The launch could not ask for anything; now the window can (`signInAfterLaunch`).
                     (false, true) => {
                         self.signed_in_after_launch = true;
                         self.attempt(true, cx);
+                        true
                     }
-                    (false, false) => {}
+                    (false, false) => false,
+                };
+                if !immediate && self.halted.is_none() {
+                    self.schedule_pacer();
                 }
                 cx.notify();
             }
@@ -388,11 +405,15 @@ impl Connection {
                 self.client = None;
                 self.halted = None;
                 self.status = Status::Lost { error: None };
-                self.start_pacer();
+                self.pacer_step = 0;
+                self.schedule_pacer();
                 cx.emit(Notice::Lost);
                 cx.notify();
             }
-            Msg::ReconnectDue => self.connect(cx),
+            Msg::ReconnectDue(pacer_gen) if pacer_gen == self.pacer_gen => {
+                self.pacer = None;
+                self.connect(cx);
+            }
             _ => {}
         }
     }
@@ -402,25 +423,31 @@ impl Connection {
     }
 
     fn stop_pacer(&mut self) {
+        self.pacer_gen = self.pacer_gen.wrapping_add(1);
         if let Some(pacer) = self.pacer.take() {
             pacer.abort();
         }
     }
 
-    /// Restarts the schedule from its first step; at most one runs.
-    fn start_pacer(&mut self) {
+    /// Schedules the next single retry step; does not advance while an attempt is in flight.
+    fn schedule_pacer(&mut self) {
         self.stop_pacer();
+        let pacer_gen = self.pacer_gen;
+        let delay = reconnect_delay(self.pacer_step);
+        self.pacer_step = self.pacer_step.saturating_add(1);
         let tx = self.tx.clone();
         self.pacer = Some(self.io.handle().spawn(async move {
-            for attempt in 0.. {
-                let delay = RECONNECT_DELAYS.get(attempt).copied();
-                tokio::time::sleep(delay.unwrap_or(RECONNECT_STEADY)).await;
-                if tx.send(Msg::ReconnectDue).is_err() {
-                    return;
-                }
-            }
+            tokio::time::sleep(delay).await;
+            let _ = tx.send(Msg::ReconnectDue(pacer_gen));
         }));
     }
+}
+
+fn reconnect_delay(step: usize) -> Duration {
+    RECONNECT_DELAYS
+        .get(step)
+        .copied()
+        .unwrap_or(RECONNECT_STEADY)
 }
 
 /// One relay per client, retiring with it: `take_events` is one-shot per connection.
@@ -454,34 +481,37 @@ async fn attach(
     config: &Config,
     terminal: TerminalTheme,
 ) -> Result<bool, UiError> {
-    // The handshake passed but the first request did not: a build this app cannot talk to.
-    if let Err(e) = client.worktree_root().await {
-        if e.code == "server_disconnected" {
-            return Err(supervisor::incompatible_server_error().into());
-        }
-        log::warn!("could not fetch the worktree root: {}", e.message);
-    }
     let overlay = env_overlay(&config.target, terminal.dark);
     log::info!(
         "sending the server {}",
         overlay.keys().cloned().collect::<Vec<_>>().join(", ")
     );
-    if let Err(e) = client.set_env_overlay(overlay).await {
-        log::warn!("could not send the environment overlay: {}", e.message);
-    }
-    send_theme(client, terminal).await;
     let identity = &config.identity;
-    let announced = client
-        .announce_client(
+    let capabilities: Vec<String> = TARGETED_EVENTS
+        .into_iter()
+        .chain([REVISIONS_IN_STREAM])
+        .map(str::to_string)
+        .collect();
+    let (root, overlay_res, (), announced) = tokio::join!(
+        client.worktree_root(),
+        client.set_env_overlay(overlay),
+        send_theme(client, terminal),
+        client.announce_client(
             identity.client_id.clone(),
             identity.device.clone(),
-            TARGETED_EVENTS
-                .into_iter()
-                .chain([REVISIONS_IN_STREAM])
-                .map(str::to_string)
-                .collect(),
-        )
-        .await;
+            capabilities,
+        ),
+    );
+    // The handshake passed but the first request did not: a build this app cannot talk to.
+    if let Err(e) = root {
+        if e.code == "server_disconnected" {
+            return Err(supervisor::incompatible_server_error().into());
+        }
+        log::warn!("could not fetch the worktree root: {}", e.message);
+    }
+    if let Err(e) = overlay_res {
+        log::warn!("could not send the environment overlay: {}", e.message);
+    }
     Ok(match announced {
         Ok(announced) => {
             let on = announced.features.iter().any(|f| f == TRANSCRIPT_SYNC);
@@ -507,5 +537,144 @@ async fn send_theme(client: &RpcClient, theme: TerminalTheme) {
     // server-compat: gated on screen_frames
     if let Err(e) = client.terminal_theme(theme).await {
         log::warn!("could not send the terminal theme: {}", e.message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme::Mode;
+
+    use super::*;
+    use crate::appearance::{self, ThemeMode};
+
+    fn test_connection() -> (std::path::PathBuf, TestAppContext, gpui::Entity<Connection>) {
+        let dir = std::env::temp_dir().join(format!(
+            "hyprlayer-conn-pacer-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new(
+            "ai.brightblock.hyprlayer.unit".into(),
+            paths,
+            Some(Target::LocalProfile(dir.join("absent"))),
+        )
+        .expect("prepare test profile");
+        let io = Io::start();
+        let mut cx = TestAppContext::single();
+        let terminal = appearance::look(ThemeMode::Dark, Mode::Dark, None).terminal;
+        let conn = cx.new(|cx| Connection::new(config, io, terminal, cx));
+        (dir, cx, conn)
+    }
+
+    #[test]
+    fn pacer_does_not_advance_while_attempt_is_in_flight() {
+        let (dir, mut cx, conn) = test_connection();
+
+        conn.update(&mut cx, |c, cx| {
+            // Simulate a connect attempt in flight (e.g., slow SSH handshake).
+            c.attempting = true;
+            c.generation = 1;
+            let pacer_gen = c.pacer_gen;
+            // Even if a ReconnectDue arrives while attempting, pacer_step must stay at 0.
+            c.handle(Msg::ReconnectDue(pacer_gen), cx);
+            assert_eq!(c.pacer_step, 0);
+            assert!(c.pacer.is_none());
+
+            // Once the attempt fails, step 0 (1s) is scheduled and step advances to 1.
+            c.handle(
+                Msg::Failed {
+                    generation: 1,
+                    title: "offline".into(),
+                    error: UiError {
+                        code: "remote_unreachable".into(),
+                        message: "offline".into(),
+                        remedy: None,
+                    },
+                },
+                cx,
+            );
+            assert_eq!(c.pacer_step, 1);
+            assert!(c.pacer.is_some());
+
+            // Next attempt cancels the pending timer and does not advance step until it fails.
+            c.attempting = true;
+            c.stop_pacer();
+            assert_eq!(c.pacer_step, 1);
+            assert_eq!(reconnect_delay(0), Duration::from_secs(1));
+            assert_eq!(reconnect_delay(1), Duration::from_secs(2));
+            assert_eq!(reconnect_delay(2), Duration::from_secs(5));
+            assert_eq!(reconnect_delay(3), Duration::from_secs(15));
+            assert_eq!(reconnect_delay(4), Duration::from_secs(30));
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_retry_clears_halt_from_failing_attempt() {
+        let (dir, mut cx, conn) = test_connection();
+
+        conn.update(&mut cx, |c, cx| {
+            c.attempting = true;
+            c.generation = 1;
+            c.retry(cx);
+            assert!(c.retry_queued);
+
+            c.handle(
+                Msg::Failed {
+                    generation: 1,
+                    title: "sign in cancelled".into(),
+                    error: UiError {
+                        code: "remote_sign_in_cancelled".into(),
+                        message: "cancelled".into(),
+                        remedy: None,
+                    },
+                },
+                cx,
+            );
+
+            assert!(c.halted.is_none(), "queued retry must clear the halt");
+            assert!(c.attempting, "queued retry must start a fresh attempt");
+            assert_eq!(c.generation, 2);
+            assert!(c.pacer.is_none());
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_reconnect_due_is_ignored_and_does_not_start_second_chain() {
+        let (dir, mut cx, conn) = test_connection();
+
+        conn.update(&mut cx, |c, cx| {
+            c.schedule_pacer();
+            let stale_gen = c.pacer_gen;
+            assert!(c.pacer.is_some());
+
+            // Cancelling and rescheduling (or stopping) invalidates stale_gen.
+            c.schedule_pacer();
+            let current_gen = c.pacer_gen;
+            assert_ne!(stale_gen, current_gen);
+
+            // Stale tick must leave the active pacer untouched and not start an attempt.
+            c.handle(Msg::ReconnectDue(stale_gen), cx);
+            assert!(c.pacer.is_some());
+            assert!(!c.attempting);
+            assert_eq!(c.generation, 0);
+
+            // Even after stop_pacer, the stale tick must not start a retry chain.
+            c.stop_pacer();
+            c.handle(Msg::ReconnectDue(current_gen), cx);
+            assert!(!c.attempting);
+            assert_eq!(c.generation, 0);
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

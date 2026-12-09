@@ -7,8 +7,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
     deferred, div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
@@ -141,7 +142,6 @@ pub struct LibraryPage {
     counts: Option<(Option<String>, Filters, CountQuery)>,
     /// Unscoped and unfiltered: whether the library is empty at all.
     totals: CountQuery,
-    config: Entity<Query<(), ConfigSummary>>,
     pub(super) search_input: Entity<InputState>,
     pub(super) picker_input: Entity<InputState>,
     pub(super) tag_input: Entity<InputState>,
@@ -149,10 +149,17 @@ pub struct LibraryPage {
     pub popup: Popup,
     pub picker_active: usize,
     pub menu: Option<RowMenu>,
-    pub(super) scroll: ScrollHandle,
+    pub(super) list_state: ListState,
+    pub(super) list_view: Entity<super::list::LibraryListView>,
+    pub(super) list_entries: Vec<super::list::ListEntry>,
+    pub(super) list_keys: Vec<String>,
     pub(super) anchors: Anchors,
     /// Each painted row's id and its child index in the scroller.
     pub(super) row_slots: Vec<(String, usize)>,
+    #[cfg(test)]
+    pub(super) built_rows: std::rc::Rc<std::cell::Cell<usize>>,
+    #[cfg(test)]
+    pub(super) test_result: Option<QueryResult>,
     pub(super) list_focus: FocusHandle,
     pub(super) nav_scroll: ScrollHandle,
     /// Whether the nav and the list overflowed last frame, so their scrollbar takes width.
@@ -166,6 +173,7 @@ pub struct LibraryPage {
     pub sync: Entity<ThoughtsSync>,
     /// An arrival's auto-sync check, run once the sync follows this visit's project, not the last.
     pub(super) revisit: bool,
+    search_debounce: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -196,7 +204,7 @@ impl LibraryPage {
             cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let q = input.read(cx).value().to_string();
-                    this.update(cx, |s| s.q = q);
+                    this.update_debounced(cx, |s| s.q = q);
                 }
             }),
             cx.subscribe(&picker_input, |this, _, event: &InputEvent, cx| {
@@ -208,7 +216,7 @@ impl LibraryPage {
             cx.subscribe(&tag_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let tag = input.read(cx).value().to_string();
-                    this.update(cx, |s| s.filters.tag = (!tag.is_empty()).then_some(tag));
+                    this.update_debounced(cx, |s| s.filters.tag = (!tag.is_empty()).then_some(tag));
                 }
             }),
         ];
@@ -224,12 +232,42 @@ impl LibraryPage {
             fetch(|c: Arc<RpcClient>, (p, f): CountKey| async move { c.count_docs(p, f).await }),
             cx,
         );
-        let config = query(
-            (),
-            &[Topic::Bootstrap],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await.map(|b| b.config) }),
-            cx,
-        );
+        let bootstrap_sub = cx
+            .try_global::<crate::services::Services>()
+            .map(|s| s.bootstrap.clone())
+            .map(|b| cx.observe(&b, |_, _, cx| cx.notify()));
+        let list_state = ListState::new(0, ListAlignment::Top, gpui::px(200.0))
+            .with_uniform_item_height(gpui::px(88.0));
+        {
+            let weak = cx.weak_entity();
+            let metrics = list_state.clone();
+            list_state.set_scroll_handler(move |event, _, cx| {
+                // `gpui::List` passes pre-scroll `visible_range`, so widen the fast gate and
+                // check the post-scroll pixel distance once the borrow drops.
+                if event.count > 0 && event.visible_range.end + 12 >= event.count {
+                    let weak = weak.clone();
+                    let metrics = metrics.clone();
+                    cx.defer(move |cx| {
+                        let (max, offset) = (
+                            metrics.max_offset_for_scrollbar().y,
+                            metrics.scroll_px_offset_for_scrollbar().y,
+                        );
+                        if max <= gpui::px(0.5) || f32::from(max + offset) < 200.0 {
+                            let _ = weak.update(cx, |this, cx| {
+                                if this.has_more(cx) && !this.loading(cx) {
+                                    this.next_page(cx);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+        }
+        let list_view = {
+            let page = cx.weak_entity();
+            let state = list_state.clone();
+            cx.new(|_| super::list::LibraryListView::new(page, state))
+        };
         Self {
             nav,
             search: Search::default(),
@@ -244,7 +282,6 @@ impl LibraryPage {
             stale: None,
             counts: None,
             totals,
-            config,
             search_input,
             picker_input,
             tag_input,
@@ -252,9 +289,16 @@ impl LibraryPage {
             popup: Popup::None,
             picker_active: 0,
             menu: None,
-            scroll: ScrollHandle::new(),
+            list_state,
+            list_view,
+            list_entries: Vec::new(),
+            list_keys: Vec::new(),
             anchors: Anchors::default(),
             row_slots: Vec::new(),
+            #[cfg(test)]
+            built_rows: std::rc::Rc::default(),
+            #[cfg(test)]
+            test_result: None,
             list_focus: cx.focus_handle(),
             nav_scroll: ScrollHandle::new(),
             gutters: [false; 2],
@@ -263,7 +307,12 @@ impl LibraryPage {
             memory,
             sync: cx.new(|_| ThoughtsSync::new()),
             revisit: false,
-            _subscriptions: subscriptions.into_iter().chain([refocus]).collect(),
+            search_debounce: None,
+            _subscriptions: subscriptions
+                .into_iter()
+                .chain([refocus])
+                .chain(bootstrap_sub)
+                .collect(),
         }
     }
 
@@ -289,6 +338,7 @@ impl LibraryPage {
             .update(cx, |s, cx| s.set_value(q, window, cx));
         self.tag_input
             .update(cx, |s, cx| s.set_value(tag, window, cx));
+        self.search_debounce = None;
         self.pages = 1;
         self.sync(cx);
         // Arriving runs inside the shell's render, so it neither prompts nor saves the memory it read.
@@ -579,6 +629,19 @@ impl LibraryPage {
 
     /// Changes the search, re-keys the reads, and remembers it as `useLibraryScope` does.
     pub fn update(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Search)) {
+        self.apply_search(false, cx, change);
+    }
+
+    fn update_debounced(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Search)) {
+        self.apply_search(true, cx, change);
+    }
+
+    fn apply_search(
+        &mut self,
+        debounce: bool,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Search),
+    ) {
         let before = self.search.clone();
         change(&mut self.search);
         if self.search == before {
@@ -600,7 +663,7 @@ impl LibraryPage {
             });
         }
         self.pages = 1;
-        self.scroll.set_offset(Point::default());
+        self.list_state.scroll_to(ListOffset::default());
         let search = self.search.clone();
         if let Some(project) = &search.project {
             self.memory.last_project = Some(project.clone());
@@ -609,8 +672,22 @@ impl LibraryPage {
                 .insert(project.clone(), search.clone());
         }
         self.memory.last_search = Some(search);
-        self.persist(cx);
-        self.sync(cx);
+        if debounce {
+            const SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+            self.search_debounce = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.search_debounce = None;
+                    this.persist(cx);
+                    this.sync(cx);
+                });
+            }));
+            cx.notify();
+        } else {
+            self.search_debounce = None;
+            self.persist(cx);
+            self.sync(cx);
+        }
     }
 
     /// The shell sets `last_project` on a project visit too, so only a scope here moves it.
@@ -680,8 +757,10 @@ impl LibraryPage {
         let weak = cx.weak_entity();
         move |over, cx| {
             let _ = weak.update(cx, |this, cx| {
-                this.gutters[which] = over;
-                cx.notify();
+                if this.gutters[which] != over {
+                    this.gutters[which] = over;
+                    cx.notify();
+                }
             });
         }
     }
@@ -693,8 +772,17 @@ impl LibraryPage {
 
     /// The list's last read, or the one before it while the new key loads.
     pub fn result<'a>(&'a self, cx: &'a App) -> Option<&'a QueryResult> {
+        #[cfg(test)]
+        if let Some(result) = &self.test_result {
+            return Some(result);
+        }
         let current = self.list.as_ref().and_then(|(_, _, q)| q.read(cx).last());
         current.or_else(|| self.stale.as_ref().and_then(|q| q.read(cx).last()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn pages(&self) -> u32 {
+        self.pages
     }
 
     pub(super) fn loading(&self, cx: &App) -> bool {
@@ -716,7 +804,7 @@ impl LibraryPage {
     pub(super) fn projects(&self, cx: &App) -> Vec<ProjectView> {
         self.nav
             .upgrade()
-            .and_then(|n| n.read(cx).projects.read(cx).last().cloned())
+            .and_then(|n| n.read(cx).projects(cx).map(<[_]>::to_vec))
             .unwrap_or_default()
     }
 
@@ -748,7 +836,10 @@ impl LibraryPage {
 
     /// Assumed configured until the bootstrap lands, so "Set up thoughts" never flashes.
     pub(super) fn configured(&self, cx: &App) -> bool {
-        match self.config.read(cx).last() {
+        let config = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.bootstrap.read(cx).last().map(|b| &b.config));
+        match config {
             None => true,
             Some(ConfigSummary::Ready { configured, .. }) => *configured,
             Some(_) => false,

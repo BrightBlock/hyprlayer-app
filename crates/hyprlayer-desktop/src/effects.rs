@@ -317,8 +317,8 @@ fn sound() -> Result<(), String> {
     Ok(())
 }
 
-/// Reaped on its own thread, so a finished child leaves no zombie. `open -a` with a missing app
-/// starts and then exits non-zero, so the exit is logged too.
+/// Spawns synchronously so ENOENT reaches callers, then reaps on a dedicated thread so long-lived
+/// children neither leave zombies nor pin GPUI's background-executor pool.
 fn spawn(what: &str, mut command: Command) -> Result<(), String> {
     let mut child = command.spawn().map_err(|e| format!("{what} failed: {e}"))?;
     let what = what.to_string();
@@ -328,4 +328,19 @@ fn spawn(what: &str, mut command: Command) -> Result<(), String> {
         Err(e) => log::warn!("{what} failed: {e}"),
     }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_reports_missing_binary_synchronously() {
+        let err = spawn(
+            "opening file in missing app",
+            Command::new("/nonexistent/hyprlayer-missing-binary-for-test"),
+        )
+        .expect_err("missing binary must return an error to the caller");
+        assert!(err.contains("opening file in missing app failed"));
+    }
 }
