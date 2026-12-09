@@ -7,8 +7,8 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
-    AgentCaller, AgentSignal, AgentStatusReport, PermissionMode, PtyAgent, PtyAgentState,
-    RuntimeEvent, UiRequest,
+    AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionMode, PtyAgent,
+    PtyAgentState, PtyAgentStatus, RuntimeEvent, UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -180,6 +180,12 @@ impl PtyAgents {
     /// Before shutdown kills the PTYs: their exits keep their rows, and every queued write lands.
     pub(crate) fn server_stopping(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        {
+            let mut entries = lock(&self.entries);
+            for entry in entries.values_mut() {
+                self.save(entry);
+            }
+        }
         self.store.flush();
     }
 
@@ -274,6 +280,10 @@ impl PtyAgents {
                 title: row.title.clone(),
                 working: row.working,
                 turn_done: false,
+                last_reply: row.last_reply.clone(),
+                last_reply_stale: row.last_reply_stale,
+                status: Some(persisted_status(&row.status)),
+                pending_tasks: row.pending_tasks.clone(),
             };
             self.store.send(StoreOp::Upsert(Box::new(row)));
             saved
@@ -343,27 +353,43 @@ impl PtyAgents {
 
     /// Hooked agents, and unhooked ones an agent spawned so a desktop can still adopt them.
     pub fn list(&self, workstream_id: Option<&str>) -> Vec<PtyAgent> {
+        let now = Instant::now();
         lock(&self.entries)
             .values()
             .filter(|e| e.agent.hooked || e.agent.spawned_by.is_some())
             .filter(|e| workstream_id.is_none_or(|ws| e.agent.workstream_id == ws))
-            .map(|e| e.agent.clone())
+            .map(|e| {
+                let mut agent = e.agent.clone();
+                if e.prompt_owed_until.is_some_and(|until| now < until)
+                    && agent.last_reply.is_some()
+                {
+                    agent.last_reply_stale = true;
+                }
+                agent
+            })
             .collect()
     }
 
     pub(crate) fn snapshot(&self, terminal_id: &str) -> Option<PtySnapshot> {
-        lock(&self.entries).get(terminal_id).map(|e| PtySnapshot {
-            agent: e.agent.clone(),
-            signals: e.signals,
-            prompt_owed: e
+        lock(&self.entries).get(terminal_id).map(|e| {
+            let prompt_owed = e
                 .prompt_owed_until
-                .is_some_and(|until| Instant::now() < until),
-            asks: e.asks.iter().map(|(tool, _)| tool.clone()).collect(),
-            session: e.session.clone(),
-            screen: e.screen.clone(),
-            input: e.input.clone(),
-            remote: e.remote.clone(),
-            mode_held: e.mode_held,
+                .is_some_and(|until| Instant::now() < until);
+            let mut agent = e.agent.clone();
+            if prompt_owed && agent.last_reply.is_some() {
+                agent.last_reply_stale = true;
+            }
+            PtySnapshot {
+                agent,
+                signals: e.signals,
+                prompt_owed,
+                asks: e.asks.iter().map(|(tool, _)| tool.clone()).collect(),
+                session: e.session.clone(),
+                screen: e.screen.clone(),
+                input: e.input.clone(),
+                remote: e.remote.clone(),
+                mode_held: e.mode_held,
+            }
         })
     }
 
@@ -682,14 +708,17 @@ impl PtyAgents {
                 entry.agent.provider_session_id = Some(session_id);
                 entry.session_id_captured = false;
             }
+            let keep_persisted = is_agy || entry.agent.state == PtyAgentState::Starting;
             let status = &mut entry.agent.status;
-            if !is_agy || report.model.is_some() {
+            if !keep_persisted || report.model.is_some() {
                 status.model = report.model;
             }
-            if !is_agy || report.effort.is_some() {
+            if !keep_persisted || report.effort.is_some() {
                 status.effort = report.effort;
             }
-            status.context = report.context;
+            if !keep_persisted || report.context.is_some() {
+                status.context = report.context;
+            }
             if let Some(mode) = mode {
                 status.permission_mode = Some(mode.to_string());
             } else if let Some(reported_mode) = report.permission_mode {
@@ -926,21 +955,23 @@ impl PtyAgents {
         if mid_turn(entry.agent.state) {
             entry.nudge_owed = false;
         }
-        let Some(next) = next_saved(saved, &entry.agent, entry.nudge_owed) else {
+        let Some(next) = next_saved(saved, &entry.agent, &[], entry.nudge_owed) else {
             return;
         };
-        let sync = PtyAgentSync {
-            provider_session_id: next.provider_session_id.clone(),
-            title: next.title.clone(),
-            working: next.working,
-            turn_done: next.turn_done,
-        };
+        let sync = next.clone();
         entry.saved = Some(PtyAgentSync {
             turn_done: false,
             ..next
         });
         self.store
             .send(StoreOp::Sync(entry.agent.terminal_id.clone(), sync));
+    }
+}
+
+fn persisted_status(status: &PtyAgentStatus) -> PtyAgentStatus {
+    PtyAgentStatus {
+        controllable: false,
+        ..status.clone()
     }
 }
 
@@ -955,11 +986,30 @@ fn mid_turn(state: PtyAgentState) -> bool {
 
 /// The row a change leaves, or `None` when it leaves it as it was. A launch or a server's kill
 /// says nothing about the turn, and an owed nudge keeps a resumed agent working until it lands.
-fn next_saved(saved: &PtyAgentSync, agent: &PtyAgent, nudge_owed: bool) -> Option<PtyAgentSync> {
-    let working = match agent.state {
-        PtyAgentState::Starting | PtyAgentState::Exited => saved.working,
-        PtyAgentState::Idle => nudge_owed && saved.working,
-        _ => true,
+fn next_saved(
+    saved: &PtyAgentSync,
+    agent: &PtyAgent,
+    pending_tasks: &[AgentTask],
+    nudge_owed: bool,
+) -> Option<PtyAgentSync> {
+    let (working, tasks) = match agent.state {
+        PtyAgentState::Starting | PtyAgentState::Exited => {
+            (saved.working, saved.pending_tasks.clone())
+        }
+        PtyAgentState::Idle if nudge_owed => (saved.working, saved.pending_tasks.clone()),
+        PtyAgentState::Idle => (false, pending_tasks.to_vec()),
+        _ => (true, pending_tasks.to_vec()),
+    };
+    let active_before = saved.active();
+    let active_after = working || !tasks.is_empty();
+    let status = Some(persisted_status(&agent.status));
+    let last_reply = agent
+        .last_reply
+        .clone()
+        .or_else(|| saved.last_reply.clone());
+    let last_reply_stale = match agent.state {
+        PtyAgentState::Starting | PtyAgentState::Exited => saved.last_reply_stale,
+        _ => agent.last_reply_stale && last_reply.is_some(),
     };
     let next = PtyAgentSync {
         provider_session_id: agent
@@ -968,11 +1018,19 @@ fn next_saved(saved: &PtyAgentSync, agent: &PtyAgent, nudge_owed: bool) -> Optio
             .or_else(|| saved.provider_session_id.clone()),
         title: agent.title.clone().or_else(|| saved.title.clone()),
         working,
-        turn_done: saved.working && !working,
+        turn_done: active_before && !active_after,
+        last_reply,
+        last_reply_stale,
+        status,
+        pending_tasks: tasks,
     };
     let unchanged = next.provider_session_id == saved.provider_session_id
         && next.title == saved.title
-        && next.working == saved.working;
+        && next.working == saved.working
+        && next.last_reply == saved.last_reply
+        && next.last_reply_stale == saved.last_reply_stale
+        && next.status == saved.status
+        && next.pending_tasks == saved.pending_tasks;
     (!unchanged).then_some(next)
 }
 
@@ -1090,6 +1148,17 @@ fn fold(
             || agent.provider_session_id.is_none()
             || *session_id_captured
         {
+            if signal.event == "SessionStart"
+                && !*session_id_captured
+                && agent
+                    .provider_session_id
+                    .as_deref()
+                    .is_some_and(|prev| prev != id)
+            {
+                agent.last_reply = None;
+                agent.last_reply_stale = false;
+                agent.status.context = None;
+            }
             agent.provider_session_id = Some(id.clone());
             *session_id_captured = false;
         }
@@ -1107,9 +1176,11 @@ fn fold(
         "UserPromptSubmit" => {
             agent.state = PtyAgentState::Working;
             agent.activity = None;
+            agent.last_reply_stale = agent.last_reply.is_some();
         }
         "PreToolUse" if signal.tool_name.as_deref() == Some("AskUserQuestion") => {
             agent.state = PtyAgentState::AwaitingQuestion;
+            agent.last_reply_stale = agent.last_reply.is_some();
             asks.extend(tool());
         }
         // A parallel or subagent tool's hooks don't answer the ask on screen; its own result does.
@@ -1126,9 +1197,11 @@ fn fold(
         "PreToolUse" | "PostToolUse" => {
             agent.state = PtyAgentState::Working;
             agent.activity = tool_activity();
+            agent.last_reply_stale = agent.last_reply.is_some();
         }
         "PermissionRequest" => {
             agent.state = PtyAgentState::AwaitingPermission;
+            agent.last_reply_stale = agent.last_reply.is_some();
             match tool() {
                 None => asks.clear(),
                 Some(key) => {
@@ -1144,7 +1217,10 @@ fn fold(
         }
         "Notification" if was_asking => {}
         "Notification" => match signal.notification_type.as_deref() {
-            Some("permission_prompt") => agent.state = PtyAgentState::AwaitingPermission,
+            Some("permission_prompt") => {
+                agent.state = PtyAgentState::AwaitingPermission;
+                agent.last_reply_stale = agent.last_reply.is_some();
+            }
             Some("idle_prompt") => agent.state = PtyAgentState::Idle,
             _ => {}
         },
@@ -1152,6 +1228,7 @@ fn fold(
             agent.state = PtyAgentState::Idle;
             if let Some(reply) = &signal.last_assistant_message {
                 agent.last_reply = Some(truncate_last_reply(reply, LAST_REPLY_BYTES));
+                agent.last_reply_stale = false;
             }
         }
         "Interrupt" => agent.state = PtyAgentState::Idle,
@@ -1312,6 +1389,7 @@ mod tests {
             provider_session_id: Some("p1".into()),
             activity: None,
             last_reply: None,
+            last_reply_stale: false,
             spawned_by: None,
             hooked: true,
             title: None,
@@ -1325,16 +1403,21 @@ mod tests {
             title: None,
             working,
             turn_done: false,
+            last_reply: None,
+            last_reply_stale: false,
+            status: Some(Default::default()),
+            pending_tasks: Vec::new(),
         }
     }
 
     #[test]
     fn a_turn_starting_marks_the_row_working() {
-        let next = next_saved(&saved(false), &agent(PtyAgentState::Working), false).unwrap();
+        let next = next_saved(&saved(false), &agent(PtyAgentState::Working), &[], false).unwrap();
         assert!(next.working && !next.turn_done);
         let asking = next_saved(
             &saved(false),
             &agent(PtyAgentState::AwaitingQuestion),
+            &[],
             false,
         );
         assert!(asking.unwrap().working);
@@ -1342,27 +1425,27 @@ mod tests {
 
     #[test]
     fn a_turn_ending_clears_working_and_counts_as_done() {
-        let next = next_saved(&saved(true), &agent(PtyAgentState::Idle), false).unwrap();
+        let next = next_saved(&saved(true), &agent(PtyAgentState::Idle), &[], false).unwrap();
         assert!(!next.working && next.turn_done);
     }
 
     #[test]
     fn the_servers_kill_and_a_relaunch_leave_the_turn_state() {
         for state in [PtyAgentState::Exited, PtyAgentState::Starting] {
-            assert_eq!(next_saved(&saved(true), &agent(state), false), None);
-            assert_eq!(next_saved(&saved(false), &agent(state), false), None);
+            assert_eq!(next_saved(&saved(true), &agent(state), &[], false), None);
+            assert_eq!(next_saved(&saved(false), &agent(state), &[], false), None);
         }
     }
 
     #[test]
     fn a_resumed_agent_stays_working_until_its_nudge_starts_a_turn() {
         assert_eq!(
-            next_saved(&saved(true), &agent(PtyAgentState::Idle), true),
+            next_saved(&saved(true), &agent(PtyAgentState::Idle), &[], true),
             None
         );
         // An idle agent resumed by hand owes nothing, and an owed nudge never makes one working.
         assert_eq!(
-            next_saved(&saved(false), &agent(PtyAgentState::Idle), true),
+            next_saved(&saved(false), &agent(PtyAgentState::Idle), &[], true),
             None
         );
     }
@@ -1372,7 +1455,7 @@ mod tests {
         let mut titled = agent(PtyAgentState::Idle);
         titled.title = Some("Fix the build".into());
         titled.provider_session_id = Some("p2".into());
-        let next = next_saved(&saved(false), &titled, false).unwrap();
+        let next = next_saved(&saved(false), &titled, &[], false).unwrap();
         assert_eq!(next.title.as_deref(), Some("Fix the build"));
         assert_eq!(next.provider_session_id.as_deref(), Some("p2"));
         assert!(!next.working && !next.turn_done);
@@ -1524,5 +1607,80 @@ mod tests {
         let cut = truncate_last_reply(&blob, LAST_REPLY_BYTES);
         assert!(cut.len() <= LAST_REPLY_BYTES);
         assert!(cut.ends_with(&format!("\n…(truncated, {} bytes total)", blob.len())));
+    }
+
+    #[test]
+    fn last_reply_stale_marks_earlier_turn_replies_while_a_new_turn_runs() {
+        let mut agy = agent(PtyAgentState::Idle);
+        let mut asks = Vec::new();
+        let mut captured = false;
+
+        // First turn finishes with a reply -> fresh.
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "Stop".into(),
+                last_assistant_message: Some("DONE".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("DONE"));
+        assert!(!agy.last_reply_stale);
+
+        // Next turn starts -> old reply stays visible, marked stale.
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("DONE"));
+        assert!(agy.last_reply_stale);
+
+        // Permission prompt during turn 2 keeps it stale.
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "PermissionRequest".into(),
+                tool_name: Some("Bash".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("DONE"));
+        assert!(agy.last_reply_stale);
+
+        // Interrupting without a new reply leaves the earlier reply marked stale.
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "Interrupt".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("DONE"));
+        assert!(agy.last_reply_stale);
+
+        // Turn 3 finishes with a new reply -> fresh again.
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "Stop".into(),
+                last_assistant_message: Some("Turn 3 complete".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.last_reply.as_deref(), Some("Turn 3 complete"));
+        assert!(!agy.last_reply_stale);
     }
 }

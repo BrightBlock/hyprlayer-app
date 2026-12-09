@@ -387,6 +387,12 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX idx_lead_handoffs_from ON lead_handoffs(from_session);
     ",
+    "
+    ALTER TABLE pty_agents ADD COLUMN last_reply TEXT;
+    ALTER TABLE pty_agents ADD COLUMN last_reply_stale INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE pty_agents ADD COLUMN status TEXT;
+    ALTER TABLE pty_agents ADD COLUMN pending_tasks TEXT NOT NULL DEFAULT '[]';
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

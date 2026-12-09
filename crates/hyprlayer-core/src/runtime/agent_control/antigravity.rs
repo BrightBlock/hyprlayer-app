@@ -323,6 +323,16 @@ fn open_full_transcript_reader(compact_path: &Path) -> Option<Box<dyn std::io::R
 /// (or a directory of ordered `.jsonl` chunks). Falls back to the matching line in `transcript_full`
 /// (joined across chunk files if chunked) when `content` was truncated.
 pub fn last_reply_from_transcript(path: &Path) -> Option<String> {
+    read_reply_from_transcript(path, true)
+}
+
+/// Reads the most recent assistant reply anywhere in an Antigravity transcript, even when a
+/// subsequent `USER_INPUT` has not produced a reply yet (used to rebuild `lastReply` on load).
+pub fn latest_reply_from_transcript(path: &Path) -> Option<String> {
+    read_reply_from_transcript(path, false)
+}
+
+fn read_reply_from_transcript(path: &Path, reset_on_user_input: bool) -> Option<String> {
     let reader = open_jsonl_reader(path)?;
     let mut last: Option<(usize, String, bool)> = None;
     for (idx, line) in std::io::BufReader::new(reader)
@@ -334,7 +344,7 @@ pub fn last_reply_from_transcript(path: &Path) -> Option<String> {
             continue;
         };
         let kind = v.get("type").and_then(serde_json::Value::as_str);
-        if kind == Some("USER_INPUT") {
+        if reset_on_user_input && kind == Some("USER_INPUT") {
             last = None;
             continue;
         }

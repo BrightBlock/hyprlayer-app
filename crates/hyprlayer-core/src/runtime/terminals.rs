@@ -587,9 +587,9 @@ impl TerminalService<'_> {
         let nudge_owed = takes_nudge || resume_of.as_ref().is_some_and(|row| row.working);
         let tracked = hooked || screen_read;
         let record = tracked.then(|| match resume_of {
-            Some(row) => PtyAgentRow {
+            Some(ref row) => PtyAgentRow {
                 launch: launch_settings,
-                ..row
+                ..row.clone()
             },
             None => PtyAgentRow {
                 terminal_id: terminal_id.clone(),
@@ -603,6 +603,10 @@ impl TerminalService<'_> {
                 title: None,
                 working: takes_nudge,
                 resumes: 0,
+                last_reply: None,
+                last_reply_stale: false,
+                status: Default::default(),
+                pending_tasks: Vec::new(),
             },
         });
         if let Some(lineage) = req.lineage {
@@ -610,19 +614,27 @@ impl TerminalService<'_> {
                 .agent_links
                 .link(&terminal_id, lineage.parent, lineage.depth);
         }
-        // Seed Antigravity's mode from the launch flags; live Shift+Tab changes arrive via statusLine.
-        let status = PtyAgentStatus {
-            permission_mode: screen_read.then(|| {
-                if launched_bypass {
-                    permission_mode_flag(PermissionMode::BypassPermissions).to_string()
-                } else {
-                    launched_permission_mode.unwrap_or_else(|| {
-                        permission_mode_flag(PermissionMode::Default).to_string()
-                    })
-                }
-            }),
-            ..Default::default()
-        };
+        // Seed status, title, and last_reply from a resumed row; fall back to launch flags for agy mode.
+        let mut status = resume_of
+            .as_ref()
+            .map(|row| PtyAgentStatus {
+                controllable: false,
+                ..row.status.clone()
+            })
+            .unwrap_or_default();
+        if status.permission_mode.is_none() && screen_read {
+            status.permission_mode = Some(if launched_bypass {
+                permission_mode_flag(PermissionMode::BypassPermissions).to_string()
+            } else {
+                launched_permission_mode
+                    .unwrap_or_else(|| permission_mode_flag(PermissionMode::Default).to_string())
+            });
+        }
+        let last_reply = resume_of.as_ref().and_then(|row| row.last_reply.clone());
+        let last_reply_stale = resume_of
+            .as_ref()
+            .is_some_and(|row| last_reply.is_some() && (row.last_reply_stale || row.working));
+        let title = resume_of.as_ref().and_then(|row| row.title.clone());
         self.runtime.pty_agents.register(PtyLaunchEntry {
             agent: PtyAgent {
                 terminal_id: terminal_id.clone(),
@@ -631,10 +643,11 @@ impl TerminalService<'_> {
                 state: PtyAgentState::Starting,
                 provider_session_id: provider_session_id.clone(),
                 activity: None,
-                last_reply: None,
+                last_reply,
+                last_reply_stale,
                 spawned_by,
                 hooked: hooked || screen_read,
-                title: None,
+                title,
                 status,
             },
             session: pty.clone(),
@@ -1250,15 +1263,22 @@ fn mint_codex_blocking(command: &str, worktree: &Path, path: &str) -> Option<Str
 }
 
 /// Only the worktree's own project key counts: `claude --resume` looks nowhere else.
-fn claude_session_exists(config_dir: &Path, worktree: Option<&str>, session_id: &str) -> bool {
+pub(crate) fn claude_session_path(
+    config_dir: &Path,
+    worktree: Option<&str>,
+    session_id: &str,
+) -> Option<PathBuf> {
     use crate::claude::memory::{canonical, project_key};
-    worktree.is_some_and(|worktree| {
-        config_dir
-            .join("projects")
-            .join(project_key(&canonical(Path::new(worktree))))
-            .join(format!("{session_id}.jsonl"))
-            .exists()
-    })
+    let worktree = worktree?;
+    let path = config_dir
+        .join("projects")
+        .join(project_key(&canonical(Path::new(worktree))))
+        .join(format!("{session_id}.jsonl"));
+    path.exists().then_some(path)
+}
+
+fn claude_session_exists(config_dir: &Path, worktree: Option<&str>, session_id: &str) -> bool {
+    claude_session_path(config_dir, worktree, session_id).is_some()
 }
 
 fn codex_rollout_exists(home: &Path, session_id: &str) -> bool {

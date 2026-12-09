@@ -1,23 +1,29 @@
 //! PTY agents a server stop cut off, resumed in place: the same terminal id, workstream, title,
 //! spawner and launch settings, on `--resume` of their own conversation.
 
+use std::io::BufRead;
+use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use hyprlayer_models::{
-    PermissionMode, PtyAgent, PtyAgentState, PtyLaunchSession, RuntimeEvent, UiRequest,
-    WorkstreamStatus,
+    PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus, PtyLaunchSession, RuntimeEvent,
+    UiRequest, WorkstreamStatus,
 };
 use tokio::time::Instant;
 
+use super::antigravity;
 use super::links::AgentLinks;
 use super::notices::fenced;
+use super::pty_agents::{truncate_last_reply, ANTIGRAVITY_ENGINE, CLAUDE_ENGINE, LAST_REPLY_BYTES};
 use super::spawn::{SPAWN_COLS, SPAWN_ROWS};
 use super::{blocking, denied, AgentControlService};
 use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::runtime::goals::OVERLAY_WAIT;
-use crate::runtime::terminals::{LaunchAgentRequest, PtyLineage, SessionExistsRequest};
+use crate::runtime::terminals::{
+    claude_session_path, LaunchAgentRequest, PtyLineage, SessionExistsRequest,
+};
 use crate::runtime::HyprlayerRuntime;
 use crate::store::{Db, PtyAgentRow, PtyAgentSync};
 use crate::terminal::{text, PtySession};
@@ -252,8 +258,24 @@ impl AgentControlService<'_> {
             .provider_session_id
             .clone()
             .filter(|_| resume || row.engine_id == "claude-code");
+        let last_reply = if !resume {
+            None
+        } else if row.last_reply.is_some() {
+            row.last_reply.clone()
+        } else {
+            self.resolved_last_reply(&row).await
+        };
+        let mut status = row.status.clone();
+        if !resume {
+            status.context = None;
+        }
+        let last_reply_stale =
+            resume && last_reply.is_some() && (row.last_reply_stale || row.working);
         let row = PtyAgentRow {
             provider_session_id: session_id.clone(),
+            last_reply,
+            last_reply_stale,
+            status,
             ..row
         };
         let terminal_id = row.terminal_id.as_str();
@@ -369,28 +391,86 @@ impl AgentControlService<'_> {
     /// Stored agents that aren't running, as the list verbs show one: exited.
     pub async fn list_stopped_pty_agents(&self) -> Result<Vec<PtyAgent>> {
         let (agents, db) = (self.runtime.pty_agents.clone(), self.runtime.db.clone());
+        let home = self.runtime.environment.home_dir.clone();
+        let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
         let rows = blocking(move || {
             agents.flush_store();
-            db.pty_agents()
+            let rows = db.pty_agents()?;
+            let mut stopped = Vec::new();
+            for row in rows {
+                if agents.snapshot(&row.terminal_id).is_some() {
+                    continue;
+                }
+                let last_reply = match row.last_reply.clone() {
+                    Some(reply) => Some(reply),
+                    None => row.provider_session_id.as_deref().and_then(|sid| {
+                        let worktree = db
+                            .get_workstream(&row.workstream_id)
+                            .ok()
+                            .flatten()
+                            .map(|ws| ws.worktree_path);
+                        rebuild_last_reply(
+                            &home,
+                            &claude_config_dir,
+                            worktree.as_deref(),
+                            &row.engine_id,
+                            sid,
+                        )
+                    }),
+                };
+                let last_reply_stale =
+                    last_reply.is_some() && (row.last_reply_stale || row.working);
+                stopped.push(PtyAgent {
+                    terminal_id: row.terminal_id,
+                    workstream_id: row.workstream_id,
+                    engine_id: row.engine_id,
+                    state: PtyAgentState::Exited,
+                    provider_session_id: row.provider_session_id,
+                    activity: None,
+                    last_reply,
+                    last_reply_stale,
+                    spawned_by: row.spawned_by,
+                    hooked: true,
+                    title: row.title,
+                    status: PtyAgentStatus {
+                        controllable: false,
+                        ..row.status
+                    },
+                });
+            }
+            Ok(stopped)
         })
         .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|row| self.runtime.pty_agents.snapshot(&row.terminal_id).is_none())
-            .map(|row| PtyAgent {
-                terminal_id: row.terminal_id,
-                workstream_id: row.workstream_id,
-                engine_id: row.engine_id,
-                state: PtyAgentState::Exited,
-                provider_session_id: row.provider_session_id,
-                activity: None,
-                last_reply: None,
-                spawned_by: row.spawned_by,
-                hooked: true,
-                title: row.title,
-                status: Default::default(),
-            })
-            .collect())
+        Ok(rows)
+    }
+
+    pub(crate) async fn resolved_last_reply(&self, row: &PtyAgentRow) -> Option<String> {
+        if let Some(reply) = &row.last_reply {
+            return Some(reply.clone());
+        }
+        let sid = row.provider_session_id.clone()?;
+        let home = self.runtime.environment.home_dir.clone();
+        let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
+        let db = self.runtime.db.clone();
+        let ws_id = row.workstream_id.clone();
+        let engine_id = row.engine_id.clone();
+        blocking(move || {
+            let worktree = db
+                .get_workstream(&ws_id)
+                .ok()
+                .flatten()
+                .map(|ws| ws.worktree_path);
+            Ok(rebuild_last_reply(
+                &home,
+                &claude_config_dir,
+                worktree.as_deref(),
+                &engine_id,
+                &sid,
+            ))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Leaves it exited, says why to its spawner and the desktops, and stops retrying it.
@@ -411,6 +491,74 @@ impl AgentControlService<'_> {
             tracing::warn!("terminal {}: may be retried: {e}", row.terminal_id);
         }
     }
+}
+
+/// Rebuilds a capped `lastReply` from the harness transcript on disk when the store holds none.
+pub(crate) fn rebuild_last_reply(
+    home: &Path,
+    claude_config_dir: &Path,
+    worktree: Option<&str>,
+    engine_id: &str,
+    session_id: &str,
+) -> Option<String> {
+    match engine_id {
+        ANTIGRAVITY_ENGINE => {
+            let path = antigravity::brain_transcript_path(home, session_id);
+            antigravity::latest_reply_from_transcript(&path)
+                .map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES))
+        }
+        CLAUDE_ENGINE => {
+            let path = claude_session_path(claude_config_dir, worktree, session_id)?;
+            claude_last_reply_from_transcript(&path)
+        }
+        _ => None,
+    }
+}
+
+/// Reads the latest non-empty top-level assistant text from a Claude Code session `.jsonl`.
+pub(crate) fn claude_last_reply_from_transcript(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut last: Option<String> = None;
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf).ok()? == 0 {
+            break;
+        }
+        if memchr::memmem::find(&buf, b"\"assistant\"").is_none() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&buf) else {
+            continue;
+        };
+        if v.get("isSidechain").and_then(serde_json::Value::as_bool) == Some(true)
+            || v.get("type").and_then(serde_json::Value::as_str) != Some("assistant")
+        {
+            continue;
+        }
+        let text = match v.get("message").and_then(|m| m.get("content")) {
+            Some(serde_json::Value::String(s)) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+            Some(serde_json::Value::Array(blocks)) => {
+                let parts: Vec<&str> = blocks
+                    .iter()
+                    .filter(|b| b.get("type").and_then(serde_json::Value::as_str) == Some("text"))
+                    .filter_map(|b| b.get("text").and_then(serde_json::Value::as_str))
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
+            _ => None,
+        };
+        if let Some(text) = text {
+            last = Some(text);
+        }
+    }
+    last.map(|reply| truncate_last_reply(&reply, LAST_REPLY_BYTES))
 }
 
 /// `printed` is what the terminal showed last, if that says why.
@@ -586,6 +734,10 @@ mod tests {
             title: None,
             working,
             resumes: 0,
+            last_reply: None,
+            last_reply_stale: false,
+            status: Default::default(),
+            pending_tasks: Vec::new(),
         }
     }
 
@@ -710,6 +862,10 @@ mod tests {
                     title: Some("Long task".into()),
                     working: true,
                     resumes: 0,
+                    last_reply: None,
+                    last_reply_stale: false,
+                    status: Default::default(),
+                    pending_tasks: Vec::new(),
                 })
                 .unwrap();
             "t1".into()
@@ -971,6 +1127,123 @@ mod tests {
             );
             rt.shutdown().await;
         }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn stopped_and_resumed_agents_keep_last_reply_and_status_across_restart() {
+            use hyprlayer_models::{
+                AgentCaller, AgentControlLevel, AgentStatusReport, Harness, PermissionMode,
+                PtyAgentContext, PtyAgentStatus, WaitUntil,
+            };
+
+            use super::super::super::AgentIdentity;
+
+            let root = tempfile::tempdir().unwrap();
+            let rt = test_runtime(root.path()).await;
+            rt.settings
+                .update(|s| s.agent_control.level = AgentControlLevel::Full)
+                .await
+                .unwrap();
+            let id = stored_agent(&rt, root.path()).await;
+            let row = rt.db.pty_agent(&id).unwrap().unwrap();
+            let ws = rt.db.get_workstream(&row.workstream_id).unwrap().unwrap();
+
+            // Write an assistant reply to Claude's session jsonl, leaving DB last_reply empty
+            // so stopped listing and wait_pty_agent must rebuild it from the transcript.
+            let transcript = rt
+                .paths
+                .claude_config_dir
+                .join("projects")
+                .join(project_key(&canonical(Path::new(&ws.worktree_path))))
+                .join(format!("{SID}.jsonl"));
+            std::fs::write(
+                &transcript,
+                concat!(
+                    r#"{"type":"user","message":{"role":"user","content":"check status"}}"#,
+                    "\n",
+                    r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"sidechain noise"}]}}"#,
+                    "\n",
+                    r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"rebuilt claude reply"}]}}"#,
+                    "\n",
+                ),
+            )
+            .unwrap();
+            let saved_status = PtyAgentStatus {
+                model: Some("claude-opus-5-5".into()),
+                effort: Some("high".into()),
+                permission_mode: Some("acceptEdits".into()),
+                planning: false,
+                context: Some(PtyAgentContext {
+                    tokens: 42_000,
+                    window: 200_000,
+                    percent: Some(21),
+                }),
+                controllable: false,
+            };
+            rt.db
+                .sync_pty_agent(
+                    &id,
+                    &crate::store::PtyAgentSync {
+                        working: false,
+                        status: Some(saved_status.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+
+            let stopped = rt.agent_control().list_stopped_pty_agents().await.unwrap();
+            assert_eq!(stopped.len(), 1);
+            assert_eq!(
+                stopped[0].last_reply.as_deref(),
+                Some("rebuilt claude reply")
+            );
+            assert!(!stopped[0].last_reply_stale);
+            assert_eq!(stopped[0].status, saved_status);
+
+            let caller = AgentIdentity {
+                caller: AgentCaller::Session {
+                    session_id: "lead".into(),
+                },
+                workstream_id: ws.id.clone(),
+                project_path: ws.project_path.clone(),
+                depth: 0,
+                parent: None,
+                launch_mode: Some(PermissionMode::Auto),
+                report_only: false,
+                harness: Some(Harness::Claude),
+                lead: true,
+            };
+            let waited = rt
+                .agent_control()
+                .wait_pty_agent(&caller, &id, WaitUntil::Exited, 5_000)
+                .await
+                .unwrap();
+            assert_eq!(waited.state, "exited");
+            assert_eq!(waited.last_reply.as_deref(), Some("rebuilt claude reply"));
+            assert!(!waited.last_reply_stale);
+
+            // Resume it: live list_pty_agents keeps status & lastReply immediately, and an empty
+            // startup statusLine report while Starting must not wipe persisted model/context.
+            rt.agent_control()
+                .resume_pty(&id, ResumeCause::User)
+                .await
+                .unwrap();
+            rt.pty_agents
+                .report_status(&id, AgentStatusReport::default());
+            let snap = rt.pty_agents.snapshot(&id).unwrap();
+            assert_eq!(
+                snap.agent.last_reply.as_deref(),
+                Some("rebuilt claude reply")
+            );
+            assert_eq!(snap.agent.status.model.as_deref(), Some("claude-opus-5-5"));
+            assert_eq!(snap.agent.status.effort.as_deref(), Some("high"));
+            assert_eq!(
+                snap.agent.status.permission_mode.as_deref(),
+                Some("acceptEdits")
+            );
+            assert_eq!(snap.agent.status.context, saved_status.context);
+
+            rt.shutdown().await;
+        }
     }
 
     #[test]
@@ -978,5 +1251,33 @@ mod tests {
         let mut fresh = row(true);
         fresh.provider_session_id = None;
         assert_eq!(restart_skip(&fresh, false, 3), Some(Skip::NoConversation));
+    }
+
+    #[test]
+    fn claude_last_reply_from_transcript_skips_sidechains_and_truncates_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conv.jsonl");
+        let long = (0..120)
+            .map(|i| format!("line {i:03}: detailed report from claude session"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let lines = [
+            serde_json::json!({
+                "type": "assistant",
+                "message": { "content": [{ "type": "text", "text": long }] }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "isSidechain": true,
+                "message": { "content": [{ "type": "text", "text": "subagent text" }] }
+            })
+            .to_string(),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let reply = claude_last_reply_from_transcript(&path).expect("reply rebuilt");
+        assert!(reply.len() <= LAST_REPLY_BYTES);
+        assert!(reply.contains("line 000:"));
+        assert!(reply.ends_with(&format!("\n…(truncated, {} bytes total)", long.len())));
     }
 }

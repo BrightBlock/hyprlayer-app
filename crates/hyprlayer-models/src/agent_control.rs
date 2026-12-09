@@ -203,6 +203,9 @@ pub struct PtyAgent {
     pub provider_session_id: Option<String>,
     pub activity: Option<String>,
     pub last_reply: Option<String>,
+    /// True when `last_reply` belongs to an earlier turn because a newer turn has started.
+    #[serde(default)]
+    pub last_reply_stale: bool,
     /// The agent that launched it; desktops adopt these in a background tab.
     #[serde(default)]
     pub spawned_by: Option<AgentCaller>,
@@ -270,6 +273,15 @@ fn listed_hooked() -> bool {
     true
 }
 
+/// A background task an agent started that has not finished yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTask {
+    pub id: String,
+    pub label: String,
+}
+
 /// One hook call's payload, already trimmed by the `hook` face.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -296,6 +308,12 @@ pub struct AgentSignal {
     pub transcript_path: Option<String>,
     /// A write tool's targets, absolute, uncut: `tool_target` is cut for display.
     pub written_paths: Vec<String>,
+    /// A background task started by this tool call (e.g. claude `Bash` or `Monitor`).
+    pub task_started: Option<AgentTask>,
+    /// A background task explicitly stopped by this tool call (e.g. claude `TaskStop`).
+    pub task_stopped: Option<String>,
+    /// Pending background tasks read from the harness transcript at `Stop`.
+    pub pending_tasks: Option<Vec<AgentTask>>,
 }
 
 /// A claude worktree hook, which the server answers rather than folds into its agent's state.
@@ -465,6 +483,9 @@ impl WaitUntil {
 pub struct WaitOutcome {
     pub state: String,
     pub last_reply: Option<String>,
+    /// True when `last_reply` belongs to an earlier turn because a newer turn is in progress.
+    #[serde(default)]
+    pub last_reply_stale: bool,
     pub stalled: bool,
     pub timed_out: bool,
 }

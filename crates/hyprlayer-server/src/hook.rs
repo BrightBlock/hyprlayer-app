@@ -287,6 +287,9 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
         // Only codex's rollout carries what its hooks lack.
         transcript_path: text("transcript_path").filter(|_| engine == HookEngine::Codex),
         written_paths: written_paths(payload),
+        task_started: None,
+        task_stopped: None,
+        pending_tasks: None,
     })
 }
 

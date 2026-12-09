@@ -1,11 +1,12 @@
-use hyprlayer_models::{AgentCaller, PermissionMode, PtyLaunchSession};
+use hyprlayer_models::{AgentCaller, AgentTask, PermissionMode, PtyAgentStatus, PtyLaunchSession};
 use rusqlite::{params, OptionalExtension, Row};
 
 use super::Db;
 use crate::error::Result;
 
 const COLUMNS: &str = "terminal_id, workstream_id, engine_id, launch, spawned_by, depth, mode, \
-                       provider_session_id, title, working, resumes";
+                       provider_session_id, title, working, resumes, last_reply, \
+                       last_reply_stale, status, pending_tasks";
 
 /// A server-launched PTY agent as the next server needs it to resume one in place.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +26,18 @@ pub struct PtyAgentRow {
     pub working: bool,
     /// Restart resumes since it last finished a turn.
     pub resumes: u32,
+    pub last_reply: Option<String>,
+    pub last_reply_stale: bool,
+    pub status: PtyAgentStatus,
+    /// Background tasks started by this agent that had not finished yet.
+    pub pending_tasks: Vec<AgentTask>,
+}
+
+impl PtyAgentRow {
+    /// Mid-turn or idle waiting on its own background tasks: counts as active for restart resume.
+    pub fn needs_restart_resume(&self) -> bool {
+        self.working || !self.pending_tasks.is_empty()
+    }
 }
 
 /// What a live agent's change writes; `None` leaves the stored value.
@@ -34,12 +47,28 @@ pub struct PtyAgentSync {
     pub title: Option<String>,
     pub working: bool,
     pub turn_done: bool,
+    pub last_reply: Option<String>,
+    pub last_reply_stale: bool,
+    pub status: Option<PtyAgentStatus>,
+    pub pending_tasks: Vec<AgentTask>,
+}
+
+impl PtyAgentSync {
+    pub fn active(&self) -> bool {
+        self.working || !self.pending_tasks.is_empty()
+    }
 }
 
 fn row(r: &Row) -> rusqlite::Result<PtyAgentRow> {
     let launch: String = r.get(3)?;
     let spawned_by: Option<String> = r.get(4)?;
     let mode: Option<String> = r.get(6)?;
+    let status: Option<String> = r.get(13)?;
+    let pending_tasks: Option<String> = r.get(14)?;
+    let mut status: PtyAgentStatus = status
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    status.controllable = false;
     Ok(PtyAgentRow {
         terminal_id: r.get(0)?,
         workstream_id: r.get(1)?,
@@ -52,7 +81,21 @@ fn row(r: &Row) -> rusqlite::Result<PtyAgentRow> {
         title: r.get(8)?,
         working: r.get(9)?,
         resumes: r.get(10)?,
+        last_reply: r.get(11)?,
+        last_reply_stale: r.get(12)?,
+        status,
+        pending_tasks: pending_tasks
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default(),
     })
+}
+
+fn persisted_status_json(status: &PtyAgentStatus) -> Option<String> {
+    let clean = PtyAgentStatus {
+        controllable: false,
+        ..status.clone()
+    };
+    serde_json::to_string(&clean).ok()
 }
 
 impl Db {
@@ -69,14 +112,20 @@ impl Db {
             .spawned_by
             .as_ref()
             .and_then(|c| serde_json::to_string(c).ok());
+        let status = persisted_status_json(&agent.status);
+        let pending_tasks =
+            serde_json::to_string(&agent.pending_tasks).unwrap_or_else(|_| "[]".into());
         self.with(|conn| {
             conn.execute(
                 "INSERT INTO pty_agents (terminal_id, workstream_id, engine_id, launch, spawned_by,
-                                         depth, mode, provider_session_id, title, working, resumes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                                         depth, mode, provider_session_id, title, working, resumes,
+                                         last_reply, last_reply_stale, status, pending_tasks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(terminal_id) DO UPDATE SET
                     launch = excluded.launch,
-                    provider_session_id = COALESCE(excluded.provider_session_id, provider_session_id)",
+                    provider_session_id = COALESCE(excluded.provider_session_id, provider_session_id),
+                    last_reply = COALESCE(excluded.last_reply, last_reply),
+                    status = COALESCE(excluded.status, status)",
                 params![
                     agent.terminal_id,
                     agent.workstream_id,
@@ -89,6 +138,10 @@ impl Db {
                     agent.title,
                     agent.working,
                     agent.resumes,
+                    agent.last_reply,
+                    agent.last_reply_stale,
+                    status,
+                    pending_tasks,
                 ],
             )?;
             Ok(())
@@ -96,13 +149,20 @@ impl Db {
     }
 
     pub fn sync_pty_agent(&self, terminal_id: &str, sync: &PtyAgentSync) -> Result<()> {
+        let status = sync.status.as_ref().and_then(persisted_status_json);
+        let pending_tasks =
+            serde_json::to_string(&sync.pending_tasks).unwrap_or_else(|_| "[]".into());
         self.with(|conn| {
             conn.execute(
                 "UPDATE pty_agents SET
                     provider_session_id = COALESCE(?2, provider_session_id),
                     title = COALESCE(?3, title),
                     working = ?4,
-                    resumes = CASE WHEN ?5 THEN 0 ELSE resumes END
+                    resumes = CASE WHEN ?5 THEN 0 ELSE resumes END,
+                    last_reply = COALESCE(?6, last_reply),
+                    last_reply_stale = ?7,
+                    status = COALESCE(?8, status),
+                    pending_tasks = ?9
                  WHERE terminal_id = ?1",
                 params![
                     terminal_id,
@@ -110,6 +170,10 @@ impl Db {
                     sync.title,
                     sync.working,
                     sync.turn_done,
+                    sync.last_reply,
+                    sync.last_reply_stale,
+                    status,
+                    pending_tasks,
                 ],
             )?;
             Ok(())
@@ -214,6 +278,10 @@ mod tests {
             title: None,
             working: false,
             resumes: 0,
+            last_reply: None,
+            last_reply_stale: false,
+            status: Default::default(),
+            pending_tasks: Vec::new(),
         }
     }
 
@@ -282,5 +350,52 @@ mod tests {
         assert!(db.pty_agent_holding("ws", "codex", "p1").unwrap().is_none());
         db.delete_pty_agent("t1").unwrap();
         assert!(db.pty_agent("t1").unwrap().is_none());
+    }
+
+    #[test]
+    fn last_reply_status_and_pending_tasks_persist_across_syncs() {
+        use hyprlayer_models::PtyAgentContext;
+
+        let db = seeded();
+        db.upsert_pty_agent(&agent("t1")).unwrap();
+        let status = PtyAgentStatus {
+            model: Some("Gemini 4 Neon (High)".into()),
+            effort: Some("high".into()),
+            permission_mode: Some("acceptEdits".into()),
+            planning: false,
+            context: Some(PtyAgentContext {
+                tokens: 12_000,
+                window: 1_048_576,
+                percent: Some(1),
+            }),
+            controllable: true,
+        };
+        let tasks = vec![AgentTask {
+            id: "conv/task-7".into(),
+            label: "cargo test".into(),
+        }];
+        db.sync_pty_agent(
+            "t1",
+            &PtyAgentSync {
+                working: false,
+                last_reply: Some("waiting for cargo".into()),
+                last_reply_stale: false,
+                status: Some(status.clone()),
+                pending_tasks: tasks.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let stored = db.pty_agent("t1").unwrap().unwrap();
+        assert_eq!(stored.last_reply.as_deref(), Some("waiting for cargo"));
+        assert!(!stored.last_reply_stale);
+        assert_eq!(stored.status.model, status.model);
+        assert_eq!(stored.status.effort, status.effort);
+        assert_eq!(stored.status.permission_mode, status.permission_mode);
+        assert_eq!(stored.status.context, status.context);
+        assert!(!stored.status.controllable);
+        assert_eq!(stored.pending_tasks, tasks);
+        assert!(stored.needs_restart_resume());
     }
 }

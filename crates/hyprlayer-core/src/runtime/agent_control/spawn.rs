@@ -867,6 +867,7 @@ impl AgentControlService<'_> {
                 provider_session_id: launched.provider_session_id.clone(),
                 activity: None,
                 last_reply: None,
+                last_reply_stale: false,
                 spawned_by: Some(identity.caller.clone()),
                 hooked: launched.hooked,
                 title: None,
@@ -1115,6 +1116,21 @@ impl AgentControlService<'_> {
         until: WaitUntil,
         timeout_ms: u32,
     ) -> Result<WaitOutcome> {
+        if self.runtime.pty_agents.snapshot(terminal_id).is_none() {
+            if let Some(row) = self.stored(terminal_id).await? {
+                self.check_workstream(identity, &row.workstream_id).await?;
+                let last_reply = self.resolved_last_reply(&row).await;
+                let last_reply_stale =
+                    last_reply.is_some() && (row.last_reply_stale || row.working);
+                return Ok(WaitOutcome {
+                    state: Observed::Exited.as_str().to_string(),
+                    last_reply,
+                    last_reply_stale,
+                    stalled: false,
+                    timed_out: false,
+                });
+            }
+        }
         let first = self.pty_target(identity, terminal_id).await?;
         if !first.agent.hooked {
             return Err(denied(
@@ -1139,7 +1155,11 @@ impl AgentControlService<'_> {
         let terminal_id = first.agent.terminal_id.clone();
         let terminal_id = terminal_id.as_str();
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.into()).min(WAIT_CAP);
-        let (mut signals, mut last_reply) = (first.signals, first.agent.last_reply);
+        let (mut signals, mut last_reply, mut last_reply_stale) = (
+            first.signals,
+            first.agent.last_reply,
+            first.agent.last_reply_stale,
+        );
         let mut moved = Instant::now();
         loop {
             let observed = match self.runtime.pty_agents.snapshot(terminal_id) {
@@ -1149,6 +1169,7 @@ impl AgentControlService<'_> {
                         moved = Instant::now();
                     }
                     last_reply = now.agent.last_reply;
+                    last_reply_stale = now.agent.last_reply_stale;
                     if now.prompt_owed && !asking(now.agent.state) {
                         Observed::Working
                     } else {
@@ -1160,6 +1181,7 @@ impl AgentControlService<'_> {
             let outcome = |stalled, timed_out| WaitOutcome {
                 state: observed.as_str().to_string(),
                 last_reply: last_reply.clone(),
+                last_reply_stale,
                 stalled,
                 timed_out,
             };
@@ -1271,6 +1293,7 @@ impl AgentControlService<'_> {
         Ok(WaitOutcome {
             state: observed.as_str().to_string(),
             last_reply: self.last_turn(session_id).await?.reply,
+            last_reply_stale: false,
             stalled,
             timed_out,
         })
