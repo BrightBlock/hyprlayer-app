@@ -1,15 +1,18 @@
 //! The diff as a gpui `list`: line numbers, a sign, `codeView.ts`'s changed-line (11%) and
 //! changed-word (26%) tints over each side's syntax colours, and caller views under lines.
 
+#[cfg(any(debug_assertions, feature = "track", test))]
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
 use crate::scale::zpx;
+#[cfg(any(debug_assertions, feature = "track", test))]
+use gpui::canvas;
 use gpui::{
-    canvas, combine_highlights, div, list, prelude::FluentBuilder as _, transparent_black,
-    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, HighlightStyle, Hsla,
+    combine_highlights, div, list, prelude::FluentBuilder as _, transparent_black, AnyElement,
+    AnyView, App, Context, Div, ElementId, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
 };
@@ -21,7 +24,7 @@ use super::model::{self, Diff, Kind, Line, Row, Side, SplitRow};
 use crate::editor::language_for_path;
 use crate::fonts;
 use crate::theme::{tokens, Tokens};
-use crate::track::tracked;
+use crate::track::tracked_with;
 use crate::type_scale::{Type, Typed as _};
 
 /// GPUI text has no tab stops, so tabs become spaces to the next one.
@@ -76,6 +79,7 @@ pub struct DiffView {
     /// Row index to the blocks under it, each at its clamped line.
     placed: BTreeMap<usize, Vec<(Side, u32, AnyView)>>,
     /// Row indices the last frame painted, recorded in prepaint.
+    #[cfg(any(debug_assertions, feature = "track", test))]
     painted: Rc<RefCell<BTreeSet<usize>>>,
 }
 
@@ -119,6 +123,7 @@ impl DiffView {
             commentable: commentable(original, modified),
             blocks: Vec::new(),
             placed: BTreeMap::new(),
+            #[cfg(any(debug_assertions, feature = "track", test))]
             painted: Rc::default(),
         };
         this.rebuild(true);
@@ -191,17 +196,22 @@ impl DiffView {
 
     /// Mode, row count, opened regions, placed blocks and the rows the last frame painted.
     pub fn dump(&self) -> Value {
-        let painted = self.painted.borrow();
-        let rows: Vec<Value> = match &self.rows {
-            Rows::Unified(rows) => painted
-                .iter()
-                .filter_map(|&ix| Some(row_json(ix, rows.get(ix)?)))
-                .collect(),
-            Rows::Split(rows) => painted
-                .iter()
-                .filter_map(|&ix| Some(split_json(ix, rows.get(ix)?)))
-                .collect(),
+        #[cfg(any(debug_assertions, feature = "track", test))]
+        let rows: Vec<Value> = {
+            let painted = self.painted.borrow();
+            match &self.rows {
+                Rows::Unified(rows) => painted
+                    .iter()
+                    .filter_map(|&ix| Some(row_json(ix, rows.get(ix)?)))
+                    .collect(),
+                Rows::Split(rows) => painted
+                    .iter()
+                    .filter_map(|&ix| Some(split_json(ix, rows.get(ix)?)))
+                    .collect(),
+            }
         };
+        #[cfg(not(any(debug_assertions, feature = "track", test)))]
+        let rows: Vec<Value> = Vec::new();
         let blocks: Vec<Value> = self
             .placed
             .iter()
@@ -256,6 +266,7 @@ impl DiffView {
             None => self.list.reset(rows.len()),
         }
         self.rows = rows;
+        #[cfg(any(debug_assertions, feature = "track", test))]
         self.painted.borrow_mut().clear();
         self.place();
     }
@@ -408,10 +419,10 @@ impl DiffView {
                 None => div(),
             },
         };
-        let painted = self.painted.clone();
-        body.relative()
-            .w_full()
-            .child(
+        #[cfg(any(debug_assertions, feature = "track", test))]
+        let body = {
+            let painted = self.painted.clone();
+            body.relative().w_full().child(
                 canvas(
                     move |bounds, window, _| {
                         if !bounds.intersect(&window.content_mask().bounds).is_empty() {
@@ -423,7 +434,10 @@ impl DiffView {
                 .absolute()
                 .inset_0(),
             )
-            .into_any_element()
+        };
+        #[cfg(not(any(debug_assertions, feature = "track", test)))]
+        let body = body.relative().w_full();
+        body.into_any_element()
     }
 
     /// `side` and `n` are what the add gutter reports and the tracked ids name.
@@ -475,8 +489,8 @@ impl DiffView {
             if !offered {
                 return div().flex_none().w(zpx(GUTTER)).into_any_element();
             }
-            tracked(
-                format!("diff-add:{tag}:{n}"),
+            tracked_with(
+                || format!("diff-add:{tag}:{n}"),
                 div()
                     .id(ElementId::NamedInteger(
                         format!("diff-add-{tag}").into(),
@@ -505,8 +519,8 @@ impl DiffView {
             .into_any_element()
         });
         let (text, highlights) = self.styled(line, side, n, mark, cx);
-        tracked(
-            format!("diff-line:{tag}:{n}"),
+        tracked_with(
+            || format!("diff-line:{tag}:{n}"),
             div()
                 .relative()
                 .group(GROUP)
@@ -545,7 +559,7 @@ impl DiffView {
             .hover(move |s| s.bg(edge).text_color(ink))
             .child(format!("{count} unchanged lines"))
             .on_click(cx.listener(move |this, _, _, cx| this.expand(id, cx)));
-        div().child(tracked(format!("diff-expand:{id}"), row))
+        div().child(tracked_with(|| format!("diff-expand:{id}"), row))
     }
 
     fn styled(
@@ -595,6 +609,7 @@ impl DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(any(debug_assertions, feature = "track", test))]
         self.painted.borrow_mut().clear();
         let view = cx.weak_entity();
         div()

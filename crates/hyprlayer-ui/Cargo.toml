@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Element-bounds tracking and test-inspection globals (drive bridge and E2E). Always on in debug
+# and unit-test builds; compiled out of release builds unless enabled here.
+track = []
+
 [dependencies]
 # Pinned together: gpui-component 0.11.0 is built against exactly gpui-pre 0.3.14 (ADR-0013).
 gpui = { package = "gpui-pre", version = "=0.3.14" }

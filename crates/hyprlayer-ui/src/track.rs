@@ -1,8 +1,10 @@
 //! Each tracked element's visible window bounds by id, re-recorded every frame, so the drive
 //! bridge and tests can find, click and list what is painted.
 
+#[cfg(any(debug_assertions, feature = "track", test))]
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+#[cfg(any(debug_assertions, feature = "track", test))]
 use std::rc::Rc;
 
 use gpui::{
@@ -15,6 +17,9 @@ use gpui_component::tooltip::Tooltip;
 use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
+
+/// Whether drive-bridge/test tracking is compiled into this build.
+pub const ENABLED: bool = cfg!(any(debug_assertions, feature = "track", test));
 
 /// Runtime bounds for the few production targets a tour step can point at. Inactive frames attach
 /// no canvases and leave the map empty.
@@ -72,11 +77,14 @@ pub fn anchor<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E, cx:
 }
 
 /// Bounds by id, and the ids in the order this frame recorded them.
+#[cfg(any(debug_assertions, feature = "track", test))]
 #[derive(Default)]
 pub struct Tracker(BTreeMap<SharedString, Bounds<Pixels>>, Vec<SharedString>);
 
+#[cfg(any(debug_assertions, feature = "track", test))]
 impl Global for Tracker {}
 
+#[cfg(any(debug_assertions, feature = "track", test))]
 impl Tracker {
     /// Called by the root view at the top of its render, before this frame's elements record.
     pub fn clear(cx: &mut App) {
@@ -96,7 +104,29 @@ impl Tracker {
     }
 }
 
+/// Zero-cost placeholder when tracking is compiled out of release builds.
+#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[derive(Default)]
+pub struct Tracker;
+
+#[cfg(not(any(debug_assertions, feature = "track", test)))]
+impl Tracker {
+    #[inline(always)]
+    pub fn clear(_: &mut App) {}
+
+    #[inline(always)]
+    pub fn find(_: &App, _: &str) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    #[inline(always)]
+    pub fn ids(_: &App) -> Vec<(SharedString, Bounds<Pixels>)> {
+        Vec::new()
+    }
+}
+
 /// Records what a canvas paints without an element of its own; clipped-out parts are not recorded.
+#[cfg(any(debug_assertions, feature = "track", test))]
 pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
     let visible = bounds.intersect(&window.content_mask().bounds);
     if !visible.is_empty() {
@@ -106,11 +136,17 @@ pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Wind
     }
 }
 
+#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[inline(always)]
+pub fn record(_: impl Into<SharedString>, _: Bounds<Pixels>, _: &Window, _: &mut App) {}
+
 /// A cached view's ids: a frame that reuses the view runs none of its probes, so the ones it
 /// last drew carry over.
+#[cfg(any(debug_assertions, feature = "track", test))]
 #[derive(Clone, Default)]
 pub struct Carry(Rc<RefCell<Carried>>);
 
+#[cfg(any(debug_assertions, feature = "track", test))]
 #[derive(Default)]
 struct Carried {
     from: usize,
@@ -118,13 +154,14 @@ struct Carried {
     ids: Vec<(SharedString, Bounds<Pixels>)>,
 }
 
+#[cfg(any(debug_assertions, feature = "track", test))]
 impl Carry {
     /// `view` between two probes; `renders` counts the view's renders, which stand still on reuse.
     pub fn around(
         &self,
         view: AnyElement,
         renders: impl Fn(&App) -> u64 + 'static,
-    ) -> [AnyElement; 3] {
+    ) -> impl IntoIterator<Item = AnyElement> {
         let (start, end) = (self.0.clone(), self.0.clone());
         let probe = |f: Box<dyn FnOnce(&mut App)>| {
             canvas(move |_, _, cx| f(cx), |_, _, _, _| {})
@@ -154,8 +191,25 @@ impl Carry {
     }
 }
 
+#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[derive(Clone, Default)]
+pub struct Carry;
+
+#[cfg(not(any(debug_assertions, feature = "track", test)))]
+impl Carry {
+    #[inline(always)]
+    pub fn around(
+        &self,
+        view: AnyElement,
+        _: impl Fn(&App) -> u64 + 'static,
+    ) -> impl IntoIterator<Item = AnyElement> {
+        [view]
+    }
+}
+
 /// `el` must be positioned (`relative` or `absolute`): the probe fills its padding box. Clipped-out parts
 /// are not recorded, so a row scrolled out of its list is absent.
+#[cfg(any(debug_assertions, feature = "track", test))]
 pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) -> E {
     let id = id.into();
     el.child(
@@ -168,14 +222,37 @@ pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) ->
     )
 }
 
+#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[inline(always)]
+pub fn tracked<E: ParentElement + Styled>(_: impl Into<SharedString>, el: E) -> E {
+    el
+}
+
+/// Like `tracked`, skipping id construction when tracking is compiled out.
+#[inline(always)]
+pub fn tracked_with<S: Into<SharedString>, E: ParentElement + Styled>(
+    id: impl FnOnce() -> S,
+    el: E,
+) -> E {
+    #[cfg(any(debug_assertions, feature = "track", test))]
+    {
+        tracked(id(), el)
+    }
+    #[cfg(not(any(debug_assertions, feature = "track", test)))]
+    {
+        let _ = id;
+        el
+    }
+}
+
 /// A `title` attribute: the tooltip `find` reaches as `tooltip:<text>`.
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
     move |window, cx| {
         let text = text.clone();
         Tooltip::element(move |_, _| {
-            tracked(
-                format!("tooltip:{text}"),
+            tracked_with(
+                || format!("tooltip:{text}"),
                 div().relative().child(text.clone()),
             )
         })
@@ -220,28 +297,30 @@ fn row(
     danger: bool,
     content: impl Fn(&App) -> AnyElement + 'static,
 ) -> PopupMenuItem {
+    #[cfg(not(any(debug_assertions, feature = "track", test)))]
+    let _ = id;
     PopupMenuItem::element(move |_, cx| {
         let t = tokens(cx);
-        tracked(
-            id.clone(),
-            div()
-                .relative()
-                .flex_1()
-                .mx(zpx(-8.0))
-                .mb(zpx(-2.0))
-                .px(zpx(10.0))
-                .py(zpx(6.0))
-                .rounded(zpx(3.0))
-                .typed(Type::Body)
-                .text_color(if danger { t.bad } else { t.ink })
-                .hover(move |s| {
-                    s.bg(if danger {
-                        t.bad.opacity(0.1)
-                    } else {
-                        t.panel_2
-                    })
+        let el = div()
+            .relative()
+            .flex_1()
+            .mx(zpx(-8.0))
+            .mb(zpx(-2.0))
+            .px(zpx(10.0))
+            .py(zpx(6.0))
+            .rounded(zpx(3.0))
+            .typed(Type::Body)
+            .text_color(if danger { t.bad } else { t.ink })
+            .hover(move |s| {
+                s.bg(if danger {
+                    t.bad.opacity(0.1)
+                } else {
+                    t.panel_2
                 })
-                .child(content(cx)),
-        )
+            })
+            .child(content(cx));
+        #[cfg(any(debug_assertions, feature = "track", test))]
+        let el = tracked(id.clone(), el);
+        el
     })
 }
