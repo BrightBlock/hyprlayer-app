@@ -487,7 +487,7 @@ impl Navigation {
                 io.clone(),
                 settings_store.clone(),
             );
-            cx.new(|cx| System::new(nav, connection, io, store, cx))
+            cx.new(|cx| System::new(nav, connection, io, store, window, cx))
         };
         let archived = list(
             &[Topic::Workstreams],
