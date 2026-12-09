@@ -693,7 +693,7 @@ fn gpui_project_settings() {
     shell.click(&format!("projects:{project}"));
     let (dock, _) = shell.wait(SETTLE, |d| d["shell"]["lead"]["ask"].is_string());
     shell.nav(|n, window, cx| {
-        if let Some((_, a)) = &n.lead_ask {
+        if let Some(a) = n.lead_ask(cx) {
             a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
         }
     });

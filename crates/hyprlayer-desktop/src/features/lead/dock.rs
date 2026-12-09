@@ -1493,6 +1493,15 @@ impl Navigation {
         self.lead_dock.read(cx).lead_model(cx)
     }
 
+    /// The docked Lead ask field, when the dock renders one.
+    pub fn lead_ask(&self, cx: &App) -> Option<Entity<super::LeadAsk>> {
+        self.lead_dock
+            .read(cx)
+            .lead_ask
+            .as_ref()
+            .map(|(_, a)| a.clone())
+    }
+
     pub fn lead_go(&mut self, event: DockEvent, window: &mut Window, cx: &mut Context<Self>) {
         let props = self.lead_dock_props();
         self.lead_dock.update(cx, |d, cx| {

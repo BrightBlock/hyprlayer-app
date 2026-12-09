@@ -506,7 +506,7 @@ fn gpui_subagents() {
     shell.click(&project_row);
     let (docked, _) = shell.wait(SETTLE, |d| painted(d, "lead-dock"));
     shell.nav(|n, window, cx| {
-        if let Some((_, ask)) = &n.lead_ask {
+        if let Some(ask) = n.lead_ask(cx) {
             ask.read(cx)
                 .input
                 .read(cx)
