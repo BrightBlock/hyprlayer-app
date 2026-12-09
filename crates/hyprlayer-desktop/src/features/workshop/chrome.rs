@@ -457,59 +457,8 @@ pub fn strip_tab(
     )
 }
 
+pub use hyprlayer_ui::segmented::{pill_row as segmented, Segment};
 pub use hyprlayer_ui::switch::{toggle, toggle_row};
-
-/// One `SegmentedControl` option; a disabled one takes no click.
-pub struct Segment {
-    pub id: SharedString,
-    pub label: SharedString,
-    pub on: bool,
-    pub disabled: bool,
-    pub on_click: Option<Click>,
-}
-
-/// `SegmentedControl`; `fill` stretches the options across its width.
-pub fn segmented(segments: Vec<Segment>, fill: bool, cx: &App) -> Div {
-    let t = tokens(cx);
-    div()
-        .flex()
-        .when(!fill, |el| el.flex_none())
-        .rounded(zpx(3.0))
-        .bg(t.panel_2)
-        .p(zpx(2.0))
-        .children(segments.into_iter().map(move |s| {
-            let el = div()
-                .id(ElementId::Name(s.id.clone()))
-                .relative()
-                .when(fill, |el| el.flex_1())
-                .flex()
-                .justify_center()
-                .rounded(zpx(2.0))
-                .px(zpx(10.0))
-                .py(zpx(2.0))
-                .typed(Type::Ui)
-                .map(|el| {
-                    if s.on {
-                        el.bg(t.panel)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.ink)
-                            .shadow_sm()
-                    } else {
-                        el.text_color(t.ink_2)
-                    }
-                })
-                .when(s.disabled, |el| el.opacity(0.5))
-                .map(|el| match (s.disabled, s.on_click) {
-                    (false, Some(on_click)) => el
-                        .cursor_pointer()
-                        .hover(move |st| st.text_color(t.ink))
-                        .on_click(on_click),
-                    _ => el,
-                })
-                .child(s.label);
-            tracked(s.id, el)
-        }))
-}
 
 /// `ContextMenuItem` (`MenuItem`); the caller adds `on_click` when it is enabled.
 pub fn menu_item(

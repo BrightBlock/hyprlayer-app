@@ -25,12 +25,7 @@ pub use hyprlayer_ui::button::{click, Click};
 pub use hyprlayer_ui::card::{
     card, card_desc, card_head, card_title, copy, divided, labeled, row, row_with, rows,
 };
-
-pub type Pick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
-
-pub fn pick(f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Pick {
-    Rc::new(f)
-}
+pub use hyprlayer_ui::segmented::{pick, segmented, segmented_with, Pick};
 
 /// `SettingsNav`'s group heading: the label token in bold ink, uppercased, with the first group's
 /// shorter top padding (the rest sit under a divider).
@@ -200,63 +195,6 @@ pub fn icon_button(
 }
 
 pub use hyprlayer_ui::switch::{switch, track};
-
-/// `SegmentedControl`'s default variant: one tracked `id:value` per option.
-pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: &App) -> Div {
-    let options: Vec<(&str, &str, bool)> = options.iter().map(|(v, l)| (*v, *l, false)).collect();
-    segmented_with(id, &options, value, on, cx)
-}
-
-/// `segmented` whose `(value, label, disabled)` options may be disabled: dimmed and deaf to clicks.
-pub fn segmented_with(
-    id: &str,
-    options: &[(&str, &str, bool)],
-    value: &str,
-    on: Pick,
-    cx: &App,
-) -> Div {
-    let t = tokens(cx);
-    div()
-        .flex()
-        .p(zpx(2.0))
-        .rounded(zpx(3.0))
-        .bg(t.panel_2)
-        .children(options.iter().map(|(v, label, disabled)| {
-            let selected = *v == value;
-            let (on, v) = (on.clone(), v.to_string());
-            let key: SharedString = format!("{id}:{v}").into();
-            tracked(
-                key.clone(),
-                div()
-                    .id(ElementId::Name(key))
-                    .relative()
-                    .px(zpx(10.0))
-                    .py(zpx(2.0))
-                    .rounded(zpx(2.0))
-                    .typed(Type::Ui)
-                    .when(selected, |el| {
-                        el.bg(t.panel)
-                            .shadow_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.ink)
-                    })
-                    .when(!selected, |el| el.text_color(t.ink_2))
-                    .child(label.to_string())
-                    .map(|el| match disabled {
-                        true => el.opacity(0.5),
-                        false => el
-                            .cursor_pointer()
-                            .tab_index(0)
-                            .focus_visible(move |s| s.bg(t.accent_soft))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .when(!selected, |el| el.hover(move |s| s.text_color(t.ink)))
-                            .on_click(move |_, window, cx| on(&v, window, cx)),
-                    }),
-            )
-        }))
-}
 
 /// `− value +  Reset`, ids `id:dec`, `id:inc`, `id:reset`.
 pub fn stepper(

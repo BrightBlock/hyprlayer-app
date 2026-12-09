@@ -763,57 +763,43 @@ fn segmented(
     current: usize,
     archived: usize,
     me: &WeakEntity<AgentSessions>,
-    t: Tokens,
+    cx: &App,
 ) -> impl IntoElement {
     let counted = |label: &str, n: usize| match n {
         0 => label.to_string(),
         n => format!("{label} {n}"),
     };
     let segment = |id: &'static str, label: String, which: View| {
-        let on = view == which;
         let me = me.clone();
-        tracked(
-            id,
-            div()
-                .id(id)
-                .relative()
-                .rounded(zpx(2.))
-                .px(zpx(10.))
-                .py(zpx(2.))
-                .typed(Type::Ui)
-                .cursor_pointer()
-                .map(|el| match on {
-                    true => el
-                        .bg(t.panel)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.ink)
-                        .shadow_sm(),
-                    false => el.text_color(t.ink_2).hover(move |s| s.text_color(t.ink)),
-                })
-                .on_click(move |_, _, cx| {
-                    let _ = me.update(cx, |s, cx| {
-                        s.view = which;
-                        cx.notify();
-                    });
-                })
-                .child(label),
-        )
+        hyprlayer_ui::segmented::Segment {
+            id: id.into(),
+            label: label.into(),
+            on: view == which,
+            disabled: false,
+            on_click: Some(Box::new(move |_, _, cx| {
+                let _ = me.update(cx, |s, cx| {
+                    s.view = which;
+                    cx.notify();
+                });
+            })),
+        }
     };
-    div()
-        .flex()
-        .rounded(zpx(3.))
-        .bg(t.panel_2)
-        .p(zpx(2.))
-        .child(segment(
-            "sessions-view:current",
-            counted("Current", current),
-            View::Current,
-        ))
-        .child(segment(
-            "sessions-view:archived",
-            counted("Archived", archived),
-            View::Archived,
-        ))
+    hyprlayer_ui::segmented::pill_row(
+        vec![
+            segment(
+                "sessions-view:current",
+                counted("Current", current),
+                View::Current,
+            ),
+            segment(
+                "sessions-view:archived",
+                counted("Archived", archived),
+                View::Archived,
+            ),
+        ],
+        false,
+        cx,
+    )
 }
 
 fn empty(text: impl IntoElement, t: Tokens) -> gpui::Div {
@@ -1251,7 +1237,7 @@ impl AgentSessions {
                         .px(zpx(12.))
                         .pb(zpx(10.))
                         .pt(zpx(12.))
-                        .child(segmented(self.view, current, archived, &me, t)),
+                        .child(segmented(self.view, current, archived, &me, cx)),
                 )
                 .child(
                     div()
