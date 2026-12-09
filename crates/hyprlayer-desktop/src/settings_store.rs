@@ -318,20 +318,7 @@ pub fn call<E, T, Fut>(
     T: Send + 'static,
     Fut: Future<Output = Result<T, WireError>> + Send + 'static,
 {
-    let Some(client) = connection.read(cx).client() else {
-        // Deferred, so `done` never re-enters the entity that called.
-        cx.spawn(async move |this, cx| {
-            let _ = this.update(cx, |this, cx| done(this, Err(disconnected()), cx));
-        })
-        .detach();
-        return;
-    };
-    let landed = io.spawn(async move { call(client).await.map_err(UiError::from) });
-    cx.spawn(async move |this, cx| {
-        let result = landed.await.unwrap_or_else(|_| Err(disconnected()));
-        let _ = this.update(cx, |this, cx| done(this, result, cx));
-    })
-    .detach();
+    crate::services::call_on(connection, io, call, done, cx);
 }
 
 #[cfg(test)]

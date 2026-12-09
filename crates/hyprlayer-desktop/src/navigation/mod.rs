@@ -1535,18 +1535,7 @@ impl Navigation {
         T: Send + 'static,
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
-        let Some(client) = self.connection.read(cx).client() else {
-            done(self, Err(UiError::disconnected()), window, cx);
-            return;
-        };
-        let landed = self
-            .io
-            .spawn(async move { call(client).await.map_err(UiError::from) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = landed.await.unwrap_or_else(|_| Err(UiError::cancelled()));
-            let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
-        })
-        .detach();
+        self.services.call_in(call, done, window, cx);
     }
 
     /// What a feature's own entity reads and calls the server through.

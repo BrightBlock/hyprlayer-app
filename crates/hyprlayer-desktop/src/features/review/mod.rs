@@ -574,34 +574,7 @@ impl ReviewTab {
         T: Send + 'static,
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
-        let Some(client) = self.services.connection.read(cx).client() else {
-            let error = UiError {
-                code: "server_disconnected".into(),
-                message: "Not connected to the Hyprlayer server.".into(),
-                remedy: None,
-            };
-            // Deferred, so a caller mid-update never sees `done` run inside it.
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |this, cx| done(this, Err(error), cx));
-            })
-            .detach();
-            return;
-        };
-        let landed = self
-            .services
-            .io
-            .spawn(async move { call(client).await.map_err(UiError::from) });
-        cx.spawn(async move |this, cx| {
-            let result = landed.await.unwrap_or_else(|_| {
-                Err(UiError {
-                    code: "cancelled".into(),
-                    message: "The call was cancelled.".into(),
-                    remedy: None,
-                })
-            });
-            let _ = this.update(cx, |this, cx| done(this, result, cx));
-        })
-        .detach();
+        crate::services::call_on(&self.services.connection, &self.services.io, call, done, cx);
     }
 
     fn reread(&mut self, cx: &mut Context<Self>) {
