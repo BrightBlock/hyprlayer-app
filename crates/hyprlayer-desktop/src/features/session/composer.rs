@@ -895,6 +895,18 @@ impl Composer {
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    pub fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cursor_offset(&self, cx: &App) -> usize {
+        self.input.read(cx).cursor()
+    }
+
     fn project(&self) -> &str {
         &self.workstream.project_path
     }
