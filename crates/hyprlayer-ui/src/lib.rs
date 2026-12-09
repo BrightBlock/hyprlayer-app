@@ -1,5 +1,6 @@
 //! GPUI primitives shared by every desktop feature: ADR-0006's rules as types (ADR-0013).
 
+pub mod action_button;
 pub mod art;
 pub mod badge;
 pub mod brand;

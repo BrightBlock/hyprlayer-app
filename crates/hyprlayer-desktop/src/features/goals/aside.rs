@@ -15,6 +15,7 @@ use hyprlayer_models::{
     Goal, GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalIteration, GoalSource,
     GoalStatus,
 };
+use hyprlayer_ui::action_button::{self as widgets, Btn};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, spinner, Key, Size};
 use hyprlayer_ui::rows::{row, Tier};
@@ -26,7 +27,6 @@ use serde_json::{json, Value};
 
 use super::display::{self, active_since, iteration_spend, status_label, step_label, Control};
 use super::session_goal::SessionGoal;
-use crate::features::review::widgets::{self, Btn};
 use crate::features::session::tools::doc_title;
 use crate::format::{self, elapsed, now_ms};
 

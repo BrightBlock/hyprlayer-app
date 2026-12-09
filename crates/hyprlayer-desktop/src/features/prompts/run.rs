@@ -31,10 +31,11 @@ use super::model::{is_runnable, PromptInput, RunPlan};
 use super::PromptContext;
 use crate::features::goals::Launch;
 use crate::features::terminal::ActionAgent;
-use crate::features::workshop::chrome::{text_input, Btn};
 use crate::navigation::Navigation;
 use crate::tabs::kinds::TabPlace;
 use crate::tabs::tree::{TabSpec, SESSION};
+use hyprlayer_ui::button::Btn;
+use hyprlayer_ui::field::text_input;
 
 /// How the last run ended, for the drive bridge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

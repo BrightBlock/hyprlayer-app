@@ -8,6 +8,7 @@ use gpui::{
     Subscription, Task, Window,
 };
 use hyprlayer_models::Goal;
+use hyprlayer_ui::action_button::{self as widgets, Btn};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
@@ -20,7 +21,6 @@ use super::cluster::meter_colors;
 use crate::features::goals::aside::retick;
 use crate::features::goals::display::{self, status_label, step_label, Control};
 use crate::features::goals::session_goal::SessionGoal;
-use crate::features::review::widgets::{self, Btn};
 use crate::format::now_ms;
 
 pub struct GoalChip {

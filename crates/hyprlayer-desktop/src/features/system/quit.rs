@@ -21,8 +21,8 @@ use super::System;
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::features::settings::store;
-use crate::features::settings::ui::{self, click};
 use crate::keymap::Dismiss;
+use hyprlayer_ui::button::click;
 
 const TITLE: &str = "Quit Hyprlayer?";
 const BODY: &str = "Agents, terminals, and scripts keep running on the server. Notifications pause until you reopen Hyprlayer.";
@@ -316,7 +316,7 @@ impl System {
                 let this = this.clone();
                 click(move |window, cx| this.update(cx, |s, cx| s.clear_quit_error(window, cx)))
             };
-            let dismiss = ui::dismiss_error("quit:error:dismiss".into(), clear, cx)
+            let dismiss = crate::error::dismiss_error("quit:error:dismiss".into(), clear, cx)
                 .track_focus(&controls.dismiss)
                 .tab_index(0)
                 .focus(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
@@ -326,11 +326,11 @@ impl System {
                         cx.stop_propagation();
                     }
                 }));
-            ui::error_note_with("quit:error", &e, dismiss, cx)
+            crate::error::error_note_with("quit:error", &e, dismiss, cx)
         });
         let cancel = {
             let this = this.clone();
-            ui::button(
+            hyprlayer_ui::button::ghost_button(
                 "quit:cancel",
                 "Cancel",
                 busy,

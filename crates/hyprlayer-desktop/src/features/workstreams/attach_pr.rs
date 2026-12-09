@@ -6,10 +6,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, percentage, Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context,
-    Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Transformation,
-    Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
@@ -459,11 +458,9 @@ fn spinner(cx: &App) -> AnyElement {
             .py(zpx(24.0))
             .flex()
             .justify_center()
-            .text_color(tokens(cx).ink_dim)
-            .child(icon(Key::Loading, IconSize::Md).with_animation(
-                "attach-pr-spin",
-                Animation::new(Duration::from_secs(1)).repeat(),
-                |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
+            .child(hyprlayer_ui::icon::spinner(
+                IconSize::Md,
+                tokens(cx).ink_dim,
             )),
     )
     .into_any_element()

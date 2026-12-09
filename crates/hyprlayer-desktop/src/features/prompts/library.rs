@@ -27,13 +27,17 @@ use super::model::{
 use super::parts::{chord_hint, icon_button, mac};
 use super::preview::Preview;
 use crate::connection::Notice;
-use crate::features::workshop::chrome::{
-    frame, list_card_row, list_header, nav_filter_row, nav_group_label, Card,
-};
-use crate::features::workshop::chrome::{text_input, Btn};
 use crate::features::workshop::toast::Toast;
 use crate::features::workshop::WorkshopRequest;
 use crate::services::Services;
+use hyprlayer_ui::button::Btn;
+use hyprlayer_ui::field::text_input;
+use hyprlayer_ui::list_frame::frame;
+use hyprlayer_ui::list_frame::list_card_row;
+use hyprlayer_ui::list_frame::list_header;
+use hyprlayer_ui::list_frame::nav_filter_row;
+use hyprlayer_ui::list_frame::nav_group_label;
+use hyprlayer_ui::list_frame::ListCard as Card;
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(600);
 

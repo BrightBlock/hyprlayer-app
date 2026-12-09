@@ -38,13 +38,20 @@ use self::model::{
 pub use self::model::{is_system, visible_agents, AgentTab};
 use self::parts::{context_menu, folder_color, ComboEvent, FolderCombo};
 use crate::error::UiError;
-use crate::features::workshop::chrome::{
-    empty_state, frame, list_card_row, list_header, menu_item, nav_filter_row, nav_group_label,
-    text_input, toggle, Btn, Card,
-};
 use crate::features::workshop::{Scope, WorkshopRequest};
 use crate::query::{fetch, Query};
 use crate::services::Services;
+use hyprlayer_ui::button::Btn;
+use hyprlayer_ui::card::empty_state;
+use hyprlayer_ui::field::text_input;
+use hyprlayer_ui::list_frame::frame;
+use hyprlayer_ui::list_frame::list_card_row;
+use hyprlayer_ui::list_frame::list_header;
+use hyprlayer_ui::list_frame::nav_filter_row;
+use hyprlayer_ui::list_frame::nav_group_label;
+use hyprlayer_ui::list_frame::ListCard as Card;
+use hyprlayer_ui::popover::menu_item;
+use hyprlayer_ui::switch::toggle;
 
 type ScopeRead<T> = Entity<Query<Option<String>, Vec<T>>>;
 

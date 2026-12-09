@@ -24,7 +24,8 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::error::UiError;
 use crate::features::projects::path;
-use crate::features::settings::ui::{self, Choice, Click};
+use hyprlayer_ui::button::Click;
+use hyprlayer_ui::select::Choice;
 
 use super::{
     key_of, on, sanitize_project_name, text, trim_separators, AddProject, CreateSpec, Folder, Form,
@@ -231,9 +232,9 @@ fn input(
         id,
         div().relative().w_full().child(
             if meta {
-                ui::meta_input(state, window, cx)
+                hyprlayer_ui::field::meta_input(state, window, cx)
             } else {
-                ui::input(state, window, cx)
+                hyprlayer_ui::field::input(state, window, cx)
             }
             .disabled(disabled),
         ),
@@ -573,7 +574,7 @@ impl AddProject {
                 .rounded(zpx(6.0))
                 .border_1()
                 .border_color(t.edge)
-                .child(ui::divided(rows, t.edge.opacity(0.6)))
+                .child(hyprlayer_ui::card::divided(rows, t.edge.opacity(0.6)))
                 .into_any_element()
         };
         Some(div().child(header).child(body))
@@ -585,7 +586,7 @@ impl AddProject {
         let body: Vec<AnyElement> = match &form.source {
             Source::Clone { url, .. } => {
                 let url = url.clone();
-                vec![ui::labeled(
+                vec![hyprlayer_ui::card::labeled(
                     "Repository URL",
                     input("add-url", &self.inputs.url, false, pending, window, cx),
                     cx,
@@ -596,7 +597,7 @@ impl AddProject {
                     self.render_recents(&url, cx)
                         .map(IntoElement::into_any_element),
                 )
-                .chain([ui::labeled(
+                .chain([hyprlayer_ui::card::labeled(
                     "Location",
                     self.path_field(
                         "add-location",
@@ -619,7 +620,7 @@ impl AddProject {
                         .text_color(if bad { t.bad } else { t.ink_dim })
                         .child(note)
                 });
-                vec![ui::labeled(
+                vec![hyprlayer_ui::card::labeled(
                     if form.as_folder() {
                         "Folder"
                     } else {
@@ -695,7 +696,7 @@ impl AddProject {
                 .iter()
                 .map(|(g, label)| Choice::new(key_of(g), *label))
                 .collect();
-            ui::select(
+            hyprlayer_ui::select::select(
                 "add-gitignore-template",
                 &key_of(g),
                 choices,
@@ -703,7 +704,7 @@ impl AddProject {
                 &self.menus,
                 {
                     let this = this.clone();
-                    ui::pick(move |v, _, cx| {
+                    hyprlayer_ui::segmented::pick(move |v, _, cx| {
                         let picked = TEMPLATES
                             .iter()
                             .find(|(g, _)| key_of(g) == v)
@@ -785,7 +786,7 @@ impl AddProject {
         let toggle: AnyElement = if loading {
             spinner(IconSize::Sm, cx).into_any_element()
         } else {
-            ui::switch(
+            hyprlayer_ui::switch::switch(
                 "add-github",
                 choices.github && signed_in,
                 disabled || !signed_in,
@@ -816,7 +817,7 @@ impl AddProject {
                 .child(copy)
         });
         let github_fields = (signed_in && choices.github).then(|| {
-            let owner_select = ui::select(
+            let owner_select = hyprlayer_ui::select::select(
                 "add-owner",
                 owner.as_deref().unwrap_or_default(),
                 owner_choices(owners),
@@ -824,7 +825,7 @@ impl AddProject {
                 &self.menus,
                 {
                     let this = this.clone();
-                    ui::pick(move |v, _, cx| {
+                    hyprlayer_ui::segmented::pick(move |v, _, cx| {
                         let v = v.to_string();
                         let _ = this.update(cx, |w, cx| w.choose(|c| c.owner = Some(v), cx));
                     })
@@ -911,7 +912,7 @@ impl AddProject {
                         .flex()
                         .items_end()
                         .gap(zpx(8.0))
-                        .child(div().min_w_0().flex_1().child(ui::labeled("Owner", owner_select, cx)))
+                        .child(div().min_w_0().flex_1().child(hyprlayer_ui::card::labeled("Owner", owner_select, cx)))
                         .child(visibility),
                 )
                 .children(naming)
@@ -946,7 +947,7 @@ impl AddProject {
             .children(signed_out)
             .children(github_fields);
         vec![
-            ui::labeled(
+            hyprlayer_ui::card::labeled(
                 "Project name",
                 div()
                     .flex()
@@ -963,7 +964,7 @@ impl AddProject {
                 cx,
             )
             .into_any_element(),
-            ui::labeled(
+            hyprlayer_ui::card::labeled(
                 "Location",
                 self.path_field(
                     "add-create-location",
@@ -976,7 +977,7 @@ impl AddProject {
                 cx,
             )
             .into_any_element(),
-            ui::labeled(
+            hyprlayer_ui::card::labeled(
                 "Initial branch",
                 input(
                     "add-branch",
@@ -1016,7 +1017,7 @@ impl AddProject {
                         .text_color(t.ink)
                         .child("Set up a git repository"),
                 )
-                .child(ui::switch(
+                .child(hyprlayer_ui::switch::switch(
                     "add-setup-git",
                     self.set_up_git,
                     pending,
@@ -1029,7 +1030,7 @@ impl AddProject {
                 .into_any_element()
         });
         let branch = (form.needs_init() && !form.as_folder()).then(|| {
-            ui::labeled(
+            hyprlayer_ui::card::labeled(
                 "Initial branch",
                 input(
                     "add-init-branch",
@@ -1044,7 +1045,7 @@ impl AddProject {
             .into_any_element()
         });
         let user = (form.config_missing && !form.as_folder()).then(|| {
-            ui::labeled(
+            hyprlayer_ui::card::labeled(
                 "Your name",
                 div()
                     .flex()
@@ -1162,7 +1163,7 @@ impl AddProject {
                 .child("Loading profiles…")
                 .into_any_element()]
         } else if let Some(e) = q.error() {
-            vec![ui::error_note("add-profiles-error", e, None, cx).into_any_element()]
+            vec![crate::error::error_note("add-profiles-error", e, None, cx).into_any_element()]
         } else {
             self.render_profile_fields(form, &this, pending, window, cx)
         };
@@ -1201,9 +1202,9 @@ impl AddProject {
             })
             .chain((!form.config_missing).then(|| Choice::new(NEW_PROFILE, "New profile…")))
             .collect();
-        let profile = ui::labeled(
+        let profile = hyprlayer_ui::card::labeled(
             "Profile",
-            ui::select(
+            hyprlayer_ui::select::select(
                 "add-profile",
                 &profile_value,
                 profile_choices,
@@ -1211,7 +1212,7 @@ impl AddProject {
                 &self.menus,
                 {
                     let this = this.clone();
-                    ui::pick(move |v, window, cx| {
+                    hyprlayer_ui::segmented::pick(move |v, window, cx| {
                         let _ = this.update(cx, |w, cx| w.pick_profile(v, window, cx));
                     })
                 },
@@ -1243,13 +1244,13 @@ impl AddProject {
                 .text_color(t.warn_ink)
                 .child(format!("Couldn't read existing folders: {e}"))
         });
-        let folder = ui::labeled(
+        let folder = hyprlayer_ui::card::labeled(
             "Folder",
             div()
                 .flex()
                 .flex_col()
                 .child(
-                    ui::select(
+                    hyprlayer_ui::select::select(
                         "add-folder",
                         &folder_value,
                         folder_choices,
@@ -1257,7 +1258,7 @@ impl AddProject {
                         &self.menus,
                         {
                             let this = this.clone();
-                            ui::pick(move |v, window, cx| {
+                            hyprlayer_ui::segmented::pick(move |v, window, cx| {
                                 let _ = this.update(cx, |w, cx| w.pick_folder(v, window, cx));
                             })
                         },
@@ -1280,7 +1281,7 @@ impl AddProject {
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel_2.opacity(0.5))
-                .child(ui::labeled(
+                .child(hyprlayer_ui::card::labeled(
                     "Profile name",
                     input(
                         "add-profile-name",
@@ -1292,7 +1293,7 @@ impl AddProject {
                     ),
                     cx,
                 ))
-                .child(ui::labeled(
+                .child(hyprlayer_ui::card::labeled(
                     "Thoughts repository path",
                     self.path_field(
                         "add-profile-repo",
@@ -1317,14 +1318,14 @@ impl AddProject {
                         }
                         cx.notify();
                     });
-                    ui::error_note("add-profile-error", e, Some(dismiss), cx)
+                    crate::error::error_note("add-profile-error", e, Some(dismiss), cx)
                 }))
                 .child(
                     div()
                         .flex()
                         .justify_end()
                         .gap(zpx(8.0))
-                        .child(compact(ui::button(
+                        .child(compact(hyprlayer_ui::button::ghost_button(
                             "add-profile-cancel",
                             "Cancel",
                             op.busy,
@@ -1334,7 +1335,7 @@ impl AddProject {
                             }),
                             cx,
                         )))
-                        .child(compact(ui::primary(
+                        .child(compact(hyprlayer_ui::button::primary_button(
                             "add-profile-create",
                             "Create profile",
                             !named,
@@ -1346,7 +1347,7 @@ impl AddProject {
         });
         let new_folder =
             (form.folder_choice() == Folder::New && self.new_profile.is_none()).then(|| {
-                ui::labeled(
+                hyprlayer_ui::card::labeled(
                     "New folder name",
                     input(
                         "add-new-folder",
@@ -1413,9 +1414,9 @@ impl AddProject {
                     .items_end()
                     .gap(zpx(8.0))
                     .child(
-                        div().min_w_0().flex_1().child(ui::labeled(
+                        div().min_w_0().flex_1().child(hyprlayer_ui::card::labeled(
                             "Owner",
-                            ui::select(
+                            hyprlayer_ui::select::select(
                                 "add-retry-owner",
                                 retry.owner.as_deref().unwrap_or_default(),
                                 owner_choices(owners.list()),
@@ -1423,7 +1424,7 @@ impl AddProject {
                                 &self.menus,
                                 {
                                     let this = this.clone();
-                                    ui::pick(move |v, _, cx| {
+                                    hyprlayer_ui::segmented::pick(move |v, _, cx| {
                                         let v = v.to_string();
                                         let _ = this.update(cx, |w, cx| {
                                             if let Phase::Stalled { retry, .. } = &mut w.phase {
@@ -1439,13 +1440,13 @@ impl AddProject {
                             cx,
                         )),
                     )
-                    .child(div().min_w_0().flex_1().child(ui::labeled(
+                    .child(div().min_w_0().flex_1().child(hyprlayer_ui::card::labeled(
                         "Repository name",
                         input("add-retry-name", &self.inputs.retry_name, true, publishing, window, cx),
                         cx,
                     )));
                 github_error
-                    .map(|e| ui::error_note("add-github-error", &e, None, cx).into_any_element())
+                    .map(|e| crate::error::error_note("add-github-error", &e, None, cx).into_any_element())
                     .into_iter()
                     .chain(retry.error.as_ref().map(|e| {
                         let dismiss = on(&this, |w, _, cx| {
@@ -1454,21 +1455,21 @@ impl AddProject {
                             }
                             cx.notify();
                         });
-                        ui::error_note("add-retry-error", e, Some(dismiss), cx).into_any_element()
+                        crate::error::error_note("add-retry-error", e, Some(dismiss), cx).into_any_element()
                     }))
                     .chain([
                         copy("The project is added and usable — only the GitHub step is outstanding.")
                             .into_any_element(),
                         fields.into_any_element(),
                         footer
-                            .child(ui::button(
+                            .child(hyprlayer_ui::button::ghost_button(
                                 "add-open-project",
                                 "Open project",
                                 publishing,
                                 on(&this, |w, window, cx| w.open_stalled(window, cx)),
                                 cx,
                             ))
-                            .child(ui::primary(
+                            .child(hyprlayer_ui::button::primary_button(
                                 "add-retry",
                                 "Try GitHub again",
                                 !enabled,
@@ -1484,7 +1485,7 @@ impl AddProject {
                 copy("Everything up to this point is already on disk. Closing now leaves the repository where it is.")
                     .into_any_element(),
                 footer
-                    .child(ui::primary("add-busy", form.labels().1, true, true, ui::click(|_, _| {}), cx))
+                    .child(hyprlayer_ui::button::primary_button("add-busy", form.labels().1, true, true, hyprlayer_ui::button::click(|_, _| {}), cx))
                     .into_any_element(),
             ],
         };
@@ -1523,8 +1524,12 @@ impl AddProject {
             .justify_end()
             .gap(zpx(8.0))
             .pt(zpx(4.0))
-            .child(ui::button(left_id, left_label, pending, left, cx))
-            .child(ui::primary(id, label, !enabled, busy, commit, cx))
+            .child(hyprlayer_ui::button::ghost_button(
+                left_id, left_label, pending, left, cx,
+            ))
+            .child(hyprlayer_ui::button::primary_button(
+                id, label, !enabled, busy, commit, cx,
+            ))
     }
 }
 
@@ -1554,7 +1559,7 @@ impl Render for AddProject {
                 w.submit.error = None;
                 cx.notify();
             });
-            ui::error_note("add-error", e, Some(dismiss), cx)
+            crate::error::error_note("add-error", e, Some(dismiss), cx)
         });
         tracked(
             "add-project",

@@ -16,6 +16,7 @@ use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::Stage;
 use hyprlayer_proto::WireError;
+use hyprlayer_ui::action_button::{self as widgets, Btn};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -37,7 +38,6 @@ use crate::features::review::goal_actions::{fix_until_met, implement_until_valid
 use crate::features::review::handoff::goal_owns_next_step;
 use crate::features::review::lifecycle::Act;
 use crate::features::review::steps::ValidateStep;
-use crate::features::review::widgets::{self, Btn};
 use crate::features::review::Review;
 use crate::io::Io;
 use crate::query::{fetch, Query};

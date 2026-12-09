@@ -3,7 +3,7 @@
 use gpui::{AnyElement, App, ClickEvent, Div, IntoElement as _, SharedString, Stateful, Window};
 use hyprlayer_client::error::AppError;
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::button::Click;
+use hyprlayer_ui::button::{Click, OnClick};
 use hyprlayer_ui::note;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub fn dismiss_error(id: SharedString, dismiss: Click, cx: &App) -> Stateful<Div
 pub fn error_note_raw(
     id: impl Into<SharedString>,
     error: &UiError,
-    dismiss: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+    dismiss: Option<OnClick>,
     cx: &App,
 ) -> AnyElement {
     let id: SharedString = id.into();

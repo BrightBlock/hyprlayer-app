@@ -22,8 +22,8 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use crate::error::UiError;
-use crate::features::settings::ui::{self, Click};
 use crate::navigation::{Navigation, Route};
+use hyprlayer_ui::button::Click;
 
 actions!(hyprlayer_remove_project, [TabNext, TabPrev]);
 
@@ -61,7 +61,7 @@ fn on(
     f: impl Fn(&mut RemoveProject, &mut Window, &mut Context<RemoveProject>) + 'static,
 ) -> Click {
     let this = this.clone();
-    ui::click(move |window, cx| {
+    hyprlayer_ui::button::click(move |window, cx| {
         let _ = this.update(cx, |r, cx| f(r, window, cx));
     })
 }
@@ -335,7 +335,7 @@ impl RemoveProject {
             .justify_end()
             .gap(zpx(8.0))
             .child(
-                ui::button(
+                hyprlayer_ui::button::ghost_button(
                     "remove-project-cancel",
                     "Cancel",
                     pending,
@@ -376,17 +376,18 @@ impl Render for RemoveProject {
         )]);
         let error = self.error.as_ref().map(|e| {
             let clear = on(&this, |r, window, cx| r.clear_error(window, cx));
-            let dismiss = ui::dismiss_error("remove-project-error:dismiss".into(), clear, cx)
-                .track_focus(&self.controls.dismiss)
-                .tab_index(0)
-                .focus(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
-                .on_key_down(cx.listener(|r, e: &KeyDownEvent, window, cx| {
-                    if pressed(e) {
-                        r.clear_error(window, cx);
-                        cx.stop_propagation();
-                    }
-                }));
-            ui::error_note_with("remove-project-error", e, dismiss, cx)
+            let dismiss =
+                crate::error::dismiss_error("remove-project-error:dismiss".into(), clear, cx)
+                    .track_focus(&self.controls.dismiss)
+                    .tab_index(0)
+                    .focus(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
+                    .on_key_down(cx.listener(|r, e: &KeyDownEvent, window, cx| {
+                        if pressed(e) {
+                            r.clear_error(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }));
+            crate::error::error_note_with("remove-project-error", e, dismiss, cx)
         });
         let option = if self.can_delete() {
             self.render_delete(cx).into_any_element()

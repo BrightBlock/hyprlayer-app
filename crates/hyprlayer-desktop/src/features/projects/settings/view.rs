@@ -24,7 +24,6 @@ use crate::error::UiError;
 use crate::features::lead::harness::parse_lead_harness;
 use crate::features::library::spine;
 use crate::features::settings::branch_types::{icon_button, row_button};
-use crate::features::settings::ui;
 
 struct Row {
     kind: ScriptKind,
@@ -139,7 +138,7 @@ fn spinner(size: Size, cx: &App) -> Div {
 /// `TextInput` at its default `py-1.5`.
 fn text_input(state: &Entity<InputState>, disabled: bool, window: &Window, cx: &App) -> Input {
     let body = Type::Body.spec();
-    let input = ui::input(state, window, cx).disabled(disabled);
+    let input = hyprlayer_ui::field::input(state, window, cx).disabled(disabled);
     <Input as gpui::Styled>::h(input, zpx(body.size * body.line_height + 14.0))
 }
 
@@ -242,15 +241,24 @@ fn harness_label(harness: Harness) -> &'static str {
 }
 
 impl ProjectSettings {
-    fn on(&self, f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> ui::Click {
+    fn on(
+        &self,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> hyprlayer_ui::button::Click {
         let this = self.this.clone();
-        ui::click(move |window, cx| {
+        hyprlayer_ui::button::click(move |window, cx| {
             let _ = this.update(cx, |this, cx| f(this, window, cx));
         })
     }
 
-    fn note(&self, id: &str, error: &UiError, dismiss: Option<ui::Click>, cx: &App) -> Div {
-        ui::error_note(id, error, dismiss, cx)
+    fn note(
+        &self,
+        id: &str,
+        error: &UiError,
+        dismiss: Option<hyprlayer_ui::button::Click>,
+        cx: &App,
+    ) -> Div {
+        crate::error::error_note(id, error, dismiss, cx)
     }
 
     fn render_header(&self, cx: &App) -> Div {
@@ -344,11 +352,11 @@ impl ProjectSettings {
         ];
         let value = own.map_or(DEFAULT_HARNESS, Harness::as_str);
         let saving = self.lead.save.pending();
-        let harness = ui::segmented(
+        let harness = hyprlayer_ui::segmented::segmented(
             "psettings-lead:harness",
             &options,
             value,
-            ui::pick({
+            hyprlayer_ui::segmented::pick({
                 let this = self.this.clone();
                 move |v, window, cx| {
                     let next = parse_lead_harness(v);
@@ -361,7 +369,7 @@ impl ProjectSettings {
             cx,
         );
         let remote = self.lead_view(cx).map(|l| l.remote_control);
-        let switch = ui::switch(
+        let switch = hyprlayer_ui::switch::switch(
             "psettings-lead:remote",
             remote.unwrap_or(false),
             remote.is_none() || saving,
@@ -371,11 +379,11 @@ impl ProjectSettings {
             cx,
         );
         let this = self.this.clone();
-        let open = ui::button(
+        let open = hyprlayer_ui::button::ghost_button(
             "psettings-lead:open-rules",
             "Open file",
             false,
-            ui::click(move |_, cx| {
+            hyprlayer_ui::button::click(move |_, cx| {
                 if let Some(this) = this.upgrade() {
                     this.update(cx, |this, cx| this.open_rules_file(cx));
                 }
@@ -383,7 +391,7 @@ impl ProjectSettings {
             cx,
         );
         let follows_file = self.follows_rules_file(cx);
-        let follows = ui::switch(
+        let follows = hyprlayer_ui::switch::switch(
             "psettings-lead:rules-file",
             follows_file.unwrap_or(false),
             follows_file.is_none(),
@@ -406,26 +414,26 @@ impl ProjectSettings {
                     cx,
                 )
             }))
-            .child(ui::rows(
+            .child(hyprlayer_ui::card::rows(
                 [
-                    ui::row(
+                    hyprlayer_ui::card::row(
                         "Harness",
                         Some("Switching keeps the conversation."),
                         harness,
                         cx,
                     )
                     .into_any_element(),
-                    ui::row(
+                    hyprlayer_ui::card::row(
                         "Remote Control",
                         Some("Reach this Lead from the Claude app."),
                         switch,
                         cx,
                     )
                     .into_any_element(),
-                    ui::row_with(
+                    hyprlayer_ui::card::row_with(
                         "Also follow this project's rules file",
                         Some(
-                            ui::copy("", cx)
+                            hyprlayer_ui::card::copy("", cx)
                                 .child(inline_code(
                                     [
                                         ("Adds ", false),
@@ -785,7 +793,7 @@ impl ProjectSettings {
     fn render_health(&self, cx: &App) -> Div {
         let h = &self.health;
         let checking = h.checking;
-        let button = ui::icon_label_button(
+        let button = hyprlayer_ui::button::icon_label_button(
             "psettings-run-checks",
             checking.then_some(Key::Loading),
             "Run checks",
@@ -820,7 +828,7 @@ impl ProjectSettings {
                     .when(matches!(h.read, super::Load::Loading), |el| {
                         el.child(spinner(Size::Md, cx))
                     })
-                    .child(ui::rows(checks, cx))
+                    .child(hyprlayer_ui::card::rows(checks, cx))
                     .children(
                         h.read
                             .error()
@@ -842,11 +850,12 @@ impl ProjectSettings {
             .into_any_element(),
             super::Load::Failed(error) => div()
                 .px(zpx(16.0))
-                .child(
-                    div()
-                        .p(zpx(32.0))
-                        .child(ui::error_note("psettings-error", error, None, cx)),
-                )
+                .child(div().p(zpx(32.0)).child(crate::error::error_note(
+                    "psettings-error",
+                    error,
+                    None,
+                    cx,
+                )))
                 .into_any_element(),
             super::Load::Ready(_) => div().into_any_element(),
         }

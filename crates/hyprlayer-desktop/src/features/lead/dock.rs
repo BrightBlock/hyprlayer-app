@@ -10,13 +10,12 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, radians, svg, Animation, AnimationExt as _, AnyElement, AnyView, App,
-    AppContext as _, Context, DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
-    TimedTransformation, Transformation, WeakEntity, Window,
+    canvas, div, radians, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _,
+    Context, DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
+    Window,
 };
-use gpui_component::{IconName, IconNamed as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_core::models::{RuntimeEvent, UiRequest};
@@ -283,15 +282,7 @@ pub fn lead_mark(size: f32, t: Tokens) -> impl IntoElement {
 
 /// `Spinner`: turned by the renderer, so a working Lead never re-renders the shell per frame.
 fn spinner(t: Tokens) -> impl IntoElement {
-    svg()
-        .path(IconName::LoaderCircle.path())
-        .size(Size::Xs.px())
-        .flex_none()
-        .text_color(t.ink_dim)
-        .with_timed_transformation(TimedTransformation::rotation(
-            Duration::from_secs(1),
-            Transformation::rotate(radians(0.0)),
-        ))
+    hyprlayer_ui::icon::spinner(Size::Xs, t.ink_dim)
 }
 
 /// "Lead: <reply> · 3m", the summary in its place once the server has one.
@@ -322,26 +313,8 @@ fn header_line(summary: Option<&str>, reply: Option<&str>, age: &str, t: Tokens)
     StyledText::new(text).with_highlights(marks)
 }
 
-fn icon_button(id: impl Into<SharedString>, active: bool, t: Tokens) -> gpui::Stateful<gpui::Div> {
-    let id = id.into();
-    div()
-        .id(id)
-        .relative()
-        .size(zpx(24.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(zpx(3.0))
-        .cursor_pointer()
-        .map(|el| {
-            if active {
-                el.bg(t.panel_2).text_color(t.ink)
-            } else {
-                el.text_color(t.ink_dim)
-                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-            }
-        })
+fn icon_button(id: impl Into<SharedString>, active: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+    hyprlayer_ui::button::small_icon_button(id, active, cx)
 }
 
 impl LeadDockView {
@@ -853,7 +826,7 @@ impl LeadDockView {
                 .into_any_element(),
                 tracked(
                     copy_id.clone(),
-                    icon_button(copy_id, false, t)
+                    icon_button(copy_id, false, cx)
                         .tooltip(tip("Copy link"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.copy_remote_link(copy_url.clone(), cx)
@@ -877,7 +850,7 @@ impl LeadDockView {
             toggle_id,
             anchor(
                 toggle_id,
-                icon_button(toggle_id, on, t)
+                icon_button(toggle_id, on, cx)
                     .tooltip(tip(title))
                     .when(pending, |el| {
                         el.opacity(0.5).cursor_default().child(spinner(t))
@@ -975,7 +948,7 @@ impl LeadDockView {
                             ),
                     )
                     .child(
-                        icon_button("lead-note-dismiss", false, t)
+                        icon_button("lead-note-dismiss", false, cx)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.dock.clear_note(ws.as_deref());
                                 cx.notify();

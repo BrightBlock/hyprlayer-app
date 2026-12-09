@@ -1,172 +1,26 @@
-//! The webview primitives these screens use (`ui.tsx`'s Button, Badge, ErrorNote, Dialog and
-//! `SettingsCard`), as the hosts feature draws them.
+//! Host-specific widgets (`work_status`, `remedy`, `rich`, `field`), delegating shared
+//! primitives (`ActionButton`, `Modal`, `Card`, `row_icon_button`) to `hyprlayer-ui`.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, AnyElement, App, Div, Entity, HighlightStyle, Hsla, ParentElement as _, SharedString,
+    Styled as _, StyledText,
 };
-use gpui::{Entity, HighlightStyle, StyledText};
 use gpui_component::spinner::Spinner;
-use gpui_component::FocusableExt as _;
-use gpui_component::Sizable as _;
-use hyprlayer_ui::button::faded_primary;
+use gpui_component::{FocusableExt as _, Sizable as _};
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::error::UiError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Variant {
-    Ghost,
-    Primary,
-    Danger,
-}
-
-pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-
-/// `Button`: md is 30px, sm 24px. A disabled or busy one takes no click.
-pub struct Button {
-    id: SharedString,
-    label: SharedString,
-    variant: Variant,
-    small: bool,
-    enabled: bool,
-    busy: bool,
-}
-
-impl Button {
-    pub fn new(
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        variant: Variant,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            variant,
-            small: false,
-            enabled: true,
-            busy: false,
-        }
-    }
-
-    pub fn small(mut self, small: bool) -> Self {
-        self.small = small;
-        self
-    }
-
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    pub fn busy(mut self, busy: bool) -> Self {
-        self.busy = busy;
-        self
-    }
-
-    pub fn render(self, on_click: Option<OnClick>, cx: &App) -> AnyElement {
-        let t = tokens(cx);
-        let Self {
-            id,
-            label,
-            variant,
-            small,
-            enabled,
-            busy,
-        } = self;
-        let live = enabled && !busy;
-        let base = div()
-            .id(ElementId::Name(id.clone()))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .rounded(zpx(3.0))
-            .border_1()
-            .font_weight(FontWeight::MEDIUM)
-            .when(small, |el| {
-                el.h(zpx(24.0)).px(zpx(8.0)).gap(zpx(6.0)).typed(Type::Ui)
-            })
-            .when(!small, |el| {
-                el.h(zpx(30.0))
-                    .px(zpx(12.0))
-                    .gap(zpx(8.0))
-                    .typed(Type::Body)
-            })
-            .when(!live && variant != Variant::Primary, |el| el.opacity(0.5))
-            .when(busy, |el| {
-                el.child(Spinner::new().xsmall().color(t.ink_dim))
-            })
-            .child(label);
-        let styled = match variant {
-            Variant::Primary => base
-                .border_color(t.accent)
-                .bg(t.accent)
-                .text_color(t.accent_ink)
-                .when(live, |el| el.hover(move |s| s.bg(t.accent_hover)))
-                .when(!live, |el| faded_primary(el, cx)),
-            Variant::Ghost => base
-                .border_color(t.edge)
-                .bg(t.panel_2)
-                .text_color(t.ink)
-                .when(live, |el| el.hover(move |s| s.bg(t.edge.opacity(0.6)))),
-            Variant::Danger => base
-                .border_color(t.bad.opacity(0.25))
-                .text_color(t.bad_ink)
-                .when(live, |el| el.hover(move |s| s.bg(t.bad.opacity(0.1)))),
-        };
-        let styled = match on_click.filter(|_| live) {
-            Some(f) => styled.cursor_pointer().on_click(f),
-            None => styled,
-        };
-        tracked(id, styled).into_any_element()
-    }
-}
-
-/// A 24px icon button: `RowIcon` and the list's `ROW_BUTTON`.
-pub fn icon_button(
-    id: impl Into<SharedString>,
-    key: Key,
-    danger: bool,
-    enabled: bool,
-    on_click: OnClick,
-    cx: &App,
-) -> AnyElement {
-    let t = tokens(cx);
-    let id: SharedString = id.into();
-    let el = div()
-        .id(ElementId::Name(id.clone()))
-        .relative()
-        .size(zpx(24.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(zpx(3.0))
-        .text_color(if danger { t.bad_ink } else { t.ink_dim })
-        .child(icon(key, IconSize::Sm))
-        .when(!enabled, |el| el.opacity(0.5))
-        .when(enabled, |el| {
-            el.cursor_pointer()
-                .hover(move |s| {
-                    if danger {
-                        s.bg(t.bad.opacity(0.1))
-                    } else {
-                        s.bg(t.edge.opacity(0.6)).text_color(t.ink)
-                    }
-                })
-                .on_click(on_click)
-        });
-    tracked(id, el).into_any_element()
-}
+pub use hyprlayer_ui::button::{
+    row_icon_button as icon_button, ActionButton as Button, Look as Variant, OnClick,
+};
+pub use hyprlayer_ui::card::flush as card;
+pub use hyprlayer_ui::dialog::{modal, Modal};
 
 pub fn spinner(cx: &App) -> Spinner {
     Spinner::new().xsmall().color(tokens(cx).ink_dim)
@@ -187,8 +41,6 @@ pub fn work_status(label: &str, cx: &App) -> Div {
                 .child(format!("{label}…")),
         )
 }
-
-pub use hyprlayer_ui::card::flush as card;
 
 /// `ErrorNote`.
 pub fn error_note(id: &str, error: &UiError, cx: &App) -> AnyElement {
@@ -224,8 +76,6 @@ pub fn label(text: &str, cx: &App) -> Div {
         .text_color(tokens(cx).ink_dim)
         .child(text.to_uppercase())
 }
-
-pub use hyprlayer_ui::dialog::{modal, Modal};
 
 /// One paragraph whose `(text, strong)` parts flow inline; strong parts take `strong`.
 pub fn rich(token: Type, base: Hsla, strong: Hsla, parts: &[(&str, bool)]) -> Div {

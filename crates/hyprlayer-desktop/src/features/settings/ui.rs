@@ -1,18 +1,18 @@
-//! The settings controls (`components/ui.tsx`), delegating shared primitives to `hyprlayer-ui`.
+//! Settings-specific controls (`nav_group_heading`, `note`, `stepper`), re-exporting shared
+//! `hyprlayer-ui` primitives for settings sections.
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    div, App, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _,
-};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use gpui::{div, App, Div, ParentElement as _, SharedString, Styled as _};
+use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 pub use crate::error::{dismiss_error, error_note, error_note_with};
-pub use hyprlayer_ui::button::{click, Click};
+pub use hyprlayer_ui::button::{
+    click, ghost_button as button, icon_label_button, inline_icon_button as icon_button,
+    primary_button as primary, small_button as small, Click,
+};
 pub use hyprlayer_ui::card::{
     card, card_desc, card_head, card_title, copy, divided, labeled, row, row_with, rows,
 };
@@ -44,148 +44,6 @@ pub fn note(text: impl Into<SharedString>, bad: bool, cx: &App) -> Div {
         .typed(Type::Ui)
         .text_color(if bad { t.bad_ink } else { t.ink_dim })
         .child(text.into())
-}
-
-/// `Button`'s ghost variant; `disabled` drops the click.
-pub fn button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    disabled: bool,
-    on: Click,
-    cx: &App,
-) -> Stateful<Div> {
-    icon_label_button(id, None, label, disabled, on, cx)
-}
-
-/// `button` led by a small glyph, as `<Icon size="sm" /> Add models`.
-pub fn icon_label_button(
-    id: impl Into<SharedString>,
-    key: Option<Key>,
-    label: impl Into<SharedString>,
-    disabled: bool,
-    on: Click,
-    cx: &App,
-) -> Stateful<Div> {
-    let t = tokens(cx);
-    let id = id.into();
-    tracked(
-        id.clone(),
-        div()
-            .id(ElementId::Name(id))
-            .relative()
-            .h(zpx(32.0))
-            .px(zpx(12.0))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(zpx(8.0))
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel_2)
-            .typed(Type::Body)
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(t.ink)
-            .when_some(key, |el, k| el.child(icon(k, Size::Sm)))
-            .child(label.into())
-            .when(disabled, |el| el.opacity(0.5))
-            .when(!disabled, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(t.edge.opacity(0.6)))
-                    .on_click(move |_, window, cx| on(window, cx))
-            }),
-    )
-}
-
-/// `Button variant="primary"`; `busy` leads with a spinner and drops the click, as `disabled` does.
-pub fn primary(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    disabled: bool,
-    busy: bool,
-    on: Click,
-    cx: &App,
-) -> Stateful<Div> {
-    let t = tokens(cx);
-    let id = id.into();
-    tracked(
-        id.clone(),
-        div()
-            .id(ElementId::Name(id))
-            .relative()
-            .h(zpx(32.0))
-            .px(zpx(12.0))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(zpx(8.0))
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.accent)
-            .bg(t.accent)
-            .typed(Type::Body)
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(t.accent_ink)
-            .when(busy, |el| {
-                el.child(
-                    div()
-                        .text_color(t.ink_dim)
-                        .child(icon(Key::Loading, Size::Sm)),
-                )
-            })
-            .child(label.into())
-            .map(|el| {
-                if disabled || busy {
-                    el.opacity(0.5)
-                } else {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(t.accent_hover))
-                        .on_click(move |_, window, cx| on(window, cx))
-                }
-            }),
-    )
-}
-
-/// `Button`'s `size="sm"`.
-pub fn small(button: Stateful<Div>) -> Stateful<Div> {
-    button
-        .h(zpx(24.0))
-        .px(zpx(8.0))
-        .gap(zpx(6.0))
-        .typed(Type::Ui)
-        .font_weight(gpui::FontWeight::MEDIUM)
-}
-
-/// `IconButton` at the inline tier (24px), as the card rows use it.
-pub fn icon_button(
-    id: impl Into<SharedString>,
-    key: Key,
-    disabled: bool,
-    on: Click,
-    cx: &App,
-) -> Stateful<Div> {
-    let t = tokens(cx);
-    let id = id.into();
-    tracked(
-        id.clone(),
-        div()
-            .id(ElementId::Name(id))
-            .relative()
-            .size(zpx(24.0))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .rounded(zpx(3.0))
-            .text_color(t.ink_dim)
-            .child(icon(key, Size::Sm))
-            .when(disabled, |el| el.opacity(0.5))
-            .when(!disabled, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                    .on_click(move |_, window, cx| on(window, cx))
-            }),
-    )
 }
 
 /// `− value +  Reset`, ids `id:dec`, `id:inc`, `id:reset`.

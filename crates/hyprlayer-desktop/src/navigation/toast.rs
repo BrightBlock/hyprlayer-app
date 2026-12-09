@@ -10,6 +10,7 @@ use gpui::{
     Global, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Task, Window,
 };
+use hyprlayer_ui::button::{ActionButton as Button, Look as Variant};
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -19,7 +20,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::Navigation;
-use crate::features::hosts::widgets::{Button, Variant};
 
 /// `DURATION_MS`, counted in the whole seconds the dismiss pill shows.
 const SECONDS: u32 = 5;

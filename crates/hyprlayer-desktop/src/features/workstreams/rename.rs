@@ -29,9 +29,9 @@ use serde_json::{json, Value};
 
 use crate::connection::Connection;
 use crate::error::UiError;
-use crate::features::settings::ui::{self, Click};
 use crate::io::Io;
 use crate::navigation::Navigation;
+use hyprlayer_ui::button::Click;
 
 /// `useDebounced(value.trim(), 200)`.
 const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -50,7 +50,7 @@ fn on(
     f: impl Fn(&mut RenameWorkstream, &mut Window, &mut Context<RenameWorkstream>) + 'static,
 ) -> Click {
     let this = this.clone();
-    ui::click(move |window, cx| {
+    hyprlayer_ui::button::click(move |window, cx| {
         let _ = this.update(cx, |t, cx| f(t, window, cx));
     })
 }
@@ -287,11 +287,11 @@ impl RenameWorkstream {
                     el.tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
                 })
                 .child(div().min_w_0().typed(Type::Ui).child(label))
-                .child(ui::switch(
+                .child(hyprlayer_ui::switch::switch(
                     "rename-branch-switch",
                     self.on(),
                     false,
-                    ui::click(|_, _| {}),
+                    hyprlayer_ui::button::click(|_, _| {}),
                     cx,
                 ))
                 .map(|el| match disabled {
@@ -313,7 +313,7 @@ impl Render for RenameWorkstream {
                 w.error = None;
                 cx.notify();
             });
-            ui::error_note("rename-error", e, Some(dismiss), cx)
+            crate::error::error_note("rename-error", e, Some(dismiss), cx)
         });
         let empty = self.value(cx).trim().is_empty();
         tracked(
@@ -329,10 +329,9 @@ impl Render for RenameWorkstream {
                 .gap(zpx(12.0))
                 .child(tracked(
                     "rename-title",
-                    div()
-                        .relative()
-                        .w_full()
-                        .child(ui::input(&self.input, window, cx).disabled(self.busy)),
+                    div().relative().w_full().child(
+                        hyprlayer_ui::field::input(&self.input, window, cx).disabled(self.busy),
+                    ),
                 ))
                 // `Toggle` is inline-flex in a block: the line's strut sets it 2px down.
                 .children(offered.map(|o| div().pt(zpx(2.0)).child(self.render_toggle(&o, cx))))
@@ -342,14 +341,14 @@ impl Render for RenameWorkstream {
                         .flex()
                         .justify_end()
                         .gap(zpx(8.0))
-                        .child(ui::button(
+                        .child(hyprlayer_ui::button::ghost_button(
                             "rename-cancel",
                             "Cancel",
                             self.busy,
                             on(&this, |w, window, cx| w.close(window, cx)),
                             cx,
                         ))
-                        .child(ui::primary(
+                        .child(hyprlayer_ui::button::primary_button(
                             "rename-submit",
                             "Rename",
                             empty,

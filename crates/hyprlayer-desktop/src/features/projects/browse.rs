@@ -28,7 +28,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::connection::Connection;
 use crate::error::UiError;
-use crate::features::settings::ui;
 use crate::io::Io;
 use crate::navigation::Navigation;
 
@@ -304,7 +303,7 @@ impl Render for Picker {
         let parent = self.listed.as_ref().and_then(|(_, l)| l.parent.clone());
         let on = |f: fn(&mut Picker, &mut Window, &mut Context<Picker>)| {
             let this = this.clone();
-            ui::click(move |window, cx| {
+            hyprlayer_ui::button::click(move |window, cx| {
                 let _ = this.update(cx, |p, cx| f(p, window, cx));
             })
         };
@@ -314,7 +313,7 @@ impl Render for Picker {
             .items_center()
             .gap(zpx(8.0))
             .child(
-                small(ui::button(
+                small(hyprlayer_ui::button::ghost_button(
                     "browse-up",
                     "Up",
                     parent.is_none(),
@@ -335,7 +334,7 @@ impl Render for Picker {
                     .flex_1()
                     .min_w_0()
                     .capture_key_down(cx.listener(Picker::complete))
-                    .child(ui::meta_input(&self.input, window, cx))
+                    .child(hyprlayer_ui::field::meta_input(&self.input, window, cx))
                     .children(ghost),
             ))
             .child({
@@ -344,7 +343,7 @@ impl Render for Picker {
                 } else {
                     "Show dot files"
                 };
-                small(ui::button(
+                small(hyprlayer_ui::button::ghost_button(
                     "browse-dotfiles",
                     if self.dotfiles {
                         "Hide dotfiles"
@@ -360,7 +359,7 @@ impl Render for Picker {
         let error = self
             .error
             .as_ref()
-            .map(|e| ui::error_note("browse-error", e, None, cx));
+            .map(|e| crate::error::error_note("browse-error", e, None, cx));
         let list: AnyElement = if self.listed.is_none() && self.error.is_none() {
             div()
                 .flex()
@@ -565,7 +564,9 @@ pub fn open(
         };
         let choose = {
             let picker = picker.clone();
-            ui::click(move |window, cx| picker.update(cx, |p, cx| p.choose(window, cx)))
+            hyprlayer_ui::button::click(move |window, cx| {
+                picker.update(cx, |p, cx| p.choose(window, cx))
+            })
         };
         // `Dialog`'s centered panel: a `py-3` header and footer around the body.
         sized(dialog, Size::Lg, window)
@@ -601,14 +602,14 @@ pub fn open(
                             .flex()
                             .flex_none()
                             .gap(zpx(8.0))
-                            .child(ui::button(
+                            .child(hyprlayer_ui::button::ghost_button(
                                 "browse-cancel",
                                 "Cancel",
                                 false,
-                                ui::click(|window, cx| window.close_dialog(cx)),
+                                hyprlayer_ui::button::click(|window, cx| window.close_dialog(cx)),
                                 cx,
                             ))
-                            .child(ui::primary(
+                            .child(hyprlayer_ui::button::primary_button(
                                 "browse-choose",
                                 "Choose this folder",
                                 !chosen,
