@@ -125,6 +125,8 @@ pub struct Sidebar {
     renders: u64,
     #[cfg(test)]
     last_activity: std::cell::RefCell<HashMap<String, Option<Activity>>>,
+    #[cfg(test)]
+    avatar_creates: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -418,14 +420,17 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.observe(&services.bootstrap, |_, _, cx| cx.notify()),
+            cx.observe(&services.bootstrap, |this, _, cx| {
+                this.sync_avatars(cx);
+                cx.notify();
+            }),
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
             cx.observe(&services.sessions, |_, _, cx| cx.notify()),
             cx.observe(&services.ptys, |_, _, cx| cx.notify()),
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
             cx.observe(&leads, |_, _, cx| cx.notify()),
         ];
-        Self {
+        let mut this = Self {
             nav,
             services,
             leads,
@@ -435,8 +440,12 @@ impl Sidebar {
             renders: 0,
             #[cfg(test)]
             last_activity: std::cell::RefCell::new(HashMap::new()),
+            #[cfg(test)]
+            avatar_creates: 0,
             _subscriptions: subscriptions,
-        }
+        };
+        this.sync_avatars(cx);
+        this
     }
 
     pub(crate) fn sync(&mut self, props: SidebarProps, cx: &mut Context<Self>) {
@@ -471,20 +480,34 @@ impl Sidebar {
         crate::features::lead::lead_for(&self.leads, project, cx)
     }
 
-    /// A project's owner avatar, read once per owner however many rows show it.
-    fn avatar_of(
-        &mut self,
-        project: Option<&ProjectView>,
-        cx: &mut Context<Self>,
-    ) -> Option<Arc<Image>> {
-        let owner = github_owner(project?.origin_url.as_deref()?)?;
-        if !self.avatars.contains_key(&owner) {
+    /// Ensures one avatar query exists per GitHub owner in the bootstrapped project list.
+    fn sync_avatars(&mut self, cx: &mut Context<Self>) {
+        let owners: Vec<String> = self
+            .projects(cx)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| github_owner(p.origin_url.as_deref()?))
+            .collect();
+        self.avatars.retain(|owner, _| owners.contains(owner));
+        for owner in owners {
+            if self.avatars.contains_key(&owner) {
+                continue;
+            }
             let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
             let read = fetch(|c: Arc<RpcClient>, owner: String| read_avatar(c, owner));
             let query = cx.new(|cx| Query::new(owner.clone(), &[], read, connection, io, cx));
             let observed = cx.observe(&query, |_, _, cx| cx.notify());
-            self.avatars.insert(owner.clone(), (query, observed));
+            self.avatars.insert(owner, (query, observed));
+            #[cfg(test)]
+            {
+                self.avatar_creates += 1;
+            }
         }
+    }
+
+    /// A project's owner avatar, read once per owner however many rows show it.
+    fn avatar_of(&self, project: Option<&ProjectView>, cx: &App) -> Option<Arc<Image>> {
+        let owner = github_owner(project?.origin_url.as_deref()?)?;
         self.avatars
             .get(&owner)?
             .0
@@ -1680,7 +1703,7 @@ mod tests {
             theme::install(look.mode, look.tokens, cx);
         });
         let (_, vcx) = cx.add_window_view(|_, _| EmptyRoot);
-        let (nav, host) = vcx.update(|_, cx| {
+        let (nav, host) = vcx.update(|window, cx| {
             let host_id = config.target.profile_id();
             let store = crate::state::ClientState::load(&paths.config, &host_id, io.clone());
             let updates = {
@@ -1767,8 +1790,9 @@ mod tests {
                 ptys,
                 settings,
             );
-            let nav =
-                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
+            let nav = cx.new(|cx| {
+                Navigation::new(services, workstreams, sessions, store, updates, window, cx)
+            });
             let host = cx.new(|_| ProjectsHost(nav.clone()));
             (nav, host)
         });
@@ -1964,8 +1988,9 @@ mod tests {
                 settings,
             );
             cx.set_global(services.clone());
-            let nav =
-                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
+            let nav = cx.new(|cx| {
+                Navigation::new(services, workstreams, sessions, store, updates, window, cx)
+            });
             crate::features::session_extras::register(
                 connection.clone(),
                 io.clone(),
@@ -2141,5 +2166,50 @@ mod tests {
             selected_ws.size.width,
             expected
         );
+    }
+
+    #[gpui::test]
+    fn sidebar_avatar_queries_created_on_bootstrap_not_render(cx: &mut gpui::TestAppContext) {
+        let mut p1 = sample_project("/tmp/alpha", "alpha");
+        p1.origin_url = Some("git@github.com:acme/alpha.git".into());
+        let mut p2 = sample_project("/tmp/beta", "beta");
+        p2.origin_url = Some("https://github.com/acme/beta.git".into());
+
+        let (nav, host, cx) = setup_sidebar(vec![p1.clone(), p2.clone()], Vec::new(), cx);
+        let sidebar = nav.read_with(cx, |n, _| n.sidebar.clone());
+
+        // Single owner "acme" created once in Sidebar::new before any render.
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatar_creates), 1);
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatars.len()), 1);
+
+        for _ in 0..4 {
+            cx.draw(point(px(0.), px(0.)), size(px(280.), px(480.)), |_, _| {
+                div().size_full().flex().child(host.clone())
+            });
+        }
+        assert_eq!(
+            sidebar.read_with(cx, |s, _| s.avatar_creates),
+            1,
+            "rendering Sidebar must not create avatar queries"
+        );
+
+        // Adding a project with a second GitHub owner creates its query in the bootstrap observer.
+        let mut p3 = sample_project("/tmp/gamma", "gamma");
+        p3.origin_url = Some("https://github.com/other-org/gamma.git".into());
+        let bootstrap = nav.read_with(cx, |n, _| n.services.bootstrap.clone());
+        bootstrap.update(cx, |q, cx| {
+            let mut next = q.last().cloned().expect("seeded bootstrap");
+            next.projects.push(p3);
+            q.seed(next, cx);
+        });
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatar_creates), 2);
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatars.len()), 2);
+
+        for _ in 0..4 {
+            cx.draw(point(px(0.), px(0.)), size(px(280.), px(480.)), |_, _| {
+                div().size_full().flex().child(host.clone())
+            });
+        }
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatar_creates), 2);
     }
 }

@@ -40,9 +40,10 @@ use crate::tabs::kinds::{self, Change, TabKind, TabPlace};
 pub struct GoalKind(pub Services);
 
 impl TabKind for GoalKind {
-    fn open(&self, place: &TabPlace, _: &mut Window, cx: &mut App) -> AnyView {
+    fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
         let (services, place) = (self.0.clone(), place.clone());
-        cx.new(|cx| GoalView::new(services, place, cx)).into()
+        cx.new(|cx| GoalView::new(services, place, window, cx))
+            .into()
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
@@ -89,11 +90,18 @@ pub struct GoalView {
     editors: HashMap<Field, (Editor, Subscription)>,
     busy: bool,
     error: Option<UiError>,
+    #[cfg(test)]
+    editor_creations: usize,
     _subscriptions: Vec<Subscription>,
 }
 
 impl GoalView {
-    fn new(services: Services, place: TabPlace, cx: &mut Context<Self>) -> Self {
+    fn new(
+        services: Services,
+        place: TabPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let request = place.spec.key.as_deref().and_then(GoalRequest::parse);
         let source = match &request {
             Some(GoalRequest::Start(start)) => match &start.spec {
@@ -112,11 +120,16 @@ impl GoalView {
             None => Source::Derive(None),
         };
         let mut subscriptions = vec![
-            cx.observe(&services.settings, |this, _, cx| this.settle(cx)),
-            cx.observe(&services.sessions, |this, _, cx| this.settle(cx)),
+            cx.observe_in(&services.settings, window, |this, _, window, cx| {
+                this.settle(window, cx)
+            }),
+            cx.observe_in(&services.sessions, window, |this, _, window, cx| {
+                this.settle(window, cx)
+            }),
         ];
         if let Source::Goal(goal) = &source {
-            subscriptions.push(cx.observe(goal, |this, _, cx| this.settle(cx)));
+            subscriptions
+                .push(cx.observe_in(goal, window, |this, _, window, cx| this.settle(window, cx)));
         }
         let mut this = Self {
             services,
@@ -133,9 +146,11 @@ impl GoalView {
             editors: HashMap::new(),
             busy: false,
             error: None,
+            #[cfg(test)]
+            editor_creations: 0,
             _subscriptions: subscriptions,
         };
-        this.settle(cx);
+        this.settle(window, cx);
         this
     }
 
@@ -159,7 +174,7 @@ impl GoalView {
     }
 
     /// Moves the sheet along as its reads land: derive, then the form, then the source plan.
-    fn settle(&mut self, cx: &mut Context<Self>) {
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.services.app_settings(cx);
         if let (Source::Derive(None), Some(start), Some(settings)) =
             (&self.source, self.start(), settings.as_ref())
@@ -189,7 +204,9 @@ impl GoalView {
                 cx,
             );
             self._subscriptions
-                .push(cx.observe(&query, |this, _, cx| this.settle(cx)));
+                .push(cx.observe_in(&query, window, |this, _, window, cx| {
+                    this.settle(window, cx)
+                }));
             self.source = Source::Derive(Some(query));
         }
         if self.spec.is_none() {
@@ -227,12 +244,13 @@ impl GoalView {
                 Some(settings),
             ));
         }
-        self.follow_plan(cx);
+        self.follow_plan(window, cx);
+        self.sync_editors(window, cx);
         cx.notify();
     }
 
     /// A goal from a plan reads it for phase names, finished phases and manual criteria.
-    fn follow_plan(&mut self, cx: &mut Context<Self>) {
+    fn follow_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(spec) = &self.spec else {
             return;
         };
@@ -252,11 +270,13 @@ impl GoalView {
             fetch(|c: Arc<RpcClient>, path: String| async move { c.get_doc(path).await }),
             cx,
         );
-        let observed = cx.observe(&query, |this, _, cx| this.reparse(cx));
+        let observed = cx.observe_in(&query, window, |this, _, window, cx| {
+            this.reparse(window, cx)
+        });
         self.plan_doc = Some((path, query, observed));
     }
 
-    fn reparse(&mut self, cx: &mut Context<Self>) {
+    fn reparse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parsed = self.plan_doc.as_ref().and_then(|(path, query, _)| {
             let d = query.read(cx).last()?;
             let stamp = doc::stamp(&d.content);
@@ -265,6 +285,7 @@ impl GoalView {
         if let Some((stamp, plan)) = parsed {
             self.plan_parsed = Some(stamp);
             self.plan = Some(plan);
+            self.sync_editors(window, cx);
         }
         cx.notify();
     }
@@ -455,7 +476,7 @@ impl GoalView {
 }
 
 impl Render for GoalView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let title = self.title();
         // Tauri's " · {plan}" suffix is font-normal.
@@ -627,12 +648,12 @@ impl Render for GoalView {
         }
 
         let content = match &page {
-            Page::Goal => self.render_goal_page(window, cx),
+            Page::Goal => self.render_goal_page(cx),
             Page::Phase(id) => match phases.iter().find(|p| &p.id == id) {
-                Some(phase) => self.render_phase_page(phase, window, cx),
+                Some(phase) => self.render_phase_page(phase, cx),
                 None => div().into_any_element(),
             },
-            Page::Other => self.render_other_page(&phases, window, cx),
+            Page::Other => self.render_other_page(&phases, cx),
             Page::Manual => self.render_manual_page(&manual, cx),
         };
         div()

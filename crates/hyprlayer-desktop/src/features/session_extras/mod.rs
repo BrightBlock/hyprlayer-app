@@ -23,8 +23,6 @@ struct Extras {
     io: Io,
     sessions: Entity<sessions::AgentSessions>,
     pty: Entity<pty::PtyControls>,
-    /// The pinned prompts the composer last drew.
-    chips: Vec<String>,
 }
 
 impl Global for Extras {}
@@ -40,7 +38,6 @@ pub fn register(connection: Entity<Connection>, io: Io, nav: WeakEntity<Navigati
         io,
         sessions,
         pty,
-        chips: Vec::new(),
     });
     crate::features::session::cards::register_above_composer(
         Rc::new(|prompts, offered, project, draft, fill, cx| {
@@ -57,12 +54,24 @@ fn extras(cx: &App) -> Option<&Extras> {
 
 /// `state.extras`: what the drive bridge and the E2E read back.
 pub fn dump(desktop: &Desktop, cx: &App) -> Value {
-    let Some(e) = extras(cx) else {
+    if extras(cx).is_none() {
         return Value::Null;
-    };
+    }
     let nav = desktop.navigation.read(cx);
+    let chips = desktop
+        .session_tab(cx)
+        .and_then(|_| nav.route.item().and_then(|id| nav.workstream(id, cx)))
+        .map(|ws| {
+            let prompts = nav
+                .services
+                .app_settings(cx)
+                .map(|s| s.prompts.custom)
+                .unwrap_or_default();
+            prompts::pinned_names(&prompts, &ws.item.project_path)
+        })
+        .unwrap_or_default();
     json!({
-        "chips": e.chips,
+        "chips": chips,
         "sessions": sessions::dump(cx),
         "badges": badges::dump(nav, cx),
         "pty": pty::dump(nav, cx),

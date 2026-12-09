@@ -290,7 +290,7 @@ impl LeadDockView {
     }
 
     pub(crate) fn render_lead_panel(
-        &mut self,
+        &self,
         project: &str,
         lead: &LeadView,
         cx: &mut Context<Self>,

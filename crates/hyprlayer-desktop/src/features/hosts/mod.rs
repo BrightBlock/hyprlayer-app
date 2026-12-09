@@ -473,6 +473,7 @@ impl Hosts {
         self.menu_open = false;
         self.reload(cx);
         self.refresh_local_servers(cx);
+        cx.notify();
     }
 
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {

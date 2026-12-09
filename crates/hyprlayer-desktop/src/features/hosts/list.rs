@@ -68,9 +68,8 @@ pub struct HostList {
     editing: HashMap<usize, Editor>,
     adding: Option<Editor>,
     menu_for: Option<usize>,
-    /// Opened from a click, which has no window to build inputs with; the next render does.
-    pending_edit: Option<usize>,
-    pending_add: bool,
+    #[cfg(test)]
+    editor_builds: usize,
 }
 
 fn rows(file: &HostsFile) -> Vec<Row> {
@@ -101,9 +100,31 @@ impl HostList {
             editing: HashMap::new(),
             adding: None,
             menu_for: None,
-            pending_edit: None,
-            pending_add: false,
+            #[cfg(test)]
+            editor_builds: 0,
         }
+    }
+
+    fn start_edit(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((label, destination)) = self.draft.get(i).cloned() else {
+            return;
+        };
+        let editor = self.editor(&label, &destination, Some(i), window, cx);
+        self.editing.insert(i, editor);
+        #[cfg(test)]
+        {
+            self.editor_builds += 1;
+        }
+        cx.notify();
+    }
+
+    fn start_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.adding = Some(self.editor("", "", None, window, cx));
+        #[cfg(test)]
+        {
+            self.editor_builds += 1;
+        }
+        cx.notify();
     }
 
     fn active(&self) -> Option<String> {
@@ -556,7 +577,7 @@ impl HostList {
                     text: &'static str,
                     danger: bool,
                     cx: &mut Context<Self>,
-                    f: fn(&mut Self, usize, &mut Context<Self>)| {
+                    f: fn(&mut Self, usize, &mut Window, &mut Context<Self>)| {
             tracked(
                 id,
                 div()
@@ -569,9 +590,9 @@ impl HostList {
                     .cursor_pointer()
                     .text_color(if danger { t.bad_ink } else { t.ink })
                     .hover(move |s| s.bg(t.edge.opacity(0.5)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu_for = None;
-                        f(this, i, cx);
+                        f(this, i, window, cx);
                         cx.notify();
                     }))
                     .child(text),
@@ -587,34 +608,26 @@ impl HostList {
             .bg(t.panel)
             .shadow_md()
             .occlude()
-            .child(item("host-menu-edit", "Edit", false, cx, |this, i, cx| {
-                this.pending_edit = Some(i);
-                cx.notify();
-            }))
+            .child(item(
+                "host-menu-edit",
+                "Edit",
+                false,
+                cx,
+                |this, i, window, cx| this.start_edit(i, window, cx),
+            ))
             .child(item(
                 "host-menu-remove",
                 "Remove",
                 true,
                 cx,
-                |this, i, cx| this.remove(i, cx),
+                |this, i, _, cx| this.remove(i, cx),
             ))
             .into_any_element()
     }
 }
 
 impl Render for HostList {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let edit = self
-            .pending_edit
-            .take()
-            .and_then(|i| self.draft.get(i).cloned().map(|row| (i, row)));
-        if let Some((i, (label, destination))) = edit {
-            let editor = self.editor(&label, &destination, Some(i), window, cx);
-            self.editing.insert(i, editor);
-        }
-        if std::mem::take(&mut self.pending_add) {
-            self.adding = Some(self.editor("", "", None, window, cx));
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let errors = validate_host_list(&self.draft);
         let draft = self.draft.clone();
@@ -645,12 +658,7 @@ impl Render for HostList {
                 self.adding.is_none(),
                 Box::new({
                     let this = cx.entity();
-                    move |_, _, cx| {
-                        this.update(cx, |this, cx| {
-                            this.pending_add = true;
-                            cx.notify();
-                        })
-                    }
+                    move |_, window, cx| this.update(cx, |this, cx| this.start_add(window, cx))
                 }),
                 cx,
             ));
@@ -860,4 +868,70 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
             )
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{self, ThemeMode};
+    use crate::config::Config;
+    use crate::connection::Connection;
+    use crate::io::Io;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+
+    #[gpui::test]
+    fn host_list_editors_created_in_handlers_not_render(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("hl-host-list-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look = appearance::look(ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+        let hosts = cx.new(|cx| Hosts::new(connection, io, cx));
+
+        let (list, vcx) = cx.add_window_view(|_, cx| HostList::new(hosts.clone(), cx));
+        vcx.run_until_parked();
+        hosts.update(vcx, |h, cx| {
+            h.file = HostsFile {
+                hosts: vec![Host {
+                    destination: "dev@box.local".into(),
+                    label: "Box".into(),
+                }],
+                active: None,
+                local_profile: None,
+            };
+            cx.notify();
+        });
+        vcx.refresh().unwrap();
+        assert_eq!(list.read_with(vcx, |l, _| l.editor_builds), 0);
+
+        vcx.update(|window, cx| {
+            list.update(cx, |l, cx| {
+                l.start_edit(0, window, cx);
+                l.start_add(window, cx);
+            });
+        });
+        assert_eq!(list.read_with(vcx, |l, _| l.editor_builds), 2);
+        assert!(list.read_with(vcx, |l, _| l.editing.contains_key(&0)));
+        assert!(list.read_with(vcx, |l, _| l.adding.is_some()));
+
+        for _ in 0..4 {
+            vcx.refresh().unwrap();
+        }
+        assert_eq!(
+            list.read_with(vcx, |l, _| l.editor_builds),
+            2,
+            "rendering HostList must not create editor inputs"
+        );
+    }
 }

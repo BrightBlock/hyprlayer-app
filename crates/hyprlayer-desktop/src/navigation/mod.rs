@@ -453,6 +453,7 @@ impl Navigation {
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
         store: ClientState,
         updates: Entity<crate::update::Updates>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
@@ -486,7 +487,7 @@ impl Navigation {
                 io.clone(),
                 settings_store.clone(),
             );
-            cx.new(|cx| System::new(nav, connection, io, store, cx))
+            cx.new(|cx| System::new(nav, connection, io, store, window, cx))
         };
         let archived = list(
             &[Topic::Workstreams],
@@ -520,7 +521,7 @@ impl Navigation {
         };
         let lead_dock = {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
-            cx.new(|cx| LeadDockView::new(nav, services, leads, cx))
+            cx.new(|cx| LeadDockView::new(nav, services, leads, window, cx))
         };
         let lead_overlay = {
             let dock = lead_dock.clone();
@@ -543,8 +544,17 @@ impl Navigation {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
             cx.new(|cx| crate::features::statusbar::SessionControls::new(nav, services, leads, cx))
         };
-        let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, cx);
+        let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, window, cx);
+        let nav_entity = cx.entity();
         let subscriptions = vec![
+            cx.observe(&nav_entity, |this, _, cx| {
+                this.sync_lead_aside(cx);
+                this.sync_sessions_follow(cx);
+                if let Route::Project { path, item: None } = &this.route {
+                    let props = this.board_props(path);
+                    this.board.update(cx, |b, cx| b.sync(props, cx));
+                }
+            }),
             // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
             cx.observe(&ptys, |this, _, cx| {
                 this.reconcile_spawned_ptys(cx);
@@ -677,7 +687,7 @@ impl Navigation {
             }
         })
         .detach();
-        Self {
+        let mut this = Self {
             connection,
             hosts,
             updates,
@@ -766,7 +776,9 @@ impl Navigation {
             key_held: false,
             _tick: None,
             _subscriptions: subscriptions,
-        }
+        };
+        this.init_library(window, cx);
+        this
     }
 
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
@@ -977,7 +989,23 @@ impl Navigation {
                 self.workstreams.update(cx, |q, cx| q.invalidate(cx));
             }
         }
-        std::mem::replace(&mut self.route, route)
+        let previous = std::mem::replace(&mut self.route, route);
+        self.sync_sessions_follow(cx);
+        if self.route == Route::Library {
+            self.poke_library(cx);
+        }
+        previous
+    }
+
+    fn sync_lead_aside(&mut self, cx: &mut Context<Self>) {
+        let project = crate::features::changes::aside_lead_project(self, cx);
+        self.lead_panel
+            .update(cx, |p, cx| p.set_project(project, cx));
+    }
+
+    fn sync_sessions_follow(&self, cx: &mut Context<Self>) {
+        let ws = self.scripts_workstream(cx);
+        session_extras::sessions::follow(ws.as_deref(), cx);
     }
 
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
@@ -1117,19 +1145,24 @@ impl Navigation {
     fn follow_project(&mut self, cx: &mut Context<Self>) {
         self.remember_project(cx);
         self.pause_library_sync(cx);
+        self.sync_thoughts_status(cx);
         let active_scripts = self.scripts_workstream(cx);
         self.scripts
             .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));
         let project = self.route.project_path().map(str::to_string);
-        self.lead_dock
-            .update(cx, |d, cx| d.follow_project(project.as_deref(), cx));
-        let on_board = self.route.project_path().is_some() && self.route.item().is_none();
-        self.board.update(cx, |b, _| {
-            b.set_project(project.as_deref());
-            if !on_board {
-                b.clear_model_observers();
-            }
+        let dock_props = self.lead_dock_props();
+        self.lead_dock.update(cx, |d, cx| {
+            d.follow_project(project.as_deref(), cx);
+            d.sync(dock_props, cx);
         });
+        let on_board = self.route.project_path().is_some() && self.route.item().is_none();
+        if on_board {
+            let board_props = self.board_props(project.as_deref().unwrap_or_default());
+            self.board.update(cx, |b, cx| b.sync(board_props, cx));
+        } else {
+            self.board
+                .update(cx, |b, _| b.leave_board(project.as_deref()));
+        }
     }
 
     /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.
@@ -1749,6 +1782,8 @@ impl Navigation {
     ) {
         self.state.lead_panel_hidden = !self.state.lead_panel_hidden;
         self.save();
+        let dock_props = self.lead_dock_props();
+        self.lead_dock.update(cx, |d, cx| d.sync(dock_props, cx));
         cx.notify();
     }
 
@@ -1969,7 +2004,7 @@ impl Navigation {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match self.route.clone() {
             Route::Home => self.dashboard.clone().into_any_element(),
-            Route::Library => self.render_library(window, cx),
+            Route::Library => self.render_library(),
             Route::Settings => self.settings_page(cx).into_any_element(),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
             Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),
@@ -2234,7 +2269,7 @@ impl Render for Navigation {
                             .child(self.render_outlet(page, window, cx))
                             .child(self.render_status_bar(window, cx)),
                     )
-                    .children(self.render_drawers(cx)),
+                    .children(self.render_drawers(window, cx)),
             )
             // Above every layer, as `<Toast />` is last in Root.tsx.
             .children(

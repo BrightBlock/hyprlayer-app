@@ -162,6 +162,22 @@ fn setup_shell(
     leads_data: Vec<LeadView>,
     cx: &mut gpui::TestAppContext,
 ) -> (ShellHarness, &mut VisualTestContext) {
+    setup_shell_inner(
+        Some(projects_data),
+        workstreams_data,
+        pty_agents,
+        leads_data,
+        cx,
+    )
+}
+
+fn setup_shell_inner(
+    projects_data: Option<Vec<ProjectView>>,
+    workstreams_data: Vec<WorkstreamView>,
+    pty_agents: Vec<PtyAgent>,
+    leads_data: Vec<LeadView>,
+    cx: &mut gpui::TestAppContext,
+) -> (ShellHarness, &mut VisualTestContext) {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "hl-nav-shell-test-{}-{}",
@@ -197,21 +213,23 @@ fn setup_shell(
                 io.clone(),
                 cx,
             );
-            q.seed(
-                BootstrapResult {
-                    config: ConfigSummary::Ready {
-                        path: "/tmp/config.json".into(),
-                        user: "tester".into(),
-                        backend_kind: "git".into(),
-                        configured: true,
+            if let Some(projects_data) = projects_data {
+                q.seed(
+                    BootstrapResult {
+                        config: ConfigSummary::Ready {
+                            path: "/tmp/config.json".into(),
+                            user: "tester".into(),
+                            backend_kind: "git".into(),
+                            configured: true,
+                        },
+                        projects: projects_data,
+                        binaries: Vec::new(),
+                        settings: AppSettings::default(),
+                        default_repos_root: "/tmp".into(),
                     },
-                    projects: projects_data,
-                    binaries: Vec::new(),
-                    settings: AppSettings::default(),
-                    default_repos_root: "/tmp".into(),
-                },
-                cx,
-            );
+                    cx,
+                );
+            }
             q
         });
         let workstreams = cx.new(|cx| {
@@ -262,6 +280,13 @@ fn setup_shell(
             settings,
         );
         cx.set_global(services.clone());
+        crate::features::review::register_lifecycle(
+            services.clone(),
+            &paths.config,
+            &host_id,
+            &io,
+            cx,
+        );
         let nav = cx.new(|cx| {
             Navigation::new(
                 services,
@@ -269,6 +294,7 @@ fn setup_shell(
                 sessions.clone(),
                 store,
                 updates,
+                window,
                 cx,
             )
         });
@@ -961,5 +987,589 @@ fn closing_working_tab_clears_sidebar_dot(cx: &mut gpui::TestAppContext) {
         sidebar.read_with(vcx, |s, _| s.last_rendered_activity("ws-a1")),
         None,
         "Sidebar dot must clear once the working tab is closed"
+    );
+}
+
+#[gpui::test]
+fn library_page_and_sync_run_on_route_change_not_render(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    // Before visiting Library, no LibraryPage exists.
+    assert!(h.nav.read_with(vcx, |n, _| n.library.page.is_none()));
+
+    // Navigating to Route::Library builds LibraryPage and syncs status via route observers.
+    h.nav.update(vcx, |n, cx| n.go(Route::Library, cx));
+    let page = h
+        .nav
+        .read_with(vcx, |n, _| n.library.page.clone())
+        .expect("LibraryPage must be constructed by the route observer before render");
+    let builds_before = h.nav.read_with(vcx, |n, _| n.library.page_builds);
+    let status_before = h.nav.read_with(vcx, |n, _| n.library.status_sync_updates);
+    let web_before = h.nav.read_with(vcx, |n, _| n.library.web_url_watches);
+    let page_sync_before = page.read_with(vcx, |p, _| p.sync_updates);
+    assert_eq!(builds_before, 1);
+
+    // Repeated renders must not rebuild LibraryPage, re-watch web_url, or re-run sync.follow.
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        h.nav.read_with(vcx, |n, _| n.library.page_builds),
+        builds_before
+    );
+    assert_eq!(
+        h.nav.read_with(vcx, |n, _| n.library.status_sync_updates),
+        status_before
+    );
+    assert_eq!(
+        h.nav.read_with(vcx, |n, _| n.library.web_url_watches),
+        web_before
+    );
+    assert_eq!(
+        page.read_with(vcx, |p, _| p.sync_updates),
+        page_sync_before,
+        "rendering LibraryPage must not call sync.follow on every frame"
+    );
+}
+
+#[gpui::test]
+fn dashboard_and_knowledge_graph_install_observers_outside_render(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    let dashboard = h.nav.read_with(vcx, |n, _| n.dashboard.clone());
+    let kg = dashboard.read_with(vcx, |d, _| d.knowledge.clone());
+
+    // Keystroke interceptor is already installed before the first render.
+    assert!(kg.read_with(vcx, |k, _| k.keys_installed()));
+    assert_eq!(kg.read_with(vcx, |k, _| k.key_install_count()), 1);
+
+    let syncs_before = dashboard.read_with(vcx, |d, _| d.model_sync_count());
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        kg.read_with(vcx, |k, _| k.key_install_count()),
+        1,
+        "rendering KnowledgeGraph must not reinstall keystroke interceptors"
+    );
+    assert_eq!(
+        dashboard.read_with(vcx, |d, _| d.model_sync_count()),
+        syncs_before,
+        "rendering Dashboard must not re-sync session model observers"
+    );
+
+    // Leaving Home drops the interceptor immediately via Navigation observer, without rendering.
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    assert!(!kg.read_with(vcx, |k, _| k.keys_installed()));
+
+    // Returning to Home reinstalls it once before any render; renders leave counts flat.
+    h.nav.update(vcx, |n, cx| n.go(Route::Home, cx));
+    assert!(kg.read_with(vcx, |k, _| k.keys_installed()));
+    assert_eq!(kg.read_with(vcx, |k, _| k.key_install_count()), 2);
+    let syncs_after_return = dashboard.read_with(vcx, |d, _| d.model_sync_count());
+    assert!(syncs_after_return > syncs_before);
+
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(kg.read_with(vcx, |k, _| k.key_install_count()), 2);
+    assert_eq!(
+        dashboard.read_with(vcx, |d, _| d.model_sync_count()),
+        syncs_after_return
+    );
+}
+
+#[gpui::test]
+fn lead_dock_ask_and_host_poll_created_outside_render(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![sample_workstream(
+            proj_a,
+            "ws-lead",
+            "Lead",
+            Stage::General,
+            None,
+            None,
+        )],
+        Vec::new(),
+        vec![sample_lead(proj_a)],
+        cx,
+    );
+
+    let lead_dock = h.nav.read_with(vcx, |n, _| n.lead_dock.clone());
+    assert_eq!(lead_dock.read_with(vcx, |d, _| d.ask_builds), 0);
+    assert_eq!(lead_dock.read_with(vcx, |d, _| d.host_poll_starts), 0);
+
+    // Navigating to the project creates LeadAsk via the route/sync observer before any draw().
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    assert_eq!(lead_dock.read_with(vcx, |d, _| d.ask_builds), 1);
+    assert!(h.nav.read_with(vcx, |n, cx| n.lead_ask(cx).is_some()));
+
+    let syncs_before = lead_dock.read_with(vcx, |d, _| d.sync_runs);
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        lead_dock.read_with(vcx, |d, _| d.ask_builds),
+        1,
+        "rendering LeadDockView must not rebuild LeadAsk"
+    );
+    assert_eq!(
+        lead_dock.read_with(vcx, |d, _| d.sync_runs),
+        syncs_before,
+        "rendering LeadDockView must not trigger sync_lead_state"
+    );
+
+    // Expanding and settling starts HostPoll in lead_go(), before draw().
+    vcx.update(|window, cx| {
+        lead_dock.update(cx, |d, cx| {
+            d.lead_go(DockEvent::Expand, window, cx);
+            d.lead_go(DockEvent::Settled, window, cx);
+        });
+    });
+    assert_eq!(lead_dock.read_with(vcx, |d, _| d.host_poll_starts), 1);
+    assert!(lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()));
+
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_starts),
+        1,
+        "rendering expanded LeadDockView must not restart HostPoll"
+    );
+}
+
+#[gpui::test]
+fn board_card_queries_and_model_observers_run_outside_render(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let ws_a1 = sample_workstream(proj_a, "ws-a1", "PR Card", Stage::Validate, Some(42), None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_a1],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    let board = h.nav.read_with(vcx, |n, _| n.board.clone());
+    assert_eq!(board.read_with(vcx, |b, _| b.cards.counts()), (0, 0));
+
+    // Navigating to the board populates card PR queries before draw() via sync observer.
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    assert_eq!(board.read_with(vcx, |b, _| b.cards.counts()), (1, 0));
+    let syncs_before = board.read_with(vcx, |b, _| b.sync_runs);
+    assert!(syncs_before >= 1);
+
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        board.read_with(vcx, |b, _| b.sync_runs),
+        syncs_before,
+        "rendering BoardView must not re-run card query / model observer sync"
+    );
+}
+
+#[gpui::test]
+fn library_open_before_bootstrap_does_not_reenter_navigation_and_respects_pause_and_focus(
+    cx: &mut gpui::TestAppContext,
+) {
+    // B2: opening Library while bootstrap has not landed (bootstrap.last() == None) must not
+    // double-lease Navigation inside sync_library.
+    let (h, vcx) = setup_shell_inner(None, Vec::new(), Vec::new(), Vec::new(), cx);
+    h.nav.update(vcx, |n, cx| n.go(Route::Library, cx));
+    draw(vcx);
+    let page = h
+        .nav
+        .read_with(vcx, |n, _| n.library.page.clone())
+        .expect("LibraryPage must construct cleanly with unseeded bootstrap");
+    assert_eq!(
+        page.read_with(vcx, |p, cx| p.sync.read(cx).path().map(str::to_string)),
+        None
+    );
+
+    // M3: leave Library before the list query loads; when rows land later, focus must not jump
+    // to the unrendered list_focus.
+    let list_query = page
+        .read_with(vcx, |p, _| p.list_query())
+        .expect("LibraryPage must have a list query");
+    let list_focus = page.read_with(vcx, |p, _| p.list_focus_handle());
+    h.nav.update(vcx, |n, cx| n.go(Route::Home, cx));
+    draw(vcx);
+
+    let sample_doc = hyprlayer_core::index::indexer::DocMeta {
+        id: "doc-1".into(),
+        rel_path: "thoughts/shared/doc-1.md".into(),
+        project: Some("proj-a".into()),
+        area: hyprlayer_core::index::indexer::Area::Shared,
+        scope: "shared".into(),
+        profile: None,
+        backend: "git".into(),
+        fm: hyprlayer_core::docs::frontmatter::Frontmatter {
+            title: Some("Doc 1".into()),
+            ..Default::default()
+        },
+        fm_warnings: Vec::new(),
+        excerpt: "hello".into(),
+        mtime_ms: 1_760_000_000_000.0,
+        size_bytes: 128.0,
+        unread: false,
+        agent: None,
+    };
+    let result = hyprlayer_core::index::indexer::QueryResult {
+        total: 1,
+        items: vec![sample_doc],
+        projects: 1,
+        unread: 0,
+    };
+    list_query.update(vcx, |q, cx| q.seed(result.clone(), cx));
+    vcx.run_until_parked();
+    draw(vcx);
+    let focused_off_library = vcx.update(|window, _| list_focus.is_focused(window));
+    assert!(
+        !focused_off_library,
+        "M3: list query landing after leaving Library must not steal focus"
+    );
+
+    // M1: while off Library, a bootstrap refetch must NOT re-attach LibraryPage.sync.
+    let proj_a = "/tmp/proj-a";
+    let bootstrap = h.nav.read_with(vcx, |n, _| n.services.bootstrap.clone());
+    let syncs_while_away = page.read_with(vcx, |p, _| p.sync_updates);
+    bootstrap.update(vcx, |q, cx| {
+        q.seed(
+            BootstrapResult {
+                config: ConfigSummary::Ready {
+                    path: "/tmp/config.json".into(),
+                    user: "tester".into(),
+                    backend_kind: "git".into(),
+                    configured: true,
+                },
+                projects: vec![sample_project(proj_a, "proj-a")],
+                binaries: Vec::new(),
+                settings: AppSettings::default(),
+                default_repos_root: "/tmp".into(),
+            },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        page.read_with(vcx, |p, _| p.sync_updates),
+        syncs_while_away,
+        "M1: bootstrap refetch while off Library must not call sync_thoughts"
+    );
+    assert_eq!(
+        page.read_with(vcx, |p, cx| p.sync.read(cx).path().map(str::to_string)),
+        None,
+        "M1: LibraryPage.sync must remain paused off Library"
+    );
+
+    // M2: returning to Library (with rows already loaded) must focus list_focus and keep focus
+    // after Navigation::render runs (shell refocus must not overwrite it).
+    h.nav.update(vcx, |n, cx| n.go(Route::Library, cx));
+    draw(vcx);
+    assert_eq!(
+        page.read_with(vcx, |p, cx| p.sync.read(cx).path().map(str::to_string)),
+        Some(proj_a.to_string()),
+        "returning to Library must resume LibraryPage.sync"
+    );
+    let focused_on_return = vcx.update(|window, _| list_focus.is_focused(window));
+    assert!(
+        focused_on_return,
+        "M2: returning to Library must focus list_focus after Navigation::render"
+    );
+}
+
+#[gpui::test]
+fn aside_lead_panel_restarts_host_poll_after_segment_switch_and_library_roundtrip(
+    cx: &mut gpui::TestAppContext,
+) {
+    let proj_a = "/tmp/proj-a";
+    let ws_lead = sample_workstream(proj_a, "ws-lead", "Lead", Stage::General, None, None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_lead.clone()],
+        Vec::new(),
+        vec![sample_lead(proj_a)],
+        cx,
+    );
+
+    // Attach a session tab holding the Lead's session + a written plan so the aside switcher
+    // shows both Plan and Lead segments.
+    let (model, _tab_id) = open_working_session_tab(
+        &h,
+        vcx,
+        proj_a,
+        &ws_lead,
+        "sess-lead",
+        SessionState::Running,
+    );
+    model.update(vcx, |m, cx| {
+        m.drain_frames_for_test(
+            vec![
+                SessionFrame::Bare(SessionEvent::ToolUse {
+                    id: "tool-plan".into(),
+                    name: "Write".into(),
+                    input: json!({
+                        "file_path": "/tmp/proj-a/thoughts/shared/plans/p1.md",
+                        "content": "# Plan\n## Phase 1\n- [ ] step\n",
+                    })
+                    .to_string(),
+                    parent_id: None,
+                }),
+                SessionFrame::Bare(SessionEvent::ToolResult {
+                    tool_use_id: "tool-plan".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                    parent_id: None,
+                }),
+            ],
+            cx,
+        );
+    });
+    h.nav.update(vcx, |n, cx| {
+        n.state.changes_hidden = false;
+        n.state.aside_view = crate::state::AsideView::Changes;
+        cx.notify();
+    });
+    draw(vcx);
+
+    let lead_dock = h.nav.read_with(vcx, |n, _| n.lead_dock.clone());
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()),
+        "B4: Lead panel in workstream aside must start HostPoll"
+    );
+
+    // Real entry point: click Plan segment -> HostPoll stops.
+    click_tracked(vcx, "aside-view:plan");
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_none()),
+        "switching aside to Plan must stop HostPoll"
+    );
+
+    // Real entry point: click Changes (Lead) segment -> HostPoll MUST restart.
+    click_tracked(vcx, "aside-view:changes");
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()),
+        "B4: switching Lead -> Plan -> Lead in aside must restart HostPoll"
+    );
+
+    // Real entry point: hide and re-show aside via changes::toggle.
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            crate::features::changes::toggle(n, window, cx);
+        });
+    });
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_none()),
+        "hiding aside must stop HostPoll"
+    );
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            crate::features::changes::toggle(n, window, cx);
+        });
+    });
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()),
+        "B4: showing aside again must restart HostPoll"
+    );
+
+    // Route to Library and back to ws-lead -> HostPoll stops on Library and restarts on return.
+    h.nav.update(vcx, |n, cx| n.go(Route::Library, cx));
+    draw(vcx);
+    assert!(lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_none()));
+
+    h.nav
+        .update(vcx, |n, cx| n.go(Route::workstream(proj_a, "ws-lead"), cx));
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()),
+        "B4: workstream -> Library -> workstream roundtrip must restart aside HostPoll"
+    );
+}
+
+#[gpui::test]
+fn sessions_button_follows_expanded_lead_workstream_on_board(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let ws_lead = sample_workstream(proj_a, "ws-lead", "Lead", Stage::General, None, None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_lead],
+        Vec::new(),
+        vec![sample_lead(proj_a)],
+        cx,
+    );
+
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    draw(vcx);
+    assert_eq!(
+        vcx.update(
+            |_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()
+        ),
+        serde_json::Value::Null,
+        "collapsed Lead on board should leave AgentSessions following None"
+    );
+
+    // Real entry point: expand the Lead on the project board.
+    let lead_dock = h.nav.read_with(vcx, |n, _| n.lead_dock.clone());
+    vcx.update(|window, cx| {
+        lead_dock.update(cx, |d, cx| {
+            d.lead_go(DockEvent::Expand, window, cx);
+            d.lead_go(DockEvent::Settled, window, cx);
+        });
+    });
+    vcx.run_until_parked();
+    draw(vcx);
+    assert_eq!(
+        vcx.update(
+            |_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()
+        ),
+        json!("ws-lead"),
+        "B5: expanding Lead on a project board must make AgentSessions follow the Lead workstream"
+    );
+
+    // Collapsing the Lead clears AgentSessions.workstream back to None.
+    vcx.update(|window, cx| {
+        lead_dock.update(cx, |d, cx| {
+            d.lead_go(DockEvent::Minimize, window, cx);
+            d.lead_go(DockEvent::Settled, window, cx);
+            d.lead_go(DockEvent::Settled, window, cx);
+        });
+    });
+    vcx.run_until_parked();
+    draw(vcx);
+    assert_eq!(
+        vcx.update(
+            |_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()
+        ),
+        serde_json::Value::Null,
+        "B5: collapsing Lead on a project board must stop AgentSessions from following ws-lead"
+    );
+}
+
+#[gpui::test]
+fn navigation_toggle_scripts_dock_opens_and_closes_without_double_lease(
+    cx: &mut gpui::TestAppContext,
+) {
+    let proj_a = "/tmp/proj-a";
+    let ws_a1 = sample_workstream(proj_a, "ws-a1", "Alpha", Stage::Implement, None, None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_a1],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    h.nav
+        .update(vcx, |n, cx| n.go(Route::workstream(proj_a, "ws-a1"), cx));
+    draw(vcx);
+
+    // Real entry point: Navigation::on_terminal_open -> toggle_scripts_dock -> Scripts::toggle.
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.on_terminal_open(&crate::keymap::TerminalOpen, window, cx);
+        });
+    });
+    draw(vcx);
+    assert!(
+        h.nav
+            .read_with(vcx, |n, cx| n.scripts.read(cx).dock.ws("ws-a1").open()),
+        "B1: on_terminal_open must open scripts dock without panicking"
+    );
+
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.on_terminal_open(&crate::keymap::TerminalOpen, window, cx);
+        });
+    });
+    draw(vcx);
+    assert!(
+        !h.nav
+            .read_with(vcx, |n, cx| n.scripts.read(cx).dock.ws("ws-a1").open()),
+        "B1: second on_terminal_open must close scripts dock cleanly"
+    );
+}
+
+#[gpui::test]
+fn board_preserves_caches_and_folds_within_project_and_resyncs_cards_on_model_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let proj_a = "/tmp/proj-a";
+    let ws_a1 = sample_workstream(proj_a, "ws-a1", "PR Card", Stage::Validate, Some(42), None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_a1.clone()],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    let (model, _) =
+        open_working_session_tab(&h, vcx, proj_a, &ws_a1, "sess-1", SessionState::Running);
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    draw(vcx);
+
+    let board = h.nav.read_with(vcx, |n, _| n.board.clone());
+    assert_eq!(board.read_with(vcx, |b, _| b.cards.counts()), (1, 0));
+    board.update(vcx, |b, cx| b.toggle_fold("ws-a1", cx));
+    assert!(board.read_with(vcx, |b, _| b.cards.is_fold_open("ws-a1")));
+
+    // M4: navigating from board -> workstream in the SAME project -> back to board must keep
+    // PR card caches and open folds intact.
+    h.nav
+        .update(vcx, |n, cx| n.go(Route::workstream(proj_a, "ws-a1"), cx));
+    draw(vcx);
+    assert_eq!(
+        board.read_with(vcx, |b, _| b.cards.counts()),
+        (1, 0),
+        "M4: leaving board for a workstream in the same project must keep card caches"
+    );
+    assert!(
+        board.read_with(vcx, |b, _| b.cards.is_fold_open("ws-a1")),
+        "M4: leaving board for a workstream in the same project must keep open folds"
+    );
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    draw(vcx);
+    assert_eq!(board.read_with(vcx, |b, _| b.cards.counts()), (1, 0));
+    assert!(board.read_with(vcx, |b, _| b.cards.is_fold_open("ws-a1")));
+
+    // M5: structural model updates (e.g. a session entering a pending question / needs_you)
+    // must re-run sync_subscriptions outside render so column-dependent card reads update.
+    let syncs_before = board.read_with(vcx, |b, _| b.sync_runs);
+    model.update(vcx, |m, cx| {
+        m.drain_frames_for_test(
+            vec![SessionFrame::Bare(SessionEvent::ToolUse {
+                id: "tool-1".into(),
+                name: "Bash".into(),
+                input: json!({ "command": "cargo test" }).to_string(),
+                parent_id: None,
+            })],
+            cx,
+        );
+    });
+    assert!(
+        board.read_with(vcx, |b, _| b.sync_runs) > syncs_before,
+        "M5: structural session model change must re-run BoardView::sync_subscriptions outside render"
     );
 }

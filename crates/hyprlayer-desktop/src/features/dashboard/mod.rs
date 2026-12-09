@@ -123,9 +123,11 @@ pub struct Dashboard {
     recents: Entity<Recents>,
     /// The open Discover dialog, for the dump.
     discover: Option<WeakEntity<Discover>>,
-    _nav: Option<Subscription>,
+    _nav: Subscription,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    #[cfg(test)]
+    model_syncs: usize,
 }
 
 fn now_ms() -> f64 {
@@ -139,23 +141,26 @@ pub fn new(
     io: &Io,
     settings: &Entity<Settings>,
     ptys: &Entity<Query<(), Vec<PtyAgent>>>,
+    window: &mut Window,
     cx: &mut Context<Navigation>,
 ) -> Entity<Dashboard> {
-    let nav = cx.weak_entity();
+    let nav = cx.entity();
     let bootstrap = settings.read(cx).bootstrap.clone();
     let (connection, io, ptys) = (connection.clone(), io.clone(), ptys.clone());
-    cx.new(|cx| Dashboard::new(nav, bootstrap, ptys, connection, io, cx))
+    cx.new(|cx| Dashboard::new(nav, bootstrap, ptys, connection, io, window, cx))
 }
 
 impl Dashboard {
     fn new(
-        nav: WeakEntity<Navigation>,
+        nav_entity: Entity<Navigation>,
         bootstrap: Entity<Query<(), BootstrapResult>>,
         ptys: Entity<Query<(), Vec<PtyAgent>>>,
         connection: Entity<Connection>,
         io: Io,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let nav = nav_entity.downgrade();
         let docs = {
             let (connection, io) = (connection.clone(), io.clone());
             let read = fetch(|c: Arc<RpcClient>, ()| async move {
@@ -185,9 +190,11 @@ impl Dashboard {
                 }
             }),
         ];
+        // Register without reading `nav_entity` during `Navigation::new` (#340).
+        let _nav = cx.observe(&nav_entity, |this, nav, cx| this.on_nav(&nav, cx));
         let knowledge = {
             let nav = nav.clone();
-            cx.new(|cx| KnowledgeGraph::new(nav, cx))
+            cx.new(|cx| KnowledgeGraph::new(nav, window, cx))
         };
         let mut this = Self {
             nav,
@@ -208,12 +215,19 @@ impl Dashboard {
             art: first_run::Art::default(),
             recents,
             discover: None,
-            _nav: None,
+            _nav,
             _tick: None,
             _subscriptions: subscriptions,
+            #[cfg(test)]
+            model_syncs: 0,
         };
         this.sync_tick(true, cx);
         this
+    }
+
+    #[cfg(test)]
+    pub(crate) fn model_sync_count(&self) -> usize {
+        self.model_syncs
     }
 
     fn sync_tick(&mut self, on_home: bool, cx: &mut Context<Self>) {
@@ -237,17 +251,27 @@ impl Dashboard {
         }));
     }
 
-    /// Observes every open session's model, re-picking only when what a card shows changes.
-    fn follow(&mut self, nav: &Entity<Navigation>, cx: &mut Context<Self>) {
-        if self._nav.is_none() {
-            self._nav = Some(cx.observe(nav, |this, nav, cx| {
-                let on_home = nav.read(cx).route == Route::Home;
-                this.away |= !on_home;
-                this.sync_tick(on_home, cx);
-                this.knowledge.update(cx, |k, _| k.set_active(on_home));
-            }));
+    /// Follows route transitions and every open session's model, re-picking only on change.
+    fn on_nav(&mut self, nav: &Entity<Navigation>, cx: &mut Context<Self>) {
+        let (on_home, models) = {
+            let n = nav.read(cx);
+            (n.route == Route::Home, open_models(n, cx))
+        };
+        if on_home && std::mem::take(&mut self.away) {
+            self.now = now_ms();
+            self.knowledge.update(cx, |k, cx| k.remount(cx));
         }
-        let models = open_models(nav.read(cx), cx);
+        self.away |= !on_home;
+        self.sync_tick(on_home, cx);
+        self.knowledge.update(cx, |k, cx| k.set_active(on_home, cx));
+        self.sync_models(models, cx);
+    }
+
+    fn sync_models(&mut self, models: Vec<Entity<SessionModel>>, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.model_syncs += 1;
+        }
         let ids: HashSet<EntityId> = models.iter().map(|m| m.entity_id()).collect();
         self.models.retain(|id, _| ids.contains(id));
         for model in models {
@@ -456,11 +480,6 @@ impl Render for Dashboard {
         let Some(nav) = self.nav.upgrade() else {
             return div().into_any_element();
         };
-        self.follow(&nav, cx);
-        if std::mem::take(&mut self.away) {
-            self.now = now_ms();
-            self.knowledge.update(cx, |k, cx| k.remount(cx));
-        }
         let zoom = f32::from(window.rem_size()) / 16.0;
         self.wide = f32::from(window.viewport_size().width) / zoom >= WIDE;
         self.still = cx.reduce_motion();

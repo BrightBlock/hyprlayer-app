@@ -178,12 +178,12 @@ impl Desktop {
         crate::features::goals::register(services.clone(), cx);
         let navigation = cx.new(|cx| {
             let (w, s) = (workstreams.clone(), sessions.clone());
-            let mut nav = Navigation::new(services.clone(), w, s, store, updates, cx);
+            let mut nav = Navigation::new(services.clone(), w, s, store, updates, window, cx);
             nav.omarchy = omarchy;
             nav
         });
         let hosts = navigation.read(cx).hosts.clone();
-        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), cx));
+        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), window, cx));
         let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
         cx.set_global(live::Restorer {
             connection: connection.clone(),

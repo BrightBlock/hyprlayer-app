@@ -224,7 +224,11 @@ impl Navigation {
     }
 
     /// The scrim and the open drawer, over the body row; the scrim sits right of the sidebar.
-    pub(crate) fn render_drawers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn render_drawers(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let Some(open) = self.drawer else {
             return Vec::new();
         };
@@ -254,8 +258,8 @@ impl Navigation {
                 let width = drawer_width(self.state.aside_width.get(), self.page_width());
                 let item = (self.route.item().map(str::to_string))
                     .filter(|_| !crate::features::review::shown(self));
-                (item.and_then(|ws| crate::features::changes::panel(self, &ws, true, cx))).map(
-                    |panel| {
+                (item.and_then(|ws| crate::features::changes::panel(self, &ws, true, window, cx)))
+                    .map(|panel| {
                         div()
                             .absolute()
                             .top_0()
@@ -268,8 +272,7 @@ impl Navigation {
                             .shadow_lg()
                             .occlude()
                             .child(panel)
-                    },
-                )
+                    })
             }
         };
         let scrim = tracked(

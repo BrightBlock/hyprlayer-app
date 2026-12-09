@@ -2,10 +2,10 @@
 //! `/command`, or runs the prompt when that command isn't its own.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::BorrowAppContext as _;
 use gpui::{
-    div, relative, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, relative, App, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    Window,
 };
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -14,7 +14,6 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::Extras;
 use crate::features::session::complete;
 use crate::features::session::composer::Composer;
 use crate::keymap::format_chord;
@@ -27,6 +26,13 @@ fn pinned<'a>(prompts: &'a [CustomPrompt], project: &str) -> Vec<&'a CustomPromp
     prompts
         .iter()
         .filter(|p| p.pinned && !complete::effective_body(p, project).trim().is_empty())
+        .collect()
+}
+
+pub(super) fn pinned_names(prompts: &[CustomPrompt], project: &str) -> Vec<String> {
+    pinned(prompts, project)
+        .into_iter()
+        .map(|p| p.name.clone())
         .collect()
 }
 
@@ -55,17 +61,24 @@ pub fn chips(
     fill: Fill,
     cx: &mut Context<Composer>,
 ) -> Option<impl IntoElement> {
+    render_chips(prompts, offered, project, draft, cx.weak_entity(), fill, cx)
+}
+
+fn render_chips(
+    prompts: &[CustomPrompt],
+    offered: &[(String, &CustomPrompt)],
+    project: &str,
+    draft: &str,
+    composer: WeakEntity<Composer>,
+    fill: Fill,
+    cx: &App,
+) -> Option<impl IntoElement> {
     let shown = pinned(prompts, project);
-    let names = shown.iter().map(|p| p.name.clone()).collect();
-    if cx.has_global::<Extras>() {
-        cx.update_global::<Extras, _>(|e, _| e.chips = names);
-    }
     if shown.is_empty() {
         return None;
     }
     let t = tokens(cx);
     let mac = cfg!(target_os = "macos");
-    let composer = cx.weak_entity();
     let chips = shown.into_iter().enumerate().map(|(i, p)| {
         let slug = complete::prompt_slug(&p.name);
         let own = offered
@@ -146,4 +159,96 @@ pub fn chips(
                 .children(chips),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{AppContext as _, TestAppContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+
+    use super::*;
+    use crate::connection::Connection;
+    use crate::features::session_extras::Extras;
+    use crate::io::Io;
+
+    fn sample_prompt(name: &str, pinned: bool) -> CustomPrompt {
+        CustomPrompt {
+            id: name.to_lowercase(),
+            name: name.to_string(),
+            body: "Review this diff".to_string(),
+            chord: None,
+            overrides: Default::default(),
+            pinned,
+        }
+    }
+
+    fn noop_fill(
+        _: &mut Composer,
+        _: &str,
+        _: usize,
+        _: &mut Window,
+        _: &mut Context<'_, Composer>,
+    ) {
+    }
+
+    #[gpui::test]
+    fn chips_render_does_not_update_extras_global(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("hl-prompts-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        let updates = Rc::new(Cell::new(0usize));
+        let updates_obs = updates.clone();
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            crate::features::session_extras::register(
+                connection,
+                io.clone(),
+                WeakEntity::new_invalid(),
+                cx,
+            );
+            cx.new(|cx| {
+                cx.observe_global::<Extras>(move |_, _| updates_obs.set(updates_obs.get() + 1))
+                    .detach();
+            });
+
+            let prompts = vec![
+                sample_prompt("Review diff", true),
+                sample_prompt("Unpinned", false),
+            ];
+            let offered: Vec<(String, &CustomPrompt)> = Vec::new();
+            for _ in 0..5 {
+                assert!(render_chips(
+                    &prompts,
+                    &offered,
+                    "/proj",
+                    "",
+                    WeakEntity::new_invalid(),
+                    noop_fill,
+                    cx,
+                )
+                .is_some());
+            }
+            assert_eq!(pinned_names(&prompts, "/proj"), vec!["Review diff"]);
+        });
+
+        assert_eq!(
+            updates.get(),
+            0,
+            "rendering prompt chips must not mutate the Extras global"
+        );
+    }
 }

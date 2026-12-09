@@ -109,6 +109,12 @@ impl Settings {
         })
     }
 
+    #[cfg(test)]
+    pub fn seed(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
+        self.confirmed = Some(settings);
+        cx.notify();
+    }
+
     pub fn last(&self, cx: &App) -> Option<BootstrapResult> {
         self.bootstrap.read(cx).last().cloned()
     }

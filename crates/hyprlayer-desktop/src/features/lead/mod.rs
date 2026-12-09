@@ -151,15 +151,7 @@ impl LeadDockView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ask = match &self.lead_ask {
-            Some((p, ask)) if p == project => ask.clone(),
-            _ => {
-                let (dock, path) = (cx.weak_entity(), project.to_string());
-                let ask = cx.new(|cx| LeadAsk::new(dock, path.clone(), window, cx));
-                self.lead_ask = Some((path, ask.clone()));
-                ask
-            }
-        };
+        let ask = self.ensure_lead_ask(project, window, cx);
         let input = ask.read(cx).input.clone();
         input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
         input.read(cx).focus_handle(cx).focus(window, cx);
@@ -196,6 +188,7 @@ impl LeadDockView {
                         let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
                         this.dock.clear_note(ws.as_deref());
                         this.dock.expand_on_send = Some(path);
+                        this.sync_lead_state(window, cx);
                         cx.notify();
                     }
                     Err(e) => {

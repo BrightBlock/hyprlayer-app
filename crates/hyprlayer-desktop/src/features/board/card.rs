@@ -92,6 +92,11 @@ impl Cards {
     }
 
     #[cfg(test)]
+    pub(crate) fn is_fold_open(&self, id: &str) -> bool {
+        self.open_folds.contains(id)
+    }
+
+    #[cfg(test)]
     pub fn counts(&self) -> (usize, usize) {
         (self.prs.len(), self.plans.len())
     }

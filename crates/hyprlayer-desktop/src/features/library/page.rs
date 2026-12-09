@@ -133,8 +133,6 @@ pub struct LibraryPage {
     next: Option<(Entity<DocDetail>, Subscription)>,
     /// The unsaved-changes prompt and the doc it would open.
     pending: Option<Prompt>,
-    /// The doc an arrival asked for over unsaved changes; the next render asks.
-    arriving: Option<Option<String>>,
     pages: u32,
     list: Option<(Search, u32, ListQuery)>,
     /// The last list read, shown while a new key loads (`keepPreviousData`).
@@ -166,14 +164,17 @@ pub struct LibraryPage {
     pub(super) gutters: [bool; 2],
     /// The arrow keys went to the list once rows first showed after arriving.
     pub(super) arrived: bool,
+    /// True while `Route::Library` is shown; off-route observers must not re-attach sync or steal focus.
+    pub(super) active: bool,
     /// While dragging the list's edge: the press's x and the width then.
     drag: Option<(Pixels, f32)>,
     pub memory: Memory,
     /// `LibrarySyncButton`'s, the Library's only auto-syncing one.
     pub sync: Entity<ThoughtsSync>,
-    /// An arrival's auto-sync check, run once the sync follows this visit's project, not the last.
-    pub(super) revisit: bool,
+    arrival_signal: Entity<()>,
     search_debounce: Option<gpui::Task<()>>,
+    #[cfg(test)]
+    pub(crate) sync_updates: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -235,7 +236,18 @@ impl LibraryPage {
         let bootstrap_sub = cx
             .try_global::<crate::services::Services>()
             .map(|s| s.bootstrap.clone())
-            .map(|b| cx.observe(&b, |_, _, cx| cx.notify()));
+            .map(|b| {
+                cx.observe(&b, |this, _, cx| {
+                    if this.active {
+                        this.sync_thoughts(false, cx);
+                    }
+                    cx.notify();
+                })
+            });
+        let arrival_signal = cx.new(|_| ());
+        let arrival_focus = cx.observe_in(&arrival_signal, window, |this, _, window, cx| {
+            this.focus_on_arrival(window, cx);
+        });
         let list_state = ListState::new(0, ListAlignment::Top, gpui::px(200.0))
             .with_uniform_item_height(gpui::px(88.0));
         {
@@ -268,7 +280,7 @@ impl LibraryPage {
             let state = list_state.clone();
             cx.new(|_| super::list::LibraryListView::new(page, state))
         };
-        Self {
+        let mut this = Self {
             nav,
             search: Search::default(),
             from: None,
@@ -276,7 +288,6 @@ impl LibraryPage {
             detail: None,
             next: None,
             pending: None,
-            arriving: None,
             pages: 1,
             list: None,
             stale: None,
@@ -303,16 +314,86 @@ impl LibraryPage {
             nav_scroll: ScrollHandle::new(),
             gutters: [false; 2],
             arrived: false,
+            active: true,
             drag: None,
             memory,
             sync: cx.new(|_| ThoughtsSync::new()),
-            revisit: false,
+            arrival_signal,
             search_debounce: None,
+            #[cfg(test)]
+            sync_updates: 0,
             _subscriptions: subscriptions
                 .into_iter()
-                .chain([refocus])
+                .chain([refocus, arrival_focus])
                 .chain(bootstrap_sub)
                 .collect(),
+        };
+        this.sync_thoughts(false, cx);
+        this
+    }
+
+    pub(super) fn pause(&mut self, cx: &mut Context<Self>) {
+        self.active = false;
+        self.sync.update(cx, |s, cx| s.follow(None, cx));
+    }
+
+    pub(super) fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = true;
+        self.arrived = false;
+        self.sync_thoughts(true, cx);
+        self.focus_on_arrival(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_query(&self) -> Option<ListQuery> {
+        self.list.as_ref().map(|(_, _, q)| q.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_focus_handle(&self) -> FocusHandle {
+        self.list_focus.clone()
+    }
+
+    fn focus_on_arrival(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.active || self.arrived || self.result(cx).is_none_or(|r| r.items.is_empty()) {
+            return;
+        }
+        self.arrived = true;
+        let typing = [&self.search_input, &self.picker_input, &self.tag_input]
+            .iter()
+            .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
+        if !typing {
+            let this = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if !this.active {
+                        return;
+                    }
+                    let typing = [&this.search_input, &this.picker_input, &this.tag_input]
+                        .iter()
+                        .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
+                    if !typing {
+                        this.list_focus.focus(window, cx);
+                    }
+                });
+            });
+        }
+    }
+
+    fn sync_thoughts(&mut self, revisit: bool, cx: &mut Context<Self>) {
+        if !self.active {
+            return;
+        }
+        let path = self.sync_path(cx);
+        self.sync.update(cx, |s, cx| {
+            s.follow(path, cx);
+            if revisit {
+                s.revisit(cx);
+            }
+        });
+        #[cfg(test)]
+        {
+            self.sync_updates += 1;
         }
     }
 
@@ -326,6 +407,7 @@ impl LibraryPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.active = true;
         self.memory = memory;
         self.from = from;
         self.popup = Popup::None;
@@ -341,10 +423,11 @@ impl LibraryPage {
         self.search_debounce = None;
         self.pages = 1;
         self.sync(cx);
-        // Arriving runs inside the shell's render, so it neither prompts nor saves the memory it read.
+        self.sync_thoughts(true, cx);
+        self.focus_on_arrival(window, cx);
         if doc != self.selected {
             if self.dirty(cx) {
-                self.arriving = Some(doc);
+                cx.defer_in(window, move |page, window, cx| page.select(doc, window, cx));
             } else {
                 self.show(doc, false, window, cx);
             }
@@ -716,6 +799,15 @@ impl LibraryPage {
                 fetch(|c: Arc<RpcClient>, q: ThoughtQuery| async move { c.query_docs(q).await }),
                 cx,
             );
+            cx.observe(&read, |this, _, cx| {
+                if this.active
+                    && !this.arrived
+                    && this.result(cx).is_some_and(|r| !r.items.is_empty())
+                {
+                    this.arrival_signal.update(cx, |_, cx| cx.notify());
+                }
+            })
+            .detach();
             let previous = self.list.replace((self.search.clone(), self.pages, read));
             if let Some((_, _, old)) = previous.filter(|(_, _, q)| q.read(cx).last().is_some()) {
                 self.stale = Some(old);
@@ -734,6 +826,7 @@ impl LibraryPage {
             );
             self.counts = Some((project, filters, read));
         }
+        self.sync_thoughts(false, cx);
         cx.notify();
     }
 
@@ -802,9 +895,9 @@ impl LibraryPage {
     }
 
     pub(super) fn projects(&self, cx: &App) -> Vec<ProjectView> {
-        self.nav
-            .upgrade()
-            .and_then(|n| n.read(cx).projects(cx).map(<[_]>::to_vec))
+        cx.try_global::<crate::services::Services>()
+            .and_then(|s| s.projects(cx))
+            .map(<[_]>::to_vec)
             .unwrap_or_default()
     }
 
@@ -1166,17 +1259,6 @@ impl LibraryPage {
 
 impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(doc) = self.arriving.take() {
-            cx.defer_in(window, move |page, window, cx| page.select(doc, window, cx));
-        }
-        let path = self.sync_path(cx);
-        let revisit = std::mem::take(&mut self.revisit);
-        self.sync.update(cx, |s, cx| {
-            s.follow(path, cx);
-            if revisit {
-                s.revisit(cx);
-            }
-        });
         let page = if self.blank(cx) {
             self.render_blank(cx)
         } else {

@@ -28,6 +28,7 @@ use crate::state::{AsideView, AsideWidth};
 pub fn aside(
     nav: &mut Navigation,
     workstream: &str,
+    window: &mut Window,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
     let view = nav.workstream(workstream, cx)?;
@@ -49,17 +50,13 @@ pub fn aside(
         }));
     }
     if !shows(nav) {
-        // The Lead panel's host poll stops with the panel, except while the drawer still shows it.
-        if nav.drawer != Some(Drawer::Diff) {
-            nav.lead_dock.update(cx, |d, _| d.stop_host());
-        }
         return None;
     }
     let t = tokens(cx);
     let width = nav.docked_aside_width();
     // A right-hand scripts dock sits between the panel and CI Checks.
     let docked = nav.scripts.read(cx).right_dock(workstream);
-    let panel = panel(nav, workstream, !docked, cx)?;
+    let panel = panel(nav, workstream, !docked, window, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
     let nav_entity = cx.weak_entity();
     let extent = Extent {
@@ -117,19 +114,13 @@ pub fn panel(
     nav: &mut Navigation,
     workstream: &str,
     with_checks: bool,
+    window: &mut Window,
     cx: &mut Context<Navigation>,
 ) -> Option<gpui::Div> {
     let switcher = switcher(nav, cx);
     let picked = match aside_view(nav, cx) {
-        // The Lead panel belongs to the Changes segment, so its host poll stops outside it.
-        AsideView::Plan => {
-            nav.lead_dock.update(cx, |d, _| d.stop_host());
-            plan_panel(nav, workstream, cx)?
-        }
-        AsideView::Goal => {
-            nav.lead_dock.update(cx, |d, _| d.stop_host());
-            nav.goal.as_ref()?.aside.clone().into_any_element()
-        }
+        AsideView::Plan => plan_panel(nav, workstream, window, cx)?,
+        AsideView::Goal => nav.goal.as_ref()?.aside.clone().into_any_element(),
         AsideView::Changes => column(nav, cx)?.into_any_element(),
     };
     let checks = with_checks.then(|| checks(nav, false, cx)).flatten();
@@ -153,16 +144,8 @@ pub fn column(nav: &mut Navigation, cx: &mut Context<Navigation>) -> Option<gpui
         .and_then(|tab| tab.read(cx).model().cloned());
     let tasks = session.and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx));
     let panel = match lead_tab(nav, cx) {
-        Some((project, _)) => {
-            nav.lead_panel
-                .update(cx, |p, cx| p.set_project(Some(project), cx));
-            nav.lead_panel.clone().into_any_element()
-        }
-        // `useHostStats` stops with the panel, as the dock's own hidden state stops it.
-        None => {
-            nav.lead_dock.update(cx, |d, _| d.stop_host());
-            changes.into_any_element()
-        }
+        Some(_) => nav.lead_panel.clone().into_any_element(),
+        None => changes.into_any_element(),
     };
     Some(
         div()
@@ -179,8 +162,30 @@ fn lead_tab(nav: &Navigation, cx: &App) -> Option<(String, LeadView)> {
     let project = nav.route.project_path()?.to_string();
     let lead = nav.lead_for(&project, cx)?;
     let session = lead.session_id.as_deref()?;
-    let view = nav.active_view()?;
-    (SessionTab::of(&view)?.read(cx).session_id() == Some(session)).then_some((project, lead))
+    let matched = match nav.active_view() {
+        Some(view) => SessionTab::of(&view)?.read(cx).session_id() == Some(session),
+        None => nav
+            .route
+            .item()
+            .and_then(|ws| nav.state.tabs.get(ws)?.active_tab())
+            .is_some_and(|tab| {
+                tab.spec.kind == crate::tabs::tree::SESSION
+                    && tab.spec.key.as_deref() == Some(session)
+            }),
+    };
+    matched.then_some((project, lead))
+}
+
+/// The project whose Lead panel is currently shown in the workstream aside or narrow Diff drawer.
+pub fn aside_lead_project(nav: &Navigation, cx: &App) -> Option<String> {
+    nav.route.item()?;
+    if !(shows(nav) || nav.drawer == Some(Drawer::Diff)) {
+        return None;
+    }
+    if aside_view(nav, cx) != AsideView::Changes {
+        return None;
+    }
+    lead_tab(nav, cx).map(|(project, _)| project)
 }
 
 /// What a built Plan panel is for. An inline plan's key names no file, so the session whose
@@ -420,6 +425,7 @@ fn focused_transcript(nav: &Navigation, cx: &App) -> Option<Entity<Transcript>> 
 fn plan_panel(
     nav: &mut Navigation,
     workstream: &str,
+    window: &mut Window,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
     let signal = plan_signal(nav, cx)?;
@@ -435,7 +441,7 @@ fn plan_panel(
     let project = nav.workstream(workstream, cx)?.item.project_path;
     if (nav.plan_aside.as_ref()).is_none_or(|(keyed, _)| *keyed != at) {
         let services = nav.services();
-        let view = plan::aside(services, workstream, &project, &path, inline, cx);
+        let view = plan::aside(services, workstream, &project, &path, inline, window, cx);
         nav.plan_aside = Some((at, view));
     }
     (nav.plan_aside.as_ref()).map(|(_, view)| view.clone().into_any_element())
