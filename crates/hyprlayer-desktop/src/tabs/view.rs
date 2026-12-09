@@ -21,7 +21,7 @@ use hyprlayer_ui::popover::context_menu_trigger;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis};
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{menu_item, menu_row, sized_menu, tracked};
+use hyprlayer_ui::track::{anchor, menu_item, menu_row, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
 
 use crate::features::session::composer;
@@ -855,9 +855,9 @@ impl Navigation {
                 let nudge = tab.spec.kind == SESSION;
                 let dot = (tab_dot_paint(self, workstream, tab, cx))
                     .map(|paint| tab_dot(paint, pane, id, nudge, &t));
-                let key = format!("tab:{pane}:{id}");
+                let key: SharedString = format!("tab:{pane}:{id}").into();
                 let selected = active == Some(id);
-                let group = SharedString::from(key.clone());
+                let group = key.clone();
                 let close = closable.then(|| {
                     let (ws, close_id) = (workstream.to_string(), format!("tab-close:{pane}:{id}"));
                     tracked(
@@ -886,54 +886,58 @@ impl Navigation {
                 });
                 tracked(
                     key.clone(),
-                    div()
-                        .id(SharedString::from(key.clone()))
-                        .group(SharedString::from(key))
-                        .relative()
-                        .flex_none()
-                        .h(zpx(28.0))
-                        .pl(zpx(10.0))
-                        .pr(zpx(if closable { 4.0 } else { 10.0 }))
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .rounded(zpx(3.0))
-                        .border_1()
-                        .cursor_pointer()
-                        .typed(Type::Ui)
-                        .map(|el| match (selected, pane_focused) {
-                            (false, _) => el
-                                .border_color(gpui::transparent_black())
-                                .bg(t.panel_2)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.ink_dim)
-                                .hover(move |s| s.text_color(t.ink)),
-                            (true, true) => el
-                                .border_color(t.edge)
-                                .bg(t.panel)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.ink)
-                                .shadow_sm(),
-                            (true, false) => el
-                                .border_color(t.edge)
-                                .bg(t.panel)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.ink_2),
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.tabs(&ws).focus_tab(id);
-                            this.save();
-                            cx.notify();
-                        }))
-                        .child(self.tab_icon(workstream, tab, cx))
-                        .child(
-                            div()
-                                .max_w(zpx(160.0))
-                                .truncate()
-                                .child(tab.spec.title.clone()),
-                        )
-                        .children(dot)
-                        .children(close),
+                    anchor(
+                        key.clone(),
+                        div()
+                            .id(key.clone())
+                            .group(key)
+                            .relative()
+                            .flex_none()
+                            .h(zpx(28.0))
+                            .pl(zpx(10.0))
+                            .pr(zpx(if closable { 4.0 } else { 10.0 }))
+                            .flex()
+                            .items_center()
+                            .gap(zpx(6.0))
+                            .rounded(zpx(3.0))
+                            .border_1()
+                            .cursor_pointer()
+                            .typed(Type::Ui)
+                            .map(|el| match (selected, pane_focused) {
+                                (false, _) => el
+                                    .border_color(gpui::transparent_black())
+                                    .bg(t.panel_2)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.ink_dim)
+                                    .hover(move |s| s.text_color(t.ink)),
+                                (true, true) => el
+                                    .border_color(t.edge)
+                                    .bg(t.panel)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.ink)
+                                    .shadow_sm(),
+                                (true, false) => el
+                                    .border_color(t.edge)
+                                    .bg(t.panel)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.ink_2),
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tabs(&ws).focus_tab(id);
+                                this.save();
+                                cx.notify();
+                            }))
+                            .child(self.tab_icon(workstream, tab, cx))
+                            .child(
+                                div()
+                                    .max_w(zpx(160.0))
+                                    .truncate()
+                                    .child(tab.spec.title.clone()),
+                            )
+                            .children(dot)
+                            .children(close),
+                        cx,
+                    ),
                 )
             })
             .collect();

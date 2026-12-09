@@ -12,7 +12,7 @@ use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{scrim, shadow_pop, tokens, Tokens};
-use hyprlayer_ui::track::{tracked, Tracker};
+use hyprlayer_ui::track::{tracked, Anchors};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -479,7 +479,7 @@ impl Tour {
                     let view = window.viewport_size();
                     let find = |id: &Option<String>| {
                         id.as_deref()
-                            .and_then(|id| Tracker::find(cx, id))
+                            .and_then(|id| Anchors::find(cx, id))
                             .filter(|b| is_visible(*b, view))
                             .map(|b| Bounds::new(b.origin - bounds.origin, b.size))
                     };

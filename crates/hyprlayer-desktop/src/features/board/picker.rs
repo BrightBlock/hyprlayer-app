@@ -1,15 +1,18 @@
 //! `ProjectPipeline`'s `ProjectPicker`: the board title opens a menu that switches projects.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, point, px, Anchor, AnyElement, App, BoxShadow, Context, Edges,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, Bounds, BoxShadow,
+    Context, Edges, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::{tracked, Tracker};
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -126,6 +129,8 @@ impl Navigation {
             .with_priority(2);
             [backdrop.into_any_element(), panel.into_any_element()]
         });
+        let trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+        let measured = trigger_bounds.clone();
         // The h1's `-mx-1.5` takes back the button's padding, so the name sits on the header's edge.
         tracked(
             "board-title",
@@ -150,10 +155,10 @@ impl Navigation {
                         .rounded(zpx(3.0))
                         .cursor_pointer()
                         .hover(move |s| s.bg(t.edge.opacity(0.5)))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.project_picker = match this.project_picker {
                                 Some(_) => None,
-                                None => Tracker::find(cx, "project-picker"),
+                                None => trigger_bounds.get(),
                             };
                             cx.notify();
                         }))
@@ -163,6 +168,17 @@ impl Navigation {
                                 .flex_none()
                                 .text_color(t.ink_dim)
                                 .child(icon(Key::ChevronDown, Size::Sm)),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    let visible = bounds.intersect(&window.content_mask().bounds);
+                                    measured.set((!visible.is_empty()).then_some(visible));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
                         )
                         .children(menu.into_iter().flatten()),
                 )),
