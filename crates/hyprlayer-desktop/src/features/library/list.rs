@@ -48,7 +48,6 @@ pub(super) struct LibraryListView {
     page: WeakEntity<LibraryPage>,
     state: ListState,
     labels: Rc<HashMap<String, String>>,
-    now: chrono::DateTime<chrono::Local>,
     sort: Sort,
     gutter: bool,
 }
@@ -59,7 +58,6 @@ impl LibraryListView {
             page,
             state,
             labels: Rc::new(HashMap::new()),
-            now: chrono::Local::now(),
             sort: Sort::default(),
             gutter: false,
         }
@@ -71,7 +69,7 @@ impl Render for LibraryListView {
         let t = tokens(cx);
         let page = self.page.clone();
         let labels = self.labels.clone();
-        let now = self.now;
+        let now = chrono::Local::now();
         let sort = self.sort;
         let scroller = list(self.state.clone(), move |ix, _window, cx| {
             let Some(entity) = page.upgrade() else {
@@ -362,6 +360,9 @@ impl LibraryPage {
         .min(last);
         self.select(Some(ids[to].clone()), window, cx);
         reveal(&self.list_state, self.row_slots[to].1);
+        if to + 3 >= ids.len() && self.has_more(cx) && !self.loading(cx) {
+            self.next_page(cx);
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -781,7 +782,6 @@ impl LibraryPage {
         }
         self.list_view.update(cx, |v, _| {
             v.labels = labels;
-            v.now = now;
             v.sort = sort;
             v.gutter = self.gutters[1];
         });
@@ -1246,6 +1246,117 @@ mod tests {
         assert!(
             notifies.get() > 0,
             "advancing pages at the threshold should notify LibraryPage"
+        );
+    }
+
+    fn setup_library(
+        docs: QueryResult,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<LibraryPage>,
+        Entity<ListHost>,
+        &mut gpui::VisualTestContext,
+    ) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(100);
+        let dir = std::env::temp_dir().join(format!(
+            "hl-library-key-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            cx.set_global(Services {
+                nav: WeakEntity::new_invalid(),
+                connection,
+                io,
+            });
+        });
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            let p = cx.new(|cx| {
+                LibraryPage::new(WeakEntity::new_invalid(), Memory::default(), window, cx)
+            });
+            p.update(cx, |p, _| {
+                p.test_result = Some(docs);
+            });
+            ListHost(p)
+        });
+        let page = host.read_with(vcx, |h, _| h.0.clone());
+        host.update(vcx, |_, cx| cx.notify());
+        vcx.run_until_parked();
+        (page, host, vcx)
+    }
+
+    #[gpui::test]
+    fn keyboard_end_loads_next_page(cx: &mut TestAppContext) {
+        let (page, _host, cx) = setup_library(make_docs(500), cx);
+        assert_eq!(page.read_with(cx, |p, _| p.pages()), 1);
+
+        cx.update(|window, cx| {
+            let focus = page.read(cx).list_focus.clone();
+            focus.focus(window, cx);
+        });
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+
+        assert_eq!(
+            page.read_with(cx, |p, _| p.pages()),
+            2,
+            "pressing End on page 1 must load page 2"
+        );
+    }
+
+    #[gpui::test]
+    fn keyboard_arrow_down_loads_next_page(cx: &mut TestAppContext) {
+        let (page, _host, cx) = setup_library(make_docs(500), cx);
+        cx.update(|window, cx| {
+            page.update(cx, |p, cx| {
+                p.selected = Some("doc-495".into());
+                p.list_focus.focus(window, cx);
+            });
+        });
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(
+            page.read_with(cx, |p, _| p.pages()),
+            1,
+            "ArrowDown above the threshold should stay on page 1"
+        );
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(
+            page.read_with(cx, |p, _| p.pages()),
+            2,
+            "ArrowDown reaching the end must load page 2"
+        );
+    }
+
+    #[gpui::test]
+    fn keyboard_page_down_loads_next_page(cx: &mut TestAppContext) {
+        let (page, _host, cx) = setup_library(make_docs(500), cx);
+        cx.update(|window, cx| {
+            page.update(cx, |p, cx| {
+                p.selected = Some("doc-493".into());
+                p.list_focus.focus(window, cx);
+            });
+        });
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_eq!(
+            page.read_with(cx, |p, _| p.pages()),
+            2,
+            "PageDown reaching the end must load page 2"
         );
     }
 }
