@@ -209,9 +209,9 @@ impl AgentControlService<'_> {
         let control = self.runtime.settings.get().await.agent_control;
         let lead = control.lead();
         let (max, which) = if lead.enabled && self.is_lead(parent).await {
-            (lead.max_live_children, "the Lead's Max live children")
+            (lead.max_live_children, "the Lead's Max live agents")
         } else {
-            (control.max_live_children, "the Max live children")
+            (control.max_live_children, "the Max live agents")
         };
         let live = self.live_children(parent).await?;
         if live >= max as usize {

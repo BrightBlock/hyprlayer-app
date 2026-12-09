@@ -670,7 +670,7 @@ impl CoreError {
                 "Call create_workstream first, then spawn_agent with its workstream_id.".into(),
             ),
             CoreError::AgentLimitReached { .. } => Some(
-                "Ask the user to step in, or to raise that limit in Settings → Agent access."
+                "Ask the user to step in, or to raise that limit in Settings → Agent access. The Lead's own Max live agents is in Settings → Lead Engineer."
                     .into(),
             ),
             CoreError::LeadDisabled => Some(

@@ -526,7 +526,7 @@ async fn agent_spawn_and_message() {
     j.guard(
         "with the child live, Max live children 1 refuses the revive of the lead's dead partner",
         crowded.starts_with("agent_limit_reached: ")
-            && crowded.contains("this agent already has 1 live children, the Max live children")
+            && crowded.contains("this agent already has 1 live children, the Max live agents")
             && !relaunched,
         json!({ "refusal": crowded, "relaunched": relaunched }),
     );

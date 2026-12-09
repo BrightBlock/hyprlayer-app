@@ -246,7 +246,7 @@
             "messages": [
               "ok",
               "ok",
-              "agent_limit_reached: an agent limit was reached: claude-code got 2 agent messages with no human turn between (Max agent hops)"
+              "agent_limit_reached: an agent limit was reached: claude-code got 2 agent messages with no human turn between (Max message hops)"
             ]
           },
           "guard": "two messages pass, the third is agent_limit_reached, and the desktop's keystroke lets the next through",
@@ -259,7 +259,7 @@
       "guards": [
         {
           "evidence": {
-            "refusal": "agent_limit_reached: an agent limit was reached: this agent already has 1 live children, the Max live children"
+            "refusal": "agent_limit_reached: an agent limit was reached: this agent already has 1 live children, the Max live agents"
           },
           "guard": "with its PTY child live, Max live children 1 refuses a session child",
           "ok": true
@@ -602,7 +602,7 @@
               "ok",
               "ok",
               "ok",
-              "agent_limit_reached: an agent limit was reached: this agent already has 4 live children, the Max live children"
+              "agent_limit_reached: an agent limit was reached: this agent already has 4 live children, the Max live agents"
             ]
           },
           "guard": "a caller that is not a Lead is still refused its fifth child",
@@ -618,7 +618,7 @@
             "fromChild": [
               "ok",
               "ok",
-              "agent_limit_reached: an agent limit was reached: Grandchild 1 got 2 agent messages with no human turn between (Max agent hops)"
+              "agent_limit_reached: an agent limit was reached: Grandchild 1 got 2 agent messages with no human turn between (Max message hops)"
             ],
             "fromLead": [
               "ok",
