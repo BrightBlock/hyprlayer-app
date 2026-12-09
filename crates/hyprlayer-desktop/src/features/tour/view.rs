@@ -36,7 +36,7 @@ const RESUME_GAP: f32 = 4.0;
 enum Fix {
     OpenProject,
     Binaries,
-    AgentControl,
+    Lead,
     ShowPanel,
     TryAgain,
     TakeMeThere,
@@ -46,8 +46,8 @@ impl Fix {
     fn label(self) -> &'static str {
         match self {
             Self::OpenProject => "Open a project…",
-            Self::Binaries => "Open Settings → Binaries",
-            Self::AgentControl => "Open Settings → Agent control",
+            Self::Binaries => "Open Settings → Tools",
+            Self::Lead => "Open Settings → Lead Engineer",
             Self::ShowPanel => "Show the Lead panel",
             Self::TryAgain => "Try again",
             Self::TakeMeThere => "Take me there",
@@ -58,7 +58,7 @@ impl Fix {
         match need {
             Need::Project => Self::OpenProject,
             Need::Engine => Self::Binaries,
-            Need::Lead => Self::AgentControl,
+            Need::Lead => Self::Lead,
             Need::LeadPanel => Self::ShowPanel,
             Need::Server => Self::TryAgain,
         }
@@ -279,9 +279,9 @@ impl Tour {
             Fix::Binaries => self
                 .nav
                 .update(cx, |n, cx| n.open_settings(Section::Binaries, None, cx)),
-            Fix::AgentControl => self
+            Fix::Lead => self
                 .nav
-                .update(cx, |n, cx| n.open_settings(Section::AgentControl, None, cx)),
+                .update(cx, |n, cx| n.open_settings(Section::Lead, None, cx)),
             Fix::ShowPanel => self.nav.update(cx, |n, cx| {
                 n.state.lead_panel_hidden = false;
                 n.save();
@@ -1111,7 +1111,7 @@ impl Tour {
                     text_button("release-notes-all", 28.0, t)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.see_all_release_notes(cx);
-                            nav.update(cx, |n, cx| n.open_settings(Section::General, None, cx));
+                            nav.update(cx, |n, cx| n.open_settings(Section::About, None, cx));
                         }))
                         .child("See all changes"),
                 ))

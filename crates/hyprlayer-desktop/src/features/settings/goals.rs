@@ -45,6 +45,15 @@ impl Limit {
         }
     }
 
+    fn detail(self) -> &'static str {
+        match self {
+            Self::Iterations => "Rounds before a goal stops for you.",
+            Self::Budget => "For Claude and OpenCode goals.",
+            Self::Tokens => "New input and output tokens.",
+            Self::Minutes => "Raise it to resume a stopped goal.",
+        }
+    }
+
     /// As stored: minutes are saved as whole seconds.
     fn stored(self, g: &GoalSettings) -> f64 {
         match self {
@@ -220,10 +229,9 @@ impl Render for Goals {
         );
         let rows = self.fields.iter().map(|(limit, field)| {
             let wide = matches!(limit, Limit::Tokens);
-            let detail = wide.then_some("Uncached input plus output");
             ui::row(
                 limit.title(),
-                detail,
+                Some(limit.detail()),
                 ui::number(
                     format!("settings:goals:{}", limit.id()),
                     field,
@@ -235,9 +243,18 @@ impl Render for Goals {
             )
             .into_any_element()
         });
-        let evaluator = ui::row("Evaluator model", None, evaluator.w(zpx(190.0)), cx);
+        let evaluator = ui::row(
+            "Checker model",
+            Some("Judges whether a goal's condition is met."),
+            evaluator.w(zpx(190.0)),
+            cx,
+        );
         ui::card(cx)
-            .child(ui::card_title("Goals", cx).mb(zpx(12.0)))
+            .child(ui::card_head(
+                "Limits for new goals",
+                Some("Running goals keep their limits."),
+                cx,
+            ))
             .when_some(error, |el, e| {
                 el.child(div().mb(zpx(12.0)).child(ui::note(e.message, true, cx)))
             })

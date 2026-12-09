@@ -42,8 +42,8 @@ async fn settings_persistence() {
         .expect("get_app_settings");
     let mut settings: AppSettings =
         serde_json::from_value(current).expect("decode the current settings");
-    settings.dev_tools = !settings.dev_tools;
-    let wanted_dev_tools = settings.dev_tools;
+    settings.git.automerge = !settings.git.automerge;
+    let wanted_automerge = settings.git.automerge;
     let worktree_root = sandbox.home.join("elsewhere").display().to_string();
     settings.worktree_root = Some(worktree_root.clone());
     settings.providers.default_harness = Some("codex".into());
@@ -58,9 +58,9 @@ async fn settings_persistence() {
         .expect("set_app_settings");
     j.guard(
         "the server returns the settings it stored",
-        saved["devTools"] == json!(wanted_dev_tools)
+        saved["git"]["automerge"] == json!(wanted_automerge)
             && text(&saved, "/worktreeRoot") == worktree_root,
-        json!({ "dev_tools": saved["devTools"], "worktree_root": saved["worktreeRoot"] }),
+        json!({ "automerge": saved["git"]["automerge"], "worktree_root": saved["worktreeRoot"] }),
     );
     j.guard(
         "the quick settings are stored as written",
@@ -162,9 +162,9 @@ async fn settings_persistence() {
         .expect("get_app_settings");
     j.guard(
         "settings survive the restart",
-        after["devTools"] == json!(wanted_dev_tools)
+        after["git"]["automerge"] == json!(wanted_automerge)
             && text(&after, "/worktreeRoot") == worktree_root,
-        json!({ "dev_tools": after["devTools"], "worktree_root": after["worktreeRoot"] }),
+        json!({ "automerge": after["git"]["automerge"], "worktree_root": after["worktreeRoot"] }),
     );
     j.guard(
         "quick settings survive the restart",

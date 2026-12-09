@@ -1,6 +1,6 @@
 //! The GPUI desktop's system surfaces on the effects recorder, and the toast they share: the Full
 //! Disk Access notice (`FullDiskAccessNotice`), Copy diagnostics and Reveal logs
-//! (`lib/diagnostics.ts`, the Help menu, Settings → Advanced) and Send test
+//! (`lib/diagnostics.ts`, the Help menu, Settings → About) and Send test
 //! (`NotificationsSettings`). Needs `--features gpui`.
 
 use std::cell::Cell;
@@ -27,8 +27,6 @@ const FDA_BODY: &str = "Add Hyprlayer in Settings and restart to stop the repeat
 const FDA_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 const COPIED: &str = "Diagnostics copied";
 const COPIED_BODY: &str = "Home paths are masked; review it before sharing.";
-/// Under the FDA toast's action at 1180x620.
-const UNDER_ACTION: &str = "settings:keyboard:nav.projectDocs:edit";
 const TEST_TITLE: &str = "Hyprlayer test toast";
 const TEST_BODY: &str = "If you see this, notifications are wired up correctly.";
 /// `showUpdateToast` and `useReviewDelivery`'s copy.
@@ -149,13 +147,20 @@ fn gpui_system() {
     );
 
     j.step("its action opens System Settings and leaves the notice up");
-    // At 1180x620 the action sits over Keyboard's Edit button, which a click must not reach.
+    // Some window height puts the action over one of Keyboard's Edit buttons, which a click must
+    // not reach.
     let keyboard = section(&mut shell, "keyboard");
-    shell.resize(1180., 620.);
-    let covered = shell.cx.read(|cx| {
-        Tracker::find(cx, "toast:action")
-            .zip(Tracker::find(cx, UNDER_ACTION))
-            .is_some_and(|(action, under)| under.contains(&action.center()))
+    let covered = (0..60).any(|step| {
+        shell.resize(1180., 600. + step as f32 * 4.);
+        shell.cx.read(|cx| {
+            Tracker::find(cx, "toast:action").is_some_and(|action| {
+                Tracker::ids(cx).iter().any(|(id, under)| {
+                    id.starts_with("settings:keyboard:")
+                        && id.ends_with(":edit")
+                        && under.contains(&action.center())
+                })
+            })
+        })
     });
     shell.click("toast:action");
     let (opened, d) = shell.wait(PAINT, |d| last(d)["op"] == json!("openUrl"));
@@ -183,9 +188,9 @@ fn gpui_system() {
     );
 
     j.step("Copy diagnostics copies a report with the versions, then toasts");
-    let advanced = section(&mut shell, "advanced");
+    let about = section(&mut shell, "about");
     let before = count(&shell.dump(), "copy");
-    shell.click("settings:advanced:copy-diagnostics");
+    shell.click("settings:about:copy-diagnostics");
     let (copied, d) = shell.wait(SETTLE, |d| {
         count(d, "copy") == before + 1 && titled(d, COPIED)
     });
@@ -204,7 +209,7 @@ fn gpui_system() {
     });
     j.guard(
         "the report names the app, the protocol, the bundled and the connected server, and both logs",
-        advanced && copied && facts.as_object().is_some_and(|f| f.values().all(|v| v == &json!(true))),
+        about && copied && facts.as_object().is_some_and(|f| f.values().all(|v| v == &json!(true))),
         facts,
     );
     j.guard(
@@ -238,7 +243,7 @@ fn gpui_system() {
 
     j.step("a failed copy shows the bad toast");
     shell.cx.update(|cx| effects::fail(Op::Copy, true, cx));
-    shell.click("settings:advanced:copy-diagnostics");
+    shell.click("settings:about:copy-diagnostics");
     let (failed, d) = shell.wait(SETTLE, |d| titled(d, "Couldn't copy diagnostics"));
     shell.cx.update(|cx| effects::fail(Op::Copy, false, cx));
     j.guard(
@@ -252,7 +257,7 @@ fn gpui_system() {
     j.step("Reveal logs reveals the log directory, from the row and the Help menu");
     let logs = sandbox.root.join("denied").join("logs");
     let before = count(&shell.dump(), "reveal");
-    shell.click("settings:advanced:reveal-logs");
+    shell.click("settings:about:reveal-logs");
     let (row, d) = shell.wait(PAINT, |d| count(d, "reveal") == before + 1);
     let revealed = last(&d)["path"] == json!(logs.display().to_string());
     let sent = shell.action("hyprlayer::RevealLogs");
@@ -265,7 +270,7 @@ fn gpui_system() {
 
     j.step("a failed reveal shows the bad toast");
     shell.cx.update(|cx| effects::fail(Op::Reveal, true, cx));
-    shell.click("settings:advanced:reveal-logs");
+    shell.click("settings:about:reveal-logs");
     let (failed, d) = shell.wait(PAINT, |d| titled(d, "Couldn't reveal the logs"));
     shell.cx.update(|cx| effects::fail(Op::Reveal, false, cx));
     j.guard(

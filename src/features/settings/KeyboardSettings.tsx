@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { SETTINGS_CARD_DESCRIPTION, SettingsCardTitle } from "@/components/SettingsCard";
+import { SettingsCardTitle } from "@/components/SettingsCard";
 import { Button, Card, ChordPill, ErrorNote } from "@/components/ui";
 import { useSetAppSettings } from "@/lib/queries";
 import { IS_MACOS } from "@/lib/platform";
@@ -20,6 +20,8 @@ import {
   type Overrides,
 } from "@/lib/keybindings/resolve";
 import { isReserved } from "@/lib/keybindings/reserved";
+
+import { SettingsPageHeading } from "./SettingsPageHeading";
 
 const EMPTY_OVERRIDES: Overrides = {};
 
@@ -175,14 +177,8 @@ export function KeyboardSettings({ settings }: { settings: AppSettings }) {
   }
 
   return (
-    <div className="space-y-4">
-      <div>
-        <p className={SETTINGS_CARD_DESCRIPTION}>
-          Customize keyboard shortcuts. Shortcuts only fire in the context shown
-          beside each command, and never while you're typing in the composer or an
-          editor. Reset restores the default; Unbind clears the shortcut.
-        </p>
-      </div>
+    <>
+      <SettingsPageHeading title="Keyboard" description="Click a shortcut to change it." />
 
       {save.isError && <ErrorNote error={save.error} onDismiss={() => save.reset()} />}
 
@@ -207,6 +203,6 @@ export function KeyboardSettings({ settings }: { settings: AppSettings }) {
           </div>
         </Card>
       ))}
-    </div>
+    </>
   );
 }

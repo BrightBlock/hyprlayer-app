@@ -1,8 +1,8 @@
 import { useState } from "react";
 
 import type { AppSettings, MultiplexerSettings } from "@/lib/bindings";
+import { useChord } from "@/lib/keybindings/useChord";
 import { useSetAppSettings } from "@/lib/queries";
-import { copyDiagnostics, revealLogs } from "@/lib/diagnostics";
 import {
   DEFAULT_ENGINE_ID,
   enabledEngines,
@@ -11,10 +11,10 @@ import {
 } from "@/features/multiplexer/engines";
 import { EngineGlyph } from "@/components/EngineGlyph";
 import { Icon } from "@/components/Icon";
-import { SETTINGS_CARD_DESCRIPTION, SETTINGS_CARD_TITLE } from "@/components/SettingsCard";
+import { SETTINGS_CARD_DESCRIPTION, SETTINGS_CARD_TITLE, SettingsCard } from "@/components/SettingsCard";
 import {
   Button,
-  Card,
+  ChordHint,
   cx,
   Dialog,
   DropdownSelect,
@@ -24,6 +24,8 @@ import {
   TextInput,
   Toggle,
 } from "@/components/ui";
+
+import { SettingsPageHeading } from "./SettingsPageHeading";
 
 function EngineChip({
   engine,
@@ -60,11 +62,12 @@ function EngineChip({
   );
 }
 
-export function AdvancedSettings({ settings }: { settings: AppSettings }) {
+export function CliAgentsSettings({ settings }: { settings: AppSettings }) {
   const cfg = resolveMultiplexer(settings);
   const save = useSetAppSettings();
   const [addOpen, setAddOpen] = useState(false);
   const [draft, setDraft] = useState({ label: "", command: "", args: "" });
+  const newTabChord = useChord("tab.new");
 
   function patchMux(next: Partial<MultiplexerSettings>) {
     save.mutate({ ...settings, multiplexer: { ...cfg, ...next } });
@@ -101,7 +104,7 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
 
   return (
     <>
-      <h1 className="text-h3 text-ink">Advanced</h1>
+      <SettingsPageHeading title="CLI agents" description="Agents in terminal tabs instead of the chat." />
 
       {save.isError && <ErrorNote error={save.error} onDismiss={() => save.reset()} />}
 
@@ -111,16 +114,9 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
             <Icon name="multiplexer" />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className={SETTINGS_CARD_TITLE}>Multiplexer mode</span>
-              <span className="rounded border border-accent/30 px-1.5 py-0.5 text-tag text-accent">
-                ADVANCED
-              </span>
-            </div>
+            <span className={SETTINGS_CARD_TITLE}>Multiplexer mode</span>
             <p className={cx("mt-1 max-w-xl", SETTINGS_CARD_DESCRIPTION)}>
-              Run agents as native CLIs in their own persistent PTYs. With this on, a new agent tab
-              launches a CLI instead of the native chat. The <span className="text-ink">+</span>{" "}
-              on the agent tab strip lets you choose which.
+              New agent tabs open a CLI instead of the chat.
             </p>
           </div>
           <Toggle
@@ -134,7 +130,7 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
           <div className="divide-y divide-edge/50 border-t border-accent/20 px-4">
             <div className="flex items-start justify-between gap-4 py-3.5">
               <div className="min-w-0">
-                <div className="text-body text-ink">Available engines</div>
+                <div className="text-body text-ink">Available CLIs</div>
                 <p className="mt-0.5 text-ui text-ink-dim">Which CLIs appear in the + menu.</p>
               </div>
               <div className="flex max-w-[60%] flex-wrap items-center justify-end gap-1.5">
@@ -157,10 +153,10 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
             </div>
 
             <SettingRow
-              title="Default engine"
+              title="Default CLI"
               control={
                 <DropdownSelect
-                  aria-label="Default engine"
+                  aria-label="Default CLI"
                   className="min-w-44"
                   value={cfg.defaultEngineId}
                   onChange={(v) => patchMux({ defaultEngineId: v })}
@@ -171,7 +167,13 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
                 />
               }
             >
-              What a new agent tab launches with (⌘T).
+              {newTabChord ? (
+                <>
+                  What <ChordHint chord={newTabChord} /> opens.
+                </>
+              ) : (
+                "What a new agent tab opens."
+              )}
             </SettingRow>
 
             <SettingRow
@@ -183,68 +185,32 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
                   value={cfg.actionsInCli ? "cli" : "chat"}
                   onChange={(v) => patchMux({ actionsInCli: v === "cli" })}
                   options={[
-                    { value: "cli", label: "Default engine" },
-                    { value: "chat", label: "Native chat" },
+                    { value: "cli", label: "Default CLI" },
+                    { value: "chat", label: "Chat" },
                   ]}
                 />
               }
-            />
-
-            <SettingRow
-              title="Notify when an agent is blocked"
-              control={
-                <Toggle
-                  aria-label="Notify when an agent is blocked"
-                  checked={cfg.notifyOnBlocked}
-                  onChange={(v) => patchMux({ notifyOnBlocked: v })}
-                />
-              }
             >
-              Badge the tab + system notification when a CLI needs your input.
+              Where Commit, Ship and plan builds run.
             </SettingRow>
           </div>
         )}
       </div>
 
-      <Card>
-        <div className="divide-y divide-edge/50">
-          <SettingRow
-            title="Persist agents across restarts"
-            control={
-              <Toggle
-                aria-label="Persist agents across restarts"
-                checked={cfg.persistAcrossRestarts}
-                onChange={(v) => patchMux({ persistAcrossRestarts: v })}
-              />
-            }
-          />
-          <SettingRow
-            title="Developer tools"
-            control={
-              <Toggle
-                aria-label="Developer tools"
-                checked={settings.devTools ?? false}
-                onChange={(v) => save.mutate({ ...settings, devTools: v })}
-              />
-            }
-          >
-            Web inspector, PTY byte log, IPC trace.
-          </SettingRow>
-          <SettingRow
-            title="Logs"
-            control={
-              <div className="flex gap-2">
-                <Button onClick={revealLogs}>Reveal logs</Button>
-                <Button onClick={() => void copyDiagnostics()}>Copy diagnostics</Button>
-              </div>
-            }
-          >
-            App and server logs. Diagnostics mask home paths.
-          </SettingRow>
-        </div>
-      </Card>
+      <SettingsCard>
+        <SettingRow
+          title="Reopen CLI agents after restart"
+          control={
+            <Toggle
+              aria-label="Reopen CLI agents after restart"
+              checked={cfg.persistAcrossRestarts}
+              onChange={(v) => patchMux({ persistAcrossRestarts: v })}
+            />
+          }
+        />
+      </SettingsCard>
 
-      <Dialog open={addOpen} onClose={() => setAddOpen(false)} title="Add a CLI engine">
+      <Dialog open={addOpen} onClose={() => setAddOpen(false)} title="Add a CLI">
         <form
           className="space-y-3"
           onSubmit={(e) => {

@@ -123,7 +123,7 @@ describe("TourHost", () => {
     startAt("fr.prompt");
     render(<TourHost />);
     expect(await screen.findByText(/none is installed on this server yet/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Open Settings → Binaries" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open Settings → Tools" })).toBeTruthy();
     // A TRY IT step can't be finished blocked, only skipped.
     expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getAllByRole("button", { name: "Skip this step" }).length).toBeGreaterThan(0);

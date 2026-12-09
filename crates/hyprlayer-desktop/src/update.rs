@@ -1,5 +1,5 @@
 //! The desktop's own updates (`hyprlayer_client::update`): this device's channel, a check at launch
-//! and every 3 h, the offer, and the self-update on macOS and Windows. Settings › General's Updates
+//! and every 3 h, the offer, and the self-update on macOS and Windows. Settings › About's Updates
 //! card draws it, the shell toasts each newly offered version once, and Check for Updates answers
 //! with a toast.
 
@@ -460,10 +460,10 @@ fn failure(title: &'static str, e: &UiError) -> Toast {
     Toast::new(title, Tone::Bad).body(body)
 }
 
-/// Settings › General, where the Updates card is.
+/// Settings › About, where the Updates card is.
 fn open_settings(toast: Toast, nav: WeakEntity<Navigation>) -> Toast {
     toast.action("Open Settings", move |_, cx| {
-        let _ = nav.update(cx, |n, cx| n.open_settings(Section::General, None, cx));
+        let _ = nav.update(cx, |n, cx| n.open_settings(Section::About, None, cx));
     })
 }
 
