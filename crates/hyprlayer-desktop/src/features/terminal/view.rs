@@ -39,10 +39,10 @@ use super::detect::{self, AgentState, Tail};
 use super::swap::Swap;
 use crate::connection::{Connection, Notice};
 use crate::effects::{self, Effect};
-use crate::features::system::notifications;
 use crate::io::Io;
 use crate::keymap::COMMANDS;
 use crate::navigation::{Services, Toast, Tone};
+use crate::notifications;
 use crate::tabs::kinds::{self, Change, TabPlace, TabUpdate};
 
 #[cfg(feature = "perf-probe")]

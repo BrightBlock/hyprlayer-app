@@ -14,7 +14,7 @@ use super::cli_agents::resolved;
 use super::ui::{self, click};
 use super::{Ctx, Tab};
 use crate::effects::Refused;
-use crate::features::system::notifications;
+use crate::notifications;
 
 /// `testStatus`: the last Send test's outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

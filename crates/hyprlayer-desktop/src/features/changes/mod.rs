@@ -5,7 +5,7 @@
 mod checks;
 mod commit;
 mod merge;
-pub mod ship;
+pub(crate) mod ship;
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -64,21 +64,22 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::files::diff::{At, DiffKey};
 use crate::features::files::{basename, renamed_label, rpc, short_sha, FILE};
-use crate::features::library::DOC;
 use crate::features::plan;
 use crate::features::session::live;
+use crate::features::session::rows;
 use crate::features::session::tab::SessionTab;
-use crate::features::session::tools::doc_title;
-use crate::features::session::transcript::{harness_label, Transcript};
-use crate::features::session::{ready, rows};
-use crate::features::settings::store::Settings;
+use crate::features::session::transcript::Transcript;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
+use crate::format::doc_title;
+use crate::format::harness_label;
 use crate::list::changed_span;
 use crate::navigation::drawer::css;
 use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
+use crate::settings_store::Settings;
 use crate::state::{AsideView, AsideWidth};
 use crate::tabs::tree::TabSpec;
+use crate::tabs::tree::DOC;
 
 /// `list_workstream_commits` stops here.
 const LISTED_COMMITS: usize = 200;
@@ -492,7 +493,7 @@ fn plan_signal(nav: &Navigation, cx: &App) -> Option<PlanSignal> {
     Some(PlanSignal {
         session: entry.id.clone(),
         // `usePlanKey`: the inline key too, which the panel reads from the transcript.
-        plan: ready::session_plan(&entry.view.items, entry.stage).map(|plan| plan.key),
+        plan: rows::session_plan(&entry.view.items, entry.stage).map(|plan| plan.key),
         stage: entry.stage,
         live: entry.live,
         hydrated: !entry.view.items.is_empty() && !entry.reloading,
@@ -1707,7 +1708,7 @@ impl ChangesPanel {
 
     fn open_review(&mut self, cx: &mut Context<Self>) {
         if let Some(nav) = self.services.nav.upgrade() {
-            nav.update(cx, crate::features::review::open);
+            nav.update(cx, crate::seams::open_review_tab);
         }
     }
 
@@ -1756,12 +1757,7 @@ impl ChangesPanel {
 
     /// `useImplementWorking`: an open implement tab's turn wins over the row.
     fn implement_working(&self, cx: &App) -> bool {
-        crate::features::review::flow::implement_working(
-            &self.workstream,
-            self.newest_implement(cx),
-            None,
-            cx,
-        )
+        live::implement_working(&self.workstream, self.newest_implement(cx), None, cx)
     }
 
     /// `newestImplementSession` over every session, ended ones too.

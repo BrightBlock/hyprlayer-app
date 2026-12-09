@@ -39,7 +39,7 @@ mod create;
 mod detail;
 mod draft;
 mod list;
-pub mod model;
+pub(crate) mod model;
 mod nav;
 mod outline;
 mod page;
@@ -57,7 +57,7 @@ use tab::DocPreviewTab;
 
 use model::Search;
 
-pub const DOC: &str = "doc";
+pub use crate::tabs::tree::DOC;
 
 /// `useDocWebUrl`'s read for the open doc, with the shell's watch on it.
 type WebUrl = (Entity<Query<String, Option<String>>>, gpui::Subscription);

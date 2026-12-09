@@ -1749,7 +1749,7 @@ mod tests {
                 )
             });
             let settings = cx.new(|cx| {
-                crate::features::settings::store::Settings::new(
+                crate::settings_store::Settings::new(
                     bootstrap.clone(),
                     connection.clone(),
                     io.clone(),

@@ -1,12 +1,12 @@
 //! The Lead on the board: `LeadChip`, the dock (`LeadDock`, `LeadSplit`) and its ask bar, and the
 //! Lead panel (`LeadPanel`) beside the expanded dock's chat.
 
-pub mod dock;
-pub mod harness;
-pub mod meters;
-pub mod panel;
-pub mod phase;
-pub mod state;
+pub(crate) mod dock;
+pub(crate) mod harness;
+mod meters;
+mod panel;
+pub(crate) mod phase;
+pub use crate::state::lead as state;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -24,7 +24,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-pub use dock::{LeadDock, LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
+pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
 
 use crate::navigation::Navigation;
 

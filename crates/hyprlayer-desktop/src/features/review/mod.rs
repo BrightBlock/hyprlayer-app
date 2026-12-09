@@ -4,23 +4,24 @@
 //! and the transcript; the `Review` global holds what those surfaces share.
 
 mod attribution;
-pub mod checklist;
+mod checklist;
 mod coverage;
 mod deliver;
 pub mod flow;
-pub mod goal_actions;
-pub mod handoff;
-pub mod keys;
-pub mod lifecycle;
+mod goal_actions;
+mod handoff;
+mod keys;
+mod lifecycle;
 mod model;
 pub mod reads;
-pub mod report;
-pub mod seams;
+pub(crate) mod ready;
+mod report;
+mod seams;
 mod slots;
-pub mod steps;
+mod steps;
 mod submit;
 mod view;
-pub mod widgets;
+mod widgets;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,14 +53,14 @@ use crate::connection::Notice;
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::open_in::OpenIn;
-use crate::features::plan::doc::{self as plan_doc, PlanDoc};
-use crate::features::plan::tracker;
 use crate::features::session::model::SessionModel;
 use crate::features::session::store::SessionEntry;
-use crate::features::session::transcript::harness_label;
 use crate::features::session::{live, rows};
+use crate::format::harness_label;
 use crate::io::Io;
 use crate::navigation::{Navigation, Services};
+use crate::plan_doc::tracker;
+use crate::plan_doc::{self, PlanDoc};
 use crate::query::{fetch, Query};
 use crate::state::DiffMode;
 
@@ -117,6 +118,33 @@ pub fn register(cx: &mut App) {
             if let Some((panel, _)) = crate::features::changes::ship_for(&place.workstream, cx) {
                 panel.update(cx, |p, cx| p.ship_check(window, cx));
             }
+        }),
+        cx,
+    );
+    crate::seams::register_open_review_tab(Rc::new(open), cx);
+    crate::seams::register_request_open_review(Rc::new(request_open_at), cx);
+    crate::seams::register_plan_lifecycle(
+        Rc::new(|services, place, key, cx| {
+            Box::new(cx.new(|cx| lifecycle::LifecycleSteps::new(services, place, key, cx)))
+        }),
+        cx,
+    );
+    crate::features::session::cards::register_ready(
+        Rc::new(|model, workstream, connection, io, cx| {
+            Box::new(cx.new(|cx| ready::Ready::new(model, workstream, connection, io, cx)))
+        }),
+        cx,
+    );
+    crate::features::session::cards::register_goal_card(
+        Rc::new(|row, on_event, window, cx| {
+            let review = cx.try_global::<Review>()?.clone();
+            let card = cx.new(|cx| handoff::GoalCard::new(review, row, cx));
+            let handle = window.window_handle();
+            let sub = cx.subscribe(&card, move |_, event, cx| {
+                let event = event.clone();
+                let _ = handle.update(cx, |_, window, cx| on_event(&event, window, cx));
+            });
+            Some((Box::new(card), sub))
         }),
         cx,
     );
@@ -182,14 +210,7 @@ pub fn workspace(
     nav.review.clone().map(Into::into)
 }
 
-/// Where another surface sends the review: `openReview`'s file and line, and
-/// `requestSubmitPopover`.
-#[derive(Clone, Debug, Default)]
-pub struct Goto {
-    pub file: Option<String>,
-    pub line: Option<u32>,
-    pub submit: bool,
-}
+pub use crate::seams::ReviewGoto as Goto;
 
 /// Each workstream's Group by for the app's run, as `reviewStore` keeps it.
 #[derive(Default)]

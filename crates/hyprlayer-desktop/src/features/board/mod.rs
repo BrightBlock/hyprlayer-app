@@ -13,7 +13,6 @@ use hyprlayer_client::error::AppError;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_core::CoreError;
-use hyprlayer_models::workstream::PrState;
 use hyprlayer_models::{GoalSource, LeadView, SessionState, Stage, WorkstreamStatus, WorktreeMode};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::button::{button, with_icon, Variant};
@@ -48,14 +47,7 @@ mod picker;
 pub use card::Cards;
 use card::{board_columns, merged_card, waited_chip, Placed};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Column {
-    Planning,
-    Implementing,
-    Waiting,
-    Review,
-    Merged,
-}
+pub use crate::navigation::{column_of, BoardColumn as Column};
 
 impl Column {
     pub const ALL: [Column; 5] = [
@@ -203,27 +195,6 @@ impl LeadWait {
             Some(_) => "answer below ↓",
             None => "Answer",
         }
-    }
-}
-
-/// `pipelineColumnOf`: a live question, then the PR, then the stage; a closed PR didn't ship.
-pub fn column_of(view: &WorkstreamView, waiting: bool) -> Column {
-    if waiting {
-        return Column::Waiting;
-    }
-    match view.item.observed_pr.map(|p| p.state) {
-        Some(PrState::Merged) => return Column::Merged,
-        Some(PrState::Closed) => return Column::Implementing,
-        Some(PrState::Open) => return Column::Review,
-        None if view.item.pr_number.is_some() => return Column::Review,
-        None => {}
-    }
-    match view.item.stage {
-        Stage::Implement => Column::Implementing,
-        Stage::Validate | Stage::Commit | Stage::Ship | Stage::Revise => Column::Review,
-        // Untracked files don't count: a worktree's .envrc and thoughts/ would mark every one as started.
-        Stage::General if view.git.dirty > 0 || view.git.base.ahead > 0 => Column::Implementing,
-        _ => Column::Planning,
     }
 }
 

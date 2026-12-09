@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Styled as _, Subscription, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Styled as _, Subscription, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
@@ -36,7 +36,7 @@ use crate::connection::Notice;
 use crate::events::Topic;
 use crate::features::changes::ship;
 use crate::features::goals::{GoalRequest, StartRequest};
-use crate::features::plan::tracker::{phase_line, Tracked};
+use crate::plan_doc::tracker::{phase_line, Tracked};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
@@ -64,13 +64,7 @@ impl Stage {
     }
 }
 
-/// The header's chip: its label on `color`, and the line beside it.
-#[derive(Clone, Debug)]
-pub struct StageBadge {
-    pub label: &'static str,
-    pub color: Hsla,
-    pub detail: Option<String>,
-}
+pub use crate::seams::PlanStageBadge as StageBadge;
 
 #[derive(Clone, Debug)]
 pub enum Act {
@@ -994,5 +988,35 @@ impl LifecycleSteps {
             "canShip": model.gate.as_ref().is_some_and(ship::Gate::open),
             "shipBlocked": model.gate.as_ref().and_then(|g| g.blocked.clone()),
         })
+    }
+}
+
+impl crate::seams::PlanLifecycle for Entity<LifecycleSteps> {
+    fn mounted(&self, cx: &App) -> bool {
+        self.read(cx).mounted()
+    }
+
+    fn badge(
+        &self,
+        tracked: &crate::plan_doc::tracker::Tracked,
+        cx: &App,
+    ) -> Option<crate::seams::PlanStageBadge> {
+        self.read(cx).badge(tracked, cx)
+    }
+
+    fn render_body(
+        &self,
+        tracked: &crate::plan_doc::tracker::Tracked,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        self.update(cx, |l, cx| l.render_body(tracked, cx))
+    }
+
+    fn dump(&self, tracked: &crate::plan_doc::tracker::Tracked, cx: &App) -> Value {
+        self.read(cx).dump(tracked, cx)
+    }
+
+    fn observe(&self, on_change: std::rc::Rc<dyn Fn(&mut App)>, cx: &mut App) -> Subscription {
+        cx.observe(self, move |_, cx| on_change(cx))
     }
 }

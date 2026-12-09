@@ -17,6 +17,9 @@ pub struct AttachedDoc {
 /// The role of a detected handoff doc, which leaves the tab once the next session starts.
 pub const HANDOFF: &str = "handoff";
 
+/// The doc tab kind's id.
+pub const DOC: &str = "doc";
+
 /// What a tab holds; a registered `TabKind` turns it into a view (`tabs::kinds`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSpec {

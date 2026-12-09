@@ -24,11 +24,11 @@ use crate::connection::Notice;
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::changes::{self, ship};
-use crate::features::plan::{doc, tracker};
 use crate::features::session::model::Ack;
-use crate::features::session::{live, rows, store};
+use crate::features::session::{live, rows};
 use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::navigation::toast::{self, Toast, Tone};
+use crate::plan_doc::{self as doc, tracker};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
@@ -212,34 +212,8 @@ pub fn newest_implement(sessions: &[Session]) -> Option<&Session> {
         })
 }
 
-/// `useImplementWorking` for `newest`, the newest implement row: a row's `working` only
-/// refreshes on lifecycle events, so an open tab's wins, and so does `read`, a session read's
-/// (id, working), since no event marks a turn's end.
-pub fn implement_working(
-    workstream: &str,
-    newest: Option<&Session>,
-    read: Option<(&str, bool)>,
-    cx: &App,
-) -> bool {
-    let models = live::all(cx);
-    let open_working = models.iter().any(|m| {
-        m.read(cx).entry().is_some_and(|e| {
-            e.workstream_id == workstream
-                && e.stage == Stage::Implement
-                && store::is_working(&e.view)
-        })
-    });
-    let newest_open = newest.is_some_and(|n| {
-        models
-            .iter()
-            .any(|m| m.read(cx).id() == n.id && m.read(cx).entry().is_some())
-    });
-    let newest_working = newest.is_some_and(|n| match read {
-        Some((id, working)) if id == n.id => working,
-        _ => n.working,
-    });
-    open_working || (!newest_open && newest_working)
-}
+pub use crate::features::session::live::implement_working;
+pub use crate::tabs::kinds::open_session;
 
 /// `knownPr`.
 pub fn known_pr(lookup: Option<&PrLookup>) -> Option<&PrStatus> {
@@ -372,14 +346,6 @@ pub async fn start_validate(
     let _ = c.cancel_stream(stream_id).await;
     drop(events);
     Ok(session.id)
-}
-
-pub fn open_session(place: &TabPlace, session: &str, title: &str, cx: &mut App) {
-    kinds::request(
-        place,
-        Change::Open(TabSpec::keyed(SESSION, session, title)),
-        cx,
-    );
 }
 
 /// `openPlanStageTab`: the stage session's tab, carrying the plan it was started for.

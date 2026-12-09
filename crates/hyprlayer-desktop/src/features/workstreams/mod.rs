@@ -2,12 +2,10 @@
 
 mod archive;
 mod attach_pr;
-pub mod docs;
+pub(crate) mod docs;
 mod merged;
 
 pub use merged::MergeWatch;
-
-pub use attach_pr::attach_pr_dialog;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -34,8 +32,8 @@ use crate::features::session::composer::{suggested_doc_kind, DocChip};
 use crate::features::session::{live, tools, written};
 use crate::navigation::{Navigation, Route, Toast, Tone};
 
-pub mod create;
-pub mod rename;
+pub(crate) mod create;
+pub(crate) mod rename;
 
 /// `useMostRecentDoc`'s answer for every kind at once: the newest doc of each that the
 /// workstream's open sessions wrote, with the transcript stamp it was read from.

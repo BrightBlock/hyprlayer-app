@@ -1049,25 +1049,87 @@ pub fn is_plan_path(path: &str) -> bool {
     path.ends_with(".md") && matches!(dirs.next(), Some("plans" | "plan"))
 }
 
-/// `docTitle`: a doc's file name without its date prefix.
-pub fn doc_title(path: &str) -> String {
-    static DATE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}[-_]?").expect("a valid pattern"));
-    static SEPARATORS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[-_]+").expect("a valid pattern"));
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let stem = file
-        .strip_suffix(".md")
-        .or_else(|| file.strip_suffix(".MD"))
-        .unwrap_or(file);
-    let title = SEPARATORS
-        .replace_all(&DATE.replace(stem, ""), " ")
-        .trim()
-        .to_string();
-    if title.is_empty() {
-        file.into()
-    } else {
-        title
+pub use crate::format::doc_title;
+
+fn truthy(id: &Option<String>) -> bool {
+    id.as_deref().is_some_and(|s| !s.is_empty())
+}
+
+fn file_verb(name: &str) -> Option<&'static str> {
+    match name {
+        "Read" => Some("reading"),
+        "Write" => Some("writing"),
+        "Edit" | "MultiEdit" | "NotebookEdit" => Some("editing"),
+        _ => None,
+    }
+}
+
+pub fn tool_line(name: &str, input: &str, naming: Naming) -> String {
+    let summary = summary(name, input, naming);
+    if let Some(verb) = file_verb(name) {
+        return if summary.is_empty() {
+            verb.to_string()
+        } else {
+            format!("{verb} {}", base_name(&summary))
+        };
+    }
+    match name {
+        "Bash" | "BashOutput" if summary.is_empty() => "running a command".into(),
+        "Bash" | "BashOutput" => summary,
+        "Task" | "Agent" => {
+            let kind = subagent_type(name, input);
+            match (kind.is_empty(), summary.is_empty()) {
+                (false, _) if summary != kind => format!("{kind}: {summary}"),
+                (false, _) => format!("running {kind}"),
+                (true, false) => format!("subagent: {summary}"),
+                (true, true) => "running a subagent".into(),
+            }
+        }
+        _ => {
+            let label = display_name(name, naming);
+            if summary.is_empty() {
+                label
+            } else {
+                format!("{label} · {summary}")
+            }
+        }
+    }
+}
+
+/// `workingLine`: this turn's last top-level tool call, or thinking.
+pub fn working_line(
+    items: &[hyprlayer_client::session::transcript::TranscriptItem],
+    naming: Naming,
+) -> String {
+    use hyprlayer_client::session::transcript::ItemKind;
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match &item.kind {
+            ItemKind::Tool {
+                name,
+                input,
+                parent_id,
+                result,
+                ..
+            } if !truthy(parent_id)
+                && !is_hidden(name, result.as_ref().is_some_and(|r| r.is_error)) =>
+            {
+                Some(Some(tool_line(name, input, naming)))
+            }
+            ItemKind::User { .. } => Some(None),
+            _ => None,
+        })
+        .flatten()
+        .unwrap_or_else(|| "thinking…".into())
+}
+
+/// How `entry`'s tools are named in its lines.
+pub fn naming(entry: &super::store::SessionEntry) -> Naming<'_> {
+    Naming {
+        harness: entry.harness,
+        mcp_servers: &entry.view.mcp_servers,
+        cwd: None,
     }
 }
 

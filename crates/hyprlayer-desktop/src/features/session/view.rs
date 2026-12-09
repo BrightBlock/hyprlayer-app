@@ -19,16 +19,16 @@ use hyprlayer_ui::track::{tracked, Carry};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use std::rc::Rc;
+
+use super::cards::{new_goal_card, new_ready, GoalCardEvent};
 use super::composer::{Composer, ComposerEvent};
 use super::drafts::Drafts;
 use super::history;
 use super::model::SessionModel;
-use super::ready::Ready;
 use super::rows::Plan;
 use super::transcript::{Transcript, TranscriptEvent};
 use crate::connection::Connection;
-use crate::features::review::handoff::{GoalCard, GoalCardEvent};
-use crate::features::review::Review;
 use crate::io::Io;
 
 enum Shown {
@@ -68,32 +68,31 @@ impl SessionView {
     ) -> Self {
         super::live::register(&row.session.id, &model, cx);
         let cwd = row.workstream.worktree_path.clone();
-        let ready = cx.new(|cx| {
-            Ready::new(
-                model.clone(),
-                row.workstream.clone(),
-                connection.clone(),
-                io.clone(),
-                cx,
-            )
-        });
-        let goal = cx
-            .try_global::<Review>()
-            .cloned()
-            .map(|review| cx.new(|cx| GoalCard::new(review, row, cx)));
-        let link = (connection.clone(), io.clone());
-        let card_events = goal.as_ref().map(|goal| {
-            cx.subscribe_in(
-                goal,
-                window,
-                |this, _, event: &GoalCardEvent, window, cx| {
+        let ready = new_ready(
+            model.clone(),
+            row.workstream.clone(),
+            connection.clone(),
+            io.clone(),
+            cx,
+        );
+        let weak_self = cx.weak_entity();
+        let (goal, card_events) = match new_goal_card(
+            row,
+            Rc::new(move |event, window, cx| {
+                let _ = weak_self.update(cx, |this, cx| {
                     if let GoalCardEvent::Reply(id) = event {
                         this.model.update(cx, |m, _| m.arm_resume(id.clone()));
                     }
                     this.composer.update(cx, |c, cx| c.focus(window, cx));
-                },
-            )
-        });
+                });
+            }),
+            window,
+            cx,
+        ) {
+            Some((goal, sub)) => (Some(goal), Some(sub)),
+            None => (None, None),
+        };
+        let link = (connection.clone(), io.clone());
         let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, goal, cwd, link, cx));
         let (stage, id) = (row.session.stage, row.session.id.clone());
         let composer = match composer {

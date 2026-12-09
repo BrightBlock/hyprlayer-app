@@ -25,9 +25,9 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ItemKind, ToolResult};
 use hyprlayer_core::Harness;
-use hyprlayer_models::{Goal, GoalCheckOutcome, GoalIteration, Workstream};
+use hyprlayer_models::{Goal, GoalCheckOutcome, GoalIteration};
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::button::{button, sm, web_button, web_button_state, Look, Scale, Variant};
+use hyprlayer_ui::button::{web_button, web_button_state, Look, Scale};
 use hyprlayer_ui::icon::{icon, shimmer, spinner, stream_cursor, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -38,10 +38,10 @@ use serde_json::{json, Value};
 
 use hyprlayer_core::models::session::ExitOutcome;
 
+use super::cards::{GoalCardSlot, ReadyCard};
 use super::drawer;
 use super::model::SessionModel;
 use super::place::Place;
-use super::ready::{self, Card, Ready};
 use super::rows::{
     self, Ask, Body, Built, Incoming, IncomingKind, IncomingLink, Permission, Plan, Row, Status,
     Tool, User,
@@ -55,12 +55,10 @@ use crate::effects;
 use crate::features::goals::aside::check_ticks;
 use crate::features::goals::display::iteration_spend;
 use crate::features::goals::session_goal::SessionGoal;
-use crate::features::review::handoff::{self, GoalCard};
-use crate::features::{changes, plan as plans, review};
 use crate::format::elapsed;
 use crate::format::relative_time;
 use crate::io::Io;
-use crate::keymap;
+use crate::plan_doc;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
@@ -84,10 +82,10 @@ impl EventEmitter<TranscriptEvent> for Transcript {}
 
 pub struct Transcript {
     model: Entity<SessionModel>,
-    ready: Entity<Ready>,
+    ready: Option<Box<dyn ReadyCard>>,
     /// The user item the ready card sits before; `None` puts it last.
     ready_before: Option<String>,
-    goal: Option<Entity<GoalCard>>,
+    goal: Option<Box<dyn GoalCardSlot>>,
     /// The user item the goal's card sits before; `None` puts it last, above the ready card.
     goal_before: Option<String>,
     cwd: String,
@@ -226,32 +224,36 @@ struct PlanFacts {
     mtime: Option<f64>,
 }
 
-pub fn harness_label(harness: Option<Harness>) -> &'static str {
-    match harness {
-        Some(Harness::Codex) => "Codex",
-        Some(Harness::Opencode) => "OpenCode",
-        Some(Harness::Claude) => "Claude Code",
-        None => "The agent",
-    }
-}
+pub use crate::format::harness_label;
 
 impl Transcript {
     pub fn new(
         model: Entity<SessionModel>,
-        ready: Entity<Ready>,
-        goal: Option<Entity<GoalCard>>,
+        ready: Option<Box<dyn ReadyCard>>,
+        goal: Option<Box<dyn GoalCardSlot>>,
         cwd: String,
         (connection, io): (Entity<Connection>, Io),
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut subscriptions = vec![
-            cx.observe(&model, |this, _, cx| this.on_model(cx)),
-            cx.observe(&ready, |this, _, cx| this.place_ready(cx)),
-        ];
-        subscriptions.extend(
-            goal.as_ref()
-                .map(|g| cx.observe(g, |this, _, cx| this.place_goal(cx))),
-        );
+        let mut subscriptions = vec![cx.observe(&model, |this, _, cx| this.on_model(cx))];
+        let weak = cx.weak_entity();
+        if let Some(r) = &ready {
+            let weak = weak.clone();
+            subscriptions.push(r.observe(
+                Rc::new(move |cx| {
+                    let _ = weak.update(cx, |this, cx| this.place_ready(cx));
+                }),
+                cx,
+            ));
+        }
+        if let Some(g) = &goal {
+            subscriptions.push(g.observe(
+                Rc::new(move |cx| {
+                    let _ = weak.update(cx, |this, cx| this.place_goal(cx));
+                }),
+                cx,
+            ));
+        }
         let last_structural_rev = model.read(cx).structural_rev();
         let mut this = Self {
             model,
@@ -624,20 +626,20 @@ impl Transcript {
     /// `goalEndAnchor`.
     fn place_goal(&mut self, cx: &mut Context<Self>) {
         let entry = self.model.read(cx).entry();
-        let goal = self.goal.as_ref().and_then(|g| g.read(cx).shown(cx));
         self.goal_before = entry
-            .zip(goal)
-            .and_then(|(entry, goal)| handoff::anchor(goal, &entry.view.items));
+            .zip(self.goal.as_ref())
+            .and_then(|(entry, g)| g.anchor(&entry.view.items, cx));
         cx.notify();
     }
 
     // Only with a card to place: the anchor reads every edit's input.
     fn place_ready(&mut self, cx: &mut Context<Self>) {
         let entry = self.model.read(cx).entry();
-        self.ready_before = match (entry, self.ready.read(cx).shows(cx)) {
+        let shows = self.ready.as_ref().is_some_and(|r| r.shows(cx));
+        self.ready_before = match (entry, shows) {
             (Some(entry), true) => {
                 let busy = store::is_busy(&entry.view);
-                ready::anchor(&entry.view.items, busy, &self.cwd).map(str::to_string)
+                rows::anchor(&entry.view.items, busy, &self.cwd).map(str::to_string)
             }
             _ => None,
         };
@@ -662,7 +664,7 @@ impl Transcript {
             if self.plan_facts.contains_key(&key) {
                 continue;
             }
-            let doc = plan.text.as_deref().map(|text| plans::doc::parse(text, ""));
+            let doc = plan.text.as_deref().map(|text| plan_doc::parse(text, ""));
             let facts = PlanFacts {
                 phases: doc.as_ref().map_or(0, |d| d.phases.len()),
                 title: doc.map(|d| d.title),
@@ -688,7 +690,7 @@ impl Transcript {
             let Ok(doc) = doc else {
                 return;
             };
-            let parsed = plans::doc::parse(&doc.content, &key);
+            let parsed = plan_doc::parse(&doc.content, &key);
             let facts = PlanFacts {
                 phases: parsed.phases.len(),
                 title: Some(parsed.title),
@@ -1151,11 +1153,11 @@ impl Transcript {
     /// The rendered rows for the drive bridge and the E2E.
     pub fn dump(&self, cx: &App) -> Value {
         json!({
-            "ready": self.ready.read(cx).card(cx),
-            "readyPhase": self.ready.read(cx).phase(cx),
-            "readyHeld": self.ready.read(cx).held(cx),
+            "ready": self.ready.as_ref().map_or(Value::Null, |r| r.card_json(cx)),
+            "readyPhase": self.ready.as_ref().map_or(Value::Null, |r| r.phase_json(cx)),
+            "readyHeld": self.ready.as_ref().is_some_and(|r| r.held(cx)),
             "readyBefore": self.ready_before,
-            "goalCard": self.goal.as_ref().map_or(Value::Null, |g| g.read(cx).dump(self.goal_before.as_deref(), cx)),
+            "goalCard": self.goal.as_ref().map_or(Value::Null, |g| g.dump(self.goal_before.as_deref(), cx)),
             "goalStrips": self.strips(cx).iter().map(|(before, it)| json!({
                 "n": it.n,
                 "text": strip_text(it),
@@ -1230,7 +1232,9 @@ impl Transcript {
 
     /// The session's goal is looping: its turns end by design, out of view or not.
     pub fn goal_running(&self, cx: &App) -> bool {
-        self.goal.as_ref().is_some_and(|g| g.read(cx).running(cx))
+        self.goal_source(cx)
+            .and_then(|s| s.read(cx).goal(cx))
+            .is_some_and(|g| g.status == hyprlayer_models::GoalStatus::Running)
     }
 
     fn show_earlier(&mut self, cx: &mut Context<Self>) {
@@ -1792,7 +1796,7 @@ impl Transcript {
     }
 
     pub fn goal_source(&self, cx: &App) -> Option<Entity<SessionGoal>> {
-        self.goal.as_ref().map(|g| g.read(cx).source().clone())
+        self.goal.as_ref().map(|g| g.source(cx))
     }
 
     /// The session's newest goal and its iteration that sent `message`; an earlier goal's
@@ -1802,10 +1806,10 @@ impl Transcript {
         message: Option<&str>,
         cx: &'a App,
     ) -> Option<(&'a Goal, &'a GoalIteration)> {
-        let card = self.goal.as_ref()?.read(cx);
-        let goal = card.goal(cx)?;
+        let source = self.goal_source(cx)?.read(cx);
+        let goal = source.goal(cx)?;
         let message = message?;
-        let it = (card.iterations(cx).iter()).find(|it| it.client_message_id == message)?;
+        let it = (source.iterations(cx).iter()).find(|it| it.client_message_id == message)?;
         Some((goal, it))
     }
 
@@ -1834,13 +1838,13 @@ impl Transcript {
     /// `closeIteration`: each checked iteration's strip and the row it sits above, `None` last.
     /// It closes at the next iteration, or at a message sent once its checks ran.
     fn strips(&self, cx: &App) -> Vec<(Option<String>, GoalIteration)> {
-        let Some(card) = self.goal.as_ref().map(|g| g.read(cx)) else {
+        let Some(source) = self.goal_source(cx).map(|s| s.read(cx)) else {
             return Vec::new();
         };
-        if card.goal(cx).is_none() {
+        if source.goal(cx).is_none() {
             return Vec::new();
         }
-        let iterations = card.iterations(cx);
+        let iterations = source.iterations(cx);
         let ended = |message: &str| {
             (iterations.iter())
                 .find(|it| it.client_message_id == message)
@@ -2983,132 +2987,6 @@ impl Transcript {
     }
 }
 
-/// `ReviewCard`: the diff and notes the review holds, `Review changes` and Ship.
-pub(super) fn review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
-    let t = tokens(cx);
-    let stat = |label: &'static str, value: String| {
-        div()
-            .flex()
-            .items_baseline()
-            .gap(zpx(6.))
-            .child(div().text_color(t.ink_dim).child(label))
-            .child(div().text_color(t.ink).child(value))
-    };
-    tracked(
-        "ready",
-        div()
-            .relative()
-            .max_w(zpx(520.))
-            .flex()
-            .flex_col()
-            .gap(zpx(10.))
-            .rounded(zpx(5.))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel)
-            .px(zpx(12.))
-            .py(zpx(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(6.))
-                    .child(icon(Key::Review, Size::Sm).text_color(t.accent))
-                    .child(
-                        div()
-                            .flex_1()
-                            .typed(Type::Ui)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.ink)
-                            .child("Ready for review"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(zpx(4.))
-                            .typed(Type::Meta)
-                            .tabular()
-                            .child(
-                                div()
-                                    .text_color(t.diff_add)
-                                    .child(format!("+{}", card.additions)),
-                            )
-                            .child(
-                                div()
-                                    .text_color(t.diff_del)
-                                    .child(format!("−{}", card.deletions)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(2.))
-                    .child(
-                        div()
-                            .truncate()
-                            .typed(Type::Body)
-                            .text_color(t.ink)
-                            .child(card.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .font_family(fonts::mono().family)
-                            .typed(Type::Meta)
-                            .text_color(t.ink_dim)
-                            .child(format!("{} → {}", card.branch, card.base)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(zpx(20.))
-                    .typed(Type::Ui)
-                    .child(stat("Files", format!("{} changed", card.files)))
-                    .child(stat(
-                        "Notes",
-                        format!("{} · {} unresolved", card.notes, card.unresolved),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(8.))
-                    .child(tracked(
-                        "ready-review",
-                        sm(button(
-                            "ready-review",
-                            "Review changes",
-                            Variant::Primary,
-                            cx,
-                        ))
-                        .children(
-                            keymap::shown_chord("ws.review", cx).map(|chord| {
-                                hyprlayer_ui::type_scale::chord_hint(&chord).opacity(0.7)
-                            }),
-                        )
-                        .on_click({
-                            let workstream = workstream.clone();
-                            move |_, _, cx| {
-                                review::request_open_at(&workstream, Default::default(), cx)
-                            }
-                        }),
-                    ))
-                    .children(changes::ship::ship_button(
-                        "ready-ship",
-                        &workstream.id,
-                        Variant::Subtle,
-                        cx,
-                    )),
-            ),
-    )
-    .into_any_element()
-}
-
 /// `gapForKinds`: space above a row by what it and the row before it are.
 fn gap(prev: Option<&Row>, row: &Row) -> f32 {
     let quiet = |r: &Row| {
@@ -3640,9 +3518,13 @@ impl Render for Transcript {
         let fresh_from = (self.fresh_until)
             .filter(|until| Instant::now() < *until)
             .and(divider.as_ref().map(|(at, _)| *at));
-        let card = self.ready.read(cx).shows(cx).then(|| self.ready.clone());
+        let card = self
+            .ready
+            .as_ref()
+            .filter(|r| r.shows(cx))
+            .map(|r| r.view());
         let before = card.as_ref().and(self.ready_before.clone());
-        let goal = self.goal.clone().filter(|g| g.read(cx).shown(cx).is_some());
+        let goal = self.goal.as_ref().filter(|g| g.shown(cx)).map(|g| g.view());
         let goal_before = goal.as_ref().and(self.goal_before.clone());
         for (i, row) in rows.iter().enumerate() {
             for (_, it) in strips
@@ -4006,8 +3888,8 @@ mod tests {
     use crate::features::session::store::tests::restored;
     use gpui::AppContext as _;
     use hyprlayer_client::paths::AppPaths;
-    use hyprlayer_core::{SessionEvent, Stage};
-    use hyprlayer_models::{Rgb, TerminalTheme, WorkstreamStatus, WorktreeMode};
+    use hyprlayer_core::SessionEvent;
+    use hyprlayer_models::{Rgb, TerminalTheme};
     use hyprlayer_server::streams::SessionFrame;
 
     struct TempDir(std::path::PathBuf);
@@ -4053,32 +3935,10 @@ mod tests {
         let model = cx.new(|cx| {
             SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
         });
-        let ws = Workstream {
-            id: "ws-1".into(),
-            project_path: "/repo".into(),
-            title: "t".into(),
-            slug: "t".into(),
-            branch: "main".into(),
-            worktree_path: "/repo".into(),
-            base_branch: "main".into(),
-            worktree_mode: WorktreeMode::Existing,
-            stage: Stage::General,
-            status: WorkstreamStatus::Active,
-            parent_workstream_id: None,
-            pr_number: None,
-            observed_pr: None,
-            observed_ref: None,
-            observed_pr_head: None,
-            observed_pr_tip: None,
-            created_at: 0.,
-            updated_at: 0.,
-            archived_at: None,
-        };
-        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
         let transcript = cx.new(|cx| {
             Transcript::new(
                 model.clone(),
-                ready,
+                None,
                 None,
                 "/repo".into(),
                 (connection.clone(), io.clone()),
@@ -4227,32 +4087,10 @@ mod tests {
         let model = cx.new(|cx| {
             SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
         });
-        let ws = Workstream {
-            id: "ws-1".into(),
-            project_path: "/repo".into(),
-            title: "t".into(),
-            slug: "t".into(),
-            branch: "main".into(),
-            worktree_path: "/repo".into(),
-            base_branch: "main".into(),
-            worktree_mode: WorktreeMode::Existing,
-            stage: Stage::General,
-            status: WorkstreamStatus::Active,
-            parent_workstream_id: None,
-            pr_number: None,
-            observed_pr: None,
-            observed_ref: None,
-            observed_pr_head: None,
-            observed_pr_tip: None,
-            created_at: 0.,
-            updated_at: 0.,
-            archived_at: None,
-        };
-        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
         let transcript = cx.new(|cx| {
             Transcript::new(
                 model.clone(),
-                ready,
+                None,
                 None,
                 "/repo".into(),
                 (connection.clone(), io.clone()),
@@ -4412,32 +4250,10 @@ mod tests {
         let model = cx.new(|cx| {
             SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
         });
-        let ws = Workstream {
-            id: "ws-1".into(),
-            project_path: "/repo".into(),
-            title: "t".into(),
-            slug: "t".into(),
-            branch: "main".into(),
-            worktree_path: "/repo".into(),
-            base_branch: "main".into(),
-            worktree_mode: WorktreeMode::Existing,
-            stage: Stage::General,
-            status: WorkstreamStatus::Active,
-            parent_workstream_id: None,
-            pr_number: None,
-            observed_pr: None,
-            observed_ref: None,
-            observed_pr_head: None,
-            observed_pr_tip: None,
-            created_at: 0.,
-            updated_at: 0.,
-            archived_at: None,
-        };
-        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
         let transcript = cx.new(|cx| {
             Transcript::new(
                 model.clone(),
-                ready,
+                None,
                 None,
                 "/repo".into(),
                 (connection.clone(), io.clone()),
@@ -4535,32 +4351,10 @@ mod tests {
         let model = cx.new(|cx| {
             SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
         });
-        let ws = Workstream {
-            id: "ws-1".into(),
-            project_path: "/repo".into(),
-            title: "t".into(),
-            slug: "t".into(),
-            branch: "main".into(),
-            worktree_path: "/repo".into(),
-            base_branch: "main".into(),
-            worktree_mode: WorktreeMode::Existing,
-            stage: Stage::General,
-            status: WorkstreamStatus::Active,
-            parent_workstream_id: None,
-            pr_number: None,
-            observed_pr: None,
-            observed_ref: None,
-            observed_pr_head: None,
-            observed_pr_tip: None,
-            created_at: 0.,
-            updated_at: 0.,
-            archived_at: None,
-        };
-        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
         let transcript = cx.new(|cx| {
             Transcript::new(
                 model.clone(),
-                ready,
+                None,
                 None,
                 "/repo".into(),
                 (connection.clone(), io.clone()),

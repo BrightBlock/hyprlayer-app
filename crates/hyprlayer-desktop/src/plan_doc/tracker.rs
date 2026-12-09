@@ -3,7 +3,7 @@
 
 use hyprlayer_models::Stage;
 
-use super::doc::{CheckGroup, PlanDoc, RowKind};
+use super::{CheckGroup, PlanDoc, RowKind};
 
 pub const STILL_WRITING: &str = "Still writing…";
 pub const WAITING_FOR_PLAN: &str = "Waiting for the agent to present the plan";
@@ -284,7 +284,7 @@ pub enum Approval {
 pub fn approval(indexed: bool, status: Option<&str>, signal: Signal) -> Approval {
     if !indexed {
         Approval::Blocked(WAITING_FOR_PLAN)
-    } else if !super::doc::is_draft(status) {
+    } else if !super::is_draft(status) {
         Approval::Hidden
     } else if signal.busy {
         Approval::Blocked(STILL_WRITING)

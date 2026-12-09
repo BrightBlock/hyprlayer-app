@@ -393,7 +393,7 @@ fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, up: bool, cx: &App) -> Op
     let s = sync.read(cx);
     let f = s.failure().filter(|_| s.hover.0)?.clone();
     let t = tokens(cx);
-    let name = crate::features::plan::doc::basename(&f.project).to_string();
+    let name = crate::plan_doc::basename(&f.project).to_string();
     let text = f.message.trim().to_string();
     let output = (!text.is_empty()).then(|| {
         div()

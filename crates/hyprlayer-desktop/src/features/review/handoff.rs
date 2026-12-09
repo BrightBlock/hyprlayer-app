@@ -1,9 +1,11 @@
 //! `GoalFinishedCard`: an ended goal, or one paused on the user, with the `GoalHandoff` a met goal
 //! that built or validated the plan offers until a next step is taken.
 
+use std::rc::Rc;
+
 use gpui::{
-    div, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window,
+    div, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
 };
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::runtime::sessions::ActiveSession;
@@ -25,6 +27,8 @@ use super::widgets::{self, Btn};
 use super::Review;
 use crate::features::goals::display::{self, end_label, goal_spent, pause_label, Control};
 use crate::features::goals::session_goal::SessionGoal;
+pub use crate::features::session::cards::GoalCardEvent;
+use crate::features::session::cards::GoalCardSlot;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::navigation::toast::{self, Toast, Tone};
 use crate::tabs::kinds::TabPlace;
@@ -104,14 +108,6 @@ enum Act {
     Ship,
     Control(Control),
     Reply,
-    TakeOver,
-}
-
-/// What the session around the card does for it: the composer is the session view's.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GoalCardEvent {
-    /// Reply and resume: focus the composer, and resume `goal` once the next send has gone.
-    Reply(String),
     TakeOver,
 }
 
@@ -591,5 +587,32 @@ impl Render for GoalCard {
             .children(row("goal-card-buttons", buttons))
             .children(row("goal-card-actions", handoff))
             .shadow(hyprlayer_ui::elevation::card(cx))
+    }
+}
+
+impl GoalCardSlot for Entity<GoalCard> {
+    fn source(&self, cx: &App) -> Entity<SessionGoal> {
+        self.read(cx).source().clone()
+    }
+
+    fn shown(&self, cx: &App) -> bool {
+        self.read(cx).shown(cx).is_some()
+    }
+
+    fn anchor(&self, items: &[TranscriptItem], cx: &App) -> Option<String> {
+        let goal = self.read(cx).shown(cx)?;
+        anchor(goal, items)
+    }
+
+    fn dump(&self, before: Option<&str>, cx: &App) -> Value {
+        self.read(cx).dump(before, cx)
+    }
+
+    fn view(&self) -> AnyView {
+        self.clone().into()
+    }
+
+    fn observe(&self, on_change: Rc<dyn Fn(&mut App)>, cx: &mut App) -> Subscription {
+        cx.observe(self, move |_, cx| on_change(cx))
     }
 }

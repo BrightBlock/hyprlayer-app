@@ -1,7 +1,7 @@
 //! The agent library (`src/features/agents/`): the Workshop's Your agents and System agents.
 
 mod editor;
-pub mod model;
+pub(crate) mod model;
 mod parts;
 
 use std::collections::{BTreeSet, HashMap};
@@ -38,9 +38,9 @@ use self::model::{
 pub use self::model::{is_system, visible_agents, AgentTab};
 use self::parts::{context_menu, folder_color, ComboEvent, FolderCombo};
 use crate::error::UiError;
-use crate::features::workshop::{Scope, WorkshopRequest};
 use crate::query::{fetch, Query};
 use crate::services::Services;
+use crate::workshop_state::{Scope, WorkshopRequest};
 use hyprlayer_ui::button::Btn;
 use hyprlayer_ui::card::empty_state;
 use hyprlayer_ui::field::text_input;

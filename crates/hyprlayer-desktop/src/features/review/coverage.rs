@@ -21,7 +21,7 @@ use super::attribution::{tasks_for_file, Attribution};
 use super::model::basename;
 use super::slots::act;
 use super::ReviewTab;
-use crate::features::plan::doc::{CheckGroup, PlanDoc, RowKind};
+use crate::plan_doc::{CheckGroup, PlanDoc, RowKind};
 
 pub struct Chip {
     pub path: String,

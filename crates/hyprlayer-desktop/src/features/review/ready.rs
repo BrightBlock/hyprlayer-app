@@ -2,14 +2,14 @@
 //! N issues, Validating in a new agent, and Ready for review. A validate tab shows its implement
 //! session's card. An inline plan, which can't be validated, keeps its own read of the review.
 
-use std::sync::{Arc, LazyLock};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window,
+    div, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::docs::vocab::DocStatus;
 use hyprlayer_core::models::{Goal, ReviewStatus, RuntimeEvent, Workstream};
 use hyprlayer_core::runtime::library::Document;
@@ -17,29 +17,32 @@ use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::Stage;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::action_button::{self as widgets, Btn};
+use hyprlayer_ui::button::{button, sm, Variant};
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use regex::Regex;
 use serde::Serialize;
 
-use super::model::SessionModel;
-use super::rows::{self, Plan};
-use super::store;
-use super::tools;
+use super::checklist::plural;
+use super::flow::{self, open_session, How, Phase as FlowPhase, ValidateFlow};
+use super::goal_actions::{fix_until_met, implement_until_validated};
+use super::handoff::goal_owns_next_step;
+use super::lifecycle::Act;
+use super::steps::ValidateStep;
+use super::Review;
 use crate::connection::{Connection, Notice};
 use crate::events::Topic;
+use crate::features::changes;
 use crate::features::goals::GoalRequest;
-use crate::features::review::checklist::plural;
-use crate::features::review::flow::{self, open_session, How, Phase as FlowPhase, ValidateFlow};
-use crate::features::review::goal_actions::{fix_until_met, implement_until_validated};
-use crate::features::review::handoff::goal_owns_next_step;
-use crate::features::review::lifecycle::Act;
-use crate::features::review::steps::ValidateStep;
-use crate::features::review::Review;
+use crate::features::session::cards::ReadyCard;
+use crate::features::session::model::SessionModel;
+use crate::features::session::rows::{self, Plan};
+use crate::features::session::{store, tools};
 use crate::io::Io;
+use crate::keymap;
 use crate::query::{fetch, Query};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::tree::TabSpec;
@@ -476,7 +479,7 @@ impl Ready {
             .model
             .read(cx)
             .entry()
-            .and_then(|e| session_plan(&e.view.items, e.stage));
+            .and_then(|e| rows::session_plan(&e.view.items, e.stage));
         match plan {
             // A plan doc's card is the flow's.
             Some(plan) if plan.key == rows::INLINE_PLAN_KEY || self.review.is_none() => {
@@ -555,7 +558,7 @@ impl Render for Ready {
                 )
         };
         match card.phase {
-            Phase::Review => super::transcript::review_card(&card, &self.workstream, cx),
+            Phase::Review => render_review_card(&card, &self.workstream, cx),
             Phase::Choosing => {
                 let mut buttons = self.buttons(&card, cx).into_iter();
                 let row: Vec<AnyElement> = buttons.by_ref().take(2).collect();
@@ -723,100 +726,154 @@ fn doc_title(path: &str, doc: &Document) -> String {
     })
 }
 
-/// `planKeyForSession` for an implement session: the plan its prompt names, else the newest it
-/// presented or wrote.
-pub fn session_plan(items: &[TranscriptItem], stage: Stage) -> Option<Plan> {
-    let newest = rows::newest_plan(items);
-    let referenced = referenced_plan(items);
-    // `planKeyForSession`: an implement session keeps the plan it was handed; every other stage
-    // follows its own newest, so a plan written after one was handed over wins.
-    let key = match stage {
-        Stage::Implement => referenced.or_else(|| newest.as_ref().map(|p| p.key.clone())),
-        _ => newest.as_ref().map(|p| p.key.clone()).or(referenced),
-    }?;
-    Some(match newest {
-        Some(plan) if plan.key == key => plan,
-        _ => Plan {
-            tool_use_id: String::new(),
-            title: tools::doc_title(&key),
-            key,
-            superseded: false,
-            text: None,
-        },
-    })
+/// `ReviewCard`: the diff and notes the review holds, `Review changes` and Ship.
+fn render_review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    let stat = |label: &'static str, value: String| {
+        div()
+            .flex()
+            .items_baseline()
+            .gap(zpx(6.))
+            .child(div().text_color(t.ink_dim).child(label))
+            .child(div().text_color(t.ink).child(value))
+    };
+    tracked(
+        "ready",
+        div()
+            .relative()
+            .max_w(zpx(520.))
+            .flex()
+            .flex_col()
+            .gap(zpx(10.))
+            .rounded(zpx(5.))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel)
+            .px(zpx(12.))
+            .py(zpx(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .child(icon(Key::Review, Size::Sm).text_color(t.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .typed(Type::Ui)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.ink)
+                            .child("Ready for review"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(zpx(4.))
+                            .typed(Type::Meta)
+                            .tabular()
+                            .child(
+                                div()
+                                    .text_color(t.diff_add)
+                                    .child(format!("+{}", card.additions)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(t.diff_del)
+                                    .child(format!("−{}", card.deletions)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .typed(Type::Body)
+                            .text_color(t.ink)
+                            .child(card.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(fonts::mono().family)
+                            .typed(Type::Meta)
+                            .text_color(t.ink_dim)
+                            .child(format!("{} → {}", card.branch, card.base)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(zpx(20.))
+                    .typed(Type::Ui)
+                    .child(stat("Files", format!("{} changed", card.files)))
+                    .child(stat(
+                        "Notes",
+                        format!("{} · {} unresolved", card.notes, card.unresolved),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.))
+                    .child(tracked(
+                        "ready-review",
+                        sm(button(
+                            "ready-review",
+                            "Review changes",
+                            Variant::Primary,
+                            cx,
+                        ))
+                        .children(
+                            keymap::shown_chord("ws.review", cx).map(|chord| {
+                                hyprlayer_ui::type_scale::chord_hint(&chord).opacity(0.7)
+                            }),
+                        )
+                        .on_click({
+                            let workstream = workstream.clone();
+                            move |_, _, cx| {
+                                super::request_open_at(&workstream, Default::default(), cx)
+                            }
+                        }),
+                    ))
+                    .children(changes::ship::ship_button(
+                        "ready-ship",
+                        &workstream.id,
+                        Variant::Subtle,
+                        cx,
+                    )),
+            ),
+    )
+    .into_any_element()
 }
 
-/// `referencedPlan`: an attached plan, one in the prompt's documents, or `/implement_plan`'s argument.
-pub(crate) fn referenced_plan(items: &[TranscriptItem]) -> Option<String> {
-    static IMPLEMENT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?m)^/implement_plan\s+(\S+\.md)").expect("a valid pattern"));
-    let (text, attachments) = items.iter().find_map(|it| match &it.kind {
-        ItemKind::User {
-            text, attachments, ..
-        } => Some((text, attachments)),
-        _ => None,
-    })?;
-    if let Some(a) = attachments.iter().find(|a| tools::is_plan_path(&a.path)) {
-        return Some(a.path.clone());
+impl ReadyCard for Entity<Ready> {
+    fn shows(&self, cx: &App) -> bool {
+        self.read(cx).shows(cx)
     }
-    let docs = text.split("\n\nRelevant documents:\n").nth(1).unwrap_or("");
-    let listed = docs.lines().find_map(|line| {
-        let path = line.strip_prefix("- ").unwrap_or(line).trim();
-        tools::is_plan_path(path).then(|| path.to_string())
-    });
-    listed.or_else(|| {
-        IMPLEMENT
-            .captures(text)
-            .map(|c| c[1].to_string())
-            .filter(|p| tools::is_plan_path(p))
-    })
-}
 
-const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-
-fn edits_worktree(item: &TranscriptItem, root: &str) -> bool {
-    let ItemKind::Tool { name, input, .. } = &item.kind else {
-        return false;
-    };
-    if !EDIT_TOOLS.contains(&name.as_str()) {
-        return false;
+    fn card_json(&self, cx: &App) -> serde_json::Value {
+        serde_json::to_value(self.read(cx).card(cx)).unwrap_or(serde_json::Value::Null)
     }
-    let Some(path) = tools::file_path(name, input).map(|p| p.replace('\\', "/")) else {
-        return false;
-    };
-    let bytes = path.as_bytes();
-    let absolute = path.starts_with('/')
-        || (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/");
-    let rel = match absolute {
-        false => Some(path.as_str()),
-        true => path.strip_prefix(root).and_then(|p| p.strip_prefix('/')),
-    };
-    rel.is_some_and(|r| r != "thoughts" && !r.starts_with("thoughts/"))
-}
 
-/// `reviewAnchor`: the user item the card sits before, the one opening the turn after the last
-/// finished turn that edited the worktree; `None` puts it last.
-pub fn anchor<'a>(items: &'a [TranscriptItem], busy: bool, worktree: &str) -> Option<&'a str> {
-    let normalized = worktree.replace('\\', "/");
-    let root = normalized.trim_end_matches('/');
-    let mut starts = Vec::new();
-    let mut edited: Vec<bool> = Vec::new();
-    for item in items {
-        if matches!(item.kind, ItemKind::User { .. }) {
-            starts.push(item.id.as_str());
-            edited.push(false);
-        } else if let Some(last) = edited.last_mut().filter(|e| !**e) {
-            *last = edits_worktree(item, root);
-        }
+    fn phase_json(&self, cx: &App) -> serde_json::Value {
+        serde_json::to_value(self.read(cx).phase(cx)).unwrap_or(serde_json::Value::Null)
     }
-    let finished = if busy {
-        starts.len().checked_sub(1)?
-    } else {
-        starts.len()
-    };
-    match (0..finished).rev().find(|&i| edited[i]) {
-        // Nothing seen edited: a running turn still opens below the card.
-        None => (busy && finished >= 1).then(|| starts[finished]),
-        Some(last) => starts.get(last + 1).copied(),
+
+    fn held(&self, cx: &App) -> bool {
+        self.read(cx).held(cx)
+    }
+
+    fn view(&self) -> AnyView {
+        self.clone().into()
+    }
+
+    fn observe(&self, on_change: Rc<dyn Fn(&mut App)>, cx: &mut App) -> Subscription {
+        cx.observe(self, move |_, cx| on_change(cx))
     }
 }

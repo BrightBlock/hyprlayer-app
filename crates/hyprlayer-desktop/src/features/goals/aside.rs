@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use super::display::{self, active_since, iteration_spend, status_label, step_label, Control};
 use super::session_goal::SessionGoal;
-use crate::features::session::tools::doc_title;
+use crate::format::doc_title;
 use crate::format::{self, elapsed, now_ms};
 
 const TAIL_LINES: usize = 6;
@@ -574,7 +574,7 @@ impl GoalAside {
             tracked(
                 "goal-check-open-validate",
                 action("goal-check-open-validate".into(), "Open").on_click(move |_, _, cx| {
-                    crate::features::review::flow::open_session(&place, &session, "Validate", cx)
+                    crate::tabs::kinds::open_session(&place, &session, "Validate", cx)
                 }),
             )
         });

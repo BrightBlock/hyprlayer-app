@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, AsyncApp, Entity, EntityId, Global, Subscription, WeakEntity};
 use hyprlayer_core::models::Session;
+use hyprlayer_core::Stage;
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::drafts;
 use super::kept::Kept;
 use super::model::{Ack, PreOpenedStream, SessionModel, Watch};
+use super::store;
 use crate::connection::Connection;
 use crate::io::Io;
 
@@ -167,6 +169,35 @@ pub async fn wait_ready(
             Some(Wake::Timeout) | None => return None,
         }
     }
+}
+
+/// `useImplementWorking` for `newest`, the newest implement row: a row's `working` only
+/// refreshes on lifecycle events, so an open tab's wins, and so does `read`, a session read's
+/// (id, working), since no event marks a turn's end.
+pub fn implement_working(
+    workstream: &str,
+    newest: Option<&Session>,
+    read: Option<(&str, bool)>,
+    cx: &App,
+) -> bool {
+    let models = all(cx);
+    let open_working = models.iter().any(|m| {
+        m.read(cx).entry().is_some_and(|e| {
+            e.workstream_id == workstream
+                && e.stage == Stage::Implement
+                && store::is_working(&e.view)
+        })
+    });
+    let newest_open = newest.is_some_and(|n| {
+        models
+            .iter()
+            .any(|m| m.read(cx).id() == n.id && m.read(cx).entry().is_some())
+    });
+    let newest_working = newest.is_some_and(|n| match read {
+        Some((id, working)) if id == n.id => working,
+        _ => n.working,
+    });
+    open_working || (!newest_open && newest_working)
 }
 
 /// Waits for a tracked send's `Ack` to settle by observing `SessionModel` instead of polling.

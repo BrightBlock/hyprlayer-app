@@ -8,9 +8,9 @@ use hyprlayer_client::session::transcript::{ItemKind, ToolResult, TranscriptItem
 use regex::Regex;
 use serde_json::Value;
 
-use crate::features::plan::doc::{Phase, RowKind};
 use crate::features::session::tasks::{self, Status, Tracked};
 use crate::features::session::tools;
+use crate::plan_doc::{Phase, RowKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskRef {

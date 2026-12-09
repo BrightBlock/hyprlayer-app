@@ -212,6 +212,17 @@ impl Navigation {
         drawer_width(self.state.aside_width.get(), self.page_width())
     }
 
+    pub(super) fn toast_aside_width(&self) -> f32 {
+        if self.route.item().is_some()
+            && !crate::features::review::shown(self)
+            && (crate::features::changes::shows(self) || self.drawer == Some(Drawer::Diff))
+        {
+            self.docked_aside_width()
+        } else {
+            0.0
+        }
+    }
+
     /// The scrim and the open drawer, over the body row; the scrim sits right of the sidebar.
     pub(crate) fn render_drawers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(open) = self.drawer else {

@@ -1,6 +1,10 @@
 //! `ClientState`: the shell's client-local state, one JSON file per profile with one entry per
 //! server target, as the webview scopes its storage per host. Never the webview's storage.
 
+pub mod lead;
+pub mod library;
+pub mod scripts;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -136,10 +140,10 @@ pub struct HostState {
     /// The sessions whose subagent drawer is expanded.
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub expanded_drawers: std::collections::BTreeSet<String>,
-    pub lead: crate::features::lead::state::Dock,
+    pub lead: lead::Dock,
     pub tabs: BTreeMap<String, WsTabs>,
-    pub library: crate::features::library::model::Memory,
-    pub scripts: crate::features::scripts::state::Dock,
+    pub library: library::Memory,
+    pub scripts: scripts::Dock,
 }
 
 /// The quick settings' machine toggles (`serverStatsShown`, `serverAutoUpdate`).

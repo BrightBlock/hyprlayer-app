@@ -21,12 +21,12 @@ use crate::connection::Status;
 use crate::navigation::Navigation;
 
 mod cluster;
-pub mod controls;
+mod controls;
 mod goal_chip;
 
 #[cfg(test)]
 pub(crate) use cluster::Menu;
-pub use cluster::{SessionControls, SessionControlsProps};
+pub use cluster::SessionControls;
 pub use goal_chip::GoalChip;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

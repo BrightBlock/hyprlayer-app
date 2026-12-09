@@ -427,6 +427,8 @@ impl Render for ActivityBarView {
     }
 }
 
+pub type LibraryDump = std::rc::Rc<dyn Fn(&App) -> Option<Value>>;
+
 pub struct Composer {
     /// `None` until the first send starts one (`handleStart`).
     session: Option<Entity<SessionModel>>,
@@ -446,8 +448,8 @@ pub struct Composer {
     workstream: Workstream,
     input: Entity<TextareaState>,
     attachments: Vec<Attachment>,
-    /// The library dialog's panel while it is open.
-    pub library: Option<WeakEntity<crate::features::workstreams::docs::DocsPanel>>,
+    /// The library dialog's dump callback while it is open.
+    pub library: Option<LibraryDump>,
     slash: Option<Vec<SlashCommand>>,
     prompts: Vec<CustomPrompt>,
     menu: Menu,
@@ -1849,7 +1851,7 @@ impl Composer {
         let mut dump = json!({
             "text": self.text(cx),
             "attachments": self.attachments,
-            "library": self.library.as_ref().and_then(WeakEntity::upgrade).map(|p| p.read(cx).dump(cx)),
+            "library": self.library.as_ref().and_then(|dump| dump(cx)),
             "menu": menu.map(|(trigger, rows)| json!({
                 "kind": format!("{:?}", trigger.kind),
                 "query": trigger.query,
@@ -2467,7 +2469,7 @@ impl Render for Composer {
                 .when_some(banner, |el, b| el.child(b))
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
-                .children(crate::features::session_extras::above_composer(
+                .children(super::cards::above_composer(
                     &self.prompts,
                     &self.offered(),
                     self.project(),

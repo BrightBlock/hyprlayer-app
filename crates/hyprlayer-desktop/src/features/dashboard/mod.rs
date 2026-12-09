@@ -2,12 +2,12 @@
 //! the search, the stat pills, the Live now and Latest activity panels and the graph's pins;
 //! `FirstRunBlank` while there are no projects, and the Discover dialog.
 
-pub mod discover;
-pub mod first_run;
-pub mod fleet;
-pub mod graph;
-pub mod knowledge_graph;
-pub mod model;
+mod discover;
+mod first_run;
+pub(crate) mod fleet;
+mod graph;
+mod knowledge_graph;
+pub(crate) mod model;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -77,7 +77,7 @@ const SCRIM: [(f32, f32); 8] = [
     (1.0, 1.0),
 ];
 
-pub use crate::features::projects::add::Mode;
+pub use crate::navigation::AddProjectMode as Mode;
 
 pub fn add_project(
     nav: &mut Navigation,

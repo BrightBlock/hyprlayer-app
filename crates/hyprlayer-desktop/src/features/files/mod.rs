@@ -1,8 +1,8 @@
 //! A worktree's file and diff tabs (`FileViewerTab`, `DiffTab`), and the text editor the doc
 //! editor shares.
 
-pub mod diff;
-pub mod editor;
+pub(crate) mod diff;
+pub(crate) mod editor;
 mod viewer;
 
 use std::future::Future;

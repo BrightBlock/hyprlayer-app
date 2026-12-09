@@ -8,18 +8,18 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-pub use crate::error::{dismiss_error, error_note, error_note_with};
+pub use crate::error::{dismiss_error, error_note};
 pub use hyprlayer_ui::button::{
     click, ghost_button as button, icon_label_button, inline_icon_button as icon_button,
     primary_button as primary, small_button as small, Click,
 };
 pub use hyprlayer_ui::card::{
-    card, card_desc, card_head, card_title, copy, divided, labeled, row, row_with, rows,
+    card, card_desc, card_head, card_title, copy, divided, row, row_with, rows,
 };
-pub use hyprlayer_ui::field::{field, input, meta_input, number, Committed, Field, Spin};
-pub use hyprlayer_ui::segmented::{pick, segmented, segmented_with, Pick};
+pub use hyprlayer_ui::field::{field, input, number, Committed, Field, Spin};
+pub use hyprlayer_ui::segmented::{pick, segmented, Pick};
 pub use hyprlayer_ui::select::{select, select_as, Choice, Menus};
-pub use hyprlayer_ui::switch::{switch, track};
+pub use hyprlayer_ui::switch::switch;
 
 /// `SettingsNav`'s group heading: the label token in bold ink, uppercased, with the first group's
 /// shorter top padding (the rest sit under a divider).

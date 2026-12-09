@@ -40,8 +40,8 @@ use super::Ctx;
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::features::workshop::Section as WorkshopSection;
 use crate::query::{fetch, Query};
+use crate::workshop_state::Section as WorkshopSection;
 
 const VERSION_ID: &str = "settings:general:bundle-version";
 const STATUS_ERROR: &str = "settings:general:targets:error";

@@ -21,7 +21,7 @@ use super::flow::harness_label;
 use super::lifecycle::{Act, LifecycleSteps};
 use super::seams::Seams;
 use super::widgets::{self, Btn};
-use crate::features::plan::doc::basename;
+use crate::plan_doc::basename;
 
 pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
@@ -40,7 +40,6 @@ pub struct Summary {
     pub viewed_count: usize,
     /// Comment rounds also take a number, so the pass count comes from delivered requests.
     pub round: Option<usize>,
-    pub requested: bool,
     /// The newest round, a request never delivered: its number, message and comment count.
     pub undelivered: Option<(u32, Option<String>, usize)>,
     pub changed: Vec<ChangedFile>,
@@ -80,7 +79,6 @@ pub fn summarize(review: &ReviewView) -> Summary {
             .filter(|f| viewed.contains(f.path.as_str()))
             .count(),
         round: last_sent.map(|_| delivered.len() + 1),
-        requested: !requests.is_empty(),
         undelivered: review
             .rounds
             .last()

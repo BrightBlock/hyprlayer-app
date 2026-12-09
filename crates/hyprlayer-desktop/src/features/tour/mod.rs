@@ -1,11 +1,11 @@
 //! The guided tour (`features/tour`): first run, what's new, the card that offers it, and the
 //! status bar's Resume. One entity, owned by the desktop and drawn over the shell.
 
-pub mod place;
+mod place;
 pub mod release_notes;
-pub mod selection;
+mod selection;
 pub mod steps;
-pub mod store;
+mod store;
 mod task;
 mod view;
 
@@ -27,8 +27,7 @@ use selection::{card_content, owes_first_run, path_steps, starts_owed_first_run}
 use steps::{Anchor, Need, Reveal, Signal, Step, TourPath};
 use store::{ActiveTour, Status, TourStore};
 
-/// The product version the tour compares against, as the webview's `getVersion()`.
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub use crate::config::APP_VERSION;
 
 /// Runs `f` on the shell's tour, as quick settings' Help links do.
 pub fn with(nav: &Navigation, cx: &mut App, f: impl FnOnce(&mut Tour, &mut Context<Tour>)) {

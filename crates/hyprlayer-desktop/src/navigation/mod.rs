@@ -56,7 +56,7 @@ use crate::features::session::tab::SessionTab;
 use crate::features::session::tasks;
 use crate::features::session_extras;
 use crate::features::settings::reauth::Reauth;
-use crate::features::settings::{HarnessTab, Section, SettingsPage};
+use crate::features::settings::{Section, SettingsPage};
 use crate::features::system::System;
 use crate::features::terminal::{AgentState, Detected, TerminalView};
 use crate::io::Io;
@@ -77,6 +77,102 @@ pub use toast::{Toast, Tone};
 const TOAST_LAYER: usize = 40;
 
 pub use drawer::Drawer;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddProjectMode {
+    Clone,
+    Disk,
+    Create,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BoardColumn {
+    Planning,
+    Implementing,
+    Waiting,
+    Review,
+    Merged,
+}
+
+/// `pipelineColumnOf`: a live question, then the PR, then the stage; a closed PR didn't ship.
+pub fn column_of(view: &WorkstreamView, waiting: bool) -> BoardColumn {
+    if waiting {
+        return BoardColumn::Waiting;
+    }
+    match view.item.observed_pr.map(|p| p.state) {
+        Some(hyprlayer_core::pr::PrState::Merged) => return BoardColumn::Merged,
+        Some(hyprlayer_core::pr::PrState::Closed) => return BoardColumn::Implementing,
+        Some(hyprlayer_core::pr::PrState::Open) => return BoardColumn::Review,
+        None if view.item.pr_number.is_some() => return BoardColumn::Review,
+        None => {}
+    }
+    match view.item.stage {
+        hyprlayer_models::Stage::Implement => BoardColumn::Implementing,
+        hyprlayer_models::Stage::Validate
+        | hyprlayer_models::Stage::Commit
+        | hyprlayer_models::Stage::Ship
+        | hyprlayer_models::Stage::Revise => BoardColumn::Review,
+        // Untracked files don't count: a worktree's .envrc and thoughts/ would mark every one as started.
+        hyprlayer_models::Stage::General if view.git.dirty > 0 || view.git.base.ahead > 0 => {
+            BoardColumn::Implementing
+        }
+        _ => BoardColumn::Planning,
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsSection {
+    #[default]
+    General,
+    Appearance,
+    Keyboard,
+    Notifications,
+    Harnesses,
+    Lead,
+    AgentControl,
+    Goals,
+    /// Advanced held the multiplexer before it became CLI agents.
+    #[serde(alias = "advanced")]
+    CliAgents,
+    Git,
+    Storage,
+    Servers,
+    /// Shown as Tools.
+    Binaries,
+    About,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HarnessTab {
+    #[default]
+    Claude,
+    Codex,
+    Opencode,
+    Ollama,
+}
+
+impl From<hyprlayer_core::Harness> for HarnessTab {
+    fn from(h: hyprlayer_core::Harness) -> Self {
+        match h {
+            hyprlayer_core::Harness::Claude => Self::Claude,
+            hyprlayer_core::Harness::Codex => Self::Codex,
+            hyprlayer_core::Harness::Opencode => Self::Opencode,
+        }
+    }
+}
+
+/// The latest successful sign-in, which an open sign-in card retries on, as Tauri's count does:
+/// a login that replaces an expired one gains nothing the auth poll could see.
+#[derive(Default)]
+pub struct SignIns {
+    pub latest: Option<HarnessTab>,
+}
+
+impl Global for SignIns {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -554,6 +650,14 @@ impl Navigation {
         crate::features::files::register(cx);
         crate::features::library::register(cx);
         crate::features::review::register(cx);
+        crate::seams::register_browse_folder(
+            std::rc::Rc::new(crate::features::projects::browse::open),
+            cx,
+        );
+        crate::features::session::cards::register_open_library_docs(
+            std::rc::Rc::new(crate::features::workstreams::docs::open),
+            cx,
+        );
         let mut clicks = crate::notify::clicks();
         cx.spawn(async move |this, cx| loop {
             let workstream_id = match clicks.recv().await {

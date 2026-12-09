@@ -9,7 +9,7 @@ use hyprlayer_ui::theme::tokens;
 
 use super::{GoalRequest, StartRequest, Target};
 use crate::error::UiError;
-use crate::features::session::rows::format_tokens;
+use crate::format::format_tokens;
 use crate::navigation::{Toast, Tone};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
