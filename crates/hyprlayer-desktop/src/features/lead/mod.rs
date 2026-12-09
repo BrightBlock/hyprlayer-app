@@ -319,6 +319,17 @@ impl Navigation {
             .update(cx, |d, cx| d.offer_lead_draft(project, text, window, cx));
     }
 
+    pub fn reorder_lead_queue(
+        &mut self,
+        project: &str,
+        ids: Vec<String>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lead_dock
+            .update(cx, |d, cx| d.reorder_lead_queue(project, ids, cx));
+    }
+
     pub fn lead_dump(&self, cx: &App) -> Value {
         self.lead_dock.read(cx).dump(self.route.project_path(), cx)
     }
