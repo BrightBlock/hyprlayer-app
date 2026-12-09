@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use hyprlayer_models::{
     Goal, GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalIteration, GoalSource,
@@ -57,14 +57,72 @@ pub struct Jump(pub String);
 
 impl EventEmitter<Jump> for GoalAside {}
 
+/// Isolated 1s clock tile so ticking Active time does not re-render `GoalAside` or clone iterations.
+struct ActiveTimeTile {
+    source: Entity<SessionGoal>,
+    ticker: Option<Task<()>>,
+    _observe: Subscription,
+}
+
+impl ActiveTimeTile {
+    fn new(source: Entity<SessionGoal>, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&source, |this, _, cx| {
+            retick(&this.source.clone(), &mut this.ticker, cx);
+            cx.notify();
+        });
+        let mut this = Self {
+            source,
+            ticker: None,
+            _observe: observe,
+        };
+        retick(&this.source.clone(), &mut this.ticker, cx);
+        this
+    }
+}
+
+impl Render for ActiveTimeTile {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let value = self
+            .source
+            .read(cx)
+            .goal(cx)
+            .map(|goal| display::meter_values(goal, now_ms()).1)
+            .unwrap_or_default();
+        div()
+            .min_w_0()
+            .rounded(zpx(5.))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel_2.opacity(0.4))
+            .px(zpx(10.))
+            .py(zpx(8.))
+            .child(
+                div()
+                    .typed(Type::Label)
+                    .text_color(t.ink_dim)
+                    .child("ACTIVE TIME"),
+            )
+            .child(
+                div()
+                    .mt(zpx(2.))
+                    .truncate()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink)
+                    .child(value),
+            )
+    }
+}
+
 pub struct GoalAside {
     source: Entity<SessionGoal>,
     pick: Entity<GoalPick>,
+    active_time: Entity<ActiveTimeTile>,
     /// `useGoalControl`'s pending: a pause, resume or stop in flight.
     pending: bool,
     /// Open Output tails, Show all tails and the passed fold, keyed by goal and iteration.
     open: HashSet<String>,
-    ticker: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -285,23 +343,22 @@ impl GoalAside {
         pick: Entity<GoalPick>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let active_time = {
+            let source = source.clone();
+            cx.new(|cx| ActiveTimeTile::new(source, cx))
+        };
         let subscriptions = vec![
-            cx.observe(&source, |this, _, cx| {
-                retick(&this.source.clone(), &mut this.ticker, cx);
-                cx.notify();
-            }),
+            cx.observe(&source, |_, _, cx| cx.notify()),
             cx.observe(&pick, |_, _, cx| cx.notify()),
         ];
-        let mut this = Self {
+        Self {
             source,
             pick,
+            active_time,
             pending: false,
             open: HashSet::new(),
-            ticker: None,
             _subscriptions: subscriptions,
-        };
-        retick(&this.source.clone(), &mut this.ticker, cx);
-        this
+        }
     }
 
     pub fn session(&self, cx: &App) -> String {
@@ -767,7 +824,7 @@ impl Render for GoalAside {
         let detail = source.detail(cx).is_some();
         let iterations = source.iterations(cx).to_vec();
         let picked = shown(&goal, &iterations, self.pick.read(cx)).cloned();
-        let (spend, time) = display::meter_values(&goal, now_ms());
+        let (spend, _) = display::meter_values(&goal, now_ms());
         let running = goal.status == GoalStatus::Running;
         let buttons: Vec<_> = (self.controls(&goal).iter())
             .map(|b| widgets::render(b, Self::act, cx))
@@ -879,7 +936,7 @@ impl Render for GoalAside {
                             format!("{} / {}", goal.iteration, goal.limits.max_iterations),
                         ))
                         .child(tile("Spend", spend))
-                        .child(tile("Active time", time)),
+                        .child(self.active_time.clone()),
                 )
                 .child(div().mt(zpx(16.)).child(label("Iterations".into())))
                 .child(div().mt(zpx(4.)).flex().flex_col().children(rows))
