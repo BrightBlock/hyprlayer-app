@@ -297,8 +297,8 @@ pub struct Navigation {
     tab_pills: HashMap<(String, u32), Pill>,
     /// Repaints the tab strips while one glides.
     pub(crate) tab_glides: bool,
-    /// The status bar's session controls.
-    pub controls: crate::features::statusbar::ControlsState,
+    /// The status bar's session controls entity.
+    pub session_controls: Entity<crate::features::statusbar::SessionControls>,
     pub toast: Option<toast::Shown>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -441,6 +441,12 @@ impl Navigation {
                 leads.clone(),
             );
             cx.new(|cx| BoardView::new(nav, services, archived, leads, cx))
+        };
+        let session_controls = {
+            let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
+            cx.new(|cx| {
+                crate::features::statusbar::SessionControls::new(nav, services, leads, cx)
+            })
         };
         let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, cx);
         let subscriptions = vec![
@@ -636,7 +642,7 @@ impl Navigation {
             board_carry: Carry::default(),
             tab_activity_rev: 0,
             tabs_rev: 0,
-            controls: Default::default(),
+            session_controls,
             toast: None,
             lost_at: None,
             pending_stage: None,
@@ -1445,7 +1451,7 @@ impl Navigation {
     fn close_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.status_open = false;
         session_extras::sessions::close(cx);
-        self.controls.close();
+        self.session_controls.update(cx, |c, cx| c.close(cx));
         if let Some(watch) = &self.goal {
             watch.chip.update(cx, |c, cx| c.close(cx));
         }
