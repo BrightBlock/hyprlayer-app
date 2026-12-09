@@ -20,6 +20,7 @@ use hyprlayer_client::error::AppError;
 use hyprlayer_core::runtime::account::AccountStatus;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::brand::{hyprlayer_mark, mark, Brand};
+use hyprlayer_ui::button::click;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::{bar_panel, end_aligned};
 use hyprlayer_ui::scale::zpx;
@@ -31,9 +32,8 @@ use tokio::sync::{oneshot, watch};
 
 use crate::connection::{Connection, Status};
 use crate::effects::{self, Effect};
-use crate::error::UiError;
+use crate::error::{error_note, UiError};
 use crate::events::Topic;
-use crate::features::settings::ui::{click, error_note};
 use crate::io::Io;
 use crate::keymap::Dismiss;
 use crate::query::{fetch, Query};

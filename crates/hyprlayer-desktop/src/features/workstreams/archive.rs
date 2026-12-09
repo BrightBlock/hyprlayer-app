@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use hyprlayer_models::{ChildWorkstream, WorktreeMode};
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{web_button_state, Look, Scale};
+use hyprlayer_ui::button::{click, web_button_state, Look, Scale};
 use hyprlayer_ui::checkbox::checkbox;
 use hyprlayer_ui::dialog::{sized, title, Size};
 use hyprlayer_ui::scale::zpx;
@@ -18,8 +18,7 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
-use crate::error::UiError;
-use crate::features::settings::ui::{self, error_note};
+use crate::error::{error_note, UiError};
 use crate::navigation::Navigation;
 
 const SCRIPT_FAILED: &str = "archive_script_failed";
@@ -238,7 +237,7 @@ impl ArchiveDialog {
 impl Render for ArchiveDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        let clear = ui::click(move |_, cx| {
+        let clear = click(move |_, cx| {
             let _ = this.update(cx, |d, cx| d.clear_error(cx));
         });
         let error = self

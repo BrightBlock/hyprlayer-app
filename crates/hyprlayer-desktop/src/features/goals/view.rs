@@ -36,10 +36,10 @@ use super::{
     claude_flag, default_effort, harness_label, permission_label, stage_permission, GoalRequest,
     StartRequest, Target, HARNESSES, PERMISSIONS,
 };
-use crate::error::UiError;
+use crate::error::{error_banner as error_note, UiError};
 use crate::events::Topic;
 use crate::features::plan::doc::{self, PlanDoc};
-use crate::features::plan::widgets::{error_note, segment, segmented, toggle};
+use crate::features::plan::widgets::{segment, segmented, toggle};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace};

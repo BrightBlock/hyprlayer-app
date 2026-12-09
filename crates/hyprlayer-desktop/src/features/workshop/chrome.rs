@@ -5,18 +5,14 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, canvas, deferred, div, AnyElement, App, ClickEvent, Div, ElementId, Entity,
     FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, TextRun,
-    Window,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
-use hyprlayer_ui::badge::Tone;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-
-use crate::error::UiError;
 
 pub const NAV_WIDTH: f32 = 220.0;
 /// The app rail left of the page.
@@ -423,32 +419,9 @@ impl Btn {
     }
 }
 
-/// `Callout` in its warn or bad tone.
-pub fn callout(tone: Tone, glyph: Key, body: impl IntoElement, cx: &App) -> Div {
-    let t = tokens(cx);
-    let (edge, bg, ink) = match tone {
-        Tone::Bad => (t.bad.opacity(0.35), t.bad.opacity(0.1), t.bad),
-        _ => (t.warn.opacity(0.35), t.warn.opacity(0.1), t.warn_ink),
-    };
-    div()
-        .flex()
-        .gap(zpx(10.0))
-        .rounded(zpx(8.0))
-        .border_1()
-        .border_color(edge)
-        .bg(bg)
-        .p(zpx(12.0))
-        .typed(Type::Ui)
-        .text_color(t.ink_dim)
-        .child(
-            div()
-                .flex_none()
-                .pt(zpx(1.0))
-                .text_color(ink)
-                .child(icon(glyph, Size::Sm)),
-        )
-        .child(div().flex_1().min_w_0().child(body))
-}
+pub use crate::error::error_note_raw as error_note;
+pub use hyprlayer_ui::card::{empty_state, panel as card, with_code};
+pub use hyprlayer_ui::note::callout;
 
 /// One `TabStrip` tab; the caller adds `on_click`.
 pub fn strip_tab(
@@ -482,93 +455,6 @@ pub fn strip_tab(
             })
             .child(label),
     )
-}
-
-/// `Card`.
-pub fn card(cx: &App) -> Div {
-    let t = tokens(cx);
-    div()
-        .rounded(zpx(5.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel)
-        .p(zpx(16.0))
-}
-
-/// `ErrorNote`, tracked at `id`; a dismissable one tracks its close at `<id>-dismiss`.
-pub fn error_note(
-    id: impl Into<SharedString>,
-    error: &UiError,
-    dismiss: Option<Click>,
-    cx: &App,
-) -> AnyElement {
-    let t = tokens(cx);
-    let id: SharedString = id.into();
-    let close = dismiss.map(|on_click| {
-        let close_id = SharedString::from(format!("{id}-dismiss"));
-        tracked(
-            close_id.clone(),
-            div()
-                .id(ElementId::Name(close_id))
-                .absolute()
-                .right(zpx(6.0))
-                .top(zpx(6.0))
-                .size(zpx(24.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(zpx(3.0))
-                .cursor_pointer()
-                .text_color(t.bad.opacity(0.7))
-                .hover(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
-                .on_click(on_click)
-                .child(icon(Key::Close, Size::Xs)),
-        )
-    });
-    let padded = close.is_some();
-    tracked(
-        id,
-        div()
-            .relative()
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.bad.opacity(0.3))
-            .bg(t.bad.opacity(0.1))
-            .p(zpx(12.0))
-            .typed(Type::Body)
-            .children(close)
-            .child(
-                div()
-                    .text_color(t.bad)
-                    .when(padded, |el| el.pr(zpx(20.0)))
-                    .child(error.message.clone()),
-            )
-            .children(
-                error
-                    .remedy
-                    .clone()
-                    .map(|r| div().mt(zpx(4.0)).text_color(t.ink_dim).child(r)),
-            ),
-    )
-    .into_any_element()
-}
-
-/// `EmptyState`.
-pub fn empty_state(title: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(zpx(8.0))
-        .p(zpx(48.0))
-        .child(
-            div()
-                .typed(Type::Title)
-                .text_color(tokens(cx).ink)
-                .child(title.into()),
-        )
 }
 
 /// `--color-track`: `ink-dim` mixed into `panel`, 55% dark and 26.7% light.
@@ -832,21 +718,4 @@ fn placed_menu(
     )
     .with_priority(2);
     div().child(backdrop).child(panel)
-}
-
-/// Prose with one `<code>` span, wrapping as one paragraph.
-pub fn with_code(before: &str, code: &str, after: &str, color: Hsla) -> StyledText {
-    let run = |len: usize, family: &'static str| TextRun {
-        len,
-        font: gpui::font(family),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    StyledText::new(format!("{before}{code}{after}")).with_runs(vec![
-        run(before.len(), hyprlayer_ui::fonts::SANS),
-        run(code.len(), hyprlayer_ui::fonts::MONO),
-        run(after.len(), hyprlayer_ui::fonts::SANS),
-    ])
 }

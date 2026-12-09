@@ -4,6 +4,7 @@ pub mod art;
 pub mod badge;
 pub mod brand;
 pub mod button;
+pub mod card;
 pub mod checkbox;
 pub mod code;
 pub mod copy;

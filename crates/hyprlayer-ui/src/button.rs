@@ -1,11 +1,13 @@
 //! Buttons recede into their surface (bordered, panel-2 on hover); only a committing action is
 //! filled, and a destructive one is red (ADR-0006 "Icon buttons", the subtle-chrome rule).
 
+use std::rc::Rc;
+
 use crate::scale::zpx;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement, SharedString,
-    Stateful, Styled,
+    Stateful, Styled, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::Disableable as _;
@@ -13,6 +15,12 @@ use gpui_component::Disableable as _;
 use crate::icon::{icon, spinner, Key, Size};
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
+
+pub type Click = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub fn click(f: impl Fn(&mut Window, &mut App) + 'static) -> Click {
+    Rc::new(f)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {

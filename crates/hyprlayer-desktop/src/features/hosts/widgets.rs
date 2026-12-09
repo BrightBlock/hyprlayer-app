@@ -189,28 +189,11 @@ pub fn work_status(label: &str, cx: &App) -> Div {
         )
 }
 
+pub use hyprlayer_ui::card::flush as card;
+
 /// `ErrorNote`.
 pub fn error_note(id: &str, error: &UiError, cx: &App) -> AnyElement {
-    let t = tokens(cx);
-    tracked(
-        SharedString::from(id.to_string()),
-        div()
-            .relative()
-            .p(zpx(12.0))
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.bad.opacity(0.3))
-            .bg(t.bad.opacity(0.1))
-            .typed(Type::Body)
-            .child(div().text_color(t.bad).child(error.message.clone()))
-            .children(
-                error
-                    .remedy
-                    .clone()
-                    .map(|r| div().mt(zpx(4.0)).text_color(t.ink_dim).child(r)),
-            ),
-    )
-    .into_any_element()
+    crate::error::error_note_raw(id.to_string(), error, None, cx)
 }
 
 /// `Remedy`: a backticked command reads as code, to paste into a terminal.
@@ -241,19 +224,6 @@ pub fn label(text: &str, cx: &App) -> Div {
         .typed(Type::Label)
         .text_color(tokens(cx).ink_dim)
         .child(text.to_uppercase())
-}
-
-/// `SettingsCard`; `flush` hands the body to rows with their own padding.
-pub fn card(cx: &App) -> Div {
-    let t = tokens(cx);
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .rounded(zpx(5.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel)
 }
 
 pub struct Modal {

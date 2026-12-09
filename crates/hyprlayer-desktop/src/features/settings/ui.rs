@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, canvas, deferred, div, Anchor, AnyElement, App, AppContext as _, Bounds, Context,
-    Div, Edges, ElementId, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _,
+    Div, Edges, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -20,37 +20,16 @@ use hyprlayer_ui::track::{tracked, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use crate::error::UiError;
+pub use crate::error::{dismiss_error, error_note, error_note_with};
+pub use hyprlayer_ui::button::{click, Click};
+pub use hyprlayer_ui::card::{
+    card, card_desc, card_head, card_title, copy, divided, labeled, row, row_with, rows,
+};
 
 pub type Pick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
-pub type Click = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub fn pick(f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Pick {
     Rc::new(f)
-}
-
-pub fn click(f: impl Fn(&mut Window, &mut App) + 'static) -> Click {
-    Rc::new(f)
-}
-
-/// `Card`: spacing between its parts belongs to them, as in Tauri.
-pub fn card(cx: &App) -> Div {
-    let t = tokens(cx);
-    div()
-        .flex()
-        .flex_col()
-        .p(zpx(16.0))
-        .rounded(zpx(5.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel)
-}
-
-pub fn card_title(title: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .typed(Type::Title)
-        .text_color(tokens(cx).ink)
-        .child(title.into())
 }
 
 /// `SettingsNav`'s group heading: the label token in bold ink, uppercased, with the first group's
@@ -70,172 +49,12 @@ pub fn nav_group_heading(id: impl Into<SharedString>, label: &str, first: bool, 
     )
 }
 
-/// `SettingsCard`'s header: title, its description, then the body's `pt-3`.
-pub fn card_head(title: impl Into<SharedString>, description: Option<&str>, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(zpx(4.0))
-        .pb(zpx(12.0))
-        .child(card_title(title, cx))
-        .when_some(description.map(str::to_string), |el, d| {
-            el.child(card_desc(d, cx))
-        })
-}
-
-/// `SETTINGS_CARD_DESCRIPTION`.
-pub fn card_desc(text: impl Into<SharedString>, cx: &App) -> Div {
-    copy(text, cx).line_height(gpui::relative(1.65))
-}
-
-/// Dim copy, only where it states a rule the title can't (`feedback_no_ui_subtext`).
-pub fn copy(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .typed(Type::Ui)
-        .text_color(tokens(cx).ink_dim)
-        .child(text.into())
-}
-
-/// `divide-y divide-edge/50`: a rule between the rows present, none outside them.
-pub fn rows(items: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
-    divided(items, tokens(cx).edge.opacity(0.5))
-}
-
-pub fn divided(items: impl IntoIterator<Item = AnyElement>, rule: Hsla) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .children(items.into_iter().enumerate().map(|(i, el)| {
-            div()
-                .when(i > 0, |d| d.border_t_1().border_color(rule))
-                .child(el)
-        }))
-}
-
-pub fn row(
-    title: impl Into<SharedString>,
-    detail: Option<&str>,
-    control: impl IntoElement,
-    cx: &App,
-) -> Div {
-    let detail = detail.map(|d| copy(d.to_string(), cx).into_any_element());
-    row_with(title, detail, control, cx)
-}
-
-/// `SettingRow` whose detail is more than a line of copy.
-pub fn row_with(
-    title: impl Into<SharedString>,
-    detail: Option<AnyElement>,
-    control: impl IntoElement,
-    cx: &App,
-) -> Div {
-    let t = tokens(cx);
-    let detailed = detail.is_some();
-    div()
-        .flex()
-        .map(|row| match detailed {
-            true => row.items_start(),
-            false => row.items_center(),
-        })
-        .justify_between()
-        .gap(zpx(16.0))
-        .py(zpx(14.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .gap(zpx(2.0))
-                .child(
-                    div()
-                        .typed(Type::Body)
-                        .text_color(t.ink)
-                        .child(title.into()),
-                )
-                .children(detail),
-        )
-        .child(
-            div()
-                .flex_none()
-                .when(detailed, |control| control.pt(zpx(2.0)))
-                .child(control),
-        )
-}
-
 pub fn note(text: impl Into<SharedString>, bad: bool, cx: &App) -> Div {
     let t = tokens(cx);
     div()
         .typed(Type::Ui)
         .text_color(if bad { t.bad_ink } else { t.ink_dim })
         .child(text.into())
-}
-
-/// `ErrorNote`: the message, its remedy, and a Dismiss button tracked as `id:dismiss`.
-pub fn error_note(id: &str, error: &UiError, dismiss: Option<Click>, cx: &App) -> Div {
-    match dismiss {
-        Some(dismiss) => {
-            let close = dismiss_error(format!("{id}:dismiss").into(), dismiss, cx);
-            error_note_with(id, error, close, cx)
-        }
-        None => error_body(id, error, false, cx),
-    }
-}
-
-/// `error_note` around a Dismiss the caller made, for a dialog whose Tab order reaches it.
-pub fn error_note_with(id: &str, error: &UiError, dismiss: Stateful<Div>, cx: &App) -> Div {
-    error_body(id, error, true, cx).child(dismiss)
-}
-
-fn error_body(id: &str, error: &UiError, dismissable: bool, cx: &App) -> Div {
-    let t = tokens(cx);
-    tracked(
-        id.to_string(),
-        div()
-            .relative()
-            .p(zpx(12.0))
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.bad.opacity(0.3))
-            .bg(t.bad.opacity(0.1))
-            .typed(Type::Body)
-            .child(
-                div()
-                    .text_color(t.bad)
-                    .when(dismissable, |el| el.pr(zpx(20.0)))
-                    .child(collapsed(&error.message)),
-            )
-            .when_some(error.remedy.as_deref(), |el, remedy| {
-                el.child(
-                    div()
-                        .mt(zpx(4.0))
-                        .text_color(t.ink_dim)
-                        .child(collapsed(remedy)),
-                )
-            }),
-    )
-}
-
-/// The "Dismiss error" × in a bad note's top-right corner; its note pads its text clear of it.
-pub fn dismiss_error(id: SharedString, dismiss: Click, cx: &App) -> Stateful<Div> {
-    let t = tokens(cx);
-    tracked(
-        id.clone(),
-        div()
-            .id(ElementId::Name(id))
-            .absolute()
-            .top(zpx(6.0))
-            .right(zpx(6.0))
-            .size(zpx(24.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(zpx(3.0))
-            .text_color(t.bad.opacity(0.7))
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
-            .child(icon(Key::Close, Size::Xs))
-            .on_click(move |_, window, cx| dismiss(window, cx)),
-    )
 }
 
 /// `Button`'s ghost variant; `disabled` drops the click.
@@ -336,27 +155,6 @@ pub fn primary(
                 }
             }),
     )
-}
-
-/// `Field`: a dim label over its control.
-pub fn labeled(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .mb(zpx(4.0))
-                .typed(Type::Ui)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(tokens(cx).ink_dim)
-                .child(label.into()),
-        )
-        .child(control)
-}
-
-/// HTML's whitespace collapsing: a CLI's line breaks read as spaces, as the webview shows them.
-fn collapsed(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `Button`'s `size="sm"`.
