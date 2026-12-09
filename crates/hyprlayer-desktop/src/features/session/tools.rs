@@ -469,17 +469,22 @@ pub fn summary(name: &str, input: &str, naming: Naming) -> String {
     }
 }
 
+static WORKFLOW_DESC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\bdescription\s*:\s*(?:'([^']*)'|"([^"]*)")"#).expect("a valid pattern")
+});
+static WORKFLOW_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\bname\s*:\s*(?:'([^']*)'|"([^"]*)")"#).expect("a valid pattern")
+});
+
 fn workflow_label(script: &str) -> String {
     let head = clip(script, 600);
-    let find = |key: &str| {
-        let re = Regex::new(&format!(r#"\b{key}\s*:\s*(?:'([^']*)'|"([^"]*)")"#))
-            .expect("a valid pattern");
+    let find = |re: &Regex| {
         re.captures(&head)
             .and_then(|c| c.get(1).or_else(|| c.get(2)))
             .map(|m| m.as_str().to_string())
             .unwrap_or_default()
     };
-    first_non_empty([find("description"), find("name")])
+    first_non_empty([find(&WORKFLOW_DESC), find(&WORKFLOW_NAME)])
 }
 
 pub fn subagent_type(name: &str, input: &str) -> String {
@@ -810,6 +815,9 @@ fn diff_strings(old: &str, new: &str) -> Vec<DiffLine> {
 
 /// `editDiffFromTool`: an Edit's or a MultiEdit's pairs, hunks between pairs.
 pub fn edit_diff(name: &str, input: &str) -> Option<EditDiff> {
+    if !matches!(name, "Edit" | "MultiEdit") {
+        return None;
+    }
     let obj = parse_input(input)?;
     let pair = |o: &Map<String, Value>| (field(o, "old_string"), field(o, "new_string"));
     let pairs: Vec<(String, String)> = match name {
@@ -894,40 +902,42 @@ pub fn result_line(name: &str, input: &str, content: &str, is_error: bool) -> Re
         .filter(|l| !l.trim().is_empty())
         .collect();
     if !is_error {
-        let obj = parse_input(input);
-        let get = |k: &str| obj.as_ref().map(|o| field(o, k)).unwrap_or_default();
-        let background = obj
-            .as_ref()
-            .is_some_and(|o| o.get("run_in_background") == Some(&Value::Bool(true)));
-        if name == "Bash" && background {
-            return ResultLine {
-                text: "Running in the background".into(),
-                more: 0,
-            };
-        }
-        if name == "Glob"
-            && lines
-                .first()
-                .is_some_and(|l| !l.starts_with("No files found"))
-        {
-            let n = lines.iter().filter(|l| is_listing(l)).count();
-            return ResultLine {
-                text: format!("Found {}", plural(n, "file")),
-                more: 0,
-            };
-        }
-        if name == "Grep" {
-            let matches = get("output_mode") == "content"
-                && !lines
+        match name {
+            "Bash"
+                if parse_input(input)
+                    .is_some_and(|o| o.get("run_in_background") == Some(&Value::Bool(true))) =>
+            {
+                return ResultLine {
+                    text: "Running in the background".into(),
+                    more: 0,
+                };
+            }
+            "Glob"
+                if lines
                     .first()
-                    .is_some_and(|l| l.starts_with("No matches found"));
-            let text = if matches {
+                    .is_some_and(|l| !l.starts_with("No files found")) =>
+            {
                 let n = lines.iter().filter(|l| is_listing(l)).count();
-                format!("Found {}", plural(n, "line"))
-            } else {
-                result_preview(content, false)
-            };
-            return ResultLine { text, more: 0 };
+                return ResultLine {
+                    text: format!("Found {}", plural(n, "file")),
+                    more: 0,
+                };
+            }
+            "Grep" => {
+                let output_mode = parse_input(input).map(|o| field(&o, "output_mode"));
+                let matches = output_mode.as_deref() == Some("content")
+                    && !lines
+                        .first()
+                        .is_some_and(|l| l.starts_with("No matches found"));
+                let text = if matches {
+                    let n = lines.iter().filter(|l| is_listing(l)).count();
+                    format!("Found {}", plural(n, "line"))
+                } else {
+                    result_preview(content, false)
+                };
+                return ResultLine { text, more: 0 };
+            }
+            _ => {}
         }
     }
     let content = content
