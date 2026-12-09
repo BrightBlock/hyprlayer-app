@@ -1799,6 +1799,8 @@ export type PtyAgent = {
 	providerSessionId: string | null,
 	activity: string | null,
 	lastReply: string | null,
+	/**  True when `last_reply` belongs to an earlier turn because a newer turn has started. */
+	lastReplyStale?: boolean,
 	/**  The agent that launched it; desktops adopt these in a background tab. */
 	spawnedBy?: AgentCaller | null,
 	/**

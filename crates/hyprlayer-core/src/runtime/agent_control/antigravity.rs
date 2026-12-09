@@ -256,7 +256,7 @@ impl ChunkedReader {
         if chunks.is_empty() {
             return None;
         }
-        chunks.sort_by(|a, b| chunk_sort_key(a).cmp(&chunk_sort_key(b)));
+        chunks.sort_by_key(|a| chunk_sort_key(a));
         Some(Self {
             paths: chunks.into_iter(),
             current: None,

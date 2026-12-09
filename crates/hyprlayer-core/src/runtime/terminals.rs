@@ -369,12 +369,10 @@ impl TerminalService<'_> {
         );
         self.end_agent(&row.terminal_id).await?;
         let owed = row.needs_restart_resume() && (!live || row.resumes > 0);
-        Ok(owed.then(|| {
-            if row.working {
-                SupersededNudge::MidTurn
-            } else {
-                SupersededNudge::Background(row.pending_tasks)
-            }
+        Ok(owed.then_some(if row.working {
+            SupersededNudge::MidTurn
+        } else {
+            SupersededNudge::Background(row.pending_tasks)
         }))
     }
 
@@ -621,12 +619,12 @@ impl TerminalService<'_> {
                 let claude_dir = self.runtime.paths.claude_config_dir.clone();
                 let wt = ws.worktree_path.clone();
                 let (prior_agy_ids, prior_claude_tail) = blocking(move || {
-                    let agy_ids = (engine_id == ANTIGRAVITY_ENGINE)
-                        .then(|| {
-                            let path = antigravity::brain_transcript_path(&home, &sid);
-                            antigravity::open_task_ids_from_transcript(&path)
-                        })
-                        .unwrap_or_default();
+                    let agy_ids = if engine_id == ANTIGRAVITY_ENGINE {
+                        let path = antigravity::brain_transcript_path(&home, &sid);
+                        antigravity::open_task_ids_from_transcript(&path)
+                    } else {
+                        Vec::new()
+                    };
                     let claude_tail = (engine_id == CLAUDE_ENGINE)
                         .then(|| {
                             claude_session_path(&claude_dir, Some(&wt), &sid)
