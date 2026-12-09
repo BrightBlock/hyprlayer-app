@@ -16,7 +16,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use crate::navigation::{Navigation, Route};
+use super::BoardView;
+use crate::navigation::Route;
 
 /// `--elevation-pop`.
 fn pop(cx: &App) -> Vec<BoxShadow> {
@@ -30,10 +31,11 @@ fn pop(cx: &App) -> Vec<BoxShadow> {
     }]
 }
 
-impl Navigation {
-    fn close_picker(&mut self, cx: &mut Context<Self>) {
-        self.project_picker = None;
-        cx.notify();
+impl BoardView {
+    pub(crate) fn close_picker(&mut self, cx: &mut Context<Self>) {
+        if self.project_picker.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(super) fn render_project_picker(
@@ -46,7 +48,11 @@ impl Navigation {
         let t = tokens(cx);
         let open = self.project_picker;
         let rem = window.rem_size();
-        let projects = self.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
+        let projects = self
+            .services
+            .projects(cx)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
         let rows = projects.into_iter().map(|p| {
             let current = p.path == project;
             let key: SharedString = format!("project-picker:{}", p.path).into();
@@ -71,7 +77,7 @@ impl Navigation {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_picker(cx);
                         if !current {
-                            this.go(Route::project(&path), cx);
+                            let _ = this.nav.update(cx, |n, cx| n.go(Route::project(&path), cx));
                         }
                     }))
                     .child(div().min_w_0().flex_1().truncate().child(p.mapped_name))

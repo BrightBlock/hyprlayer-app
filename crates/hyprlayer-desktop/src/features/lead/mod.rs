@@ -278,52 +278,41 @@ impl LeadDockView {
     }
 }
 
+/// "Lead" or "Lead · driving N of M", M counting every workstream but the Lead's own.
+pub(crate) fn render_lead_chip(
+    lead: &hyprlayer_models::LeadView,
+    total: usize,
+    cx: &App,
+) -> AnyElement {
+    let t = tokens(cx);
+    let label = if lead.driving.is_empty() {
+        "Lead".to_string()
+    } else {
+        format!("Lead · driving {} of {total}", lead.driving.len())
+    };
+    tracked(
+        "lead-chip",
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap(zpx(6.0))
+            .px(zpx(8.0))
+            .h(zpx(24.0))
+            .rounded(zpx(3.0))
+            .border_1()
+            .border_color(t.line_strong)
+            .font_family(fonts::MONO)
+            .typed(Type::Meta)
+            .text_color(t.ink_2)
+            .child(dock::lead_mark(16.0, t))
+            .child(label),
+    )
+    .into_any_element()
+}
+
 impl Navigation {
-    /// "Lead" or "Lead · driving N of M", M counting every workstream but the Lead's own.
-    pub fn render_lead_chip(&self, project: &str, cx: &App) -> Option<AnyElement> {
-        let lead = self.lead_for(project, cx)?;
-        let t = tokens(cx);
-        let total = self
-            .workstreams
-            .read(cx)
-            .last()
-            .map(|l| {
-                l.iter()
-                    .filter(|w| {
-                        w.item.project_path == project
-                            && Some(&w.item.id) != lead.workstream_id.as_ref()
-                    })
-                    .count()
-            })
-            .unwrap_or_default();
-        let label = if lead.driving.is_empty() {
-            "Lead".to_string()
-        } else {
-            format!("Lead · driving {} of {total}", lead.driving.len())
-        };
-        Some(
-            tracked(
-                "lead-chip",
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .gap(zpx(6.0))
-                    .px(zpx(8.0))
-                    .h(zpx(24.0))
-                    .rounded(zpx(3.0))
-                    .border_1()
-                    .border_color(t.line_strong)
-                    .font_family(fonts::MONO)
-                    .typed(Type::Meta)
-                    .text_color(t.ink_2)
-                    .child(dock::lead_mark(16.0, t))
-                    .child(label),
-            )
-            .into_any_element(),
-        )
-    }
 
     pub fn offer_lead_draft(
         &mut self,

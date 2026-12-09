@@ -27,7 +27,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::{BoardFrame, Column, Live};
+use super::{BoardFrame, BoardView, Column, Live};
 use crate::events::Topic;
 use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::{self, fleet, model::compact_age};
@@ -242,7 +242,7 @@ pub struct Ask {
     pub since: Option<f64>,
 }
 
-impl Navigation {
+impl BoardView {
     /// `useLeadAsk` against an already-computed project board slice.
     pub(super) fn lead_ask_in(
         &self,
@@ -253,7 +253,7 @@ impl Navigation {
         let lead = lead?;
         let model = live::get(lead.session_id.as_deref()?, cx)?;
         let entry = model.read(cx).entry()?;
-        let waiting = (self.sessions.read(cx).last()?.iter()).any(|a| {
+        let waiting = (self.services.sessions.read(cx).last()?.iter()).any(|a| {
             a.session.id == entry.id
                 && matches!(
                     a.session.state,
@@ -283,7 +283,7 @@ impl Navigation {
             .map(|w| {
                 let column = frame.column(w);
                 let id = w.item.id.clone();
-                let plan = self.carried_plan(&id);
+                let plan = self.carried_plan(&id, cx);
                 (id, column, w.item.pr_number.is_some(), plan)
             })
             .collect();
@@ -343,7 +343,7 @@ impl Navigation {
         let w = &placed.view;
         let id = w.item.id.clone();
         let key = format!("card:{id}");
-        let archiving = self.archiving.contains(&id);
+        let archiving = self.props.archiving.contains(&id);
         let live = frame.live_of(&id);
         let waiting = ask.is_some()
             || live.is_some_and(|l| l.activity == fleet::Activity::NeedsYou);
@@ -417,7 +417,7 @@ impl Navigation {
             let id = w.item.id.clone();
             // Read on the click that opens the menu, so painting the board reads no session.
             let want = cx.listener(move |this: &mut Self, _, _, cx| {
-                if this.carried_plan(&id).is_some() {
+                if this.carried_plan(&id, cx).is_some() {
                     this.want_plan_keys(&id, cx);
                 }
             });
@@ -433,7 +433,7 @@ impl Navigation {
     }
 
     fn sessions_of(&self, id: &str, cx: &App) -> Option<(Harness, Option<String>)> {
-        let sessions = self.sessions.read(cx).last()?;
+        let sessions = self.services.sessions.read(cx).last()?;
         newest(sessions, id).map(|a| {
             let model = a.session.model.as_deref();
             let shown = model_display_name(model).or_else(|| model.map(str::to_string));
@@ -442,7 +442,8 @@ impl Navigation {
     }
 
     fn goal_label(&self, id: &str, cx: &App) -> Option<String> {
-        self.sessions
+        self.services
+            .sessions
             .read(cx)
             .last()?
             .iter()
@@ -465,7 +466,7 @@ impl Navigation {
     ) -> AnyElement {
         let id = &w.item.id;
         let live = live.filter(|_| !waiting);
-        let mark = if self.archiving.contains(id) {
+        let mark = if self.props.archiving.contains(id) {
             Some(Navigation::archiving_mark(
                 format!("card-archiving:{id}"),
                 t,
@@ -534,7 +535,7 @@ impl Navigation {
         cx: &App,
     ) -> Option<(usize, usize)> {
         let path = self
-            .carried_plan(&w.item.id)
+            .carried_plan(&w.item.id, cx)
             .filter(|_| column == Column::Implementing)?;
         let doc = self.cards.plans.get(&path)?.0.read(cx).last()?;
         self.cards.cached_progress(&path, doc.mtime_ms, &doc.content)
@@ -714,7 +715,7 @@ impl Navigation {
         let id = view.item.id.clone();
         let key = format!("card-child:{id}");
         let activity = self.card_live(view, cx).map(|l| l.activity);
-        let mark = if self.archiving.contains(&id) {
+        let mark = if self.props.archiving.contains(&id) {
             Navigation::archiving_mark(format!("card-child-archiving:{id}"), &t)
         } else {
             dashboard::dot(

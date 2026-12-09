@@ -38,6 +38,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::account::AccountButton;
 use crate::features::archive::ArchivePanel;
+use crate::features::board::BoardView;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::lead::phase::{DockEvent, DockPhase};
@@ -269,7 +270,11 @@ pub struct Navigation {
     pub sidebar: Entity<Sidebar>,
     pub(crate) sidebar_drawer: Entity<SidebarDrawer>,
     sidebar_carry: Carry,
-    tab_activity_rev: u64,
+    /// Dedicated project board entity.
+    pub board: Entity<BoardView>,
+    pub(crate) board_carry: Carry,
+    pub(crate) tab_activity_rev: u64,
+    pub(crate) tabs_rev: u64,
     /// Written through `set_overlay`.
     pub overlay: Option<Overlay>,
     /// `layer_seq` when the overlay last opened; only meaningful while it is open.
@@ -302,7 +307,6 @@ pub struct Navigation {
     route_read: u64,
     /// Workstreams some client is archiving, from `WorkstreamArchiving`.
     pub archiving: std::collections::BTreeSet<String>,
-    pub cards: crate::features::board::Cards,
     pub stage_write: Option<Task<()>>,
     pub create_form: Option<WeakEntity<crate::features::workstreams::create::CreateWorkstream>>,
     /// The create dialog's reads by project, kept across opens.
@@ -311,8 +315,6 @@ pub struct Navigation {
     pub add_dialog: Option<WeakEntity<AddProject>>,
     pub add_reads: Option<crate::features::projects::add::Reads>,
     pub remove_dialog: Option<WeakEntity<crate::features::projects::remove::RemoveProject>>,
-    /// The board title's open Switch project menu, with its trigger's bounds.
-    pub project_picker: Option<gpui::Bounds<gpui::Pixels>>,
     /// Draws the status bar's Resume while a tour is paused.
     pub tour: Option<gpui::WeakEntity<crate::features::tour::Tour>>,
     /// The CLI config isn't ready, so the sidebar offers setup.
@@ -430,6 +432,15 @@ impl Navigation {
         let lead_panel = {
             let dock = lead_dock.clone();
             cx.new(|cx| LeadPanelView::new(dock, cx))
+        };
+        let board = {
+            let (nav, services, archived, leads) = (
+                cx.weak_entity(),
+                services.clone(),
+                archived.clone(),
+                leads.clone(),
+            );
+            cx.new(|cx| BoardView::new(nav, services, archived, leads, cx))
         };
         let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, cx);
         let subscriptions = vec![
@@ -621,14 +632,16 @@ impl Navigation {
             sidebar,
             sidebar_drawer,
             sidebar_carry: Carry::default(),
+            board,
+            board_carry: Carry::default(),
             tab_activity_rev: 0,
+            tabs_rev: 0,
             controls: Default::default(),
             toast: None,
             lost_at: None,
             pending_stage: None,
             route_read: 0,
             archiving: Default::default(),
-            cards: Default::default(),
             stage_write: None,
             create_form: None,
             create_reads: HashMap::new(),
@@ -636,7 +649,6 @@ impl Navigation {
             add_dialog: None,
             add_reads: None,
             remove_dialog: None,
-            project_picker: None,
             tour: None,
             setup_required: false,
             focus,
@@ -701,7 +713,8 @@ impl Navigation {
                 .iter()
                 .filter_map(|id| self.carried_plan(id))
                 .collect();
-            self.cards.retain_workstreams(&live, &live_plans);
+            self.board
+                .update(cx, |b, _| b.retain_workstreams(&live, &live_plans));
         }
         self.prune_archiving(cx);
         cx.notify();
@@ -884,7 +897,7 @@ impl Navigation {
         self.reviewing = None;
         let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
         self.set_drawer(kept);
-        self.project_picker = None;
+        self.board.update(cx, |b, cx| b.close_picker(cx));
         self.status_open = false;
         self.follow_project(cx);
         cx.notify();
@@ -1005,7 +1018,8 @@ impl Navigation {
         let project = self.route.project_path().map(str::to_string);
         self.lead_dock
             .update(cx, |d, cx| d.follow_project(project.as_deref(), cx));
-        self.cards.set_project(self.route.project_path());
+        self.board
+            .update(cx, |b, _| b.set_project(project.as_deref()));
     }
 
     /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.
@@ -1066,6 +1080,7 @@ impl Navigation {
             self.drop_view(&id, tab, cx);
         }
         if changed {
+            self.tabs_rev += 1;
             self.prune_tab_scroll(&id);
             self.save();
             cx.notify();
@@ -1129,6 +1144,7 @@ impl Navigation {
             origin,
             ..Default::default()
         });
+        self.tabs_rev += 1;
         self.save();
         cx.notify();
     }
@@ -1146,6 +1162,7 @@ impl Navigation {
             return;
         };
         self.tabs(workstream).open(spec);
+        self.tabs_rev += 1;
         self.go(Route::workstream(&project, workstream), cx);
         self.save();
         cx.notify();
@@ -1160,6 +1177,7 @@ impl Navigation {
     ) -> Option<u32> {
         let project = self.workstream(workstream, cx)?.item.project_path;
         let tab = self.tabs(workstream).append(spec);
+        self.tabs_rev += 1;
         self.go(Route::workstream(&project, workstream), cx);
         self.save();
         cx.notify();
@@ -1318,6 +1336,7 @@ impl Navigation {
                 self.prune_tab_scroll(&place.workstream);
             }
         }
+        self.tabs_rev += 1;
         self.save();
     }
 
@@ -1416,7 +1435,7 @@ impl Navigation {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_overlay(None);
-        self.project_picker = None;
+        self.board.update(cx, |b, cx| b.close_picker(cx));
         self.status_open = false;
         session_extras::sessions::close(cx);
         self.focus.focus(window, cx);
