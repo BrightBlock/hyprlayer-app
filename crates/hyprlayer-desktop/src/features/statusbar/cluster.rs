@@ -228,7 +228,7 @@ fn separator(t: Tokens) -> Div {
 }
 
 fn dot(color: gpui::Hsla) -> Div {
-    div().size(zpx(6.)).flex_none().rounded_full().bg(color)
+    hyprlayer_ui::dot::dot(color, 6.)
 }
 
 fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {

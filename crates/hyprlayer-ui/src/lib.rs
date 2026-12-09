@@ -8,6 +8,7 @@ pub mod code;
 pub mod copy;
 pub mod dialog;
 pub mod diff;
+pub mod dot;
 pub mod drop;
 pub mod editor;
 pub mod elevation;

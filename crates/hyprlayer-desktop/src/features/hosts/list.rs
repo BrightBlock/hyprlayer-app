@@ -14,6 +14,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::{Host, HostsFile};
+use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -21,7 +22,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::domain::{self, to_host, validate_destination, validate_host_list, NO_SERVER};
-use super::widgets::{dot, field, icon_button, label, spinner, work_status};
+use super::widgets::{field, icon_button, label, spinner, work_status};
 use super::Hosts;
 
 type Row = (String, String);

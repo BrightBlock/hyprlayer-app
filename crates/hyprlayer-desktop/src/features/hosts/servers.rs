@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::hosts::{Host, HostsFile};
+use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
@@ -23,7 +24,7 @@ use super::domain::{
     LinkState, RowState, ServerRow, HOST_KEY_CHANGED, NO_SERVER,
 };
 use super::widgets::{
-    card, dot, error_note, field, icon_button, label, remedy, spinner, text, work_status, Button,
+    card, error_note, field, icon_button, label, remedy, spinner, text, work_status, Button,
     Variant,
 };
 use super::Hosts;

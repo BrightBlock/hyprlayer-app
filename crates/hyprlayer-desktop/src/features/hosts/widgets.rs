@@ -215,10 +215,6 @@ pub fn work_status(label: &str, cx: &App) -> Div {
         )
 }
 
-pub fn dot(color: Hsla, size: f32) -> Div {
-    div().flex_none().size(zpx(size)).rounded_full().bg(color)
-}
-
 /// `ErrorNote`.
 pub fn error_note(id: &str, error: &UiError, cx: &App) -> AnyElement {
     let t = tokens(cx);

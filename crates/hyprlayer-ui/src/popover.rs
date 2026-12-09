@@ -4,16 +4,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    anchored, canvas, deferred, div, hsla, point, px, Anchor, AnyElement, App, Bounds, BoxShadow,
-    Div, Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, Bounds, BoxShadow, Div,
+    Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     PathBuilder, Pixels, Rems, RenderOnce, SharedString, Styled, Window,
 };
 use gpui_base::{GlobalState, TextSelection};
 use gpui_component::popover::Popover;
 use gpui_component::Selectable;
 
+use crate::elevation;
 use crate::scale::{zpx, BASE_REM};
-use crate::theme::tokens;
+use crate::theme::{tokens, Mode};
 
 pub fn popover(id: impl Into<ElementId>) -> Popover {
     Popover::new(id).anchor(Anchor::TopLeft).offset(px(4.0))
@@ -54,7 +55,7 @@ pub fn panel(cx: &App) -> Div {
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
-        .shadow(pop_shadow(gpui_component::Theme::global(cx).is_dark()))
+        .shadow(elevation::pop(cx))
 }
 
 /// `Popover` with `BAR_POPOVER`: 306 wide, `p-1.5`.
@@ -64,8 +65,7 @@ pub fn bar_panel(cx: &App) -> Div {
 
 /// `--elevation-pop`; GPUI's blur radius is CSS's halved.
 pub fn pop_shadow(dark: bool) -> Vec<BoxShadow> {
-    let ink = hsla(0., 0., 0., if dark { 0.6 } else { 0.12 });
-    vec![BoxShadow::new(px(0.), px(8.), ink).blur_radius(px(10.))]
+    elevation::pop_for_mode(if dark { Mode::Dark } else { Mode::Light })
 }
 
 /// `Popover align="end"`, as a child of the trigger's positioned wrapper: `panel` hangs `offset`

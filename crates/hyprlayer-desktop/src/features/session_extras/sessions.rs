@@ -856,7 +856,7 @@ fn agent_dot(agent: &PtyAgent, t: Tokens) -> Hsla {
 }
 
 fn dot(color: Hsla) -> impl IntoElement {
-    div().flex_none().size(zpx(7.)).rounded_full().bg(color)
+    hyprlayer_ui::dot::dot(color, 7.)
 }
 
 fn titled(title: String, meta: Option<String>, t: Tokens) -> impl IntoElement {
