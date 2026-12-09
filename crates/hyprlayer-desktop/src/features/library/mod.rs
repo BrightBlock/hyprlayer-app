@@ -39,7 +39,7 @@ mod create;
 mod detail;
 mod draft;
 mod list;
-pub mod model;
+pub(crate) mod model;
 mod nav;
 mod outline;
 mod page;

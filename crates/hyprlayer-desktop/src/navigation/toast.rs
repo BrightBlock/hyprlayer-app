@@ -423,15 +423,7 @@ impl Navigation {
                     .render(Some(Box::new(act)), cx),
             )
         });
-        let aside = if self.route.item().is_some()
-            && !crate::features::review::shown(self)
-            && (crate::features::changes::shows(self)
-                || self.drawer == Some(super::drawer::Drawer::Diff))
-        {
-            self.docked_aside_width()
-        } else {
-            0.0
-        };
+        let aside = self.toast_aside_width();
         let max_width = (self.viewport.0 - aside - RIGHT - 32.0).clamp(0.0, 384.0);
         // Tauri's card swallows clicks; unoccluded, a click also lands on what's beneath.
         let card = div()

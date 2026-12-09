@@ -1,7 +1,7 @@
 //! The agent library (`src/features/agents/`): the Workshop's Your agents and System agents.
 
 mod editor;
-pub mod model;
+pub(crate) mod model;
 mod parts;
 
 use std::collections::{BTreeSet, HashMap};

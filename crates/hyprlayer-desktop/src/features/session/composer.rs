@@ -427,6 +427,8 @@ impl Render for ActivityBarView {
     }
 }
 
+pub type LibraryDump = std::rc::Rc<dyn Fn(&App) -> Option<Value>>;
+
 pub struct Composer {
     /// `None` until the first send starts one (`handleStart`).
     session: Option<Entity<SessionModel>>,
@@ -447,7 +449,7 @@ pub struct Composer {
     input: Entity<TextareaState>,
     attachments: Vec<Attachment>,
     /// The library dialog's dump callback while it is open.
-    pub library: Option<std::rc::Rc<dyn Fn(&App) -> Option<Value>>>,
+    pub library: Option<LibraryDump>,
     slash: Option<Vec<SlashCommand>>,
     prompts: Vec<CustomPrompt>,
     menu: Menu,

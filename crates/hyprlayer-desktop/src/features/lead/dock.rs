@@ -151,7 +151,6 @@ pub struct LeadDockView {
 /// Sibling overlay view mounted above the board while the Lead dock is open/animating.
 pub struct LeadDockOverlay {
     dock: Entity<LeadDockView>,
-    renders: u64,
     _observe: Subscription,
 }
 
@@ -160,19 +159,13 @@ impl LeadDockOverlay {
         let observe = cx.observe(&dock, |_, _, cx| cx.notify());
         Self {
             dock,
-            renders: 0,
             _observe: observe,
         }
-    }
-
-    pub fn renders(&self) -> u64 {
-        self.renders
     }
 }
 
 impl Render for LeadDockOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.renders += 1;
         let overlay = self.dock.update(cx, |d, cx| d.render_overlay(window, cx));
         match overlay {
             Some(el) => el,

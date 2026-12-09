@@ -1,11 +1,11 @@
 //! The guided tour (`features/tour`): first run, what's new, the card that offers it, and the
 //! status bar's Resume. One entity, owned by the desktop and drawn over the shell.
 
-pub mod place;
+mod place;
 pub mod release_notes;
-pub mod selection;
+mod selection;
 pub mod steps;
-pub mod store;
+mod store;
 mod task;
 mod view;
 

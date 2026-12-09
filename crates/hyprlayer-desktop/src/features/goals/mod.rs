@@ -1,11 +1,11 @@
 //! Goals: the sheet that starts, edits and extends one (`GoalSheet.tsx`), opened as a `goal` tab.
 
-pub mod aside;
-pub mod checks;
-pub mod display;
-pub mod notice;
-pub mod session_goal;
-pub mod sheet;
+pub(crate) mod aside;
+pub(crate) mod checks;
+pub(crate) mod display;
+pub(crate) mod notice;
+pub(crate) mod session_goal;
+pub(crate) mod sheet;
 mod view;
 
 use gpui::App;

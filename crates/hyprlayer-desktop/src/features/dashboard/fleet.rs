@@ -145,7 +145,7 @@ pub fn classify(entry: &SessionEntry, goal: Option<&GoalBrief>) -> Option<Activi
     })
 }
 
-pub use crate::features::session::tools::{naming, tool_line, working_line};
+pub use crate::features::session::tools::{naming, working_line};
 
 fn truthy(id: &Option<String>) -> bool {
     id.as_deref().is_some_and(|s| !s.is_empty())

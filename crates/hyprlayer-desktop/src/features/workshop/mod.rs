@@ -2,8 +2,8 @@
 //! counts, the scope picker and the bundle footer around the agent, skill and prompt libraries.
 
 pub mod bundle;
-pub mod chrome;
-pub mod skills;
+mod chrome;
+mod skills;
 pub use crate::workshop_state::toast;
 
 use gpui::prelude::FluentBuilder as _;

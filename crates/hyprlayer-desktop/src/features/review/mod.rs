@@ -4,24 +4,24 @@
 //! and the transcript; the `Review` global holds what those surfaces share.
 
 mod attribution;
-pub mod checklist;
+mod checklist;
 mod coverage;
 mod deliver;
 pub mod flow;
-pub mod goal_actions;
-pub mod handoff;
-pub mod keys;
-pub mod lifecycle;
+mod goal_actions;
+mod handoff;
+mod keys;
+mod lifecycle;
 mod model;
 pub mod reads;
 pub(crate) mod ready;
-pub mod report;
-pub mod seams;
+mod report;
+mod seams;
 mod slots;
-pub mod steps;
+mod steps;
 mod submit;
 mod view;
-pub mod widgets;
+mod widgets;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};

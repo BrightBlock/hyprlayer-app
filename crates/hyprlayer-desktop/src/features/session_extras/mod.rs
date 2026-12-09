@@ -12,13 +12,11 @@ use crate::desktop::Desktop;
 use crate::io::Io;
 use crate::navigation::Navigation;
 
-pub mod badges;
-pub mod prompts;
-pub mod pty;
-pub mod sessions;
+pub(crate) mod badges;
+mod prompts;
+pub(crate) mod pty;
+pub(crate) mod sessions;
 mod widgets;
-
-pub use prompts::chips as above_composer;
 
 struct Extras {
     connection: Entity<Connection>,

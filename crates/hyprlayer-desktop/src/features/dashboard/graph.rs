@@ -356,14 +356,6 @@ impl Layout {
             Some(_) => 0.06,
         }
     }
-
-    /// The node a graph point falls on: the last painted whose hit circle holds it.
-    pub fn node_at(&self, at: impl Fn(usize) -> Point, g: Point) -> Option<usize> {
-        (0..self.nodes.len()).rev().find(|&i| {
-            let p = at(i);
-            (g.x - p.x).hypot(g.y - p.y) <= (self.nodes[i].radius + 5.0).max(8.0)
-        })
-    }
 }
 
 /// `curvedPath`'s control point for the edge at `index`.

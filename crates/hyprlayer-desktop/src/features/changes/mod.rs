@@ -5,7 +5,7 @@
 mod checks;
 mod commit;
 mod merge;
-pub mod ship;
+pub(crate) mod ship;
 
 #[cfg(test)]
 use std::cell::Cell;

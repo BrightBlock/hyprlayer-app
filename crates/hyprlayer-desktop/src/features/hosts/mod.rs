@@ -2,10 +2,10 @@
 //! Servers page, provisioning and server updates. `Hosts` is the one model they all read; ssh,
 //! provisioning and `hosts.json` go through `hyprlayer-client`.
 
-pub mod domain;
+pub(crate) mod domain;
 mod layer;
 mod list;
-pub mod menu;
+pub(crate) mod menu;
 mod servers;
 mod update;
 pub(crate) mod widgets;

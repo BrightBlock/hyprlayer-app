@@ -41,11 +41,11 @@ use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 
-pub mod add;
+pub(crate) mod add;
 pub mod browse;
 pub mod path;
-pub mod remove;
-pub mod settings;
+pub(crate) mod remove;
+pub(crate) mod settings;
 
 pub use add::Mode;
 
