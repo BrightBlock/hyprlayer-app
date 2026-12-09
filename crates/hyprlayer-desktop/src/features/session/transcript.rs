@@ -392,7 +392,7 @@ impl Transcript {
         let mounted_tools = rows::mounted_tool_use_ids(&built.rows);
         self.diffs
             .borrow_mut()
-            .retain(|id, _| mounted_tools.contains(id));
+            .retain(|id| mounted_tools.contains(id));
         self.built = built;
         self.built_at += 1;
         self.rows_rev += 1;
@@ -582,9 +582,6 @@ impl Transcript {
     /// and its `TextViewState`, skipping `rows::build`, `subagents::lines`, `read_plans`,
     /// `place_ready` and `place_goal`.
     fn try_stream_tail(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.built.hidden() {
-            return true;
-        }
         let (id, text) = {
             let model = self.model.read(cx);
             let Some(entry) = model.entry() else {
@@ -602,10 +599,10 @@ impl Transcript {
             (item.id.clone(), text.clone())
         };
         let Some(last) = self.built.rows.last_mut() else {
-            return false;
+            return self.built.hidden();
         };
         if last.id != id {
-            return false;
+            return self.built.hidden();
         }
         let Body::Assistant {
             text: row_text,
@@ -3087,26 +3084,18 @@ fn resolve_diff(
     tool_use_id: &str,
     cx: &App,
 ) -> Option<EditDiff> {
-    // Drop the read borrow before `borrow_mut` on cache miss.
-    let cached = diffs.borrow().get(tool_use_id).cloned();
-    if let Some(cached) = cached {
-        return cached;
-    }
-    let (name, input) = model.upgrade().and_then(|m| {
-        let entry = m.read(cx).entry()?;
-        entry.view.items.iter().find_map(|it| match &it.kind {
-            ItemKind::Tool {
-                tool_use_id: id,
-                name,
-                input,
-                ..
-            } if id == tool_use_id => Some((name.clone(), input.clone())),
-            _ => None,
-        })
+    let model = model.upgrade()?;
+    let entry = model.read(cx).entry()?;
+    let (name, input) = entry.view.items.iter().find_map(|it| match &it.kind {
+        ItemKind::Tool {
+            tool_use_id: id,
+            name,
+            input,
+            ..
+        } if id == tool_use_id => Some((name.as_str(), input.as_str())),
+        _ => None,
     })?;
-    diffs
-        .borrow_mut()
-        .get_or_compute(tool_use_id, &name, &input)
+    diffs.borrow_mut().get_or_compute(tool_use_id, name, input)
 }
 
 /// `FileCard`: a file tool's path; an edit's diff opens on hover and computes lazily.
@@ -4068,6 +4057,181 @@ mod tests {
                 Body::Assistant { streaming, .. } => assert!(!streaming),
                 other => panic!("expected finalized assistant row, got {other:?}"),
             }
+        });
+    }
+
+    #[gpui::test]
+    fn partial_text_grows_mounted_assistant_when_hidden_task_update_follows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root =
+            std::env::temp_dir().join(format!("hl-stream-hidden-test-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.stream.hidden".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let theme = TerminalTheme {
+            foreground: Rgb(255, 255, 255),
+            background: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            ansi: [Rgb(0, 0, 0); 16],
+            dark: true,
+        };
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+
+        let entry = restored(
+            vec![SessionEvent::UserMessage {
+                text: "hi".into(),
+                stage: None,
+                prompt_name: None,
+                client_message_id: None,
+                author: None,
+            }],
+            true,
+        );
+
+        let model = cx.new(|cx| {
+            SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
+        });
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
+        let transcript = cx.new(|cx| {
+            Transcript::new(
+                model.clone(),
+                ready,
+                None,
+                "/repo".into(),
+                (connection.clone(), io.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        // Mount an open streaming assistant row.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::PartialText {
+                    text: "Hello".into(),
+                    parent_id: None,
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let tail_id = cx.read(|cx| {
+            transcript
+                .read(cx)
+                .built
+                .rows
+                .last()
+                .expect("mounted assistant row")
+                .id
+                .clone()
+        });
+
+        // Reader is scrolled up with the window held at the open assistant row.
+        transcript.update(cx, |t, _| {
+            t.stuck = false;
+            t.until = Some(tail_id.clone());
+        });
+
+        // A background TaskUpdate appends past `until` without closing the open assistant,
+        // making `built.hidden()` true while the assistant row remains mounted at the tail.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::BackgroundTaskUpdate {
+                    task_id: "bg-1".into(),
+                    tool_use_id: Some("tu-bg".into()),
+                    status: "completed".into(),
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let (rebuilds_before, struct_before, stream_before) = cx.read(|cx| {
+            let t = transcript.read(cx);
+            assert!(t.built.hidden());
+            assert_eq!(t.built.rows.last().expect("tail row").id, tail_id);
+            (
+                t.built_at,
+                model.read(cx).structural_rev(),
+                model.read(cx).stream_rev(),
+            )
+        });
+
+        // Later PartialText deltas must still grow the mounted assistant row via the fast path.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![
+                    SessionFrame::Bare(SessionEvent::PartialText {
+                        text: " world".into(),
+                        parent_id: None,
+                    }),
+                    SessionFrame::Bare(SessionEvent::PartialText {
+                        text: "!".into(),
+                        parent_id: None,
+                    }),
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert_eq!(model.read(cx).structural_rev(), struct_before);
+            assert_eq!(model.read(cx).stream_rev(), stream_before + 1);
+            let t = transcript.read(cx);
+            assert_eq!(t.built_at, rebuilds_before);
+            assert!(t.built.hidden());
+            let last = t.built.rows.last().expect("tail row");
+            assert_eq!(last.id, tail_id);
+            match &last.body {
+                Body::Assistant {
+                    text, streaming, ..
+                } => {
+                    assert_eq!(text, "Hello world!");
+                    assert!(streaming);
+                }
+                other => panic!("expected streaming assistant row, got {other:?}"),
+            }
+            let rendered = t
+                .store
+                .get(&tail_id)
+                .expect("tail TextViewState synced")
+                .read(cx)
+                .rendered_text()
+                .as_str()
+                .trim_end()
+                .to_string();
+            assert_eq!(rendered, "Hello world!");
         });
     }
 

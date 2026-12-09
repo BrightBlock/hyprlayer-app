@@ -1,7 +1,9 @@
 //! Port of `toolDisplay.ts`'s naming and summaries: how a tool call reads collapsed, as Claude
 //! Code's own transcript writes it. GPUI-free.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::LazyLock;
 
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
@@ -827,35 +829,38 @@ pub fn has_edit_diff(name: &str, input: &str) -> bool {
     }
 }
 
-/// Lazy, per-`tool_use_id` cache for `Edit`/`MultiEdit` diffs.
+fn input_hash(input: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    input.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Lazy, per-`(tool_use_id, input_hash)` cache for `Edit`/`MultiEdit` diffs.
 #[derive(Default)]
 pub struct DiffCache {
-    entries: HashMap<String, Option<EditDiff>>,
+    entries: HashMap<(String, u64), Option<EditDiff>>,
     computations: usize,
 }
 
 impl DiffCache {
-    pub fn get(&self, tool_use_id: &str) -> Option<&Option<EditDiff>> {
-        self.entries.get(tool_use_id)
-    }
-
     pub fn get_or_compute(
         &mut self,
         tool_use_id: &str,
         name: &str,
         input: &str,
     ) -> Option<EditDiff> {
-        if let Some(cached) = self.entries.get(tool_use_id) {
+        let key = (tool_use_id.to_string(), input_hash(input));
+        if let Some(cached) = self.entries.get(&key) {
             return cached.clone();
         }
         self.computations += 1;
         let diff = edit_diff(name, input);
-        self.entries.insert(tool_use_id.to_string(), diff.clone());
+        self.entries.insert(key, diff.clone());
         diff
     }
 
-    pub fn retain(&mut self, keep: impl FnMut(&String, &mut Option<EditDiff>) -> bool) {
-        self.entries.retain(keep);
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.entries.retain(|(id, _), _| keep(id));
     }
 
     #[cfg(test)]
@@ -1153,6 +1158,20 @@ mod tests {
         assert_eq!(again, Some(diff));
         assert_eq!(cache.computations(), 1);
 
+        // Updated input for the same tool_use_id recomputes instead of serving a stale diff.
+        let updated_input = serde_json::json!({
+            "file_path": "/repo/src/lib.rs",
+            "old_string": "fn a() {}",
+            "new_string": "fn a_v2() {}\nfn b_v2() {}"
+        })
+        .to_string();
+        let updated = cache
+            .get_or_compute("tu-1", "Edit", &updated_input)
+            .expect("recomputed diff");
+        assert_eq!(cache.computations(), 2);
+        assert_eq!(updated.additions, 2);
+        assert_eq!(updated.deletions, 1);
+
         let multi_input = serde_json::json!({
             "file_path": "/repo/src/lib.rs",
             "edits": [
@@ -1165,7 +1184,7 @@ mod tests {
         let multi = cache
             .get_or_compute("tu-2", "MultiEdit", &multi_input)
             .expect("a multi-edit diff");
-        assert_eq!(cache.computations(), 2);
+        assert_eq!(cache.computations(), 3);
         assert_eq!(multi.additions, 2);
         assert_eq!(multi.deletions, 2);
         assert!(multi.lines.iter().any(|l| l.kind == DiffKind::Hunk));
