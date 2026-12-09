@@ -199,51 +199,7 @@ pub fn icon_button(
     )
 }
 
-pub fn switch(
-    id: impl Into<SharedString>,
-    on: bool,
-    disabled: bool,
-    flip: Click,
-    cx: &App,
-) -> Stateful<Div> {
-    let id = id.into();
-    tracked(
-        id.clone(),
-        track(on, cx)
-            .id(ElementId::Name(id))
-            .relative()
-            .when(disabled, |el| el.opacity(0.5))
-            .when(!disabled, |el| {
-                el.cursor_pointer()
-                    .on_click(move |_, window, cx| flip(window, cx))
-            }),
-    )
-}
-
-/// The switch's track and knob alone, for a row that toggles as a whole (`Toggle`'s `<label>`).
-pub fn track(on: bool, cx: &App) -> Div {
-    let t = tokens(cx);
-    // `--color-track`: ink-dim over the panel, lighter on a light theme.
-    let off = if gpui_component::Theme::global(cx).is_dark() {
-        0.55
-    } else {
-        0.267
-    };
-    div()
-        .flex_none()
-        .w(zpx(34.0))
-        .h(zpx(18.0))
-        .p(zpx(3.0))
-        .flex()
-        .when(on, |el| el.justify_end())
-        .rounded_full()
-        .bg(if on {
-            t.accent
-        } else {
-            t.panel.blend(t.ink_dim.opacity(off))
-        })
-        .child(div().size(zpx(12.0)).rounded_full().bg(t.accent_ink))
-}
+pub use hyprlayer_ui::switch::{switch, track};
 
 /// `SegmentedControl`'s default variant: one tracked `id:value` per option.
 pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: &App) -> Div {

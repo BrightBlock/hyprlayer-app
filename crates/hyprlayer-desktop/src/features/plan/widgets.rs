@@ -3,8 +3,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Div, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _,
+    div, App, Div, InteractiveElement as _, ParentElement as _, SharedString, Stateful, Styled as _,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -52,36 +51,6 @@ pub fn segmented(segments: impl IntoIterator<Item = Stateful<Div>>, cx: &App) ->
         .border_1()
         .border_color(tokens(cx).edge)
         .children(segments)
-}
-
-/// A switch; the caller adds `on_click`. Off and disabled read dim, never accent.
-pub fn toggle(id: impl Into<SharedString>, on: bool, enabled: bool, cx: &App) -> Stateful<Div> {
-    let t = tokens(cx);
-    let id = id.into();
-    tracked(
-        id.clone(),
-        div()
-            .id(id)
-            .relative()
-            .flex_none()
-            .w(zpx(28.0))
-            .h(zpx(16.0))
-            .p(zpx(2.0))
-            .rounded(zpx(8.0))
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(if on { t.ink_2 } else { t.edge })
-            .when(on, |el| el.bg(t.ink_2).justify_end())
-            .when(!enabled, |el| el.opacity(0.5))
-            .when(enabled, |el| el.cursor_pointer())
-            .child(
-                div()
-                    .size(zpx(10.0))
-                    .rounded(zpx(5.0))
-                    .bg(if on { t.panel } else { t.ink_4 }),
-            ),
-    )
 }
 
 pub fn task_box(done: bool, cx: &App) -> Div {
