@@ -3080,6 +3080,35 @@ fn file_chip(path: &str, cx: &App) -> impl IntoElement {
         .child(base_name(path).to_string())
 }
 
+/// Resolves a tool's edit diff from cache or computes it lazily from the session model.
+fn resolve_diff(
+    diffs: &RefCell<DiffCache>,
+    model: &gpui::WeakEntity<SessionModel>,
+    tool_use_id: &str,
+    cx: &App,
+) -> Option<EditDiff> {
+    // Drop the read borrow before `borrow_mut` on cache miss.
+    let cached = diffs.borrow().get(tool_use_id).cloned();
+    if let Some(cached) = cached {
+        return cached;
+    }
+    let (name, input) = model.upgrade().and_then(|m| {
+        let entry = m.read(cx).entry()?;
+        entry.view.items.iter().find_map(|it| match &it.kind {
+            ItemKind::Tool {
+                tool_use_id: id,
+                name,
+                input,
+                ..
+            } if id == tool_use_id => Some((name.clone(), input.clone())),
+            _ => None,
+        })
+    })?;
+    diffs
+        .borrow_mut()
+        .get_or_compute(tool_use_id, &name, &input)
+}
+
 /// `FileCard`: a file tool's path; an edit's diff opens on hover and computes lazily.
 fn file_card(
     id: &str,
@@ -3138,37 +3167,14 @@ fn file_card(
         .appearance(false)
         .anchor(gpui::Anchor::TopLeft)
         .trigger(tracked(tracker, card.relative()))
-        .content(move |_, _, cx| {
-            let diff = diffs
-                .borrow()
-                .get(&tool_use_id)
-                .cloned()
-                .unwrap_or_else(|| {
-                    let found = model.upgrade().and_then(|m| {
-                        let entry = m.read(cx).entry()?;
-                        entry.view.items.iter().find_map(|it| match &it.kind {
-                            ItemKind::Tool {
-                                tool_use_id: id,
-                                name,
-                                input,
-                                ..
-                            } if id == &tool_use_id => Some((name.clone(), input.clone())),
-                            _ => None,
-                        })
-                    });
-                    found.and_then(|(name, input)| {
-                        diffs
-                            .borrow_mut()
-                            .get_or_compute(&tool_use_id, &name, &input)
-                    })
-                });
-            match diff {
+        .content(
+            move |_, _, cx| match resolve_diff(&diffs, &model, &tool_use_id, cx) {
                 Some(diff) => {
                     tracked(popover_id.clone(), diff_popover(&path, &diff, cx)).into_any_element()
                 }
                 None => div().into_any_element(),
-            }
-        })
+            },
+        )
         .into_any_element()
 }
 
@@ -4186,6 +4192,103 @@ mod tests {
                 .trim_end()
                 .to_string();
             assert_eq!(rendered, "deep *thought*");
+        });
+    }
+
+    #[gpui::test]
+    fn lazy_file_card_diff_computes_on_first_lookup_and_hits_cache(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("hl-diff-test-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.diff".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let theme = TerminalTheme {
+            foreground: Rgb(255, 255, 255),
+            background: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            ansi: [Rgb(0, 0, 0); 16],
+            dark: true,
+        };
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+
+        let edit_input = serde_json::json!({
+            "file_path": "/repo/a.rs",
+            "old_string": "old",
+            "new_string": "new"
+        })
+        .to_string();
+        let entry = restored(
+            vec![
+                SessionEvent::ToolUse {
+                    id: "tu-hover".into(),
+                    name: "Edit".into(),
+                    input: edit_input,
+                    parent_id: None,
+                },
+                SessionEvent::ToolResult {
+                    tool_use_id: "tu-hover".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                    parent_id: None,
+                },
+            ],
+            false,
+        );
+        let model = cx.new(|cx| {
+            SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
+        });
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
+        let transcript = cx.new(|cx| {
+            Transcript::new(
+                model.clone(),
+                ready,
+                None,
+                "/repo".into(),
+                (connection.clone(), io.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let t = transcript.read(cx);
+            assert_eq!(t.diffs.borrow().computations(), 0);
+            let weak = model.downgrade();
+            let first = resolve_diff(&t.diffs, &weak, "tu-hover", cx).expect("computed diff");
+            assert_eq!(t.diffs.borrow().computations(), 1);
+            assert_eq!(first.additions, 1);
+            assert_eq!(first.deletions, 1);
+
+            let second = resolve_diff(&t.diffs, &weak, "tu-hover", cx).expect("cached diff");
+            assert_eq!(t.diffs.borrow().computations(), 1);
+            assert_eq!(second, first);
         });
     }
 }
