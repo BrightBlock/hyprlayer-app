@@ -810,6 +810,9 @@ impl TerminalView {
 
     /// The server reports only hooked agents, so its first report for this PTY retires the regex.
     fn follow_agent(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        if !watches(&self.kind) {
+            return;
+        }
         if let RuntimeEvent::PtyAgentChanged {
             terminal_id,
             engine_id,
@@ -828,6 +831,9 @@ impl TerminalView {
 
     /// `reconcilePtyAgents`: a report missed while the link was down still gets its blocked edge.
     fn reconcile_agent(&mut self, cx: &mut Context<Self>) {
+        if !watches(&self.kind) {
+            return;
+        }
         let (Some(terminal), Some(client)) = (self.terminal.clone(), self.client(cx)) else {
             return;
         };

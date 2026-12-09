@@ -143,9 +143,10 @@ impl Ready {
             .as_ref()
             .map(|r| flow::sessions_query(&r.services, &workstream.id, cx));
         let goals = review.as_ref().map(|r| {
-            r.services.query(
+            r.services.scoped_query(
                 workstream.id.clone(),
                 &[Topic::Goals],
+                crate::events::for_workstream(workstream.id.clone()),
                 fetch(|c: Arc<RpcClient>, ws: String| async move {
                     c.list_goals(Some(ws), false).await
                 }),

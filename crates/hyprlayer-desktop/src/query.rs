@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Subscription};
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_proto::WireError;
+use tokio::task::AbortHandle;
 
 use crate::connection::{Connection, Focused, Notice};
 use crate::error::UiError;
@@ -17,6 +19,7 @@ use crate::io::Io;
 
 pub type Fetched<T> = Pin<Box<dyn Future<Output = Result<T, UiError>> + Send>>;
 pub type Fetch<K, T> = Arc<dyn Fn(Arc<RpcClient>, K) -> Fetched<T> + Send + Sync>;
+pub type Scope = Box<dyn Fn(&RuntimeEvent) -> bool>;
 
 pub fn fetch<K, T, Fut>(
     call: impl Fn(Arc<RpcClient>, K) -> Fut + Send + Sync + 'static,
@@ -51,6 +54,7 @@ enum Read {
 pub struct Query<K, T> {
     key: K,
     topics: &'static [Topic],
+    scope: Option<Scope>,
     fetch: Fetch<K, T>,
     connection: Entity<Connection>,
     io: Io,
@@ -61,9 +65,19 @@ pub struct Query<K, T> {
     read_at: Option<Instant>,
     error: Option<UiError>,
     read: Read,
+    active: bool,
     fetches: u64,
+    in_flight: Option<AbortHandle>,
     _notices: Subscription,
     _focus: Option<Subscription>,
+}
+
+impl<K, T> Drop for Query<K, T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.in_flight.take() {
+            handle.abort();
+        }
+    }
 }
 
 impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
@@ -78,7 +92,10 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         let notices = cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
             let wanted = match notice {
                 Notice::Connected | Notice::EventsMissed => true,
-                Notice::Runtime(event) => topics_for(event).iter().any(|t| this.topics.contains(t)),
+                Notice::Runtime(event) => {
+                    topics_for(event).iter().any(|t| this.topics.contains(t))
+                        && this.scope.as_ref().is_none_or(|matches| matches(event))
+                }
                 Notice::Lost => false,
             };
             if wanted {
@@ -88,6 +105,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         let mut this = Self {
             key,
             topics,
+            scope: None,
             fetch,
             connection,
             io,
@@ -96,12 +114,33 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             read_at: None,
             error: None,
             read: Read::Stale,
+            active: true,
             fetches: 0,
+            in_flight: None,
             _notices: notices,
             _focus: None,
         };
         this.start(cx);
         this
+    }
+
+    /// Restricts `Notice::Runtime` invalidations to events matching `scope`; reconnects and gaps
+    /// still invalidate unconditionally.
+    pub fn with_scope(mut self, scope: impl Fn(&RuntimeEvent) -> bool + 'static) -> Self {
+        self.scope = Some(Box::new(scope));
+        self
+    }
+
+    /// Pauses or resumes background refetches for off-screen views; invalidations received while
+    /// inactive are coalesced and run once `set_active(true, cx)` is called.
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if active {
+            self.start(cx);
+        }
     }
 
     /// The value, only if it was read on the live connection: a lost link's lists are not current.
@@ -175,7 +214,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        if self.read != Read::Stale {
+        if !self.active || self.read != Read::Stale {
             return;
         }
         let connection = self.connection.read(cx);
@@ -186,10 +225,12 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         self.read = Read::InFlight { again: false };
         self.fetches += 1;
         let read = self.fetches;
-        let landed = self.io.spawn((self.fetch)(client, self.key.clone()));
+        let (landed, abort) = self.io.spawn_abortable((self.fetch)(client, self.key.clone()));
+        self.in_flight = Some(abort);
         cx.spawn(async move |this, cx| {
             let result = landed.await;
             let _ = this.update(cx, |this, cx| {
+                this.in_flight = None;
                 let again = matches!(this.read, Read::InFlight { again: true });
                 this.read = if again { Read::Stale } else { Read::Fresh };
                 match result {
@@ -207,5 +248,246 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use gpui::{AppContext as _, TestAppContext};
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::ScriptKind;
+    use hyprlayer_models::RunPhase;
+    use hyprlayer_proto::frame::Frame;
+    use hyprlayer_proto::{Features, Outcome, PROTOCOL_VERSION};
+    use hyprlayer_server::rpc::{AnnouncedClient, Request, Response};
+    use hyprlayer_server::socket::Listener;
+    use hyprlayer_server::transport::{parse_control, Control, FrameReader, FrameWriter};
+    use hyprlayer_ui::theme::Mode;
+
+    use super::*;
+    use crate::appearance::{self, ThemeMode};
+    use crate::config::Config;
+    use crate::events;
+
+    fn connected_test_env(
+        cx: &mut TestAppContext,
+        io: &Io,
+    ) -> (std::path::PathBuf, Entity<Connection>) {
+        let dir = std::env::temp_dir().join(format!(
+            "hyprlayer-query-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let server_dir = dir.join("server");
+        std::fs::create_dir_all(&server_dir).unwrap();
+        let server_dir_bg = server_dir.clone();
+        io.handle().spawn(async move {
+            let mut listener = Listener::bind(&server_dir_bg).expect("bind mock socket");
+            let Ok(stream) = listener.accept().await else {
+                return;
+            };
+            let (rd, wr) = tokio::io::split(stream);
+            let mut reader = FrameReader::new(rd);
+            let mut writer = FrameWriter::new(wr);
+            let _ = reader.next_control().await;
+            let _ = writer
+                .write_control(&Control::Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    build: Some("test".into()),
+                    version: Some(hyprlayer_client::server_version::SERVER_VERSION.into()),
+                    features: Features::ALL.names(),
+                    stream_window: None,
+                })
+                .await;
+            while let Ok(Some(Frame::Control(line))) = reader.next_frame().await {
+                if let Ok(Control::Request { id, body }) = parse_control(&line) {
+                    let outcome = match body {
+                        Request::WorktreeRoot {} => Outcome::Ok(Response::WorktreeRoot("/tmp".into())),
+                        Request::SetEnvOverlay { .. } => Outcome::Ok(Response::SetEnvOverlay(())),
+                        Request::TerminalTheme { .. } => Outcome::Ok(Response::TerminalTheme(())),
+                        Request::AnnounceClient { .. } => {
+                            Outcome::Ok(Response::AnnounceClient(AnnouncedClient {
+                                features: vec![],
+                            }))
+                        }
+                        _ => Outcome::Err(WireError::protocol("unused")),
+                    };
+                    let _ = writer
+                        .write_control(&Control::Response { id, outcome })
+                        .await;
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(30));
+
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new(
+            "ai.brightblock.hyprlayer.unit".into(),
+            paths,
+            Some(Target::LocalProfile(server_dir)),
+        )
+        .expect("prepare test profile");
+        let terminal = appearance::look(ThemeMode::Dark, Mode::Dark, None).terminal;
+        let conn = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
+        conn.update(cx, |c, cx| c.connect(cx));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            cx.run_until_parked();
+            if conn.read_with(cx, |c, _| c.live_generation().is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(conn.read_with(cx, |c, _| c.live_generation().is_some()));
+        (dir, conn)
+    }
+
+    #[test]
+    fn scope_filters_runtime_events_to_matching_workstream_and_script() {
+        let io = Io::start();
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        let (dir, conn) = connected_test_env(&mut cx, &io);
+
+        let calls_a = Arc::new(AtomicUsize::new(0));
+        let calls_b = Arc::new(AtomicUsize::new(0));
+        let ca = calls_a.clone();
+        let cb = calls_b.clone();
+        let fetch_a: Fetch<(), usize> = Arc::new(move |_, ()| {
+            let n = ca.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move { Ok(n) })
+        });
+        let fetch_b: Fetch<(), usize> = Arc::new(move |_, ()| {
+            let n = cb.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move { Ok(n) })
+        });
+
+        let qa = cx.new(|cx| {
+            Query::new((), &[Topic::Scripts], fetch_a, conn.clone(), io.clone(), cx)
+                .with_scope(events::for_script("ws-a", ScriptKind::Run))
+        });
+        let qb = cx.new(|cx| {
+            Query::new((), &[Topic::Scripts], fetch_b, conn.clone(), io.clone(), cx)
+                .with_scope(events::for_script("ws-b", ScriptKind::Run))
+        });
+
+        let wait_settled = |cx: &mut TestAppContext| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                cx.run_until_parked();
+                if qa.read_with(cx, |q, _| q.settled()) && qb.read_with(cx, |q, _| q.settled()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_settled(&mut cx);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
+        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
+
+        // Emit ScriptRunChanged for ws-a / Run -> only qa refetches.
+        conn.update(&mut cx, |_, cx| {
+            cx.emit(Notice::Runtime(Arc::new(RuntimeEvent::ScriptRunChanged {
+                workstream_id: "ws-a".into(),
+                kind: ScriptKind::Run,
+                phase: RunPhase::Running,
+                exit_code: None,
+                port: None,
+            })));
+        });
+        wait_settled(&mut cx);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 2);
+        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
+
+        // Emit ScriptRunChanged for ws-a / Setup -> neither Run query refetches.
+        conn.update(&mut cx, |_, cx| {
+            cx.emit(Notice::Runtime(Arc::new(RuntimeEvent::ScriptRunChanged {
+                workstream_id: "ws-a".into(),
+                kind: ScriptKind::Setup,
+                phase: RunPhase::Running,
+                exit_code: None,
+                port: None,
+            })));
+        });
+        wait_settled(&mut cx);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 2);
+        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
+
+        // Inactive query defers invalidations until re-activated.
+        qb.update(&mut cx, |q, cx| q.set_active(false, cx));
+        conn.update(&mut cx, |_, cx| {
+            cx.emit(Notice::Runtime(Arc::new(RuntimeEvent::ScriptRunChanged {
+                workstream_id: "ws-b".into(),
+                kind: ScriptKind::Run,
+                phase: RunPhase::Running,
+                exit_code: Some(0),
+                port: None,
+            })));
+        });
+        cx.run_until_parked();
+        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
+        qb.update(&mut cx, |q, cx| q.set_active(true, cx));
+        wait_settled(&mut cx);
+        assert_eq!(calls_b.load(Ordering::SeqCst), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dropping_query_aborts_in_flight_io_task() {
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let io = Io::start();
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        let (dir, conn) = connected_test_env(&mut cx, &io);
+
+        let started = Arc::new(AtomicBool::new(false));
+        let aborted = Arc::new(AtomicBool::new(false));
+        let (started_bg, aborted_bg) = (started.clone(), aborted.clone());
+        let slow: Fetch<(), ()> = Arc::new(move |_, ()| {
+            let started = started_bg.clone();
+            let aborted = aborted_bg.clone();
+            Box::pin(async move {
+                let _guard = DropFlag(aborted);
+                started.store(true, Ordering::SeqCst);
+                std::future::pending::<Result<(), UiError>>().await
+            })
+        });
+
+        let query = cx.new(|cx| Query::new((), &[], slow, conn.clone(), io.clone(), cx));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !started.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(started.load(Ordering::SeqCst), "fetch task should start");
+        assert!(!aborted.load(Ordering::SeqCst));
+
+        // Dropping the last strong handle releases the Query entity on the next GPUI effect flush,
+        // aborting the in-flight io task.
+        drop(query);
+        cx.update(|_| {});
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !aborted.load(Ordering::SeqCst) && Instant::now() < deadline {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            aborted.load(Ordering::SeqCst),
+            "in-flight io future must be aborted when Query is dropped"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

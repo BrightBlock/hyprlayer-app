@@ -38,6 +38,18 @@ impl Services {
         cx.new(|cx| Query::new(key, topics, fetch, connection, io, cx))
     }
 
+    pub fn scoped_query<V: 'static, K: Clone + Send + 'static, T: Send + 'static>(
+        &self,
+        key: K,
+        topics: &'static [Topic],
+        scope: impl Fn(&hyprlayer_core::models::RuntimeEvent) -> bool + 'static,
+        fetch: Fetch<K, T>,
+        cx: &mut Context<V>,
+    ) -> Entity<Query<K, T>> {
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        cx.new(|cx| Query::new(key, topics, fetch, connection, io, cx).with_scope(scope))
+    }
+
     /// Runs `call` on the io thread with the live client, then `done` on the view, never inline.
     pub fn call<V: 'static, T: Send + 'static, Fut>(
         &self,

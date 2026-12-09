@@ -34,7 +34,7 @@ use serde_json::{json, Value as Json};
 use super::draft::{Field, FmEdit, Value};
 use super::model::{doc_title, Memory};
 use super::outline::{outline, Outline};
-use super::page::{query, LibraryPage};
+use super::page::LibraryPage;
 use super::properties::Props;
 use super::related::Related;
 use super::{probe, scroll_area, Anchors, Doc};
@@ -112,12 +112,16 @@ impl DocDetail {
         let editor = cx
             .new(|cx| TextEditor::new(source, services.clone(), None, window, cx).without_stash());
         let preview = cx.new(|cx| TextViewState::markdown("", cx));
-        let web_url = query(
-            id.clone(),
-            &[Topic::Docs],
-            fetch(|c: Arc<RpcClient>, id: String| async move { c.doc_web_url(id).await }),
-            cx,
-        );
+        let web_url = {
+            let (connection, io) = (services.connection.clone(), services.io.clone());
+            let read =
+                fetch(|c: Arc<RpcClient>, id: String| async move { c.doc_web_url(id).await });
+            let scope_id = id.clone();
+            cx.new(|cx| {
+                Query::new(id.clone(), &[Topic::Docs], read, connection, io, cx)
+                    .with_scope(crate::events::for_doc(scope_id))
+            })
+        };
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_edited),
             cx.observe(&editor, Self::on_editor),

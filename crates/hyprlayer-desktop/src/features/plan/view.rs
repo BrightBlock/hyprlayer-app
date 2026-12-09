@@ -364,9 +364,10 @@ impl PlanView {
                 (Source::Doc(doc), reparse)
             }
         };
-        let goals = services.query(
+        let goals = services.scoped_query(
             place.workstream.clone(),
             &[Topic::Goals],
+            crate::events::for_workstream(place.workstream.clone()),
             fetch(
                 |c: Arc<RpcClient>, ws: String| async move { c.list_goals(Some(ws), true).await },
             ),
@@ -545,9 +546,10 @@ impl PlanView {
             return;
         }
         self.goal = live.map(|id| {
-            let query = self.services.query(
+            let query = self.services.scoped_query(
                 id.clone(),
                 &[Topic::Goals],
+                crate::events::for_goal(id.clone()),
                 fetch(|c: Arc<RpcClient>, id: String| async move { c.get_goal(id).await }),
                 cx,
             );

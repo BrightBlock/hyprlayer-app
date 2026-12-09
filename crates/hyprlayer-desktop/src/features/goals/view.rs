@@ -183,12 +183,15 @@ impl GoalView {
                 Some(spec) => Source::Given(spec.clone()),
                 None => Source::Derive(None),
             },
-            Some(GoalRequest::Edit(id) | GoalRequest::Extend(id)) => Source::Goal(services.query(
-                id.clone(),
-                &[Topic::Goals],
-                fetch(|c: Arc<RpcClient>, id: String| async move { c.get_goal(id).await }),
-                cx,
-            )),
+            Some(GoalRequest::Edit(id) | GoalRequest::Extend(id)) => {
+                Source::Goal(services.scoped_query(
+                    id.clone(),
+                    &[Topic::Goals],
+                    crate::events::for_goal(id.clone()),
+                    fetch(|c: Arc<RpcClient>, id: String| async move { c.get_goal(id).await }),
+                    cx,
+                ))
+            }
             None => Source::Derive(None),
         };
         let mut subscriptions = vec![

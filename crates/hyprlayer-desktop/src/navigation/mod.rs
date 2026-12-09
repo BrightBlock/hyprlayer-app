@@ -954,6 +954,9 @@ impl Navigation {
     fn follow_project(&mut self, cx: &mut Context<Self>) {
         self.remember_project(cx);
         self.pause_library_sync(cx);
+        let active_scripts = self.scripts_workstream(cx);
+        self.scripts
+            .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));
         self.lead.stop_host();
         let Some(path) = self.route.project_path().map(str::to_string) else {
             self.lead_queue = None;
@@ -965,8 +968,11 @@ impl Navigation {
         let (connection, io) = (self.connection.clone(), self.io.clone());
         let read =
             fetch(|c: Arc<RpcClient>, path: String| async move { c.list_lead_queue(path).await });
-        let queue =
-            cx.new(|cx| Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx));
+        let scope_path = path.clone();
+        let queue = cx.new(|cx| {
+            Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx)
+                .with_scope(crate::events::for_project(scope_path))
+        });
         let observed = cx.observe(&queue, |_, _, cx| cx.notify());
         self._subscriptions.push(observed);
         self.lead_queue = Some((path, queue));
