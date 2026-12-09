@@ -257,52 +257,132 @@ impl GoalView {
         }
     }
 
-    /// The field's editor, made on first sight from the form's value; typing writes it back.
-    pub(super) fn field(
+    /// Ensures an editor exists for `field` (outside `render`), wired to write edits back into the form.
+    fn ensure_editor(
         &mut self,
         field: Field,
         placeholder: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if !self.editors.contains_key(&field) {
-            let value = self.value_of(&field);
-            let placeholder = placeholder.to_string();
-            let key = field.clone();
-            let editor = if field.multi_line() {
-                let state = cx.new(|cx| {
-                    TextareaState::new(window, cx)
-                        .auto_grow(2, 8)
-                        .placeholder(placeholder)
-                        .default_value(value)
-                });
-                let sub =
-                    cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, _, cx| {
-                        if matches!(e, InputEvent::Change) {
-                            let value = state.read(cx).value().to_string();
-                            this.apply(&key, value, cx);
-                        }
-                    });
-                (Editor::Area(state), sub)
-            } else {
-                let state = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(placeholder)
-                        .default_value(value)
-                });
-                let sub =
-                    cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, _, cx| {
-                        if matches!(e, InputEvent::Change) {
-                            let value = state.read(cx).value().to_string();
-                            this.apply(&key, value, cx);
-                        }
-                    });
-                (Editor::Line(state), sub)
-            };
-            self.editors.insert(field.clone(), editor);
+    ) {
+        if self.editors.contains_key(&field) {
+            return;
         }
+        let value = self.value_of(&field);
+        let placeholder = placeholder.to_string();
+        let key = field.clone();
+        let editor = if field.multi_line() {
+            let state = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(2, 8)
+                    .placeholder(placeholder)
+                    .default_value(value)
+            });
+            let sub = cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change) {
+                    let value = state.read(cx).value().to_string();
+                    this.apply(&key, value, cx);
+                }
+            });
+            (Editor::Area(state), sub)
+        } else {
+            let state = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(value)
+            });
+            let sub = cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change) {
+                    let value = state.read(cx).value().to_string();
+                    this.apply(&key, value, cx);
+                }
+            });
+            (Editor::Line(state), sub)
+        };
+        self.editors.insert(field, editor);
+        #[cfg(test)]
+        {
+            self.editor_creations += 1;
+        }
+    }
+
+    /// Creates input editors for all active form, phase and command fields outside `render()`.
+    pub(super) fn sync_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_none() {
+            return;
+        }
+        for field in [
+            Field::Condition,
+            Field::WorkPrompt,
+            Field::Iterations,
+            Field::Cost,
+            Field::Tokens,
+            Field::Minutes,
+        ] {
+            self.ensure_editor(field, "", window, cx);
+        }
+        let phase_dirs: Vec<(String, &'static str)> = self
+            .phases()
+            .into_iter()
+            .filter_map(|phase| {
+                let form = self.form.as_ref()?;
+                let own = form.own_rows(&phase.id);
+                let has_commands = own
+                    .iter()
+                    .any(|r| matches!(r.check, GoalCheck::Command { .. }));
+                has_commands.then(|| {
+                    let placeholder = if form.common_dir(&phase.id).is_none() {
+                        "Each check sets its own"
+                    } else {
+                        "Worktree root"
+                    };
+                    (phase.id, placeholder)
+                })
+            })
+            .collect();
+        for (pid, placeholder) in phase_dirs {
+            self.ensure_editor(Field::PhaseDir(pid), placeholder, window, cx);
+        }
+        let commands: Vec<(u32, String)> = self
+            .form
+            .as_ref()
+            .into_iter()
+            .flat_map(|f| f.rows.iter())
+            .filter_map(|r| match &r.check {
+                GoalCheck::Command { command, .. } => Some((r.id, command.clone())),
+                _ => None,
+            })
+            .collect();
+        for (id, command_text) in commands {
+            let label_placeholder = if command_text.trim().is_empty() {
+                "Named after its command"
+            } else {
+                command_text.trim()
+            };
+            self.ensure_editor(
+                Field::Command(id, CommandField::Label),
+                label_placeholder,
+                window,
+                cx,
+            );
+            self.ensure_editor(Field::Command(id, CommandField::Command), "", window, cx);
+            self.ensure_editor(
+                Field::Command(id, CommandField::Dir),
+                "Worktree root",
+                window,
+                cx,
+            );
+            self.ensure_editor(Field::Command(id, CommandField::Timeout), "", window, cx);
+        }
+    }
+
+    /// Renders a pre-created field editor (pure read, zero entity creation during `render`).
+    pub(super) fn field(&self, field: Field) -> AnyElement {
+        let Some((editor, _)) = self.editors.get(&field) else {
+            return div().into_any_element();
+        };
         let token = field.token();
-        let el = match &self.editors[&field].0 {
+        let el = match editor {
             Editor::Line(state) => Input::new(state).typed(token).into_any_element(),
             Editor::Area(state) => Textarea::new(state).typed(token).into_any_element(),
         };
@@ -315,5 +395,177 @@ impl GoalView {
             Some(Editor::Area(s)) => s.update(cx, |s, cx| s.focus(window, cx)),
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui::{px, size, TestAppContext};
+    use hyprlayer_client::client::RpcClient;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
+    use hyprlayer_core::settings::AppSettings;
+    use hyprlayer_models::{GoalLimits, GoalSource, GoalSpec};
+    use hyprlayer_ui::theme;
+
+    use super::*;
+    use crate::connection::Connection;
+    use crate::features::goals::StartRequest;
+    use crate::io::Io;
+    use crate::query::{fetch, Query};
+    use crate::services::Services;
+    use crate::settings_store::Settings;
+    use crate::tabs::kinds::TabPlace;
+
+    #[gpui::test]
+    fn goal_editors_are_created_on_settle_not_render(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("hl-goal-editors-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+
+        let services = cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let bootstrap = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(
+                    BootstrapResult {
+                        config: ConfigSummary::Ready {
+                            path: "/tmp/config.json".into(),
+                            user: "tester".into(),
+                            backend_kind: "git".into(),
+                            configured: true,
+                        },
+                        projects: Vec::new(),
+                        binaries: Vec::new(),
+                        settings: AppSettings::default(),
+                        default_repos_root: "/tmp".into(),
+                    },
+                    cx,
+                );
+                q
+            });
+            let workstreams = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_all_workstreams().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let sessions = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let ptys = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let settings = cx.new(|cx| {
+                let mut s = Settings::new(bootstrap.clone(), connection.clone(), io.clone(), cx);
+                s.seed(AppSettings::default(), cx);
+                s
+            });
+            Services::new(
+                connection,
+                io,
+                bootstrap,
+                workstreams,
+                sessions,
+                ptys,
+                settings,
+            )
+        });
+
+        let spec = GoalSpec {
+            source: GoalSource::Plan,
+            source_ref: None,
+            source_phase: None,
+            condition: "Tests pass".into(),
+            work_prompt: "Fix it".into(),
+            checks: vec![GoalCheck::Command {
+                command: "cargo test".into(),
+                label: Some("Tests".into()),
+                cwd: None,
+                phases: Vec::new(),
+                timeout_secs: 120,
+            }],
+            limits: GoalLimits {
+                max_iterations: 5,
+                max_cost_usd: Some(3.0),
+                max_tokens: None,
+                max_active_secs: 600,
+            },
+        };
+        let req = GoalRequest::Start(Box::new(StartRequest {
+            text: None,
+            source: GoalSource::Plan,
+            plan: None,
+            phases: Vec::new(),
+            manual: None,
+            spec: Some(spec),
+            target: Target::NewSession {
+                stage: Stage::Implement,
+                attached: Vec::new(),
+            },
+            findings: Vec::new(),
+            with_validation: false,
+        }));
+        let place = TabPlace {
+            workstream: "ws-1".into(),
+            project: "/tmp/proj".into(),
+            tab: 1,
+            spec: req.tab(),
+        };
+        let (view, vcx) =
+            cx.add_window_view(|window, cx| GoalView::new(services.clone(), place, window, cx));
+
+        let initial_creations = view.read_with(vcx, |v, _| v.editor_creations);
+        assert!(
+            initial_creations >= 10,
+            "expected all 6 goal fields + 4 command fields pre-created in settle(), got {initial_creations}"
+        );
+
+        let viewport = size(px(900.), px(700.));
+        vcx.simulate_resize(viewport);
+        for _ in 0..5 {
+            vcx.refresh().unwrap();
+        }
+        assert_eq!(
+            view.read_with(vcx, |v, _| v.editor_creations),
+            initial_creations,
+            "rendering GoalView must not create any editors"
+        );
     }
 }

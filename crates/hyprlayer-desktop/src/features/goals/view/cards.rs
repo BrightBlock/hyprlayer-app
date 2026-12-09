@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_models::GoalCheck;
 use hyprlayer_ui::button::{button, Variant};
@@ -31,13 +31,7 @@ fn format_timeout(secs: u32) -> String {
 }
 
 impl GoalView {
-    fn command_card(
-        &mut self,
-        id: u32,
-        phase_dir: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn command_card(&self, id: u32, phase_dir: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let Some(form) = &self.form else {
             return div().into_any_element();
@@ -132,7 +126,7 @@ impl GoalView {
             .gap(zpx(10.0))
             .child(head);
         if editing {
-            let (command_text, added) = (command.clone(), row_data.added);
+            let added = row_data.added;
             let grid_row = |label: &'static str, el: AnyElement| {
                 div()
                     .flex()
@@ -149,25 +143,10 @@ impl GoalView {
                     )
                     .child(div().flex_1().min_w_0().child(el))
             };
-            let placeholder = if command_text.trim().is_empty() {
-                "Named after its command".to_string()
-            } else {
-                command_text.trim().to_string()
-            };
-            let label_el = self.field(
-                Field::Command(id, CommandField::Label),
-                &placeholder,
-                window,
-                cx,
-            );
-            let command_el = self.field(Field::Command(id, CommandField::Command), "", window, cx);
-            let dir_el = self.field(
-                Field::Command(id, CommandField::Dir),
-                "Worktree root",
-                window,
-                cx,
-            );
-            let timeout_el = self.field(Field::Command(id, CommandField::Timeout), "", window, cx);
+            let label_el = self.field(Field::Command(id, CommandField::Label));
+            let command_el = self.field(Field::Command(id, CommandField::Command));
+            let dir_el = self.field(Field::Command(id, CommandField::Dir));
+            let timeout_el = self.field(Field::Command(id, CommandField::Timeout));
             let mut edit = div()
                 .ml(zpx(44.0))
                 .flex()
@@ -275,16 +254,15 @@ impl GoalView {
     }
 
     pub(super) fn cards(
-        &mut self,
+        &self,
         ids: Vec<(u32, bool)>,
         phase_dir: Option<&str>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         ids.into_iter()
             .map(|(id, command)| {
                 if command {
-                    self.command_card(id, phase_dir, window, cx)
+                    self.command_card(id, phase_dir, cx)
                 } else {
                     self.check_line(id, cx)
                 }
@@ -308,20 +286,17 @@ impl GoalView {
                     };
                     let id = form.add_command(phase.as_deref(), cwd.clone());
                     this.editing = Some(id);
+                    this.sync_editors(window, cx);
+                    this.focus(&Field::Command(id, CommandField::Command), window, cx);
                     cx.notify();
-                    // Focus lands once the card's command field exists on the next frame.
-                    cx.on_next_frame(window, move |this, window, cx| {
-                        this.focus(&Field::Command(id, CommandField::Command), window, cx);
-                    });
                 })),
         )
         .into_any_element()
     }
 
     pub(super) fn render_phase_page(
-        &mut self,
+        &self,
         phase: &SheetPhase,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -391,12 +366,7 @@ impl GoalView {
                     .child("Run these checks"),
             );
         let runs_in = has_commands.then(|| {
-            let placeholder = if common.is_none() {
-                "Each check sets its own"
-            } else {
-                "Worktree root"
-            };
-            let dir = self.field(Field::PhaseDir(pid.clone()), placeholder, window, cx);
+            let dir = self.field(Field::PhaseDir(pid.clone()));
             div()
                 .flex()
                 .items_center()
@@ -414,7 +384,7 @@ impl GoalView {
             .as_deref()
             .map(|d| normalize_dir(Some(d)))
             .unwrap_or_default();
-        let cards = self.cards(own, phase_dir.as_deref(), window, cx);
+        let cards = self.cards(own, phase_dir.as_deref(), cx);
         let add = self.add_button(Some(pid.clone()), common.filter(|c| !c.is_empty()), cx);
         let shared_section = (!shared.is_empty()).then(|| {
             div()

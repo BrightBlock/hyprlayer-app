@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Context, FontWeight, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_models::{GoalCheck, GoalSource, Harness, Stage};
@@ -46,11 +46,7 @@ impl GoalView {
             .into_any_element()
     }
 
-    pub(super) fn render_goal_page(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_goal_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let unit = self.unit(cx);
         let hit = match &self.request {
@@ -84,18 +80,16 @@ impl GoalView {
                     .child(phase),
             );
         }
-        let condition = self.field(Field::Condition, "", window, cx);
+        let condition = self.field(Field::Condition);
         col = col.child(self.section("Condition", condition, cx));
-        let work = self.field(Field::WorkPrompt, "", window, cx);
+        let work = self.field(Field::WorkPrompt);
         col = col.child(self.section("Work prompt", work, cx));
-        let limit = |this: &mut Self,
+        let limit = |this: &Self,
                      label: &'static str,
                      field: Field,
                      which: LimitField,
-                     suffix: Option<&'static str>,
-                     window: &mut Window,
-                     cx: &mut Context<Self>| {
-            let input = this.field(field, "", window, cx);
+                     suffix: Option<&'static str>| {
+            let input = this.field(field);
             let warn = hit == Some(which);
             div()
                 .flex()
@@ -116,24 +110,8 @@ impl GoalView {
                 .children(suffix)
         };
         let budget = match unit {
-            Unit::Usd => limit(
-                self,
-                "Budget $",
-                Field::Cost,
-                LimitField::Budget,
-                None,
-                window,
-                cx,
-            ),
-            Unit::Tokens => limit(
-                self,
-                "Tokens",
-                Field::Tokens,
-                LimitField::Budget,
-                None,
-                window,
-                cx,
-            ),
+            Unit::Usd => limit(self, "Budget $", Field::Cost, LimitField::Budget, None),
+            Unit::Tokens => limit(self, "Tokens", Field::Tokens, LimitField::Budget, None),
         };
         let limits = div()
             .flex()
@@ -146,8 +124,6 @@ impl GoalView {
                 Field::Iterations,
                 LimitField::Iterations,
                 None,
-                window,
-                cx,
             ))
             .child(budget)
             .child(limit(
@@ -156,8 +132,6 @@ impl GoalView {
                 Field::Minutes,
                 LimitField::Time,
                 Some("min"),
-                window,
-                cx,
             ));
         col = col.child(self.section("Limits", limits, cx));
         if self.start().is_some() {
@@ -284,9 +258,8 @@ impl GoalView {
     }
 
     pub(super) fn render_other_page(
-        &mut self,
+        &self,
         phases: &[SheetPhase],
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -305,8 +278,8 @@ impl GoalView {
         } else {
             "Whole plan"
         };
-        let others_el = self.cards(others, None, window, cx);
-        let commands_el = self.cards(commands, None, window, cx);
+        let others_el = self.cards(others, None, cx);
+        let commands_el = self.cards(commands, None, cx);
         let others_block = div().flex().flex_col().gap(zpx(4.0)).children(others_el);
         let add = self.add_button(None, None, cx);
         // Phased plans list the other checks first; a plan without phases lists them last.
