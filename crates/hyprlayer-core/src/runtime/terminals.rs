@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -5,8 +6,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use hyprlayer_models::{
-    AgentCaller, PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus, PtyLaunchSession,
-    PtyLaunched, TerminalTheme,
+    AgentCaller, AgentTask, PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus,
+    PtyLaunchSession, PtyLaunched, TerminalTheme,
 };
 
 use crate::claude::driver::permission_mode_flag;
@@ -19,11 +20,12 @@ use crate::store::{PtyAgentRow, Workstream};
 use crate::terminal::engines;
 use crate::terminal::{PtySession, RingReader, SpawnTerminal};
 
+use super::agent_control::claude_tasks::ClaudeTaskTail;
 #[cfg(unix)]
 use super::agent_control::codex_remote;
 use super::agent_control::codex_remote::CodexRemote;
 use super::agent_control::pty_agents::{
-    is_terminal_reply, CodexGate, PtyLaunchEntry, ANTIGRAVITY_ENGINE,
+    is_terminal_reply, CodexGate, PtyLaunchEntry, ANTIGRAVITY_ENGINE, CLAUDE_ENGINE,
 };
 use super::agent_control::{antigravity, inject, resume, spawn, AgentIdentity};
 use super::HyprlayerRuntime;
@@ -130,6 +132,12 @@ pub struct LaunchAgentRequest {
     pub lineage: Option<PtyLineage>,
     /// A stored agent to resume in place, under its own terminal id.
     pub resume_of: Option<PtyAgentRow>,
+}
+
+/// What a desktop's resuming launch takes over from a stopped agent it replaced.
+enum SupersededNudge {
+    MidTurn,
+    Background(Vec<AgentTask>),
 }
 
 /// The agent that asked for a PTY launch; the desktop's own launches have none.
@@ -337,12 +345,17 @@ impl TerminalService<'_> {
     }
 
     /// A launch resuming a conversation a stored agent holds replaces that agent, so two never
-    /// share it; `true` when the replaced one still owed its restart nudge, which the launch takes.
-    async fn supersede(&self, ws: &Workstream, engine_id: &str, session_id: &str) -> Result<bool> {
+    /// share it; returns any restart nudge the replaced agent still owed.
+    async fn supersede(
+        &self,
+        ws: &Workstream,
+        engine_id: &str,
+        session_id: &str,
+    ) -> Result<Option<SupersededNudge>> {
         let db = self.runtime.db.clone();
         let (ws_id, engine, sid) = (ws.id.clone(), engine_id.to_string(), session_id.to_string());
         let Some(row) = blocking(move || db.pty_agent_holding(&ws_id, &engine, &sid)).await? else {
-            return Ok(false);
+            return Ok(None);
         };
         let _resume = self
             .runtime
@@ -355,7 +368,12 @@ impl TerminalService<'_> {
             row.terminal_id
         );
         self.end_agent(&row.terminal_id).await?;
-        Ok(row.working && (!live || row.resumes > 0))
+        let owed = row.needs_restart_resume() && (!live || row.resumes > 0);
+        Ok(owed.then_some(if row.working {
+            SupersededNudge::MidTurn
+        } else {
+            SupersededNudge::Background(row.pending_tasks)
+        }))
     }
 
     pub async fn open_cli(&self, req: OpenCliTerminalRequest) -> Result<TerminalAttachment> {
@@ -435,11 +453,11 @@ impl TerminalService<'_> {
             return Err(CoreError::TerminalCommandEmpty);
         }
         let resume_of = req.resume_of;
-        let takes_nudge = match req.session.session_id.as_deref() {
+        let superseded_nudge = match req.session.session_id.as_deref() {
             Some(sid) if req.session.resume && resume_of.is_none() => {
                 self.supersede(&ws, &engine.id, sid).await?
             }
-            _ => false,
+            _ => None,
         };
         let mode = match &req.lineage {
             Some(lineage) => lineage.mode,
@@ -584,12 +602,53 @@ impl TerminalService<'_> {
         // Before the exit watcher starts, so a fast exit cannot leave the link behind.
         let spawned_by = req.lineage.as_ref().map(|l| l.parent.clone());
         let agent_spawned = req.lineage.is_some();
-        let nudge_owed = takes_nudge || resume_of.as_ref().is_some_and(|row| row.working);
+        let nudge_owed = superseded_nudge.is_some()
+            || resume_of
+                .as_ref()
+                .is_some_and(PtyAgentRow::needs_restart_resume);
+        let mut dead_task_ids: HashSet<String> = resume_of
+            .as_ref()
+            .into_iter()
+            .flat_map(|row| row.pending_tasks.iter().map(|t| t.id.clone()))
+            .collect();
+        let mut claude_tasks = None;
+        if session.resume {
+            if let Some(sid) = provider_session_id.clone() {
+                let engine_id = engine.id.clone();
+                let home = self.home();
+                let claude_dir = self.runtime.paths.claude_config_dir.clone();
+                let wt = ws.worktree_path.clone();
+                let (prior_agy_ids, prior_claude_tail) = blocking(move || {
+                    let agy_ids = if engine_id == ANTIGRAVITY_ENGINE {
+                        let path = antigravity::brain_transcript_path(&home, &sid);
+                        antigravity::open_task_ids_from_transcript(&path)
+                    } else {
+                        Vec::new()
+                    };
+                    let claude_tail = (engine_id == CLAUDE_ENGINE)
+                        .then(|| {
+                            claude_session_path(&claude_dir, Some(&wt), &sid)
+                                .map(|p| ClaudeTaskTail::from_existing(&p))
+                        })
+                        .flatten();
+                    Ok((agy_ids, claude_tail))
+                })
+                .await
+                .unwrap_or_default();
+                dead_task_ids.extend(prior_agy_ids);
+                claude_tasks = prior_claude_tail;
+            }
+        }
+        let (superseded_working, superseded_tasks) = match &superseded_nudge {
+            Some(SupersededNudge::MidTurn) => (true, Vec::new()),
+            Some(SupersededNudge::Background(tasks)) => (false, tasks.clone()),
+            None => (false, Vec::new()),
+        };
         let tracked = hooked || screen_read;
         let record = tracked.then(|| match resume_of {
-            Some(row) => PtyAgentRow {
+            Some(ref row) => PtyAgentRow {
                 launch: launch_settings,
-                ..row
+                ..row.clone()
             },
             None => PtyAgentRow {
                 terminal_id: terminal_id.clone(),
@@ -601,8 +660,12 @@ impl TerminalService<'_> {
                 mode: req.lineage.as_ref().map(|l| l.mode),
                 provider_session_id: provider_session_id.clone(),
                 title: None,
-                working: takes_nudge,
+                working: superseded_working,
                 resumes: 0,
+                last_reply: None,
+                last_reply_stale: false,
+                status: Default::default(),
+                pending_tasks: superseded_tasks,
             },
         });
         if let Some(lineage) = req.lineage {
@@ -610,19 +673,27 @@ impl TerminalService<'_> {
                 .agent_links
                 .link(&terminal_id, lineage.parent, lineage.depth);
         }
-        // Seed Antigravity's mode from the launch flags; live Shift+Tab changes arrive via statusLine.
-        let status = PtyAgentStatus {
-            permission_mode: screen_read.then(|| {
-                if launched_bypass {
-                    permission_mode_flag(PermissionMode::BypassPermissions).to_string()
-                } else {
-                    launched_permission_mode.unwrap_or_else(|| {
-                        permission_mode_flag(PermissionMode::Default).to_string()
-                    })
-                }
-            }),
-            ..Default::default()
-        };
+        // Seed status, title, and last_reply from a resumed row; fall back to launch flags for agy mode.
+        let mut status = resume_of
+            .as_ref()
+            .map(|row| PtyAgentStatus {
+                controllable: false,
+                ..row.status.clone()
+            })
+            .unwrap_or_default();
+        if status.permission_mode.is_none() && screen_read {
+            status.permission_mode = Some(if launched_bypass {
+                permission_mode_flag(PermissionMode::BypassPermissions).to_string()
+            } else {
+                launched_permission_mode
+                    .unwrap_or_else(|| permission_mode_flag(PermissionMode::Default).to_string())
+            });
+        }
+        let last_reply = resume_of.as_ref().and_then(|row| row.last_reply.clone());
+        let last_reply_stale = resume_of
+            .as_ref()
+            .is_some_and(|row| last_reply.is_some() && (row.last_reply_stale || row.working));
+        let title = resume_of.as_ref().and_then(|row| row.title.clone());
         self.runtime.pty_agents.register(PtyLaunchEntry {
             agent: PtyAgent {
                 terminal_id: terminal_id.clone(),
@@ -631,10 +702,11 @@ impl TerminalService<'_> {
                 state: PtyAgentState::Starting,
                 provider_session_id: provider_session_id.clone(),
                 activity: None,
-                last_reply: None,
+                last_reply,
+                last_reply_stale,
                 spawned_by,
                 hooked: hooked || screen_read,
-                title: None,
+                title,
                 status,
             },
             session: pty.clone(),
@@ -643,6 +715,8 @@ impl TerminalService<'_> {
             record,
             nudge_owed,
             mode_held: hooked,
+            dead_task_ids,
+            claude_tasks,
         });
         if screen_read {
             antigravity::watch(
@@ -652,12 +726,12 @@ impl TerminalService<'_> {
                 pty.clone(),
             );
         }
-        if takes_nudge {
-            spawn::send_first_prompt(
-                self.runtime.pty_agents.clone(),
-                &terminal_id,
-                resume::nudge_text(),
-            );
+        if let Some(nudge) = superseded_nudge {
+            let text = match nudge {
+                SupersededNudge::MidTurn => resume::nudge_text(),
+                SupersededNudge::Background(tasks) => resume::background_nudge_text(&tasks),
+            };
+            spawn::send_first_prompt(self.runtime.pty_agents.clone(), &terminal_id, text);
         }
         // After the spawn, so a launch that fails activates no plan.
         // An agent's spawn sends its own, once it has ruled out an unhooked TUI.
@@ -1250,15 +1324,22 @@ fn mint_codex_blocking(command: &str, worktree: &Path, path: &str) -> Option<Str
 }
 
 /// Only the worktree's own project key counts: `claude --resume` looks nowhere else.
-fn claude_session_exists(config_dir: &Path, worktree: Option<&str>, session_id: &str) -> bool {
+pub(crate) fn claude_session_path(
+    config_dir: &Path,
+    worktree: Option<&str>,
+    session_id: &str,
+) -> Option<PathBuf> {
     use crate::claude::memory::{canonical, project_key};
-    worktree.is_some_and(|worktree| {
-        config_dir
-            .join("projects")
-            .join(project_key(&canonical(Path::new(worktree))))
-            .join(format!("{session_id}.jsonl"))
-            .exists()
-    })
+    let worktree = worktree?;
+    let path = config_dir
+        .join("projects")
+        .join(project_key(&canonical(Path::new(worktree))))
+        .join(format!("{session_id}.jsonl"));
+    path.exists().then_some(path)
+}
+
+fn claude_session_exists(config_dir: &Path, worktree: Option<&str>, session_id: &str) -> bool {
+    claude_session_path(config_dir, worktree, session_id).is_some()
 }
 
 fn codex_rollout_exists(home: &Path, session_id: &str) -> bool {

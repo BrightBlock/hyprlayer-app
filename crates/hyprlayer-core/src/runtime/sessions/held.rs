@@ -5,6 +5,7 @@ use hyprlayer_models::session::ClientRef;
 
 use crate::agent::AgentDriver;
 use crate::runtime::agent_control::notice_author;
+use crate::runtime::agent_control::notices::is_stale_notice;
 use crate::runtime::HyprlayerRuntime;
 use crate::store::HeldMessage;
 
@@ -104,6 +105,14 @@ pub(crate) async fn send_notices(rt: &HyprlayerRuntime, session_id: &str) -> boo
         }
     };
     for notice in held.into_iter().filter(is_notice) {
+        if is_stale_notice(rt, &notice.text).await {
+            tracing::debug!(
+                "session {session_id}: dropping stale held notice {}",
+                notice.nonce
+            );
+            release(rt, session_id, &notice.nonce).await;
+            continue;
+        }
         if let Err(e) = rt.sessions().send_held(session_id, notice).await {
             tracing::warn!("session {session_id}: a held notice was not sent: {e}");
             return false;
@@ -224,6 +233,14 @@ async fn send_again(
     held: HeldMessage,
     refused: &str,
 ) {
+    if is_notice(&held) && is_stale_notice(rt, &held.text).await {
+        tracing::debug!(
+            "session {session_id}: dropping stale held notice {}",
+            held.nonce
+        );
+        release(rt, session_id, &held.nonce).await;
+        return;
+    }
     if !rt
         .session_registry
         .claim(session_id, driver, &held.nonce)

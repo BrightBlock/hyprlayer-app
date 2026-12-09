@@ -1,6 +1,7 @@
 //! Caller identity and the control-level policy for agents that call back into the runtime.
 
 pub mod antigravity;
+pub mod claude_tasks;
 pub(crate) mod codex_remote;
 mod commit_sandbox;
 mod commit_signing;
@@ -39,6 +40,7 @@ use crate::error::{CoreError, Result};
 use crate::settings::AgentControlSettings;
 pub use lead_sandbox::Unconfined;
 use pty_agents::PtySnapshot;
+pub use pty_agents::{truncate_last_reply, LAST_REPLY_BYTES};
 pub use tokens::{AgentIdentity, AgentTokens, TokenGuard};
 pub(crate) use wake::author as notice_author;
 
@@ -841,6 +843,56 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 #[cfg(test)]
 pub(super) async fn test_runtime(root: &std::path::Path) -> Arc<HyprlayerRuntime> {
     test_runtime_with_path(root, std::env::var_os("PATH")).await
+}
+
+/// A scratch runtime with an agent-control endpoint so claude launches hooked.
+#[cfg(test)]
+pub(super) async fn test_runtime_hooked(root: &std::path::Path) -> Arc<HyprlayerRuntime> {
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut process_env = std::collections::BTreeMap::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        process_env.insert(std::ffi::OsString::from("PATH"), path);
+    }
+    let environment = crate::env::RuntimeEnvironment {
+        home_dir: home.clone(),
+        process_cwd: home,
+        process_env,
+        env_overlay: Default::default(),
+    };
+    let paths = crate::env::RuntimePaths {
+        hyprlayer_config_file: root.join("hyprlayer-config.json"),
+        app_config_dir: root.join("app-config"),
+        app_data_dir: root.join("app-data"),
+        default_worktree_root: root.join("worktrees"),
+        default_repos_root: root.join("repos"),
+        opencode_config_file: root.join("opencode.json"),
+        opencode_auth_file: root.join("opencode-auth.json"),
+        opencode_data_dir: root.join("opencode-data"),
+        claude_config_dir: root.join("claude"),
+        claude_managed_settings_files: Vec::new(),
+        codex_home: root.join("codex"),
+        agent_roots: Vec::new(),
+        download_dir: root.join("downloads"),
+    };
+    let endpoint = AgentControlEndpoint {
+        ctl: root.join("fake-ctl"),
+        socket: root.join("hyprlayer.sock"),
+        plugin_dir: None,
+        runtime_dir: None,
+    };
+    let rt = HyprlayerRuntime::open(crate::runtime::RuntimeOptions {
+        environment,
+        paths,
+        agent_control: Some(endpoint),
+    })
+    .await
+    .unwrap();
+    rt.settings
+        .update(|s| s.agent_control.level = AgentControlLevel::Full)
+        .await
+        .unwrap();
+    rt
 }
 
 #[cfg(test)]
