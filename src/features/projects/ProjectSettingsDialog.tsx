@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   useBackendHealth,
@@ -11,11 +11,13 @@ import {
 import {
   Badge,
   Button,
+  cx,
   Dialog,
   ErrorNote,
   IconButton,
   PageError,
   PageSpinner,
+  RowSpine,
   Spinner,
   TextInput,
 } from "@/components/ui";
@@ -155,42 +157,41 @@ type Props = {
   onClose: () => void;
 };
 
-type NavItem = { id: string; label: string };
+type Section = "storage" | "lead" | "files" | "branches" | "scripts" | "health";
+type NavItem = { id: Section; label: string };
+
+const ROW =
+  "relative flex w-full items-center overflow-hidden rounded-control py-1.5 pl-4 pr-3 text-left text-body focus:outline-none";
+const IDLE =
+  "text-ink-2 hover:bg-edge/50 hover:text-ink focus-visible:bg-edge/50 focus-visible:text-ink";
 
 function SectionNav({
   items,
   current,
-  onJump,
+  onSelect,
 }: {
   items: NavItem[];
-  current: string;
-  onJump: (id: string) => void;
+  current: Section;
+  onSelect: (id: Section) => void;
 }) {
   return (
     <nav aria-label="Sections" className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-edge p-2">
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          aria-current={item.id === current ? "true" : undefined}
-          onClick={() => onJump(item.id)}
-          className={
-            "rounded-control px-2.5 py-1.5 text-left text-body hover:bg-edge/60 " +
-            (item.id === current ? "bg-edge/60 text-ink" : "text-ink-dim")
-          }
-        >
-          {item.label}
-        </button>
-      ))}
+      {items.map((item) => {
+        const selected = item.id === current;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            aria-current={selected ? "page" : undefined}
+            onClick={() => onSelect(item.id)}
+            className={cx(ROW, selected ? "bg-accent-soft font-semibold text-ink" : IDLE)}
+          >
+            {selected && <RowSpine />}
+            <span className="flex-1 truncate">{item.label}</span>
+          </button>
+        );
+      })}
     </nav>
-  );
-}
-
-function Anchor({ id, children }: { id: string; children: ReactNode }) {
-  return (
-    <div id={`project-settings-${id}`} data-section={id}>
-      {children}
-    </div>
   );
 }
 
@@ -198,7 +199,7 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
   const detail = useProjectDetail(projectPath);
   const health = useBackendHealth(projectPath);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [current, setCurrent] = useState("storage");
+  const [selected, setSelected] = useState<Section>("storage");
 
   const heading = detail.data
     ? `Project settings: ${detail.data.project.mappedName}`
@@ -208,40 +209,20 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
   const nav: NavItem[] = [
     { id: "storage", label: "Storage" },
     ...(gitBacked
-      ? [
+      ? ([
           { id: "lead", label: "Lead Engineer" },
           { id: "files", label: "Worktree files" },
           { id: "branches", label: "Branch types" },
-        ]
+        ] as const)
       : []),
     { id: "scripts", label: "Scripts" },
     { id: "health", label: "Backend health" },
   ];
-  const navKey = nav.map((n) => n.id).join();
+  const current = nav.some((n) => n.id === selected) ? selected : nav[0].id;
 
-  // The current section is the last one whose top has scrolled to the body's top edge.
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (!body) return;
-    const update = () => {
-      const edge = body.getBoundingClientRect().top + 24;
-      const sections = Array.from(body.querySelectorAll<HTMLElement>("[data-section]"));
-      const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 2;
-      const hit = atEnd
-        ? sections[sections.length - 1]
-        : sections.filter((el) => el.getBoundingClientRect().top <= edge).pop();
-      if (hit?.dataset.section) setCurrent(hit.dataset.section);
-    };
-    update();
-    body.addEventListener("scroll", update, { passive: true });
-    return () => body.removeEventListener("scroll", update);
-  }, [navKey, detail.isLoading]);
-
-  const jump = (id: string) => {
-    setCurrent(id);
-    document
-      .getElementById(`project-settings-${id}`)
-      ?.scrollIntoView({ block: "start", behavior: "smooth" });
+  const select = (id: Section) => {
+    setSelected(id);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
   };
 
   return (
@@ -271,11 +252,11 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
         <PageError error={detail.error} />
       ) : (
         <div className="flex min-h-0 flex-1">
-          <SectionNav items={nav} current={current} onJump={jump} />
+          <SectionNav items={nav} current={current} onSelect={select} />
           <div ref={bodyRef} className="min-w-0 flex-1 overflow-y-auto p-4">
             <div className="flex flex-col">
-              <Anchor id="storage">
-                <SettingsSection first>
+              {current === "storage" && (
+                <SettingsSection>
                   <SectionHeading>Storage</SectionHeading>
                   <div className="mt-2 text-body">
                     <div className="flex min-w-0 items-center gap-2">
@@ -301,31 +282,17 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
                     )}
                   </div>
                 </SettingsSection>
-              </Anchor>
-
-              {gitBacked && (
-                <Anchor id="lead">
-                  <LeadSection projectPath={projectPath} />
-                </Anchor>
               )}
 
-              {gitBacked && (
-                <Anchor id="files">
-                  <WorktreeFilesCard projectPath={projectPath} />
-                </Anchor>
-              )}
+              {current === "lead" && <LeadSection projectPath={projectPath} />}
 
-              {gitBacked && (
-                <Anchor id="branches">
-                  <BranchPrefixesCard projectPath={projectPath} />
-                </Anchor>
-              )}
+              {current === "files" && <WorktreeFilesCard projectPath={projectPath} />}
 
-              <Anchor id="scripts">
-                <ScriptsCard projectPath={projectPath} />
-              </Anchor>
+              {current === "branches" && <BranchPrefixesCard projectPath={projectPath} />}
 
-              <Anchor id="health">
+              {current === "scripts" && <ScriptsCard projectPath={projectPath} />}
+
+              {current === "health" && (
                 <SettingsSection>
                   <div className="flex items-center justify-between gap-3">
                     <SectionHeading>Backend health</SectionHeading>
@@ -339,8 +306,7 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
                     {health.isError && <ErrorNote error={health.error} />}
                   </div>
                 </SettingsSection>
-              </Anchor>
-              <div aria-hidden className="h-[40vh] shrink-0" />
+              )}
             </div>
           </div>
         </div>

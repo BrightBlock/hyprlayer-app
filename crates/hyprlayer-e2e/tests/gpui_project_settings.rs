@@ -52,6 +52,43 @@ fn fill(shell: &mut Shell, id: &str, text: &str) -> bool {
     clicked
 }
 
+/// The section list's entries, each with the section the body shows for it.
+const PAGES: [(&str, &str); 6] = [
+    ("storage", "psettings-storage"),
+    ("lead", "psettings-lead"),
+    ("files", "psettings-files"),
+    ("branches", "psettings-branch-types"),
+    ("scripts", "psettings-scripts"),
+    ("health", "psettings-health"),
+];
+
+fn page_section(page: &str) -> &'static str {
+    PAGES
+        .iter()
+        .find(|(id, _)| *id == page)
+        .map(|(_, section)| *section)
+        .expect("a section list entry")
+}
+
+/// Clicks `page` in the section list and waits until the body shows that section.
+fn show(shell: &mut Shell, page: &str) -> bool {
+    let clicked = shell.click(&format!("psettings-nav:{page}"));
+    let section = page_section(page);
+    let (shown, _) = shell.wait(SETTLE, |d| {
+        ps(d)["section"] == json!(page) && painted(d, section)
+    });
+    clicked && shown
+}
+
+/// The sections the body paints, in list order.
+fn painted_sections(d: &Value) -> Vec<&'static str> {
+    PAGES
+        .iter()
+        .filter(|(_, section)| painted(d, section))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
 fn open(shell: &mut Shell, path: &str) {
     let path = path.to_string();
     shell.nav(move |n, window, cx| n.project_settings(&path, window, cx));
@@ -161,22 +198,19 @@ fn gpui_project_settings() {
     let sections = ["detail", "files", "types", "scripts", "health"];
     let (loaded, d) = shell.wait(SETTLE, |d| sections.iter().all(|s| ready(d, s)));
     j.guard(
-        "every section loads under the project's name, and each one paints",
+        "every section loads under the project's name, and the body opens on Storage alone",
         loaded
             && ps(&d)["title"] == json!("Project settings: demo")
             && ps(&d)["subtitle"] == json!(project)
             && ps(&d)["detail"]["gitBacked"] == json!(true)
-            && [
-                "psettings-storage",
-                "psettings-files",
-                "psettings-branch-types",
-                "psettings-scripts",
-                "psettings-health",
-                "psettings-run-checks",
-            ]
-            .iter()
-            .all(|id| painted(&d, id)),
+            && ps(&d)["section"] == json!("storage")
+            && painted_sections(&d) == ["storage"]
+            && PAGES
+                .iter()
+                .all(|(id, _)| painted(&d, &format!("psettings-nav:{id}"))),
         json!({
+            "section": ps(&d)["section"],
+            "painted": painted_sections(&d),
             "title": ps(&d)["title"],
             "states": sections.iter().map(|s| (s.to_string(), ps(&d)[s]["state"].clone())).collect::<serde_json::Map<_, _>>(),
             "storage": ps(&d)["detail"]["storage"],
@@ -186,9 +220,43 @@ fn gpui_project_settings() {
         }),
     );
 
+    j.step("selecting a section in the list shows only that section");
+    let selected: Vec<Value> = PAGES
+        .iter()
+        .rev()
+        .map(|(id, _)| {
+            let shown = show(&mut shell, id);
+            let d = shell.dump();
+            json!({
+                "page": id,
+                "shown": shown,
+                "section": ps(&d)["section"],
+                "painted": painted_sections(&d),
+            })
+        })
+        .collect();
+    let health_checks_painted = {
+        show(&mut shell, "health");
+        let (painted_checks, _) = shell.wait(SETTLE, |d| {
+            painted(d, "psettings-run-checks") && painted(d, "psettings-health:thoughts.symlinks")
+        });
+        painted_checks
+    };
+    j.guard(
+        "each entry selects its section, and the body paints that one and no other",
+        selected.iter().all(|s| {
+            s["shown"] == json!(true)
+                && s["section"] == s["page"]
+                && s["painted"] == json!([s["page"]])
+        }) && health_checks_painted,
+        json!({ "selected": selected }),
+    );
+
     j.step(
         "the Lead section sets the project's harness and Remote Control on the dock's own state",
     );
+    let lead_shown = show(&mut shell, "lead");
+    let d = shell.dump();
     let leads = |io: &Io, client: &RpcClient, path: &str| {
         io.handle()
             .block_on(client.list_leads())
@@ -196,7 +264,8 @@ fn gpui_project_settings() {
             .into_iter()
             .find(|l| l.project_path == path)
     };
-    let lead_painted = painted(&d, "psettings-lead:harness:default")
+    let lead_painted = lead_shown
+        && painted(&d, "psettings-lead:harness:default")
         && painted(&d, "psettings-lead:remote")
         && painted(&d, "psettings-lead:open-rules");
     shell.click("psettings-lead:harness:codex");
@@ -266,6 +335,7 @@ fn gpui_project_settings() {
     );
 
     j.step("a pattern added with Enter, one with the button, and one removed");
+    let files_shown = show(&mut shell, "files");
     fill(&mut shell, "psettings-pattern-input", ".env");
     shell.key("enter");
     let (first, d1) = shell.wait(SETTLE, |d| {
@@ -284,7 +354,8 @@ fn gpui_project_settings() {
     let stored = files(&io, &client, &project);
     j.guard(
         "the input empties after each add, and the server keeps only certs/",
-        first
+        files_shown
+            && first
             && second
             && removed
             && ps(&d1)["files"]["draft"] == json!("")
@@ -293,6 +364,7 @@ fn gpui_project_settings() {
     );
 
     j.step("a repo branch type added, then its prefix edited and committed with Enter");
+    let types_shown = show(&mut shell, "branches");
     shell.click("psettings-types:add");
     let (adding, _) = shell.wait(SETTLE, |d| painted(d, "psettings-types:new:label"));
     fill(&mut shell, "psettings-types:new:label", "Bug fix");
@@ -310,7 +382,8 @@ fn gpui_project_settings() {
     let stored = repo_types(&io, &client, &project);
     j.guard(
         "the server stores the trimmed, lowercased type and reports the repo as its source",
-        adding
+        types_shown
+            && adding
             && saved
             && stored.len() == 1
             && stored[0].prefix == "fix/"
@@ -367,6 +440,7 @@ fn gpui_project_settings() {
     shell.wait(SETTLE, |d| ready(d, "scripts"));
 
     j.step("a script typed autosaves after the pause");
+    let scripts_shown = show(&mut shell, "scripts");
     fill(&mut shell, "psettings-script:setup", SETUP);
     let (autosaved, d) = shell.wait(SETTLE, |d| {
         ps(d)["scripts"]["saved"]["setup"] == json!(SETUP)
@@ -375,7 +449,7 @@ fn gpui_project_settings() {
     let stored = scripts(&io, &client, &project);
     j.guard(
         "the debounce sends it and the header reads Saved",
-        autosaved && stored.setup == SETUP,
+        scripts_shown && autosaved && stored.setup == SETUP,
         json!({ "setup": stored.setup, "status": ps(&d)["scripts"]["status"] }),
     );
 
@@ -473,14 +547,12 @@ fn gpui_project_settings() {
         ready(d, "health") && ps(d)["health"]["checking"] == json!(false)
     });
     let runs = ps(&d)["health"]["runs"].as_u64().unwrap_or(0);
+    let health_shown = show(&mut shell, "health");
     shell.click("psettings-run-checks");
-    let (rechecked, _) = shell.wait(SETTLE, |d| {
+    let (rechecked, d) = shell.wait(SETTLE, |d| {
         ps(d)["health"]["runs"].as_u64() == Some(runs + 1)
             && ps(d)["health"]["checking"] == json!(false)
-    });
-    shell.click("psettings-nav:health");
-    let (jumped, d) = shell.wait(SETTLE, |d| {
-        ps(d)["section"] == json!("health") && painted(d, "psettings-health:thoughts.symlinks")
+            && painted(d, "psettings-health:thoughts.symlinks")
     });
     let checks: Vec<String> = ps(&d)["health"]["checks"]
         .as_array()
@@ -489,10 +561,10 @@ fn gpui_project_settings() {
         .filter_map(|c| c["id"].as_str().map(str::to_string))
         .collect();
     j.guard(
-        "the button runs the checks once more, and the section list brings each result into view",
+        "the button runs the checks once more, and each result paints",
         healthy
+            && health_shown
             && rechecked
-            && jumped
             && !checks.is_empty()
             && checks
                 .iter()
@@ -501,6 +573,7 @@ fn gpui_project_settings() {
     );
 
     j.step("a save the server refuses shows a dismissable error and keeps the list");
+    let files_shown = show(&mut shell, "files");
     let unblock_save = block_save(Path::new(&project));
     fill(&mut shell, "psettings-pattern-input", "secrets.json");
     shell.key("enter");
@@ -517,11 +590,17 @@ fn gpui_project_settings() {
     unblock_save();
     j.guard(
         "the blocked write fails; the note shows, then dismisses",
-        failed && noted && dismissed && stored == ["certs/"] && patterns == json!(["certs/"]),
+        files_shown
+            && failed
+            && noted
+            && dismissed
+            && stored == ["certs/"]
+            && patterns == json!(["certs/"]),
         json!({ "stored": stored, "patterns": patterns }),
     );
 
     j.step("a branch type committed unchanged is saved again, as Tauri's editor does");
+    let types_shown = show(&mut shell, "branches");
     let unblock_save = block_save(Path::new(&project));
     shell.click("psettings-types:0:edit");
     let (editing, _) = shell.wait(SETTLE, |d| painted(d, "psettings-types:0:prefix"));
@@ -536,12 +615,13 @@ fn gpui_project_settings() {
     unblock_save();
     j.guard(
         "Enter on an unchanged row sends the list, so the blocked write fails",
-        editing && sent && closed_row,
+        types_shown && editing && sent && closed_row,
         json!({ "sent": sent, "rowClosed": closed_row }),
     );
 
     j.step("a refused script save shows its note, not Saving…, and close sends the edit again");
     const KEPT: &str = "echo kept";
+    let scripts_shown = show(&mut shell, "scripts");
     let unblock_save = block_save(Path::new(&project));
     fill(&mut shell, "psettings-script:run", KEPT);
     let (refused, d) = shell.wait(SETTLE, |d| ps(d)["scripts"]["saveError"].is_string());
@@ -560,7 +640,13 @@ fn gpui_project_settings() {
     };
     j.guard(
         "the note replaces the status, the draft stays armed, and the server gets it on close",
-        refused && noted && status.is_null() && rearmed && closed && kept.run == KEPT,
+        scripts_shown
+            && refused
+            && noted
+            && status.is_null()
+            && rearmed
+            && closed
+            && kept.run == KEPT,
         json!({ "status": status, "rearmed": rearmed, "run": kept.run }),
     );
 
@@ -590,18 +676,24 @@ fn gpui_project_settings() {
     let (folder, d) = shell.wait(SETTLE, |d| {
         ready(d, "detail") && ready(d, "scripts") && ready(d, "health")
     });
+    let listed: Vec<&str> = PAGES
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| painted(&d, &format!("psettings-nav:{id}")))
+        .collect();
+    let scripts_shown = show(&mut shell, "scripts");
     j.guard(
-        "no worktree files or branch types, the local folder badge and the not-a-repository note",
+        "no Lead, worktree files or branch types in the list, the local folder badge and the not-a-repository note",
         folder
             && ps(&d)["detail"]["gitBacked"] == json!(false)
             && ps(&d)["files"].is_null()
             && ps(&d)["types"].is_null()
-            && !painted(&d, "psettings-files")
-            && !painted(&d, "psettings-branch-types")
+            && listed == ["storage", "scripts", "health"]
             && painted(&d, "psettings-folder-note")
-            && painted(&d, "psettings-scripts")
+            && scripts_shown
             && ps(&d)["detail"]["storage"] == json!("local folder"),
         json!({
+            "listed": listed,
             "storage": ps(&d)["detail"]["storage"],
             "health": ps(&d)["health"]["checks"].as_array().map(|c| c.iter().map(|c| json!([c["id"], c["status"]])).collect::<Vec<_>>()),
         }),

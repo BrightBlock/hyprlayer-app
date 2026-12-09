@@ -1,4 +1,4 @@
-//! `ProjectSettingsDialog`'s markup: the seamed header, then one `SettingsSection` per card.
+//! `ProjectSettingsDialog`'s markup: the seamed header, the section list, and the selected section.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -21,6 +21,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::{script, ProjectSettings};
 use crate::error::UiError;
 use crate::features::lead::harness::parse_lead_harness;
+use crate::features::library::spine;
 use crate::features::settings::branch_types::{icon_button, row_button};
 use crate::features::settings::ui::{self, Tone};
 
@@ -107,22 +108,11 @@ fn section_heading(text: &str, cx: &App) -> Div {
         .child(text.to_uppercase())
 }
 
-/// `SettingsSection`: the first sits flush, the rest under a full-width rule.
-fn section(id: &str, first: bool, cx: &App) -> Div {
+/// `SettingsSection`, alone in the body.
+fn section(id: &str) -> Div {
     tracked(
         id.to_string(),
-        div()
-            .relative()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .px(zpx(16.0))
-            .when(!first, |el| {
-                el.mt(zpx(20.0))
-                    .pt(zpx(20.0))
-                    .border_t_1()
-                    .border_color(tokens(cx).edge.opacity(0.6))
-            }),
+        div().relative().flex_none().flex().flex_col().px(zpx(16.0)),
     )
 }
 
@@ -178,23 +168,48 @@ fn pill(label: &str, glyph: Option<Key>, tone: Tone, cx: &App) -> Div {
         .child(label.to_string())
 }
 
-/// One entry of the section list, in the order the body stacks them.
-pub(super) struct Entry {
-    pub id: &'static str,
-    pub label: &'static str,
+/// One entry of the section list, and the one section the body shows when it is selected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Page {
+    #[default]
+    Storage,
+    Lead,
+    Files,
+    Branches,
+    Scripts,
+    Health,
 }
 
-pub(super) fn sections(git: bool) -> Vec<Entry> {
-    let entry = |id, label| Entry { id, label };
-    [entry("storage", "Storage")]
+impl Page {
+    pub fn id(self) -> &'static str {
+        match self {
+            Page::Storage => "storage",
+            Page::Lead => "lead",
+            Page::Files => "files",
+            Page::Branches => "branches",
+            Page::Scripts => "scripts",
+            Page::Health => "health",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Page::Storage => "Storage",
+            Page::Lead => "Lead Engineer",
+            Page::Files => "Worktree files",
+            Page::Branches => "Branch types",
+            Page::Scripts => "Scripts",
+            Page::Health => "Backend health",
+        }
+    }
+}
+
+pub(super) fn pages(git: bool) -> Vec<Page> {
+    let git_only = [Page::Lead, Page::Files, Page::Branches];
+    [Page::Storage]
         .into_iter()
-        .chain(git.then(|| entry("lead", "Lead Engineer")))
-        .chain(git.then(|| entry("files", "Worktree files")))
-        .chain(git.then(|| entry("branches", "Branch types")))
-        .chain([
-            entry("scripts", "Scripts"),
-            entry("health", "Backend health"),
-        ])
+        .chain(git_only.into_iter().filter(|_| git))
+        .chain([Page::Scripts, Page::Health])
         .collect()
 }
 
@@ -251,10 +266,10 @@ impl ProjectSettings {
             ))
     }
 
+    /// Settings' nav rows: the selected one carries the spine on the accent wash.
     fn render_nav(&self, cx: &App) -> Div {
         let t = tokens(cx);
-        let entries = sections(self.is_git_backed());
-        let current = self.current_section();
+        let current = self.current_page();
         div()
             .flex_none()
             .flex()
@@ -264,32 +279,36 @@ impl ProjectSettings {
             .p(zpx(8.0))
             .border_r_1()
             .border_color(t.edge)
-            .children(entries.iter().enumerate().map(|(i, entry)| {
-                let key: SharedString = format!("psettings-nav:{}", entry.id).into();
-                let on = i == current.min(entries.len() - 1);
+            .children(pages(self.is_git_backed()).into_iter().map(|page| {
+                let key: SharedString = format!("psettings-nav:{}", page.id()).into();
+                let selected = page == current;
                 tracked(
                     key.clone(),
                     div()
                         .id(ElementId::Name(key))
-                        .px(zpx(10.0))
+                        .relative()
+                        .overflow_hidden()
+                        .pl(zpx(16.0))
+                        .pr(zpx(12.0))
                         .py(zpx(6.0))
-                        .rounded(zpx(3.0))
+                        .rounded(zpx(4.0))
                         .typed(Type::Body)
                         .cursor_pointer()
-                        .when(on, |el| el.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                        .when(!on, |el| {
-                            el.text_color(t.ink_dim)
-                                .hover(move |s| s.bg(t.edge.opacity(0.6)))
+                        .when(selected, |el| {
+                            el.child(spine(t))
+                                .bg(t.accent_soft)
+                                .text_color(t.ink)
+                                .font_weight(FontWeight::SEMIBOLD)
                         })
-                        .child(entry.label)
+                        .when(!selected, |el| {
+                            el.text_color(t.ink_2)
+                                .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
+                        })
+                        .child(page.label())
                         .on_click({
                             let this = self.this.clone();
-                            move |_, _, cx| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.picked = Some(i);
-                                    this.body.scroll_to_item(i);
-                                    cx.notify();
-                                });
+                            move |_, window, cx| {
+                                let _ = this.update(cx, |this, cx| this.select(page, window, cx));
                             }
                         }),
                 )
@@ -358,7 +377,7 @@ impl ProjectSettings {
                 .text_color(t.ink_dim)
                 .child(text)
         };
-        section("psettings-lead", false, cx)
+        section("psettings-lead")
             .child(section_heading("Lead Engineer", cx))
             .child(card_copy("Default follows Settings › Lead Engineer.", cx))
             .children(self.lead.save.error().map(|e| {
@@ -427,7 +446,7 @@ impl ProjectSettings {
             .profile
             .as_ref()
             .filter(|_| detail.storage.is_some());
-        section("psettings-storage", true, cx)
+        section("psettings-storage")
             .child(section_heading("Storage", cx))
             .child(
                 div()
@@ -498,7 +517,7 @@ impl ProjectSettings {
                 ))
         });
         Some(
-            section("psettings-files", false, cx)
+            section("psettings-files")
                 .child(section_heading("Files copied into new worktrees", cx))
                 .child(card_copy("Glob patterns supported.", cx))
                 .when(matches!(files.list, super::Load::Loading), |el| {
@@ -565,7 +584,7 @@ impl ProjectSettings {
     fn render_types(&self, cx: &App) -> Option<Div> {
         let types = self.types.as_ref()?;
         Some(
-            section("psettings-branch-types", false, cx)
+            section("psettings-branch-types")
                 .when(matches!(types.read, super::Load::Loading), |el| {
                     el.child(spinner(Size::Md, cx))
                 })
@@ -712,7 +731,7 @@ impl ProjectSettings {
                 ..Default::default()
             },
         )]);
-        section("psettings-scripts", false, cx)
+        section("psettings-scripts")
             .child(
                 div()
                     .flex()
@@ -819,7 +838,7 @@ impl ProjectSettings {
                     .collect()
             })
             .unwrap_or_default();
-        section("psettings-health", false, cx)
+        section("psettings-health")
             .child(
                 div()
                     .flex()
@@ -868,12 +887,26 @@ impl ProjectSettings {
         }
     }
 
-    /// The section list beside the scrolling body; each section is one child of the scroller,
-    /// so `scroll_to_item` and `top_item` count sections.
+    fn render_page(
+        &self,
+        page: Page,
+        detail: &ProjectInspection,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Div> {
+        match page {
+            Page::Storage => Some(self.render_storage(detail, cx)),
+            Page::Lead => Some(self.render_lead(cx)),
+            Page::Files => self.render_files(window, cx),
+            Page::Branches => self.render_types(cx),
+            Page::Scripts => Some(self.render_scripts(cx)),
+            Page::Health => Some(self.render_health(cx)),
+        }
+    }
+
+    /// The section list beside the body, which shows only the selected section.
     pub(super) fn render_split(&self, window: &Window, cx: &App) -> Option<Div> {
         let detail = self.detail.ready()?;
-        let git = detail.project.source.is_git();
-        let this = self.this.clone();
         Some(
             div()
                 .flex()
@@ -890,20 +923,8 @@ impl ProjectSettings {
                         .flex_col()
                         .overflow_y_scroll()
                         .track_scroll(&self.body)
-                        .on_scroll(move |_, _, cx| {
-                            let _ = this.update(cx, |this, cx| {
-                                this.picked = None;
-                                cx.notify();
-                            });
-                        })
                         .py(zpx(16.0))
-                        .child(self.render_storage(detail, cx))
-                        .children(git.then(|| self.render_lead(cx)))
-                        .children(self.render_files(window, cx))
-                        .children(self.render_types(cx))
-                        .child(self.render_scripts(cx))
-                        .child(self.render_health(cx))
-                        .child(div().flex_none().h(zpx(320.0))),
+                        .children(self.render_page(self.current_page(), detail, window, cx)),
                 ),
         )
     }
