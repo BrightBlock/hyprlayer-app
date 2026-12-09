@@ -272,7 +272,7 @@ impl Navigation {
         let (home, home_title) = match multiplexed {
             true => (
                 Key::Multiplexer,
-                "Home · Multiplexer mode on (Settings → Advanced)",
+                "Home · Multiplexer mode on (Settings → CLI agents)",
             ),
             false => (Key::Home, "Home"),
         };
