@@ -386,6 +386,7 @@ impl TerminalView {
         self.terminal.as_deref()
     }
 
+    /// The PTY's exit, once it ended: its code, if it reported one.
     pub fn exited(&self) -> Option<Option<i32>> {
         self.exited
     }

@@ -72,6 +72,7 @@ struct Batch {
 }
 
 impl TerminalView {
+    /// `restartRef`: ends the agent's PTY, then launches it again with `launch`.
     pub fn relaunch(&mut self, launch: PtyLaunchSession, cx: &mut Context<Self>) {
         if !matches!(self.kind, Kind::Agent { .. }) {
             return;
