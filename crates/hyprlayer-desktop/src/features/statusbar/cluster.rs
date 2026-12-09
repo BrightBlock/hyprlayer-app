@@ -946,6 +946,10 @@ impl Navigation {
                 })
                 .child(usage_meter("ctx", percent, t)),
         );
+        let pop = self.menu(Menu::Context, "status:ctx", trigger, None, cx);
+        if self.controls.open != Some(Menu::Context) {
+            return pop.into_any_element();
+        }
         let used = usage.used();
         let line = move |label: &'static str, value: String| {
             div()
@@ -954,8 +958,7 @@ impl Navigation {
                 .child(div().text_color(t.ink_dim).child(label))
                 .child(div().text_color(t.ink).child(value))
         };
-        self.menu(Menu::Context, "status:ctx", trigger, None, cx)
-            .content(move |_, _, cx| {
+        pop.content(move |_, _, cx| {
                 tracked(
                     "status:ctx:popover",
                     popover::panel(cx)
@@ -1042,16 +1045,21 @@ impl Navigation {
         if !enabled {
             return trigger.into_any_element();
         }
-        let panel = self.menu_panel(Menu::Permission, "status:permission", c, tab, cx);
-        self.menu(
-            Menu::Permission,
-            "status:permission",
-            trigger,
-            Some(&panel.focus),
-            cx,
-        )
-        .min_w(zpx(176.))
-        .content(move |_, _, cx| panel.render(None, cx))
+        let panel = (self.controls.open == Some(Menu::Permission))
+            .then(|| self.menu_panel(Menu::Permission, "status:permission", c, tab, cx));
+        let pop = self
+            .menu(
+                Menu::Permission,
+                "status:permission",
+                trigger,
+                panel.as_ref().map(|p| &p.focus),
+                cx,
+            )
+            .min_w(zpx(176.));
+        match panel {
+            Some(panel) => pop.content(move |_, _, cx| panel.render(None, cx)),
+            None => pop,
+        }
         .into_any_element()
     }
 
@@ -1086,16 +1094,27 @@ impl Navigation {
         if !c.interactive {
             return trigger.into_any_element();
         }
-        let panel = self.menu_panel(Menu::Model, "status:model", c, tab, cx);
-        self.menu(Menu::Model, "status:model", trigger, Some(&panel.focus), cx)
+        let panel = (self.controls.open == Some(Menu::Model))
+            .then(|| self.menu_panel(Menu::Model, "status:model", c, tab, cx));
+        let pop = self
+            .menu(
+                Menu::Model,
+                "status:model",
+                trigger,
+                panel.as_ref().map(|p| &p.focus),
+                cx,
+            )
             .trigger_style(shrinks())
             .min_w(zpx(176.))
-            .max_w(zpx(352.))
+            .max_w(zpx(352.));
+        match panel {
             // `max-h-[60vh]` on the panel's border box, which scrolls whole.
-            .content(move |_, window, cx| {
+            Some(panel) => pop.content(move |_, window, cx| {
                 panel.render(Some(window.viewport_size().height * 0.6), cx)
-            })
-            .into_any_element()
+            }),
+            None => pop,
+        }
+        .into_any_element()
     }
 
     fn effort_picker(
@@ -1132,16 +1151,21 @@ impl Navigation {
         if !c.interactive {
             return trigger.into_any_element();
         }
-        let panel = self.menu_panel(Menu::Effort, "status:effort", c, tab, cx);
-        self.menu(
-            Menu::Effort,
-            "status:effort",
-            trigger,
-            Some(&panel.focus),
-            cx,
-        )
-        .min_w(zpx(160.))
-        .content(move |_, _, cx| panel.render(None, cx))
+        let panel = (self.controls.open == Some(Menu::Effort))
+            .then(|| self.menu_panel(Menu::Effort, "status:effort", c, tab, cx));
+        let pop = self
+            .menu(
+                Menu::Effort,
+                "status:effort",
+                trigger,
+                panel.as_ref().map(|p| &p.focus),
+                cx,
+            )
+            .min_w(zpx(160.));
+        match panel {
+            Some(panel) => pop.content(move |_, _, cx| panel.render(None, cx)),
+            None => pop,
+        }
         .into_any_element()
     }
 
