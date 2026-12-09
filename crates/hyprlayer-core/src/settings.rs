@@ -247,7 +247,7 @@ impl AgentControlSettings {
 impl Default for AgentControlSettings {
     fn default() -> Self {
         Self {
-            level: AgentControlLevel::Read,
+            level: AgentControlLevel::Full,
             max_depth: 2,
             max_live_children: 4,
             max_agent_hops: 6,

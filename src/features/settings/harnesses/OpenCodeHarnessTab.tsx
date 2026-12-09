@@ -32,6 +32,7 @@ import { Icon } from "@/components/Icon";
 import { BinaryCard } from "@/features/settings/BinaryCard";
 import { ProviderPickerModal } from "./ProviderPickerModal";
 import { ModelPickerModal } from "./ModelPickerModal";
+import { CommitShipCard, type CommitShipPlacement } from "./CommitShipCard";
 import { OpenCodeSignInDialog } from "./OpenCodeSignInDialog";
 
 const DOCS_URL = "https://opencode.ai/docs";
@@ -39,9 +40,11 @@ const DOCS_URL = "https://opencode.ai/docs";
 export function OpenCodeHarnessTab({
   settings,
   status,
+  commitShip,
 }: {
   settings: AppSettings;
   status?: BinaryStatus;
+  commitShip: CommitShipPlacement;
 }) {
   const catalog = useOpencodeCatalog();
   const auth = useOpencodeAuth();
@@ -259,37 +262,35 @@ export function OpenCodeHarnessTab({
                   </div>
                 }
               />
-              <SettingRow
-                title="Commit & Ship model"
-                control={
-                  <div className="w-56">
-                    <DropdownSelect
-                      aria-label="OpenCode Commit and Ship model"
-                      value={opencode.commitModel ?? ""}
-                      onChange={(v) =>
-                        save.mutate({
-                          ...settings,
-                          providers: {
-                            ...(settings.providers ?? {}),
-                            opencode: { ...opencode, commitModel: v || null },
-                          },
-                        })
-                      }
-                      options={[
-                        { value: "", label: "OpenCode default" },
-                        ...selectedModels.map((id) => ({
-                          value: id,
-                          label: modelName.get(id) ?? id,
-                        })),
-                      ]}
-                    />
-                  </div>
-                }
-              />
             </div>
           </>
         )}
       </Card>
+
+      <CommitShipCard placement={commitShip} title="Model">
+        <div className="w-56">
+          <DropdownSelect
+            aria-label="OpenCode Commit and Ship model"
+            value={opencode.commitModel ?? ""}
+            onChange={(v) =>
+              save.mutate({
+                ...settings,
+                providers: {
+                  ...(settings.providers ?? {}),
+                  opencode: { ...opencode, commitModel: v || null },
+                },
+              })
+            }
+            options={[
+              { value: "", label: "OpenCode default" },
+              ...selectedModels.map((id) => ({
+                value: id,
+                label: modelName.get(id) ?? id,
+              })),
+            ]}
+          />
+        </div>
+      </CommitShipCard>
 
       {installed && <AdvancedCard status={status} installed={installed} />}
 

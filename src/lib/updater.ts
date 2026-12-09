@@ -267,7 +267,7 @@ export function showUpdateToast(): void {
         ? { label: "Restart to update", busyLabel: "Updating…", onClick: () => install() }
         : undefined,
       onDismiss: dismissUpdate,
-      link: entry ? { label: "What’s new", onClick: () => openSettings("general") } : undefined,
+      link: entry ? { label: "What’s new", onClick: () => openSettings("about") } : undefined,
     },
   );
 }

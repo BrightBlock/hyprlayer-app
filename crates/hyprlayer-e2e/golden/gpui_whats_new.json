@@ -77,7 +77,7 @@
           "evidence": {
             "seenVersion": "0.0.1"
           },
-          "guard": "General leaves the notes to the open card, and the visit doesn't count them as seen",
+          "guard": "About leaves the notes to the open card, and the visit doesn't count them as seen",
           "ok": true
         },
         {
@@ -88,7 +88,7 @@
           "ok": true
         }
       ],
-      "step": "Settings › General leaves this version's notes to an open card"
+      "step": "Settings › About leaves this version's notes to an open card"
     },
     {
       "guards": [
@@ -96,7 +96,7 @@
           "evidence": {
             "seenVersion": "1.4.0-rc.1"
           },
-          "guard": "the card closes, and with more notes than it shows, General lists them all",
+          "guard": "the card closes, and with more notes than it shows, About lists them all",
           "ok": true
         },
         {
@@ -107,7 +107,7 @@
           "ok": true
         }
       ],
-      "step": "See all changes lists every note in General, for that visit"
+      "step": "See all changes lists every note in About, for that visit"
     },
     {
       "guards": [

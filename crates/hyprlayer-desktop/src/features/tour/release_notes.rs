@@ -129,7 +129,7 @@ impl ReleaseNotesStore {
         self.open.is_some() || self.dismissed
     }
 
-    /// Settings › General shows `entry` while it is unseen or revealed.
+    /// Settings › About shows `entry` while it is unseen or revealed.
     pub fn in_settings(&self, entry: &ReleaseNotes) -> bool {
         self.reveal.as_deref() == Some(entry.version.as_str())
             || self

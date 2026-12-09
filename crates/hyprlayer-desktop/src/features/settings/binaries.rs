@@ -22,19 +22,13 @@ use crate::error::UiError;
 
 fn description(kind: BinaryKind) -> &'static str {
     match kind {
-        BinaryKind::Hyprlayer => "Manages thoughts storage, agent skills, and project mappings.",
-        BinaryKind::Claude => {
-            "Runs the AI agent sessions for research, planning, and implementation."
-        }
-        BinaryKind::OpenCode => {
-            "Optional. The OpenCode harness for agent sessions across many providers."
-        }
-        BinaryKind::Codex => "Optional. The Codex harness for agent sessions on OpenAI models.",
-        BinaryKind::Ollama => {
-            "Optional. Local Ollama server for running local models (a remote host works too)."
-        }
-        BinaryKind::Git => "Required for worktrees, commits, and thoughts syncing.",
-        BinaryKind::Gh => "Optional. Used to create and track pull requests.",
+        BinaryKind::Hyprlayer => "Thoughts, agent skills and project mappings.",
+        BinaryKind::Claude => "The Claude Code harness.",
+        BinaryKind::OpenCode => "Optional: the OpenCode harness.",
+        BinaryKind::Codex => "Optional: the Codex harness.",
+        BinaryKind::Ollama => "Optional: runs local models.",
+        BinaryKind::Git => "Worktrees, commits and thoughts sync.",
+        BinaryKind::Gh => "Optional: opens and tracks pull requests.",
     }
 }
 
@@ -356,13 +350,17 @@ impl Render for Binaries {
             )
             .child(
                 ui::card_desc(
-                    "The app searches your shell PATH plus common install locations. Set an explicit path if a tool isn't found.",
+                    "Hyprlayer finds these on your PATH. Locate one to override it.",
                     cx,
                 )
                 .mt(zpx(4.0)),
             )
             .when_some(self.error.as_ref(), |el, e| {
-                el.child(div().mt(zpx(12.0)).child(ui::note(e.message.clone(), true, cx)))
+                el.child(
+                    div()
+                        .mt(zpx(12.0))
+                        .child(ui::note(e.message.clone(), true, cx)),
+                )
             })
             .child(
                 div()

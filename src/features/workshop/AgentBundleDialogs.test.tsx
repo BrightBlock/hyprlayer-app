@@ -103,6 +103,6 @@ describe("AgentUpdateFailed", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Open AI settings" }));
     expect(onClose).toHaveBeenCalled();
-    expect(b.navigate).toHaveBeenCalledWith({ to: "/settings", search: { section: "general" } });
+    expect(b.navigate).toHaveBeenCalledWith({ to: "/settings", search: { section: "about" } });
   });
 });

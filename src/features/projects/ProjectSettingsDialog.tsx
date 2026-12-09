@@ -11,11 +11,13 @@ import {
 import {
   Badge,
   Button,
+  cx,
   Dialog,
   ErrorNote,
   IconButton,
   PageError,
   PageSpinner,
+  RowSpine,
   Spinner,
   TextInput,
 } from "@/components/ui";
@@ -23,6 +25,7 @@ import { BranchPrefixEditor } from "@/components/BranchPrefixEditor";
 import { Icon } from "@/components/Icon";
 import type { CheckStatus, HealthCheck } from "@/lib/bindings";
 import { isGitProject } from "@/lib/domain/projects";
+import { LeadSection } from "./LeadSection";
 import { ScriptsCard } from "./ScriptsCard";
 import { SectionHeading, SettingsSection } from "./settingsSection";
 
@@ -154,21 +157,83 @@ type Props = {
   onClose: () => void;
 };
 
+type Section = "lead" | "files" | "branches" | "scripts" | "health";
+type NavItem = { id: Section; label: string };
+
+const ROW =
+  "relative flex w-full items-center overflow-hidden rounded-control py-1.5 pl-4 pr-3 text-left text-body focus:outline-none";
+const IDLE =
+  "text-ink-2 hover:bg-edge/50 hover:text-ink focus-visible:bg-edge/50 focus-visible:text-ink";
+
+function SectionNav({
+  items,
+  current,
+  onSelect,
+}: {
+  items: NavItem[];
+  current: Section;
+  onSelect: (id: Section) => void;
+}) {
+  return (
+    <nav aria-label="Sections" className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-edge p-2">
+      {items.map((item) => {
+        const selected = item.id === current;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            aria-current={selected ? "page" : undefined}
+            onClick={() => onSelect(item.id)}
+            className={cx(ROW, selected ? "bg-accent-soft font-semibold text-ink" : IDLE)}
+          >
+            {selected && <RowSpine />}
+            <span className="flex-1 truncate">{item.label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
 export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
   const detail = useProjectDetail(projectPath);
   const health = useBackendHealth(projectPath);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [selected, setSelected] = useState<Section>("scripts");
 
   const heading = detail.data
     ? `Project settings: ${detail.data.project.mappedName}`
     : "Project settings";
   const gitBacked = isGitProject(detail.data?.project);
 
+  const nav: NavItem[] = [
+    { id: "scripts", label: "Scripts" },
+    ...(gitBacked
+      ? ([
+          { id: "lead", label: "Lead Engineer" },
+          { id: "files", label: "Worktree files" },
+          { id: "branches", label: "Branch types" },
+        ] as const)
+      : []),
+    { id: "health", label: "Backend health" },
+  ];
+  const current = nav.some((n) => n.id === selected) ? selected : nav[0].id;
+
+  const select = (id: Section) => {
+    setSelected(id);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  };
+
   return (
     <Dialog
       open
       onClose={onClose}
       seams
-      size="3xl"
+      closable
+      padded={false}
+      scroll={false}
+      size="4xl"
+      className="h-[45rem]"
       title={
         <>
           {heading}
@@ -185,53 +250,35 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
       ) : detail.isError ? (
         <PageError error={detail.error} />
       ) : (
-        <div className="flex flex-col">
-          <SettingsSection first>
-            <SectionHeading>Storage</SectionHeading>
-            <div className="mt-2 text-body">
-              <div className="flex min-w-0 items-center gap-2">
-                <Badge tone={detail.data!.storage ? "accent" : "dim"}>
-                  {detail.data!.storage?.backend ?? "local folder"}
-                </Badge>
-                {detail.data!.project.profile && detail.data!.storage && (
-                  <span className="shrink-0 text-ink-dim">
-                    profile {detail.data!.project.profile}
-                  </span>
-                )}
-                {detail.data!.thoughtsRoot && (
-                  <span className="selectable min-w-0 truncate text-meta text-ink-dim">
-                    {detail.data!.thoughtsRoot}
-                  </span>
-                )}
-              </div>
-              {!detail.data!.thoughtsRoot && !gitBacked && (
-                <p className="mt-1 text-ink-dim">
-                  Not a git repository, so no branches, worktrees or thoughts. Agents run in the
-                  folder itself.
-                </p>
+        <div className="flex min-h-0 flex-1">
+          <SectionNav items={nav} current={current} onSelect={select} />
+          <div ref={bodyRef} className="min-w-0 flex-1 overflow-y-auto p-4">
+            <div className="flex flex-col">
+              {current === "lead" && <LeadSection projectPath={projectPath} />}
+
+              {current === "files" && <WorktreeFilesCard projectPath={projectPath} />}
+
+              {current === "branches" && <BranchPrefixesCard projectPath={projectPath} />}
+
+              {current === "scripts" && <ScriptsCard projectPath={projectPath} />}
+
+              {current === "health" && (
+                <SettingsSection>
+                  <div className="flex items-center justify-between gap-3">
+                    <SectionHeading>Backend health</SectionHeading>
+                    <Button onClick={() => void health.refetch()} busy={health.isFetching}>
+                      Run checks
+                    </Button>
+                  </div>
+                  <div className="mt-2 divide-y divide-edge/50 pr-1">
+                    {health.isLoading && <Spinner />}
+                    {health.data?.checks.map((c) => <HealthRow key={c.id} check={c} />)}
+                    {health.isError && <ErrorNote error={health.error} />}
+                  </div>
+                </SettingsSection>
               )}
             </div>
-          </SettingsSection>
-
-          {gitBacked && <WorktreeFilesCard projectPath={projectPath} />}
-
-          {gitBacked && <BranchPrefixesCard projectPath={projectPath} />}
-
-          <ScriptsCard projectPath={projectPath} />
-
-          <SettingsSection>
-            <div className="flex items-center justify-between gap-3">
-              <SectionHeading>Backend health</SectionHeading>
-              <Button onClick={() => void health.refetch()} busy={health.isFetching}>
-                Run checks
-              </Button>
-            </div>
-            <div className="mt-2 divide-y divide-edge/50 pr-1">
-              {health.isLoading && <Spinner />}
-              {health.data?.checks.map((c) => <HealthRow key={c.id} check={c} />)}
-              {health.isError && <ErrorNote error={health.error} />}
-            </div>
-          </SettingsSection>
+          </div>
         </div>
       )}
     </Dialog>

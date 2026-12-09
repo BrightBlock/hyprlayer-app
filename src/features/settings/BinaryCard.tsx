@@ -6,13 +6,13 @@ import { useSetBinaryOverride } from "@/lib/queries";
 import { Badge, Button } from "@/components/ui";
 
 const DESCRIPTIONS: Record<BinaryStatus["kind"], string> = {
-  hyprlayer: "Manages thoughts storage, agent skills, and project mappings.",
-  claude: "Runs the AI agent sessions for research, planning, and implementation.",
-  opencode: "Optional. The OpenCode harness for agent sessions across many providers.",
-  codex: "Optional. The Codex harness for agent sessions on OpenAI models.",
-  ollama: "Optional. Local Ollama server for running local models (a remote host works too).",
-  git: "Required for worktrees, commits, and thoughts syncing.",
-  gh: "Optional. Used to create and track pull requests.",
+  hyprlayer: "Thoughts, agent skills and project mappings.",
+  claude: "The Claude Code harness.",
+  opencode: "Optional: the OpenCode harness.",
+  codex: "Optional: the Codex harness.",
+  ollama: "Optional: runs local models.",
+  git: "Worktrees, commits and thoughts sync.",
+  gh: "Optional: opens and tracks pull requests.",
 };
 
 export function BinaryCard({ status }: { status: BinaryStatus }) {

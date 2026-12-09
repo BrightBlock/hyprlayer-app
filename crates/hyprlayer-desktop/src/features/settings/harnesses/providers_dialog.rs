@@ -361,7 +361,7 @@ impl ProviderPicker {
                 div().relative().child(ui::input(&self.key, window, cx)),
             ))
             .child(ui::copy(
-                "Saved to OpenCode's auth.json (0600), and handed to Hyprlayer's OpenCode server.",
+                "Saved in OpenCode's own settings on this server.",
                 cx,
             ))
             .children(error_note(self.save.error.as_ref(), cx))

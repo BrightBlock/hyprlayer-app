@@ -620,8 +620,9 @@ fn auth_card(
             .id(ElementId::Name(id))
             .relative()
             .flex_1()
-            .p(zpx(16.0))
-            .rounded(zpx(8.0))
+            .px(zpx(14.0))
+            .py(zpx(12.0))
+            .rounded(zpx(5.0))
             .border_1()
             .cursor_pointer()
             .map(|el| {
@@ -664,7 +665,7 @@ fn auth_card(
 fn detail_rows(rows: &[(&str, Option<String>)], cx: &App) -> Div {
     let t = tokens(cx);
     div()
-        .rounded(zpx(6.0))
+        .rounded(zpx(5.0))
         .border_1()
         .border_color(t.edge)
         .children(rows.iter().enumerate().map(|(i, (k, v))| {
@@ -752,7 +753,7 @@ fn is_free_model(id: &str) -> bool {
 
 /// `Button`'s "Run claude login", under the sign-in status.
 fn login_button(id: &'static str, label: &'static str, open: Click, cx: &App) -> Div {
-    div().mt(zpx(12.0)).flex().child(ui::icon_label_button(
+    div().flex().child(ui::icon_label_button(
         id,
         Some(Key::Run),
         label,
@@ -787,4 +788,95 @@ fn install_badge(status: Option<&BinaryStatus>, cx: &App) -> Div {
     } else {
         ui::badge("Not installed", Tone::Warn, cx)
     }
+}
+
+/// The "Authentication" card: the two sign-in choices over the chosen one's panel.
+fn auth_section(choices: [Stateful<Div>; 2], panel: Div, cx: &App) -> Div {
+    ui::card(cx)
+        .gap(zpx(12.0))
+        .child(ui::card_title("Authentication", cx))
+        .child(div().flex().gap(zpx(10.0)).children(choices))
+        .child(panel)
+}
+
+/// `providers.default_harness` as `changes::commit::launch_opts` reads it: unset or unknown is
+/// Claude.
+fn default_harness(ctx: &Ctx, cx: &App) -> HarnessTab {
+    match providers(ctx, cx).default_harness.as_deref() {
+        Some("codex") => HarnessTab::Codex,
+        Some("opencode") => HarnessTab::Opencode,
+        Some("ollama") => HarnessTab::Ollama,
+        _ => HarnessTab::Claude,
+    }
+}
+
+fn slug(harness: HarnessTab) -> &'static str {
+    TABS.iter()
+        .find(|(tab, ..)| *tab == harness)
+        .map_or("claude", |(_, slug, _)| slug)
+}
+
+/// Commit & Ship runs only on the default harness, so only its tab edits the row; the others
+/// point back to General, where the default harness is chosen.
+fn commit_ship(
+    ctx: &Ctx,
+    harness: HarnessTab,
+    label: &'static str,
+    control: impl FnOnce() -> AnyElement,
+    cx: &App,
+) -> Div {
+    let card = ui::card(cx);
+    if default_harness(ctx, cx) == harness {
+        return card
+            .child(ui::card_head("Commit & Ship", None, cx))
+            .child(ui::row(
+                label,
+                Some("For Commit, Ship and review fixes."),
+                control(),
+                cx,
+            ));
+    }
+    let page = ctx.page.clone();
+    let general = ui::click(move |_, cx| {
+        if let Some(page) = page.upgrade() {
+            page.update(cx, |p, cx| p.show(Section::General, None, cx));
+        }
+    });
+    card.gap(zpx(4.0))
+        .child(ui::card_title("Commit & Ship", cx))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(zpx(4.0))
+                .child(ui::card_desc("Runs on your default harness.", cx))
+                .child(change_in_general(harness, general, cx)),
+        )
+}
+
+/// Tauri's inline `<button className="text-accent hover:underline">`.
+fn change_in_general(harness: HarnessTab, on: Click, cx: &App) -> Stateful<Div> {
+    let t = tokens(cx);
+    let id: SharedString = format!("settings:harness:{}:commit-ship:general", slug(harness)).into();
+    tracked(
+        id.clone(),
+        div()
+            .id(ElementId::Name(id))
+            .relative()
+            .typed(Type::Ui)
+            .text_color(t.accent)
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child("Change in General")
+            .on_click(move |_, window, cx| on(window, cx)),
+    )
+}
+
+fn commit_ship_dump(ctx: &Ctx, harness: HarnessTab, cx: &App) -> Value {
+    json!(if default_harness(ctx, cx) == harness {
+        "row"
+    } else {
+        "pointer"
+    })
 }

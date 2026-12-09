@@ -272,6 +272,26 @@ describe("updateServer", () => {
     expect(tabs.releaseExits).toHaveBeenCalledWith(["idle"]);
   });
 
+  it("brings idle agents back after a plain restart too, without announcing an update", async () => {
+    const idle = { ...ptyAgent("idle"), terminalId: "idle" };
+    b.listPtyAgents.mockResolvedValue({ status: "ok", data: [idle] });
+    b.resumePtyAgents.mockResolvedValue({ status: "ok", data: ["idle"] });
+    const run = update.restartServer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updating()).toBe(true);
+    expect(b.restartServer).toHaveBeenCalledOnce();
+    drop();
+    notifyServerReconnected();
+    refetched();
+    await run;
+    expect(b.resumePtyAgents).toHaveBeenCalledWith([idle]);
+    expect(tabs.releaseExits).toHaveBeenCalledWith(["idle"]);
+    expect(install.runUpdate).not.toHaveBeenCalled();
+    const { useToast } = await import("@/lib/toast");
+    expect(useToast.getState().visible).toBe(false);
+    expect(updating()).toBe(false);
+  });
+
   it("lets the tabs report their exits when the restart fails", async () => {
     b.listPtyAgents.mockResolvedValue({ status: "ok", data: [ptyAgent("idle")] });
     b.restartServer.mockResolvedValue({

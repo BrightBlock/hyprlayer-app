@@ -367,10 +367,6 @@ impl Render for Keyboard {
             .flex()
             .flex_col()
             .gap(zpx(16.0))
-            .child(ui::card_desc(
-                "Customize keyboard shortcuts. Shortcuts only fire in the context shown beside each command, and never while you're typing in the composer or an editor. Reset restores the default; Unbind clears the shortcut.",
-                cx,
-            ))
             .children(error.map(|e| ui::note(e, true, cx)))
             .children(CATEGORIES.iter().map(|(category, title)| {
                 ui::card(cx)

@@ -52,12 +52,10 @@ export function SettingsPopover({
   open,
   onClose,
   anchorRef,
-  project,
 }: {
   open: boolean;
   onClose: () => void;
   anchorRef: RefObject<HTMLElement | null>;
-  project?: string;
 }) {
   const headingId = useId();
   return (
@@ -72,12 +70,12 @@ export function SettingsPopover({
       aria-labelledby={headingId}
       className={BAR_POPOVER}
     >
-      <PopoverBody headingId={headingId} onClose={onClose} project={project} />
+      <PopoverBody headingId={headingId} onClose={onClose} />
     </Popover>
   );
 }
 
-function PopoverBody({ headingId, onClose, project }: { headingId: string; onClose: () => void; project?: string }) {
+function PopoverBody({ headingId, onClose }: { headingId: string; onClose: () => void }) {
   const settings = useBootstrap().data?.settings;
   const chord = effectiveChord(settings?.keybindings?.overrides ?? {}, "nav.settings", IS_MACOS);
   return (
@@ -103,7 +101,6 @@ function PopoverBody({ headingId, onClose, project }: { headingId: string; onClo
       <HelpRows onClose={onClose} />
       <Link
         to="/settings"
-        search={{ project }}
         onClick={onClose}
         className={cx(BAR_POPOVER_ROW, "mt-0.5 bg-panel-2 font-semibold text-ink hover:bg-panel-2")}
       >

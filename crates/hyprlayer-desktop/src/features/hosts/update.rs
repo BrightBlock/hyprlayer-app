@@ -14,7 +14,7 @@ use hyprlayer_client::supervisor;
 use hyprlayer_models::{Goal, GoalStatus, PtyAgent, PtyAgentState, Session, SessionState};
 
 use super::domain::{LinkState, SERVER_OUTDATED};
-use super::Hosts;
+use super::{Hosts, Swap};
 use crate::features::terminal;
 
 /// How soon after its agents finish an outdated server is found idle.
@@ -202,7 +202,7 @@ impl Hosts {
                 match checked {
                     Ok(Ok(Some(agents))) if same && this.auto.enabled => {
                         log::info!("no agent is in progress; updating the server");
-                        this.swap_server(false, Some(agents), cx);
+                        this.swap_server(Swap::Update, false, Some(agents), cx);
                     }
                     Ok(Err(e)) => {
                         log::warn!("could not install the new server: {}", e.message);

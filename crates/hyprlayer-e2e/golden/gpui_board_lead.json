@@ -88,19 +88,6 @@
       "guards": [
         {
           "evidence": {
-            "claude": true,
-            "codex": true
-          },
-          "guard": "Agent control sets the project's engine",
-          "ok": true
-        }
-      ],
-      "step": "the project engine is chosen in Agent control"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
             "divider": false,
             "guarded": true,
             "held": true,

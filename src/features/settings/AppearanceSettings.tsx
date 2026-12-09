@@ -27,6 +27,8 @@ import {
 } from "@/lib/terminal/terminalFontSize";
 import { THEMES, useThemeStore } from "@/lib/theme";
 
+import { SettingsPageHeading } from "./SettingsPageHeading";
+
 const SWATCHES: Record<string, [string, string, string]> = {
   system: ["#111113", "#222226", "#ececee"],
   dark: ["#111113", "#222226", "#ececee"],
@@ -124,12 +126,11 @@ export function AppearanceSettings() {
 
   return (
     <>
+      <SettingsPageHeading title="Appearance" />
       <Card>
-        <SettingsCardTitle>Appearance</SettingsCardTitle>
+        <SettingsCardTitle className="mb-0">Theme</SettingsCardTitle>
         <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>
-          “System” follows your OS light/dark setting.
-          {showOmarchy &&
-            " “Omarchy” follows your Linux desktop's active theme and updates automatically when it changes."}
+          “System” follows your OS light or dark setting.
         </p>
         <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
           {themes.map((theme) => {

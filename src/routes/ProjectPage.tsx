@@ -1660,7 +1660,7 @@ export function ProjectPage() {
                         <ContextMenuItem
                           onClick={() => {
                             setNewAgentMenu(null);
-                            void navigate({ to: "/settings", search: { section: "advanced" } });
+                            void navigate({ to: "/settings", search: { section: "cliAgents" } });
                           }}
                         >
                           Configure engines…

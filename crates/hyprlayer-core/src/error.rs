@@ -658,7 +658,7 @@ impl CoreError {
                 Some("Pull the new turns, then send again.".into())
             }
             CoreError::AgentControlOff => {
-                Some("Turn on agent control in Settings → Agent control.".into())
+                Some("Turn on agent access in Settings → Agent access.".into())
             }
             CoreError::AgentControlDenied { .. } => {
                 Some("Ask the user to do this in Hyprlayer.".into())
@@ -670,14 +670,14 @@ impl CoreError {
                 "Call create_workstream first, then spawn_agent with its workstream_id.".into(),
             ),
             CoreError::AgentLimitReached { .. } => Some(
-                "Ask the user to step in, or to raise that limit in Settings → Agent control."
+                "Ask the user to step in, or to raise that limit in Settings → Agent access."
                     .into(),
             ),
             CoreError::LeadDisabled => Some(
-                "Turn on Start a Lead on every project in Settings → Agent control.".into(),
+                "Turn on Start a Lead on every project in Settings → Lead Engineer.".into(),
             ),
             CoreError::LeadCodexGuard { .. } => Some(
-                "Use codex 0.174.0 or later with agent control on, or choose claude in Settings → Agent control → Lead Engineer.".into(),
+                "Use codex 0.174.0 or later with agent access on, or choose claude in Settings → Lead Engineer.".into(),
             ),
             CoreError::LeadCommitBusy { .. } => Some(
                 "Wait for that command to finish, then call commit_workstream again.".into(),

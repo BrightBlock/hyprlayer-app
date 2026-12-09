@@ -15,7 +15,9 @@ use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::settings::CodexSettings;
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
@@ -26,10 +28,10 @@ use super::super::HarnessTab;
 use super::models::codex_efforts;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
-    auth_card, binary, binary_card, call_in, counted_title, detail_rows, disclosure, docs,
-    error_note, install_badge, installed, intro, item_row, link, loading, login, login_button, on,
-    patch, primary, providers, query, query_dump, reauth, refresh_settings, reveal_binary,
-    spinning, Op,
+    auth_card, auth_section, binary, binary_card, call_in, commit_ship, commit_ship_dump,
+    counted_title, detail_rows, disclosure, error_note, install_badge, installed, intro, item_row,
+    link, loading, login, login_button, on, patch, primary, providers, query, query_dump, reauth,
+    refresh_settings, reveal_binary, spinning, Op,
 };
 use crate::catalog::{codex_stale, unique};
 use crate::query::Query;
@@ -249,7 +251,6 @@ impl CodexTab {
             .gap(zpx(6.0))
             .child(
                 div()
-                    .mb(zpx(2.0))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -299,6 +300,7 @@ impl CodexTab {
             Mode::ChatGpt => div()
                 .flex()
                 .flex_col()
+                .gap(zpx(12.0))
                 .child(self.status_row(cx))
                 .when(auth.signed_in(), |el| {
                     el.child(detail_rows(
@@ -330,18 +332,25 @@ impl CodexTab {
                             .gap(zpx(8.0))
                             .child(tracked(
                                 "settings:harness:codex:api-key",
-                                div().relative().w(zpx(360.0)).child(ui::input(&self.key, window, cx)),
+                                div()
+                                    .relative()
+                                    .w(zpx(360.0))
+                                    .child(ui::input(&self.key, window, cx)),
                             ))
                             .child(primary(
                                 "settings:harness:codex:api-key:sign-in",
-                                if self.login.busy { "Signing in…" } else { "Sign in" },
+                                if self.login.busy {
+                                    "Signing in…"
+                                } else {
+                                    "Sign in"
+                                },
                                 blank || self.login.busy,
                                 on(&this, |t, window, cx| t.sign_in(window, cx)),
                                 cx,
                             )),
                     )
                     .child(ui::copy(
-                        "Handed to codex login --with-api-key and stored by Codex in ~/.codex/auth.json. Hyprlayer keeps no copy.",
+                        "Codex keeps the key; Hyprlayer doesn't store a copy.",
                         cx,
                     ))
                     .children(error_note(self.login.error.as_ref(), cx))
@@ -353,30 +362,154 @@ impl CodexTab {
                 cx.notify();
             })
         };
+        auth_section(
+            [
+                auth_card(
+                    "settings:harness:codex:auth:chatgpt",
+                    "ChatGPT",
+                    "Sign in with your ChatGPT plan",
+                    self.mode == Mode::ChatGpt,
+                    pick(Mode::ChatGpt),
+                    cx,
+                ),
+                auth_card(
+                    "settings:harness:codex:auth:api-key",
+                    "API key",
+                    "Use an OpenAI API key (enterprise)",
+                    self.mode == Mode::ApiKey,
+                    pick(Mode::ApiKey),
+                    cx,
+                ),
+            ],
+            panel,
+            cx,
+        )
+    }
+
+    /// The composer's model choices (the effective selection) and the efforts they offer.
+    fn choices(&self, cx: &App) -> (Vec<Choice>, Vec<Choice>) {
+        let codex = providers(&self.ctx, cx).codex;
+        let available = self.models(cx);
+        let ids = effective(&codex, &available);
+        let offered = unique(
+            available
+                .iter()
+                .filter(|m| ids.contains(&m.id))
+                .flat_map(|m| m.supported_efforts.iter().cloned()),
+        );
+        let models = ids
+            .iter()
+            .map(|id| {
+                let name = available
+                    .iter()
+                    .find(|m| &m.id == id)
+                    .map_or_else(|| id.clone(), |m| m.display_name.clone());
+                Choice::new(id.clone(), name)
+            })
+            .collect();
+        (models, codex_efforts(&offered))
+    }
+
+    /// A select whose `""` is "Codex default".
+    fn select(
+        &self,
+        id: &str,
+        value: &Option<String>,
+        choices: &[Choice],
+        field: Field,
+        width: f32,
+        cx: &App,
+    ) -> gpui::Stateful<Div> {
+        let all = std::iter::once(Choice::new("", "Codex default"))
+            .chain(choices.iter().cloned())
+            .collect();
+        ui::select(
+            format!("settings:harness:codex:{id}"),
+            value.as_deref().unwrap_or(""),
+            all,
+            false,
+            &self.ctx.menus,
+            set(&self.ctx, field),
+            cx,
+        )
+        .w(zpx(width))
+    }
+
+    /// Shown once Codex has listed its models, as the defaults draw from them.
+    fn defaults_card(&self, cx: &App) -> Div {
+        let codex = providers(&self.ctx, cx).codex;
+        let (models, efforts) = self.choices(cx);
         ui::card(cx)
-            .child(ui::card_title("Authentication", cx).mb(zpx(12.0)))
-            .child(
+            .child(ui::card_head(
+                "Defaults for new chats",
+                Some("Change per tab in the composer."),
+                cx,
+            ))
+            .child(ui::rows(
+                [
+                    ui::row(
+                        "Default model",
+                        None,
+                        self.select(
+                            "default-model",
+                            &codex.default_model,
+                            &models,
+                            |c, v| c.default_model = v,
+                            224.0,
+                            cx,
+                        ),
+                        cx,
+                    ),
+                    ui::row(
+                        "Default effort",
+                        Some("Higher is slower and uses more of your plan."),
+                        self.select(
+                            "default-effort",
+                            &codex.default_effort,
+                            &efforts,
+                            |c, v| c.default_effort = v,
+                            224.0,
+                            cx,
+                        ),
+                        cx,
+                    ),
+                ]
+                .map(IntoElement::into_any_element),
+                cx,
+            ))
+    }
+
+    fn commit_card(&self, cx: &App) -> Div {
+        let codex = providers(&self.ctx, cx).codex;
+        commit_ship(
+            &self.ctx,
+            HarnessTab::Codex,
+            "Model and effort",
+            || {
+                let (models, efforts) = self.choices(cx);
                 div()
                     .flex()
-                    .gap(zpx(12.0))
-                    .child(auth_card(
-                        "settings:harness:codex:auth:chatgpt",
-                        "ChatGPT",
-                        "Sign in with your ChatGPT plan",
-                        self.mode == Mode::ChatGpt,
-                        pick(Mode::ChatGpt),
+                    .gap(zpx(8.0))
+                    .child(self.select(
+                        "commit-model",
+                        &codex.commit_model,
+                        &models,
+                        |c, v| c.commit_model = v,
+                        160.0,
                         cx,
                     ))
-                    .child(auth_card(
-                        "settings:harness:codex:auth:api-key",
-                        "API key",
-                        "Use an OpenAI API key (enterprise)",
-                        self.mode == Mode::ApiKey,
-                        pick(Mode::ApiKey),
+                    .child(self.select(
+                        "commit-effort",
+                        &codex.commit_effort,
+                        &efforts,
+                        |c, v| c.commit_effort = v,
+                        128.0,
                         cx,
-                    )),
-            )
-            .child(div().mt(zpx(16.0)).child(panel))
+                    ))
+                    .into_any_element()
+            },
+            cx,
+        )
     }
 
     fn models_card(&self, installed: bool, cx: &mut Context<Self>) -> Div {
@@ -458,82 +591,13 @@ impl CodexTab {
                 cx,
             )
         });
-        let offered = unique(
-            available
-                .iter()
-                .filter(|m| ids.contains(&m.id))
-                .flat_map(|m| m.supported_efforts.iter().cloned()),
-        );
-        let efforts = codex_efforts(&offered);
-        let models: Vec<Choice> = ids
-            .iter()
-            .map(|id| Choice::new(id.clone(), name(id)))
-            .collect();
-        let select = |id: &str, value: &Option<String>, choices: &[Choice], field: Field| {
-            let all = std::iter::once(Choice::new("", "Codex default"))
-                .chain(choices.iter().cloned())
-                .collect();
-            ui::select(
-                format!("settings:harness:codex:{id}"),
-                value.as_deref().unwrap_or(""),
-                all,
-                false,
-                &self.ctx.menus,
-                set(&self.ctx, field),
-                cx,
-            )
-            .w(zpx(224.0))
-        };
         card.when(using_all, |el| {
             el.child(ui::copy(
-                "Every model Codex offers is available in the composer by default. Remove any you don't want, or reset to restore the full list.",
+                "Every Codex model shows in the composer until you remove one.",
                 cx,
             ))
         })
         .child(div().flex().flex_col().gap(zpx(6.0)).children(rows))
-        .child(
-            ui::rows(
-                [
-                    ui::row(
-                        "Default model",
-                        None,
-                        select("default-model", &codex.default_model, &models, |c, v| {
-                            c.default_model = v
-                        }),
-                        cx,
-                    ),
-                    ui::row(
-                        "Default reasoning effort",
-                        None,
-                        select("default-effort", &codex.default_effort, &efforts, |c, v| {
-                            c.default_effort = v
-                        }),
-                        cx,
-                    ),
-                    ui::row(
-                        "Commit & Ship model",
-                        None,
-                        select("commit-model", &codex.commit_model, &models, |c, v| {
-                            c.commit_model = v
-                        }),
-                        cx,
-                    ),
-                    ui::row(
-                        "Commit & Ship effort",
-                        Some("Git plumbing, so a low effort is enough."),
-                        select("commit-effort", &codex.commit_effort, &efforts, |c, v| {
-                            c.commit_effort = v
-                        }),
-                        cx,
-                    ),
-                ]
-                .map(IntoElement::into_any_element),
-                cx,
-            )
-            .mt(zpx(4.0))
-            .border_t_1()
-            .border_color(hyprlayer_ui::theme::tokens(cx).edge.opacity(0.5)),
-        )
     }
 
     fn advanced_card(&self, installed: bool, cx: &mut Context<Self>) -> Div {
@@ -544,7 +608,11 @@ impl CodexTab {
             .gap(zpx(12.0))
             .child(disclosure(
                 "settings:harness:codex:advanced",
-                if installed { "Advanced" } else { "Install Codex" },
+                if installed {
+                    "Advanced"
+                } else {
+                    "Install Codex"
+                },
                 open,
                 on(&this, move |t, _, cx| {
                     t.advanced = Some(!open);
@@ -566,23 +634,21 @@ impl CodexTab {
                             |t: &mut Self| &mut t.reveal_failed,
                             cx,
                         ))
-                        .child(docs("settings:harness:codex:advanced:docs", DOCS_URL, cx))
                         .child(div().flex_1())
                         .child(link(
                             "settings:harness:codex:redetect",
-                            if self.redetect.busy { "Refreshing…" } else { "Refresh" },
+                            if self.redetect.busy {
+                                "Refreshing…"
+                            } else {
+                                "Refresh"
+                            },
                             Some(Key::Retry),
                             self.redetect.busy,
                             on(&this, |t, _, cx| t.redetect(cx)),
                             cx,
                         )),
                 )
-                .when(!installed, |el| {
-                    el.child(ui::copy(
-                        "Install with npm i -g @openai/codex or brew install codex, then run codex login and hit Refresh.",
-                        cx,
-                    ))
-                })
+                .when(!installed, |el| el.child(install_hint(cx)))
                 .children(error_note(self.redetect.error.as_ref(), cx))
                 .child(
                     div()
@@ -626,6 +692,7 @@ impl CodexTab {
             "defaultEffort": codex.default_effort,
             "commitModel": codex.commit_model,
             "commitEffort": codex.commit_effort,
+            "commitShip": commit_ship_dump(&self.ctx, HarnessTab::Codex, cx),
             "advanced": self.advanced.unwrap_or(!installed),
             "revealFailed": self.reveal_failed,
             "binary": self.binary.read(cx).dump(cx),
@@ -634,6 +701,23 @@ impl CodexTab {
             "error": store.error.as_ref().map(|e| &e.message),
         })
     }
+}
+
+/// "Install Codex to use it here.", then the install command as code.
+fn install_hint(cx: &App) -> Div {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(zpx(6.0))
+        .child(ui::copy("Install Codex to use it here.", cx))
+        .child(
+            div()
+                .typed(Type::Meta)
+                .text_color(t.ink_2)
+                .child("npm i -g @openai/codex"),
+        )
 }
 
 impl Render for CodexTab {
@@ -655,6 +739,10 @@ impl Render for CodexTab {
             ))
             .when(!installed, |el| el.child(self.advanced_card(false, cx)))
             .when(installed, |el| el.child(self.auth_card(window, cx)))
+            .when(installed && !self.models(cx).is_empty(), |el| {
+                el.child(self.defaults_card(cx))
+            })
+            .child(self.commit_card(cx))
             .child(self.models_card(installed, cx))
             .when(installed, |el| el.child(self.advanced_card(true, cx)))
     }
