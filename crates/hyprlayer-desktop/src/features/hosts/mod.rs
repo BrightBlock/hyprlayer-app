@@ -784,9 +784,9 @@ impl Hosts {
                         if from_dialog {
                             this.restart = Some(Restart::Requested);
                         }
+                        this.settle_gen += 1;
+                        let generation = this.settle_gen;
                         if connected {
-                            this.settle_gen += 1;
-                            let generation = this.settle_gen;
                             this.settle = Some(Settle {
                                 dropped: this.connection.read(cx).client().is_none(),
                                 generation,
@@ -811,7 +811,11 @@ impl Hosts {
                         // A server not back by then resumes nothing; the tabs say they ended.
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(update::SETTLE).await;
-                            let _ = this.update(cx, |this, cx| this.give_up_agents(cx));
+                            let _ = this.update(cx, |this, cx| {
+                                if this.settle_gen == generation {
+                                    this.give_up_agents(cx);
+                                }
+                            });
                         })
                         .detach();
                     }
