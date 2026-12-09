@@ -800,8 +800,8 @@ impl TerminalView {
     fn detect_engine(&self, cx: &App) -> String {
         match &self.kind {
             Kind::Attach { terminal } => (self.place.as_ref())
-                .zip(cx.try_global::<Services>().and_then(|s| s.nav.upgrade()))
-                .and_then(|(place, nav)| nav.read(cx).pty_agent(&place.workstream, terminal, cx))
+                .zip(cx.try_global::<crate::services::Services>())
+                .and_then(|(place, services)| services.pty_agent(&place.workstream, terminal, cx))
                 .map(|a| a.engine_id)
                 .unwrap_or_default(),
             kind => kind.engine().to_string(),
@@ -915,7 +915,9 @@ impl TerminalView {
         let Some(nav) = cx.try_global::<Services>().and_then(|s| s.nav.upgrade()) else {
             return;
         };
-        let settings = nav.read(cx).services.settings.read(cx).view();
+        let settings = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.app_settings(cx));
         let label = super::kind::engine_label(self.kind.engine(), settings.as_ref());
         let toast = Toast::new(format!("{} didn't start", place.spec.title), Tone::Bad).body(
             format!("{label} failed to launch. Check that it is installed."),
@@ -929,17 +931,16 @@ impl TerminalView {
         let Some(place) = &self.place else {
             return;
         };
-        let Some(nav) = cx.try_global::<Services>().and_then(|s| s.nav.upgrade()) else {
+        let Some(services) = cx.try_global::<crate::services::Services>() else {
             return;
         };
         if notifications::window_active(cx) {
             return;
         }
-        let nav = nav.read(cx);
-        let settings = nav.services.settings.read(cx).view();
+        let settings = services.app_settings(cx);
         let Some(ws) = (settings.as_ref())
             .is_none_or(|s| s.multiplexer.notify_on_blocked)
-            .then(|| nav.workstream(&place.workstream, cx))
+            .then(|| services.workstream(&place.workstream, cx))
             .flatten()
         else {
             return;

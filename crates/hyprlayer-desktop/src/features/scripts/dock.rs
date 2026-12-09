@@ -543,10 +543,9 @@ impl DockView {
     }
 
     fn run_key(&self, cx: &App) -> Option<String> {
-        let overrides = self
-            .nav
-            .upgrade()
-            .and_then(|n| n.read(cx).services.settings.read(cx).view())
+        let overrides = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.app_settings(cx))
             .map(|s| s.keybindings.overrides)
             .unwrap_or_default();
         let cmd = keymap::command("scripts.run")?;

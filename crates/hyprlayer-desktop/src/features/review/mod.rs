@@ -756,11 +756,9 @@ impl ReviewTab {
     /// `attributeFiles` over the plan's phases, or none without a plan; once per plan revision
     /// and log length.
     fn attribution(&self, plan: Option<&PlanRead>, cx: &App) -> Rc<attribution::Attribution> {
-        let worktree = self
-            .services
-            .nav
-            .upgrade()
-            .and_then(|n| n.read(cx).workstream(&self.ws, cx))
+        let worktree = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.workstream(&self.ws, cx))
             .map(|w| w.item.worktree_path.clone())
             .unwrap_or_default();
         let stamp = (

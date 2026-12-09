@@ -91,8 +91,9 @@ pub fn launch_in_cli(workstream: &str, action: ActionAgent, cx: &mut App) -> Opt
 
 /// Whether Settings send `stage`'s action to the default engine, as `launchActionInCli` decides.
 pub fn runs_in_cli(stage: Stage, cx: &App) -> bool {
-    let nav = cx.try_global::<Services>().and_then(|s| s.nav.upgrade());
-    let settings = nav.and_then(|nav| nav.read(cx).services.settings.read(cx).view());
+    let settings = cx
+        .try_global::<crate::services::Services>()
+        .and_then(|s| s.app_settings(cx));
     settings.is_some_and(|s| action_engine(&s, stage).is_some())
 }
 
