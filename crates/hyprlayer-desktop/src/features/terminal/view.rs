@@ -315,6 +315,13 @@ fn url_range(token: &str, at: usize) -> Option<Range<usize>> {
     (start..end).contains(&at).then_some(start..end)
 }
 
+/// Deferred per-batch work coalesced across one `drain()` wake.
+#[derive(Default)]
+struct Batch {
+    ack: Option<(u64, u64)>,
+    tail_dirty: bool,
+}
+
 impl TerminalView {
     pub fn new(
         kind: Kind,
@@ -590,7 +597,7 @@ impl TerminalView {
         });
     }
 
-    fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
+    fn handle(&mut self, msg: Msg, pending: &mut Batch, cx: &mut Context<Self>) {
         match msg {
             Msg::Opened {
                 generation,
@@ -603,6 +610,7 @@ impl TerminalView {
                 if hooked {
                     self.tail = None;
                     self.quiet = None;
+                    pending.tail_dirty = false;
                 }
                 self.link.stream = Some(stream);
                 self.session = session.or(self.session.take());
@@ -638,7 +646,7 @@ impl TerminalView {
                 }
             }
             Msg::Event(generation, event) if generation == self.link.generation => {
-                self.apply(event, cx)
+                self.apply(event, pending, cx)
             }
             Msg::Failed(generation, error) if generation == self.link.generation => {
                 log::warn!("terminal: {error}");
@@ -658,7 +666,7 @@ impl TerminalView {
         }
     }
 
-    fn apply(&mut self, event: RawTerminalEvent, cx: &mut Context<Self>) {
+    fn apply(&mut self, event: RawTerminalEvent, pending: &mut Batch, cx: &mut Context<Self>) {
         match event {
             RawTerminalEvent::Resized { cols, rows, owner } => {
                 if owner.is_some() {
@@ -680,16 +688,14 @@ impl TerminalView {
                 self.frames += 1;
                 #[cfg(feature = "perf-probe")]
                 crate::perf::terminal_frame(&data);
-                probe!(NS_STATE, self.read_state(&data, cx));
+                if let Some(tail) = self.tail.as_mut() {
+                    tail.push_bytes(&data);
+                    pending.tail_dirty = true;
+                }
                 if let Some(seq) = frame {
                     self.link.history = offset;
-                    if let (Some(stream), Some(client)) = (self.link.stream, self.client(cx)) {
-                        self.acked = seq;
-                        probe!(NS_ACK, {
-                            self.io.handle().spawn(async move {
-                                let _ = client.terminal_frame_ack(stream, seq).await;
-                            })
-                        });
+                    if let Some(stream) = self.link.stream {
+                        pending.ack = Some((stream, seq));
                     }
                 }
             }
@@ -707,7 +713,9 @@ impl TerminalView {
             RawTerminalEvent::Exited { code } => {
                 self.exited = Some(code);
                 self.quiet = None;
+                pending.tail_dirty = false;
                 if let Some(tail) = self.tail.as_mut() {
+                    tail.discard_pending();
                     if std::mem::replace(&mut tail.state, AgentState::Idle) != AgentState::Idle {
                         cx.emit(Detected);
                     }
@@ -718,6 +726,22 @@ impl TerminalView {
                     self.screen.write(exit_notice(&self.kind));
                 }
                 cx.emit(Lifecycle::Exited);
+            }
+        }
+    }
+
+    fn finish_batch(&mut self, pending: Batch, cx: &mut Context<Self>) {
+        if pending.tail_dirty {
+            probe!(NS_STATE, self.flush_state(cx));
+        }
+        if let Some((stream, seq)) = pending.ack {
+            if let Some(client) = self.client(cx) {
+                self.acked = seq;
+                probe!(NS_ACK, {
+                    self.io.handle().spawn(async move {
+                        let _ = client.terminal_frame_ack(stream, seq).await;
+                    })
+                });
             }
         }
     }
@@ -743,12 +767,12 @@ impl TerminalView {
         }
     }
 
-    /// `onDetectEvent`: each chunk reads as working, and output stopped for `QUIET` reads again.
-    fn read_state(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+    /// `onDetectEvent`: strips ANSI, updates state, and resets the quiet timer once per batch.
+    fn flush_state(&mut self, cx: &mut Context<Self>) {
         let Some(tail) = self.tail.as_mut() else {
             return;
         };
-        tail.push(bytes);
+        tail.flush();
         self.settle(false, cx);
         self.quiet = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(detect::QUIET).await;
@@ -1709,9 +1733,11 @@ async fn drain(
             batch.push(more);
         }
         let updated = this.update(cx, |this, cx| {
+            let mut pending = Batch::default();
             for msg in batch {
-                this.handle(msg, cx);
+                this.handle(msg, &mut pending, cx);
             }
+            this.finish_batch(pending, cx);
             cx.notify();
         });
         if updated.is_err() {
@@ -1835,7 +1861,7 @@ impl Render for TerminalView {
         let laid_out = {
             let (entity, cells) = (entity.clone(), metrics.clone());
             move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-                let placed = cells.place(bounds);
+                let (placed, fit) = (cells.place(bounds), cells.fit(bounds.size));
                 hyprlayer_ui::track::record("terminal-grid", placed, window, cx);
                 if focus.is_focused(window) {
                     window.handle_input(
@@ -1844,8 +1870,14 @@ impl Render for TerminalView {
                         cx,
                     );
                 }
-                let entity = entity.clone();
-                cx.defer(move |cx| entity.update(cx, |this, cx| this.laid_out(bounds, cx)));
+                let unchanged = {
+                    let view = entity.read(cx);
+                    view.bounds == Some(placed) && view.fit == Some(fit)
+                };
+                if !unchanged {
+                    let entity = entity.clone();
+                    cx.defer(move |cx| entity.update(cx, |this, cx| this.laid_out(bounds, cx)));
+                }
             }
         };
         let t = tokens(cx);
