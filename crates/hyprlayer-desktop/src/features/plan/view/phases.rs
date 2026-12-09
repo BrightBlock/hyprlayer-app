@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_ui::badge::chip;
@@ -581,10 +581,9 @@ impl PlanView {
     }
 
     pub(super) fn render_footer(
-        &mut self,
+        &self,
         tracked: &Tracked,
         approve: Approval,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -627,7 +626,9 @@ impl PlanView {
                 .when(build == Build::Once, |el| {
                     el.font_weight(FontWeight::SEMIBOLD)
                 })
-                .on_click(cx.listener(|this, _, _, cx| this.set_build(Build::Once, cx))),
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.set_build(Build::Once, window, cx)),
+                ),
                 segment(
                     "plan-build-mode:until",
                     "Build until met",
@@ -637,13 +638,15 @@ impl PlanView {
                 .when(build == Build::Until, |el| {
                     el.font_weight(FontWeight::SEMIBOLD)
                 })
-                .on_click(cx.listener(|this, _, _, cx| this.set_build(Build::Until, cx))),
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.set_build(Build::Until, window, cx)),
+                ),
             ],
             cx,
         );
         let body = match build {
             Build::Once => draft_row.into_any_element(),
-            Build::Until => self.render_until(tracked, window, cx),
+            Build::Until => self.render_until(tracked, cx),
         };
         footer
             .flex()

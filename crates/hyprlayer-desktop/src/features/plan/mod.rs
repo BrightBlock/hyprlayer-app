@@ -7,7 +7,7 @@ pub use crate::plan_doc::{chip_label, stem};
 mod view;
 pub(crate) mod widgets;
 
-use gpui::{App, AppContext as _, Entity};
+use gpui::{App, AppContext as _, Entity, Window};
 
 use crate::features::session::transcript::Transcript;
 use crate::services::Services;
@@ -25,6 +25,7 @@ pub fn aside(
     project: &str,
     path: &str,
     inline: Option<Entity<Transcript>>,
+    window: &mut Window,
     cx: &mut App,
 ) -> Entity<PlanView> {
     let place = TabPlace {
@@ -33,5 +34,5 @@ pub fn aside(
         tab: u32::MAX,
         spec: TabSpec::default(),
     };
-    cx.new(|cx| PlanView::new(services, place, path, inline, cx))
+    cx.new(|cx| PlanView::new(services, place, path, inline, window, cx))
 }

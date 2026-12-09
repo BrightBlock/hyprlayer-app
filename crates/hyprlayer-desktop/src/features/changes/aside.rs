@@ -28,6 +28,7 @@ use crate::state::{AsideView, AsideWidth};
 pub fn aside(
     nav: &mut Navigation,
     workstream: &str,
+    window: &mut Window,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
     let view = nav.workstream(workstream, cx)?;
@@ -59,7 +60,7 @@ pub fn aside(
     let width = nav.docked_aside_width();
     // A right-hand scripts dock sits between the panel and CI Checks.
     let docked = nav.scripts.read(cx).right_dock(workstream);
-    let panel = panel(nav, workstream, !docked, cx)?;
+    let panel = panel(nav, workstream, !docked, window, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
     let nav_entity = cx.weak_entity();
     let extent = Extent {
@@ -117,6 +118,7 @@ pub fn panel(
     nav: &mut Navigation,
     workstream: &str,
     with_checks: bool,
+    window: &mut Window,
     cx: &mut Context<Navigation>,
 ) -> Option<gpui::Div> {
     let switcher = switcher(nav, cx);
@@ -124,7 +126,7 @@ pub fn panel(
         // The Lead panel belongs to the Changes segment, so its host poll stops outside it.
         AsideView::Plan => {
             nav.lead_dock.update(cx, |d, _| d.stop_host());
-            plan_panel(nav, workstream, cx)?
+            plan_panel(nav, workstream, window, cx)?
         }
         AsideView::Goal => {
             nav.lead_dock.update(cx, |d, _| d.stop_host());
@@ -420,6 +422,7 @@ fn focused_transcript(nav: &Navigation, cx: &App) -> Option<Entity<Transcript>> 
 fn plan_panel(
     nav: &mut Navigation,
     workstream: &str,
+    window: &mut Window,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
     let signal = plan_signal(nav, cx)?;
@@ -435,7 +438,7 @@ fn plan_panel(
     let project = nav.workstream(workstream, cx)?.item.project_path;
     if (nav.plan_aside.as_ref()).is_none_or(|(keyed, _)| *keyed != at) {
         let services = nav.services();
-        let view = plan::aside(services, workstream, &project, &path, inline, cx);
+        let view = plan::aside(services, workstream, &project, &path, inline, window, cx);
         nav.plan_aside = Some((at, view));
     }
     (nav.plan_aside.as_ref()).map(|(_, view)| view.clone().into_any_element())

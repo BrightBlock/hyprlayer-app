@@ -2236,7 +2236,7 @@ impl Render for Navigation {
                             .child(self.render_outlet(page, window, cx))
                             .child(self.render_status_bar(window, cx)),
                     )
-                    .children(self.render_drawers(cx)),
+                    .children(self.render_drawers(window, cx)),
             )
             // Above every layer, as `<Toast />` is last in Root.tsx.
             .children(

@@ -377,7 +377,7 @@ impl Navigation {
             Some(review) => div().flex_1().min_h_0().child(review).into_any_element(),
             None => {
                 let panes = self.render_panes(id, window, cx);
-                let aside = crate::features::changes::aside(self, id, cx);
+                let aside = crate::features::changes::aside(self, id, window, cx);
                 self.with_scripts_dock(id, panes, aside, window, cx)
             }
         };

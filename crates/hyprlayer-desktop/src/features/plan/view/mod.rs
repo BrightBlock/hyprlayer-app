@@ -117,6 +117,10 @@ pub struct PlanView {
     error: Option<UiError>,
     /// Validate, review and ship once an implement session builds this plan.
     lifecycle: Option<Box<dyn PlanLifecycle>>,
+    #[cfg(test)]
+    derive_calls: usize,
+    #[cfg(test)]
+    input_builds: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -130,6 +134,7 @@ impl PlanView {
         place: TabPlace,
         path: &str,
         inline: Option<Entity<Transcript>>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let key = path.to_string();
@@ -142,7 +147,9 @@ impl PlanView {
         let (source, reparse) = match inline {
             Some(transcript) => {
                 let model = transcript.read(cx).model().clone();
-                let reparse = cx.observe(&model, |this, _, cx| this.reparse(cx));
+                let reparse = cx.observe_in(&model, window, |this, _, window, cx| {
+                    this.reparse(window, cx)
+                });
                 let source = Source::Inline {
                     model: model.downgrade(),
                     transcript: transcript.downgrade(),
@@ -159,7 +166,8 @@ impl PlanView {
                 if let Some(read) = recall(&path, cx) {
                     doc.update(cx, |q, cx| q.set(read, cx));
                 }
-                let reparse = cx.observe(&doc, |this, _, cx| this.reparse(cx));
+                let reparse =
+                    cx.observe_in(&doc, window, |this, _, window, cx| this.reparse(window, cx));
                 (Source::Doc(doc), reparse)
             }
         };
@@ -181,9 +189,20 @@ impl PlanView {
                 this.follow_goal(cx);
                 cx.notify();
             }),
-            cx.observe(&services.settings, |_, _, cx| cx.notify()),
-            cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
-            cx.observe(&services.sessions, |_, _, cx| cx.notify()),
+            cx.observe_in(&services.settings, window, |this, _, window, cx| {
+                this.follow_derive(window, cx);
+                cx.notify();
+            }),
+            cx.observe_in(&services.workstreams, window, |this, _, window, cx| {
+                this.sync_epoch(cx);
+                this.follow_derive(window, cx);
+                cx.notify();
+            }),
+            cx.observe_in(&services.sessions, window, |this, _, window, cx| {
+                this.sync_epoch(cx);
+                this.follow_derive(window, cx);
+                cx.notify();
+            }),
         ];
         if let Some(l) = &lifecycle {
             subscriptions.push(l.observe(
@@ -214,10 +233,14 @@ impl PlanView {
             checking: BTreeSet::new(),
             error: None,
             lifecycle,
+            #[cfg(test)]
+            derive_calls: 0,
+            #[cfg(test)]
+            input_builds: 0,
             _subscriptions: subscriptions,
         };
         // A quiet session's model may never notify again; `usePlan` parses at render.
-        view.reparse(cx);
+        view.reparse(window, cx);
         view
     }
 
@@ -232,7 +255,7 @@ impl PlanView {
     }
 
     /// Once per distinct content, so a render never parses.
-    fn reparse(&mut self, cx: &mut Context<Self>) {
+    fn reparse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let content = match &self.source {
             Source::Doc(doc) => (doc.read(cx).last().cloned()).map(|d| {
                 let content = d.content.clone();
@@ -248,8 +271,21 @@ impl PlanView {
         if let Some((stamp, plan)) = parsed {
             self.parsed = Some(stamp);
             self.plan = Some(plan);
+            self.sync_epoch(cx);
+            self.follow_derive(window, cx);
         }
         cx.notify();
+    }
+
+    fn sync_epoch(&mut self, cx: &App) {
+        if let Some(tracked) = self.tracked(cx) {
+            let epoch = (tracked.mode, tracked.current_phase);
+            if self.epoch != Some(epoch) {
+                self.epoch = Some(epoch);
+                self.flipped.clear();
+                self.completed_flipped = false;
+            }
+        }
     }
 
     /// The doc read's failure; an inline plan reads nothing, so it has none.
@@ -550,7 +586,7 @@ fn header_icon_button(
 }
 
 impl Render for PlanView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let Some(tracked) = self.tracked(cx) else {
             let error = self.doc_error(cx);
@@ -569,12 +605,6 @@ impl Render for PlanView {
                 .child(error.unwrap_or_else(|| "Loading the plan…".to_string()))
                 .into_any_element();
         };
-        let epoch = (tracked.mode, tracked.current_phase);
-        if self.epoch != Some(epoch) {
-            self.epoch = Some(epoch);
-            self.flipped.clear();
-            self.completed_flipped = false;
-        }
         let approve = self.approve_state(&tracked, cx);
         let goal_action = self.goal_action(&tracked, cx).map(|(label, request)| {
             let tab = request.tab();
@@ -634,8 +664,8 @@ impl Render for PlanView {
             Mode::Draft => self.render_draft(&tracked, cx),
             Mode::Tracking => self.render_tracking(&tracked, cx),
         };
-        let footer = (tracked.mode == Mode::Draft)
-            .then(|| self.render_footer(&tracked, approve, window, cx));
+        let footer =
+            (tracked.mode == Mode::Draft).then(|| self.render_footer(&tracked, approve, cx));
         div()
             .size_full()
             .flex()
