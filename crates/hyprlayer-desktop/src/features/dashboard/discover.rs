@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -10,11 +11,11 @@ use std::time::Duration;
 use chrono::DateTime;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, percentage, Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context,
-    CursorStyle, Div, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, TextRun,
-    Transformation, WeakEntity, Window,
+    div, percentage, uniform_list, Animation, AnimationExt as _, AnyElement, App, AppContext as _,
+    Context, CursorStyle, Div, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    TextRun, Transformation, UniformListScrollHandle, WeakEntity, Window,
 };
 use gpui_component::{FocusableExt as _, WindowExt as _};
 use hyprlayer_core::repos::GithubRepo;
@@ -307,8 +308,20 @@ pub struct Discover {
     owner: Option<String>,
     /// The row under the pointer, which trades its age for "Clone…".
     hovered: Option<String>,
-    /// What the last frame painted, for the dump.
-    shown: Option<Listing>,
+    /// What the last frame painted, for the dump and memoized across hover re-renders.
+    shown: Option<Rc<Listing>>,
+    shown_filter: String,
+    shown_minute: u64,
+    listing_rev: u64,
+    shown_rev: u64,
+    owners_scroll: UniformListScrollHandle,
+    repos_scroll: UniformListScrollHandle,
+    #[cfg(test)]
+    now_override: Option<f64>,
+    #[cfg(test)]
+    listing_computes: u64,
+    #[cfg(test)]
+    built_repo_rows: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -359,13 +372,21 @@ impl Discover {
             cx.subscribe(&connection, |this: &mut Self, _, _: &Focused, cx| {
                 this.recents.update(cx, |r, cx| r.want(false, cx))
             }),
-            cx.subscribe(&filter, |_, _, e: &InputEvent, cx| {
+            cx.subscribe(&filter, |this, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
+                    this.listing_rev += 1;
+                    this.repos_scroll.scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
                 }
             }),
-            cx.observe(&recents, |_, _, cx| cx.notify()),
-            cx.observe(&bootstrap, |_, _, cx| cx.notify()),
+            cx.observe(&recents, |this, _, cx| {
+                this.listing_rev += 1;
+                cx.notify();
+            }),
+            cx.observe(&bootstrap, |this, _, cx| {
+                this.listing_rev += 1;
+                cx.notify();
+            }),
         ];
         Self {
             nav,
@@ -377,77 +398,160 @@ impl Discover {
             owner: None,
             hovered: None,
             shown: None,
+            shown_filter: String::new(),
+            shown_minute: 0,
+            listing_rev: 1,
+            shown_rev: 0,
+            owners_scroll: UniformListScrollHandle::new(),
+            repos_scroll: UniformListScrollHandle::new(),
+            #[cfg(test)]
+            now_override: None,
+            #[cfg(test)]
+            listing_computes: 0,
+            #[cfg(test)]
+            built_repo_rows: Cell::new(0),
             _subscriptions: subscriptions,
         }
     }
 
+    fn clock_ms(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(now) = self.now_override {
+            return now;
+        }
+        now_ms()
+    }
+
+    fn ensure_listing(&mut self, cx: &App) -> Rc<Listing> {
+        let filter = self.filter.read(cx).value().to_string();
+        let now = self.clock_ms();
+        let minute = (now.max(0.0) / 60_000.0) as u64;
+        if self.shown_rev == self.listing_rev
+            && self.shown_filter == filter
+            && self.shown_minute == minute
+        {
+            if let Some(shown) = &self.shown {
+                return shown.clone();
+            }
+        }
+        let l = {
+            let recents = self.recents.read(cx);
+            let boot = self.bootstrap.read(cx).last();
+            listing(&Inputs {
+                repos: recents.repos.as_deref(),
+                fetching: recents.fetching || recents.waiting.is_some(),
+                synced: recents.synced,
+                projects: boot.map_or(&[][..], |b| b.projects.as_slice()),
+                owner: self.owner.as_deref(),
+                filter: &filter,
+                now,
+            })
+        };
+        // Stored, so a later refresh that brings the owner back doesn't select it again.
+        self.owner = l.owner.clone();
+        let shown = Rc::new(l);
+        self.shown = Some(shown.clone());
+        self.shown_filter = filter;
+        self.shown_minute = minute;
+        self.shown_rev = self.listing_rev;
+        #[cfg(test)]
+        {
+            self.listing_computes += 1;
+        }
+        shown
+    }
+
     pub fn dump(&self) -> Value {
-        let mut dump = json!(self.shown);
+        let mut dump = json!(self.shown.as_deref());
         dump["focusWithin"] = json!(self.focus_within);
         dump
     }
 
-    fn rail(&self, l: &Listing, t: Tokens, cx: &mut Context<Self>) -> impl IntoElement {
-        let org =
-            |owner: Option<String>, active: bool, count: usize, lead: AnyElement, name: String| {
-                // A login can't start with `-`, so All's id can't collide with an owner's.
-                let key = format!("discover:owner:{}", owner.as_deref().unwrap_or("-all"));
-                let el = keeps_focus(div().id(SharedString::from(key.clone())))
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(zpx(8.0))
-                    .rounded(zpx(6.0))
-                    .px(zpx(10.0))
-                    .py(zpx(6.0))
-                    .typed(Type::Body)
-                    .cursor_pointer()
-                    .map(|el| {
-                        if active {
-                            el.bg(t.panel_2)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.ink)
+    fn rail(&self, l: &Rc<Listing>, t: Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let listing = l.clone();
+        let count = 1 + l.owners.len();
+        let owners = uniform_list(
+            "discover:owners",
+            count,
+            cx.processor(move |_this, range: Range<usize>, _, cx| {
+                let t = tokens(cx);
+                let org = |owner: Option<String>,
+                           active: bool,
+                           count: usize,
+                           lead: AnyElement,
+                           name: String| {
+                    // A login can't start with `-`, so All's id can't collide with an owner's.
+                    let key = format!("discover:owner:{}", owner.as_deref().unwrap_or("-all"));
+                    let el = keeps_focus(div().id(SharedString::from(key.clone())))
+                        .relative()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .rounded(zpx(6.0))
+                        .px(zpx(10.0))
+                        .py(zpx(6.0))
+                        .typed(Type::Body)
+                        .cursor_pointer()
+                        .map(|el| {
+                            if active {
+                                el.bg(t.panel_2)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.ink)
+                            } else {
+                                el.text_color(t.ink_dim).hover(move |s| s.bg(t.panel_2))
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.owner != owner {
+                                this.owner = owner.clone();
+                                this.listing_rev += 1;
+                                this.repos_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                cx.notify();
+                            }
+                        }))
+                        .child(lead)
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .child(
+                            div()
+                                .flex_none()
+                                .typed(Type::UiSm)
+                                .when(active, |el| el.font_weight(FontWeight::MEDIUM))
+                                .text_color(t.ink_dim)
+                                .child(count.to_string()),
+                        );
+                    div().pb(zpx(2.0)).child(tracked(key, el))
+                };
+                range
+                    .filter_map(|ix| {
+                        if ix == 0 {
+                            Some(org(
+                                None,
+                                listing.owner.is_none(),
+                                listing.total,
+                                icon(Key::Globe, IconSize::Md).into_any_element(),
+                                "All".into(),
+                            ))
                         } else {
-                            el.text_color(t.ink_dim).hover(move |s| s.bg(t.panel_2))
+                            let o = listing.owners.get(ix - 1)?;
+                            Some(org(
+                                Some(o.name.clone()),
+                                listing.owner.as_deref() == Some(o.name.as_str()),
+                                o.count,
+                                avatar(&o.name, 16.0, t).into_any_element(),
+                                o.name.clone(),
+                            ))
                         }
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.owner = owner.clone();
-                        cx.notify();
-                    }))
-                    .child(lead)
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .child(
-                        div()
-                            .flex_none()
-                            .typed(Type::UiSm)
-                            .when(active, |el| el.font_weight(FontWeight::MEDIUM))
-                            .text_color(t.ink_dim)
-                            .child(count.to_string()),
-                    );
-                tracked(key, el)
-            };
-        let all = org(
-            None,
-            l.owner.is_none(),
-            l.total,
-            icon(Key::Globe, IconSize::Md).into_any_element(),
-            "All".into(),
-        );
-        let owners = l.owners.iter().map(|o| {
-            org(
-                Some(o.name.clone()),
-                l.owner.as_deref() == Some(o.name.as_str()),
-                o.count,
-                avatar(&o.name, 16.0, t).into_any_element(),
-                o.name.clone(),
-            )
-        });
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .track_scroll(&self.owners_scroll);
         let recents = self.recents.clone();
         let refresh = keeps_focus(div().id("discover:refresh"))
             .relative()
-            .mt_auto()
             .flex()
             .flex_none()
             .items_center()
@@ -498,17 +602,7 @@ impl Discover {
                     .text_color(t.ink_dim)
                     .child("ORGANIZATIONS"),
             )
-            .child(
-                div()
-                    .id("discover:owners")
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(2.0))
-                    .overflow_y_scroll()
-                    .child(all)
-                    .children(owners),
-            )
+            .child(owners)
             .child(tracked("discover:refresh", refresh))
     }
 
@@ -564,19 +658,28 @@ impl Discover {
             .child(tracked("discover:close", close))
     }
 
-    fn body(&self, l: &Listing, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+    fn list(&self, l: &Rc<Listing>, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
         let note = |id: &'static str, el: AnyElement| {
-            tracked(
-                id,
-                div()
-                    .relative()
-                    .px(zpx(10.0))
-                    .py(zpx(24.0))
-                    .typed(Type::Body)
-                    .text_color(t.ink_dim)
-                    .child(el),
-            )
-            .into_any_element()
+            div()
+                .id("discover:list")
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .flex_col()
+                .overflow_y_scroll()
+                .px(zpx(12.0))
+                .py(zpx(8.0))
+                .child(tracked(
+                    id,
+                    div()
+                        .relative()
+                        .px(zpx(10.0))
+                        .py(zpx(24.0))
+                        .typed(Type::Body)
+                        .text_color(t.ink_dim)
+                        .child(el),
+                ))
+                .into_any_element()
         };
         match &l.body {
             Body::Loading => note(
@@ -597,12 +700,32 @@ impl Discover {
                     .child(format!("No repositories match “{filter}”."))
                     .into_any_element(),
             ),
-            Body::Rows { repos } => div()
-                .flex()
-                .flex_col()
-                .gap(zpx(2.0))
-                .children(repos.iter().map(|r| self.repo_row(r, t, cx)))
-                .into_any_element(),
+            Body::Rows { repos } => {
+                let listing = l.clone();
+                uniform_list(
+                    "discover:list",
+                    repos.len(),
+                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                        let t = tokens(cx);
+                        let Body::Rows { repos } = &listing.body else {
+                            return Vec::new();
+                        };
+                        #[cfg(test)]
+                        this.built_repo_rows
+                            .set(this.built_repo_rows.get() + range.len());
+                        range
+                            .filter_map(|ix| repos.get(ix))
+                            .map(|r| div().pb(zpx(2.0)).child(this.repo_row(r, t, cx)))
+                            .collect()
+                    }),
+                )
+                .flex_1()
+                .min_h_0()
+                .px(zpx(12.0))
+                .py(zpx(8.0))
+                .track_scroll(&self.repos_scroll)
+                .into_any_element()
+            }
         }
     }
 
@@ -723,22 +846,7 @@ impl Discover {
 impl Render for Discover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let filter = self.filter.read(cx).value().to_string();
-        let l = {
-            let recents = self.recents.read(cx);
-            let boot = self.bootstrap.read(cx).last();
-            listing(&Inputs {
-                repos: recents.repos.as_deref(),
-                fetching: recents.fetching || recents.waiting.is_some(),
-                synced: recents.synced,
-                projects: boot.map_or(&[][..], |b| b.projects.as_slice()),
-                owner: self.owner.as_deref(),
-                filter: &filter,
-                now: now_ms(),
-            })
-        };
-        // Stored, so a later refresh that brings the owner back doesn't select it again.
-        self.owner = l.owner.clone();
+        let l = self.ensure_listing(cx);
         let noun = if l.scoped == 1 {
             "repository"
         } else {
@@ -767,16 +875,7 @@ impl Render for Discover {
                         .child(format!("{} already cloned", l.cloned)),
                 ))
             });
-        let list = div()
-            .id("discover:list")
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .flex_col()
-            .overflow_y_scroll()
-            .px(zpx(12.0))
-            .py(zpx(8.0))
-            .child(self.body(&l, t, cx));
+        let list = self.list(&l, t, cx);
         let page = div()
             .id("discover")
             .track_focus(&self.focus)
@@ -797,7 +896,6 @@ impl Render for Discover {
                     .child(list)
                     .child(footer),
             );
-        self.shown = Some(l);
         self.focus_within = self.focus.contains_focused(window, cx);
         tracked("discover", page)
     }
@@ -872,6 +970,10 @@ fn signed_out(t: Tokens) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{point, px, size, TestAppContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+    use hyprlayer_ui::track::Tracker;
 
     #[test]
     fn only_a_recent_list_with_repositories_is_served_without_a_read() {
@@ -886,5 +988,186 @@ mod tests {
         assert!(!fresh(Some(&listed), Some(0.0), STALE_MS));
         assert!(!fresh(Some(&[]), Some(0.0), 1.0));
         assert!(!fresh(None, None, 1.0));
+    }
+
+    fn many_repos(n: usize) -> Vec<GithubRepo> {
+        (0..n)
+            .map(|i| GithubRepo {
+                name_with_owner: format!("org-{}/repo-{i:03}", i % 5),
+                description: Some(format!("Repository number {i}")),
+                url: format!("https://github.com/org-{}/repo-{i:03}", i % 5),
+                pushed_at: Some("2026-01-15T12:00:00Z".into()),
+                private: i % 3 == 0,
+            })
+            .collect()
+    }
+
+    struct EmptyRoot;
+    impl Render for EmptyRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    fn setup_discover(
+        repos: Vec<GithubRepo>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Discover>, &mut gpui::VisualTestContext) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hl-discover-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let (_, vcx) = cx.add_window_view(|_, _| EmptyRoot);
+        let view = vcx.update(|window, cx| {
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let recents = cx.new(|cx| {
+                let mut r = Recents::new(connection.clone(), io.clone(), cx);
+                r.repos = Some(repos);
+                r.synced = Some(now_ms());
+                r
+            });
+            let bootstrap = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    crate::query::fetch(
+                        |c: std::sync::Arc<hyprlayer_client::client::RpcClient>, ()| async move {
+                            c.get_bootstrap().await
+                        },
+                    ),
+                    connection,
+                    io,
+                    cx,
+                )
+            });
+            cx.new(|cx| Discover::new(WeakEntity::new_invalid(), recents, bootstrap, window, cx))
+        });
+        (view, vcx)
+    }
+
+    #[gpui::test]
+    fn hovering_does_not_recompute_listing(cx: &mut TestAppContext) {
+        let (view, cx) = setup_discover(many_repos(500), cx);
+        let draw = |cx: &mut gpui::VisualTestContext, view: &Entity<Discover>| {
+            cx.update(|_, cx| Tracker::clear(cx));
+            cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, _| {
+                div().size_full().flex().child(view.clone())
+            });
+        };
+
+        // Pin the clock inside a single minute so the test never flakes across a boundary.
+        let base_ms = 1_750_000_020_000.0;
+        view.update(cx, |v, cx| {
+            v.now_override = Some(base_ms);
+            v.recents.update(cx, |r, _| r.synced = Some(base_ms));
+        });
+
+        draw(cx, &view);
+        assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 1);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.dump()["sync"].as_str().map(str::to_string)),
+            Some("Synced just now".to_string())
+        );
+
+        // Simulate hovering across rows within the same minute: listing must stay memoized.
+        for name in [Some("org-0/repo-000"), Some("org-1/repo-001"), None] {
+            view.update(cx, |v, cx| {
+                v.hovered = name.map(str::to_string);
+                cx.notify();
+            });
+            draw(cx, &view);
+            assert_eq!(
+                view.read_with(cx, |v, _| v.listing_computes),
+                1,
+                "hovering {name:?} must not recompute Listing"
+            );
+        }
+
+        // Advancing into the next minute invalidates the memo and refreshes relative ages.
+        view.update(cx, |v, cx| {
+            v.now_override = Some(base_ms + 60_000.0);
+            cx.notify();
+        });
+        draw(cx, &view);
+        assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 2);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.dump()["sync"].as_str().map(str::to_string)),
+            Some("Synced 1m ago".to_string())
+        );
+
+        // Changing the filter invalidates and recomputes once.
+        cx.update(|window, cx| {
+            let filter = view.read(cx).filter.clone();
+            filter.update(cx, |input, cx| {
+                input.set_value("repo-042", window, cx);
+            });
+        });
+        draw(cx, &view);
+        assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 3);
+    }
+
+    #[gpui::test]
+    fn virtualizes_five_hundred_repos_to_visible_rows_only(cx: &mut TestAppContext) {
+        let (view, cx) = setup_discover(many_repos(500), cx);
+        cx.update(|_, cx| Tracker::clear(cx));
+        view.update(cx, |v, _| v.built_repo_rows.set(0));
+        cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, _| {
+            div().size_full().flex().child(view.clone())
+        });
+
+        let built = view.read_with(cx, |v, _| v.built_repo_rows.get());
+        assert!(
+            built > 0 && built < 25,
+            "expected only visible rows to be built for 500 repos, got {built}"
+        );
+        let dumped_len = view.read_with(cx, |v, _| {
+            v.dump()["body"]["repos"]
+                .as_array()
+                .map(Vec::len)
+                .unwrap_or(0)
+        });
+        assert_eq!(dumped_len, 500, "dump() must still enumerate all 500 repos");
+
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "discover:repo:org-0/repo-000").is_some());
+            assert!(Tracker::find(cx, "discover:repo:org-4/repo-499").is_none());
+        });
+
+        // Scrolling to the bottom brings the 500th row into view and drops the first.
+        view.update(cx, |v, cx| {
+            v.built_repo_rows.set(0);
+            v.repos_scroll.scroll_to_item(499, ScrollStrategy::Bottom);
+            cx.notify();
+        });
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, _| {
+            div().size_full().flex().child(view.clone())
+        });
+
+        let built_after = view.read_with(cx, |v, _| v.built_repo_rows.get());
+        assert!(
+            built_after > 0 && built_after < 25,
+            "expected only visible rows after scroll, got {built_after}"
+        );
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "discover:repo:org-4/repo-499").is_some());
+            assert!(Tracker::find(cx, "discover:repo:org-0/repo-000").is_none());
+        });
     }
 }
