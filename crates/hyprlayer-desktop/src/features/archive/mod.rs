@@ -2,14 +2,16 @@
 //! new path when the old one is taken), keep, delete and purge merged, each confirm in-app.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    div, uniform_list, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ListSizingBehavior, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
@@ -105,6 +107,9 @@ pub struct ArchivePanel {
     nav: WeakEntity<Navigation>,
     filter: Entity<InputState>,
     merged_only: bool,
+    scroll: UniformListScrollHandle,
+    #[cfg(test)]
+    built_rows: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -122,6 +127,9 @@ impl ArchivePanel {
             nav,
             filter,
             merged_only: false,
+            scroll: UniformListScrollHandle::new(),
+            #[cfg(test)]
+            built_rows: Cell::new(0),
             _subscriptions: vec![changed],
         }
     }
@@ -300,6 +308,72 @@ impl ArchivePanel {
                 )),
         )
     }
+    fn render_list(
+        &self,
+        all_empty: bool,
+        rows: Vec<ArchivedWorkstreamView>,
+        nav: Option<Entity<Navigation>>,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if rows.is_empty() {
+            let q = self.filter.read(cx).value();
+            let empty = if all_empty {
+                "No archived worktrees.".to_string()
+            } else if !q.is_empty() {
+                format!("No matches for \"{q}\"")
+            } else {
+                "No merged worktrees.".into()
+            };
+            return div()
+                .id("archive-rows")
+                .max_h(zpx(420.0))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .p(zpx(12.0))
+                        .typed(Type::Ui)
+                        .text_color(t.ink_4)
+                        .child(empty),
+                )
+                .into_any_element();
+        }
+        let count = rows.len();
+        let rows = Rc::new(rows);
+        uniform_list(
+            "archive-rows",
+            count,
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                let t = tokens(cx);
+                #[cfg(test)]
+                this.built_rows.set(this.built_rows.get() + range.len());
+                range
+                    .filter_map(|ix| rows.get(ix))
+                    .map(|a| {
+                        let project = nav
+                            .as_ref()
+                            .and_then(|n| n.read(cx).project(&a.item.project_path, cx))
+                            .map(|p| p.mapped_name)
+                            .unwrap_or_else(|| {
+                                a.item
+                                    .project_path
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or_default()
+                                    .to_string()
+                            });
+                        this.row(a, project, t, cx).into_any_element()
+                    })
+                    .collect()
+            }),
+        )
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .w_full()
+        .max_h(zpx(420.0))
+        .track_scroll(&self.scroll)
+        .into_any_element()
+    }
 }
 
 impl Render for ArchivePanel {
@@ -316,45 +390,7 @@ impl Render for ArchivePanel {
             .cloned()
             .unwrap_or_default();
         let rows = self.rows(nav.read(cx), cx);
-        let mut list = div()
-            .id("archive-rows")
-            .max_h(zpx(420.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col();
-        if rows.is_empty() {
-            let q = self.filter.read(cx).value();
-            let empty = if all.is_empty() {
-                "No archived worktrees.".to_string()
-            } else if !q.is_empty() {
-                format!("No matches for \"{q}\"")
-            } else {
-                "No merged worktrees.".into()
-            };
-            list = list.child(
-                div()
-                    .p(zpx(12.0))
-                    .typed(Type::Ui)
-                    .text_color(t.ink_4)
-                    .child(empty),
-            );
-        }
-        for a in &rows {
-            let project = nav
-                .read(cx)
-                .project(&a.item.project_path, cx)
-                .map(|p| p.mapped_name)
-                .unwrap_or_else(|| {
-                    a.item
-                        .project_path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or_default()
-                        .to_string()
-                });
-            let el = self.row(a, project, t, cx);
-            list = list.child(el);
-        }
+        let list = self.render_list(all.is_empty(), rows, Some(nav), t, cx);
         let purgeable: Vec<String> = all
             .iter()
             .filter(|a| merged(a) && !a.info.kept)
@@ -716,5 +752,112 @@ impl Navigation {
             window,
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size, TestAppContext};
+    use hyprlayer_core::runtime::workstreams::ArchiveInfo;
+    use hyprlayer_models::Workstream;
+    use hyprlayer_ui::theme;
+    use hyprlayer_ui::track::Tracker;
+
+    struct EmptyRoot;
+    impl Render for EmptyRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    struct ListHost {
+        panel: Entity<ArchivePanel>,
+        rows: Vec<ArchivedWorkstreamView>,
+    }
+
+    impl Render for ListHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = tokens(cx);
+            let list = self.panel.update(cx, |p, cx| {
+                p.render_list(false, self.rows.clone(), None, t, cx)
+            });
+            div().w(px(440.)).flex().flex_col().child(list)
+        }
+    }
+
+    fn sample_archived(n: usize) -> Vec<ArchivedWorkstreamView> {
+        (0..n)
+            .map(|i| {
+                let item: Workstream = serde_json::from_value(json!({
+                    "id": format!("ws-{i:03}"),
+                    "projectPath": "/tmp/demo",
+                    "title": format!("Workstream {i}"),
+                    "slug": format!("workstream-{i:03}"),
+                    "branch": format!("feat/workstream-{i:03}"),
+                    "worktreePath": format!("/tmp/wt/{i:03}"),
+                    "baseBranch": "main",
+                    "worktreeMode": "isolated",
+                    "stage": "implement",
+                    "status": "archived",
+                    "prNumber": null,
+                    "createdAt": 1_760_000_000_000.0,
+                    "updatedAt": 1_760_000_000_000.0,
+                    "archivedAt": 1_760_000_000_000.0,
+                }))
+                .expect("workstream json");
+                ArchivedWorkstreamView {
+                    item,
+                    archive_path: format!("/tmp/archive/{i:03}"),
+                    archive_exists: true,
+                    info: ArchiveInfo {
+                        purge_in_ms: 20.0 * DAY_MS,
+                        kept: false,
+                        size_bytes: Some(1_048_576.0),
+                        uncommitted: Some(0),
+                        unpushed: Some(0),
+                        deletes_branch: false,
+                        pr: ArchivedPr::Merged {
+                            number: i as u32 + 1,
+                        },
+                    },
+                }
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn archive_list_virtualizes_500_worktrees(cx: &mut TestAppContext) {
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| EmptyRoot);
+        let (panel, host) = cx.update(|window, cx| {
+            let panel = cx.new(|cx| ArchivePanel::new(WeakEntity::new_invalid(), window, cx));
+            let host = cx.new(|_| ListHost {
+                panel: panel.clone(),
+                rows: sample_archived(500),
+            });
+            (panel, host)
+        });
+
+        cx.update(|_, cx| Tracker::clear(cx));
+        panel.update(cx, |p, _| p.built_rows.set(0));
+        cx.draw(point(px(0.), px(0.)), size(px(500.), px(600.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+
+        let built = panel.read_with(cx, |p, _| p.built_rows.get());
+        assert!(
+            built > 0 && built < 25,
+            "expected only visible rows for 500 archived worktrees, got {built}"
+        );
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "archive:ws-000").is_some());
+            assert!(Tracker::find(cx, "archive:ws-499").is_none());
+        });
     }
 }

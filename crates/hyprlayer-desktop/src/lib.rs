@@ -16,6 +16,7 @@ pub mod format;
 pub mod idle;
 pub mod io;
 pub mod keymap;
+pub mod list;
 pub mod logging;
 pub mod navigation;
 pub mod notify;

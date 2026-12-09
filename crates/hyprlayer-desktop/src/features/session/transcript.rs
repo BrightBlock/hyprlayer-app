@@ -3,8 +3,10 @@
 //! the tail while the user hasn't scrolled up, keeps their row (`place`) through a reflow when they
 //! have, and "Show earlier" grows the window by a page.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -47,7 +49,7 @@ use super::rows::{
 use super::store::{self, Link, QueuedMessage};
 use super::subagents::{self, Left, Spawned};
 use super::sync::SyncPhase;
-use super::tools::{base_name, DiffKind, DiffLine, EditDiff, Naming};
+use super::tools::{base_name, DiffCache, DiffKind, DiffLine, EditDiff, Naming};
 use crate::connection::Connection;
 use crate::effects;
 use crate::features::goals::aside::check_ticks;
@@ -88,6 +90,10 @@ pub struct Transcript {
     goal_before: Option<String>,
     cwd: String,
     store: markdown::Store,
+    /// Fingerprints of entries already synced into `store`, so unchanged rows skip escaping.
+    synced: HashMap<String, SyncStamp>,
+    #[cfg(test)]
+    store_syncs: usize,
     scroll: ScrollHandle,
     built: Built,
     /// Read scrolled up, the window ends here, so turns landing below don't mount.
@@ -109,9 +115,13 @@ pub struct Transcript {
     divider_seq: Option<i64>,
     /// The divider has been in view: leaving through the top now reads it past.
     divider_seen: Rc<Cell<bool>>,
+    /// The divider's vertical span relative to scroll offset (`top - y`, `bottom - y`).
+    divider_span: Rc<Cell<Option<(Pixels, Pixels)>>>,
     /// `useFreshFromSeq`: rows from the divider on glide in until then.
     fresh_until: Option<Instant>,
     open: HashSet<String>,
+    /// Lazily computed `Edit`/`MultiEdit` diffs, keyed by `tool_use_id`.
+    diffs: Rc<RefCell<DiffCache>>,
     /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
     sent_at: HashMap<String, f64>,
     /// The row that should keep its place on screen: after "Show earlier", or after a jump.
@@ -124,8 +134,12 @@ pub struct Transcript {
     /// The row whose bottom keeps its place when a page drops rows above it, and its column child.
     anchor_end: Option<String>,
     anchor_end_at: Rc<Cell<Option<usize>>>,
-    /// Bumped per rebuild; `painted` is the one the last frame drew.
+    /// Last `SessionModel::structural_rev` observed; unchanged means a stream-only tail update.
+    last_structural_rev: u64,
+    /// Bumped per full rebuild (`rebuilds` in `dump()`).
     built_at: u64,
+    /// Bumped per full rebuild or streaming tail update; `painted` tracks the last drawn one.
+    rows_rev: u64,
     painted: u64,
     renders: u64,
     /// A row `scroll_to_tool` brings into view on the next frame.
@@ -152,6 +166,55 @@ const PLAN_ICON: Key = Key::DocText;
 enum Follow {
     Page,
     Restuck,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SyncKind {
+    Raw,
+    Plain,
+    KeepBreaks,
+    ToolInput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SyncStamp {
+    kind: SyncKind,
+    len: usize,
+    hash: u64,
+}
+
+impl SyncStamp {
+    fn of(kind: SyncKind, source: &str) -> Self {
+        let mut hasher = DefaultHasher::new();
+        source.hash(&mut hasher);
+        Self {
+            kind,
+            len: source.len(),
+            hash: hasher.finish(),
+        }
+    }
+
+    fn of_tool(harness: Option<Harness>, name: &str, input: &str) -> Self {
+        let mut hasher = DefaultHasher::new();
+        harness.map(Harness::as_str).hash(&mut hasher);
+        name.hash(&mut hasher);
+        input.hash(&mut hasher);
+        Self {
+            kind: SyncKind::ToolInput,
+            len: input.len(),
+            hash: hasher.finish(),
+        }
+    }
+}
+
+fn output_text(result: &ToolResult) -> &str {
+    if !result.content.is_empty() {
+        result.content.as_str()
+    } else if result.is_error {
+        "(error, no output)"
+    } else {
+        "(no output)"
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -187,6 +250,7 @@ impl Transcript {
             goal.as_ref()
                 .map(|g| cx.observe(g, |this, _, cx| this.place_goal(cx))),
         );
+        let last_structural_rev = model.read(cx).structural_rev();
         let mut this = Self {
             model,
             ready,
@@ -195,6 +259,9 @@ impl Transcript {
             goal_before: None,
             cwd,
             store: markdown::Store::default(),
+            synced: HashMap::new(),
+            #[cfg(test)]
+            store_syncs: 0,
             scroll: ScrollHandle::new(),
             place: Rc::default(),
             anchor_at: Rc::default(),
@@ -211,13 +278,17 @@ impl Transcript {
             local_rev: 0,
             divider_seq: None,
             divider_seen: Rc::default(),
+            divider_span: Rc::default(),
             fresh_until: None,
             open: HashSet::new(),
+            diffs: Rc::default(),
             sent_at: HashMap::new(),
             anchor: None,
             anchor_end: None,
             anchor_end_at: Rc::default(),
+            last_structural_rev,
             built_at: 0,
+            rows_rev: 0,
             painted: 0,
             renders: 0,
             jump: None,
@@ -298,21 +369,254 @@ impl Transcript {
         let divider_seq = entry.divider.as_ref().map(|d| d.seq);
         if divider_seq != self.divider_seq {
             self.divider_seen.set(false);
+            self.divider_span.set(None);
             self.fresh_until = divider_seq.map(|_| Instant::now() + FRESH);
         }
         self.divider_seq = divider_seq;
         self.queued = entry.queued.clone();
         self.can_withdraw = entry.harness != Some(Harness::Codex);
         let mounted = rows::mounted_ids(&built.rows);
-        self.store.retain(|key| {
+        let queued_len = self.queued.len();
+        let keep = |key: &str| {
             let owner = key.split('#').next().unwrap_or(key);
-            owner == "queued" || mounted.contains(owner)
-        });
+            if owner == "queued" {
+                key.strip_prefix("queued#")
+                    .and_then(|i| i.parse::<usize>().ok())
+                    .is_some_and(|i| i < queued_len)
+            } else {
+                mounted.contains(owner)
+            }
+        };
+        self.store.retain(keep);
+        self.synced.retain(|key, _| keep(key));
+        let mounted_tools = rows::mounted_tool_use_ids(&built.rows);
+        self.diffs
+            .borrow_mut()
+            .retain(|id| mounted_tools.contains(id));
         self.built = built;
         self.built_at += 1;
+        self.rows_rev += 1;
+        self.sync_store(cx);
         self.read_plans(cx);
         self.place_ready(cx);
         self.place_goal(cx);
+    }
+
+    fn sync_entry(
+        &mut self,
+        key: &str,
+        stamp: SyncStamp,
+        build: impl FnOnce() -> Cow<'static, str>,
+        cx: &mut App,
+    ) {
+        if self.synced.get(key) == Some(&stamp) && self.store.get(key).is_some() {
+            return;
+        }
+        let text = build();
+        self.store.sync(key, text.as_ref(), cx);
+        self.synced.insert(key.to_string(), stamp);
+        #[cfg(test)]
+        {
+            self.store_syncs += 1;
+        }
+    }
+
+    fn sync_raw(&mut self, key: &str, text: &str, cx: &mut App) {
+        let stamp = SyncStamp::of(SyncKind::Raw, text);
+        if self.synced.get(key) == Some(&stamp) && self.store.get(key).is_some() {
+            return;
+        }
+        self.store.sync(key, text, cx);
+        self.synced.insert(key.to_string(), stamp);
+        #[cfg(test)]
+        {
+            self.store_syncs += 1;
+        }
+    }
+
+    fn sync_plain(&mut self, key: &str, text: &str, cx: &mut App) {
+        let stamp = SyncStamp::of(SyncKind::Plain, text);
+        self.sync_entry(key, stamp, || Cow::Owned(markdown::plain(text)), cx);
+    }
+
+    fn sync_keep_breaks(&mut self, key: &str, text: &str, cx: &mut App) {
+        let stamp = SyncStamp::of(SyncKind::KeepBreaks, text);
+        self.sync_entry(key, stamp, || Cow::Owned(markdown::keep_breaks(text)), cx);
+    }
+
+    /// Populates `self.store` for every visible mounted row and queued chip, skipping collapsed
+    /// sections and unchanged rows.
+    fn sync_store(&mut self, cx: &mut Context<Self>) {
+        let (harness, mcp_servers) = match self.model.read(cx).entry() {
+            Some(entry) => (entry.harness, entry.view.mcp_servers.clone()),
+            None => (None, Vec::new()),
+        };
+        let cwd = self.cwd.clone();
+        let naming = Naming {
+            harness,
+            mcp_servers: &mcp_servers,
+            cwd: Some(&cwd),
+        };
+        let rows = std::mem::take(&mut self.built.rows);
+        for row in &rows {
+            self.sync_row(row, naming, cx);
+        }
+        self.built.rows = rows;
+        let queued = std::mem::take(&mut self.queued);
+        for (index, message) in queued.iter().enumerate() {
+            let text = message
+                .prompt_name
+                .as_deref()
+                .unwrap_or(message.text.as_str());
+            self.sync_plain(&format!("queued#{index}"), text, cx);
+        }
+        self.queued = queued;
+    }
+
+    fn sync_row(&mut self, row: &Row, naming: Naming<'_>, cx: &mut App) {
+        let id = row.id.as_str();
+        match &row.body {
+            Body::User(user) if !user.text.is_empty() => {
+                if let Some(incoming) = &user.incoming {
+                    if !incoming.body.is_empty() {
+                        self.sync_keep_breaks(id, &incoming.body, cx);
+                    }
+                } else if let (Some(review), Some(_)) = (&user.review, &user.prompt) {
+                    if let Some(summary) = &review.summary {
+                        self.sync_plain(&format!("{id}#summary"), summary, cx);
+                    }
+                } else if user.prompt.is_some() {
+                    if self.open.contains(&format!("{id}#prompt")) {
+                        self.sync_plain(&format!("{id}#body"), &user.text, cx);
+                    }
+                } else {
+                    self.sync_plain(id, &user.text, cx);
+                }
+            }
+            Body::GoalIteration { text, .. } => {
+                if self.open.contains(&format!("{id}#goal")) {
+                    self.sync_plain(id, text, cx);
+                }
+            }
+            Body::Assistant {
+                text, streaming, ..
+            } => {
+                if !streaming || !text.is_empty() {
+                    self.sync_raw(id, text, cx);
+                }
+            }
+            Body::Thinking { text } => {
+                if self.open.contains(id) {
+                    self.sync_plain(&format!("{id}#text"), text, cx);
+                }
+            }
+            Body::Skill {
+                body: Some(body), ..
+            } => {
+                if self.open.contains(id) {
+                    self.sync_raw(&format!("{id}#skill"), body, cx);
+                }
+            }
+            Body::Tool(tool) => {
+                if self.open.contains(id) {
+                    if !tool.input.is_empty() {
+                        let stamp = SyncStamp::of_tool(naming.harness, &tool.name, &tool.input);
+                        self.sync_entry(
+                            &format!("{id}#input"),
+                            stamp,
+                            || Cow::Owned(markdown::plain(&tool.pretty_input(naming))),
+                            cx,
+                        );
+                    }
+                    if let Some(skill) = &tool.skill_body {
+                        self.sync_raw(&format!("{id}#skill"), skill, cx);
+                    }
+                    if let Some(result) = &tool.result {
+                        self.sync_plain(&format!("{id}#result"), output_text(result), cx);
+                    }
+                }
+            }
+            Body::Group { members, .. } => {
+                if self.open.contains(id) {
+                    for member in members {
+                        self.sync_row(member, naming, cx);
+                    }
+                }
+            }
+            Body::Subagent { tool, children, .. } | Body::Agent { tool, children, .. } => {
+                if self.open.contains(id) {
+                    for child in children {
+                        self.sync_row(child, naming, cx);
+                    }
+                    if let Some(result) = &tool.result {
+                        self.sync_plain(&format!("{id}#result"), output_text(result), cx);
+                    }
+                }
+            }
+            Body::Error { raw, .. } => {
+                if self.open.contains(id) {
+                    self.sync_plain(&format!("{id}#raw"), raw, cx);
+                }
+            }
+            Body::Compact {
+                summary: Some(summary),
+                ..
+            } => {
+                if self.open.contains(id) {
+                    self.sync_raw(&format!("{id}#summary"), summary, cx);
+                }
+            }
+            Body::Exit {
+                bad: true,
+                remedy: None,
+                stderr: Some(stderr),
+                ..
+            } => {
+                self.sync_plain(&format!("{id}#stderr"), stderr, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Streaming fast path for a `PartialText`-only batch: updates just the tail assistant row
+    /// and its `TextViewState`, skipping `rows::build`, `subagents::lines`, `read_plans`,
+    /// `place_ready` and `place_goal`.
+    fn try_stream_tail(&mut self, cx: &mut Context<Self>) -> bool {
+        let (id, text) = {
+            let model = self.model.read(cx);
+            let Some(entry) = model.entry() else {
+                return false;
+            };
+            let Some(idx) = entry.view.open_assistant_index() else {
+                return false;
+            };
+            let Some(item) = entry.view.items.get(idx) else {
+                return false;
+            };
+            let ItemKind::Assistant { text, .. } = &item.kind else {
+                return false;
+            };
+            (item.id.clone(), text.clone())
+        };
+        let Some(last) = self.built.rows.last_mut() else {
+            return self.built.hidden();
+        };
+        if last.id != id {
+            return self.built.hidden();
+        }
+        let Body::Assistant {
+            text: row_text,
+            streaming: true,
+            ..
+        } = &mut last.body
+        else {
+            return false;
+        };
+        *row_text = text.clone();
+        self.sync_raw(&id, &text, cx);
+        self.rows_rev += 1;
+        cx.notify();
+        true
     }
 
     /// `goalEndAnchor`.
@@ -512,12 +816,13 @@ impl Transcript {
         else {
             return;
         };
-        if matches!(row.body, Body::Group { .. }) {
-            self.open.insert(row.id.clone());
-        }
+        let opened = matches!(row.body, Body::Group { .. }) && self.open.insert(row.id.clone());
         self.jump = Some(row.id.clone());
         self.stuck = false;
         self.away = Some((self.local_rev, self.divider_seq));
+        if opened {
+            self.sync_store(cx);
+        }
         cx.notify();
     }
 
@@ -575,8 +880,13 @@ impl Transcript {
     }
 
     /// Rebuilds from the model while keeping the mounted window bounded even when a whole turn
-    /// lands in one batch.
+    /// lands in one batch. A `PartialText`-only update patches the tail row in place.
     fn on_model(&mut self, cx: &mut Context<Self>) {
+        let structural = self.model.read(cx).structural_rev();
+        if structural == self.last_structural_rev && self.try_stream_tail(cx) {
+            return;
+        }
+        self.last_structural_rev = structural;
         let prev_last = self.built.last.clone();
         self.retail(prev_last.clone());
         self.rebuild(cx);
@@ -639,6 +949,43 @@ impl Transcript {
         }
     }
 
+    /// `on_scroll`: notifies only when stuck, away, pagination or divider visibility transitions.
+    fn on_scroll(&mut self, _: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let before = (self.stuck, self.away);
+        let follow = self.follow();
+        match follow {
+            Some(Follow::Page) => self.page_down(cx),
+            Some(Follow::Restuck) => self.restuck(cx),
+            None => {}
+        }
+        let divider_changed = self.check_divider_on_scroll(cx);
+        if follow.is_some() || divider_changed || (self.stuck, self.away) != before {
+            cx.notify();
+        }
+    }
+
+    fn check_divider_on_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.divider.is_none() {
+            return false;
+        }
+        let Some((rel_top, rel_bottom)) = self.divider_span.get() else {
+            return false;
+        };
+        let y = self.scroll.offset().y;
+        let view = self.scroll.bounds();
+        let bounds = Bounds {
+            origin: gpui::point(view.origin.x, rel_top + y),
+            size: gpui::size(view.size.width, rel_bottom - rel_top),
+        };
+        let was_seen = self.divider_seen.get();
+        let passed = read_past(Some(&bounds), view, &self.divider_seen);
+        if passed {
+            self.model.update(cx, |m, cx| m.clear_divider(cx));
+            return true;
+        }
+        self.divider_seen.get() != was_seen
+    }
+
     /// `onScroll`: up more than 1px with a gap over 2px lets go; back within `RESTICK` follows,
     /// or pages down while turns are held below.
     fn follow(&mut self) -> Option<Follow> {
@@ -665,7 +1012,7 @@ impl Transcript {
 
     /// The rows the last frame drew; `None` while newer ones wait for a frame.
     pub fn painted_rows(&self) -> Option<&[Row]> {
-        (self.painted == self.built_at).then_some(self.built.rows.as_slice())
+        (self.painted == self.rows_rev).then_some(self.built.rows.as_slice())
     }
 
     /// The rendered rows for the drive bridge and the E2E.
@@ -734,7 +1081,7 @@ impl Transcript {
                 "first": self.built.first,
             },
             "following": self.stuck,
-            "painted": self.painted == self.built_at,
+            "painted": self.painted == self.rows_rev,
             "rebuilds": self.built_at,
             "renders": self.renders,
             "divider": self.divider.as_ref().map(|(_, device)| device),
@@ -776,6 +1123,7 @@ impl Transcript {
     fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.open.remove(id) {
             self.open.insert(id.to_string());
+            self.sync_store(cx);
         }
         cx.notify();
     }
@@ -791,51 +1139,52 @@ impl Transcript {
         }
     }
 
-    fn md(&mut self, key: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
-        let state = self.store.sync(key, text, cx);
+    fn md(&self, key: &str, text: &str, cx: &App) -> AnyElement {
+        let Some(state) = self.store.get(key) else {
+            return div().into_any_element();
+        };
         // A column, so the view's pull-up shortens the row instead of collapsing through it.
         div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(markdown::view(&state, cx).mt(-markdown::lead(text)))
+            .child(markdown::view(state, cx).mt(-markdown::lead(text)))
             .into_any_element()
     }
 
     /// An agent's report or a notice: Markdown at the bubble's size, its line breaks kept.
-    fn report(&mut self, key: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
-        let state = self.store.sync(key, &markdown::keep_breaks(text), cx);
+    fn report(&self, key: &str, text: &str, cx: &App) -> AnyElement {
+        let Some(state) = self.store.get(key) else {
+            return div().into_any_element();
+        };
         div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(markdown::view_typed(&state, Type::Body, cx).mt(-markdown::lead(text)))
+            .child(markdown::view_typed(state, Type::Body, cx).mt(-markdown::lead(text)))
             .into_any_element()
     }
 
     /// Plain text in the transcript's one selection, at `ty` (Tauri's `whitespace-pre-wrap` runs).
-    fn plain(&mut self, key: &str, text: &str, ty: Type, cx: &mut Context<Self>) -> AnyElement {
-        let state = self.store.sync(key, &markdown::plain(text), cx);
+    fn plain(&self, key: &str, ty: Type, cx: &App) -> AnyElement {
+        let Some(state) = self.store.get(key) else {
+            return div().into_any_element();
+        };
         div()
             .w_full()
             .min_w_0()
-            .child(markdown::view(&state, cx).typed(ty))
+            .child(markdown::view(state, cx).typed(ty))
             .into_any_element()
     }
 
     /// `<pre>` boxes: tool input and output, stderr, raw errors.
-    fn pre(
-        &mut self,
-        key: &str,
-        text: &str,
-        max_h: f32,
-        bad: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn pre(&self, key: &str, max_h: f32, bad: bool, cx: &App) -> AnyElement {
+        let Some(state) = self.store.get(key) else {
+            return div().into_any_element();
+        };
         let t = tokens(cx);
-        let state = self.store.sync(key, &markdown::plain(text), cx);
         let (bg, ink) = if bad {
             (t.bad.opacity(0.1), t.bad)
         } else {
@@ -851,7 +1200,7 @@ impl Transcript {
             .font_family(fonts::MONO)
             .text_color(ink)
             .child(
-                markdown::view(&state, cx)
+                markdown::view(state, cx)
                     .typed(Type::Meta)
                     .font_family(fonts::MONO),
             )
@@ -864,9 +1213,8 @@ impl Transcript {
         match &row.body {
             Body::User(user) => self.user(id, user, cx),
             Body::GoalIteration {
-                text,
-                client_message_id,
-            } => self.goal_iteration(id, text, client_message_id.as_deref(), cx),
+                client_message_id, ..
+            } => self.goal_iteration(id, client_message_id.as_deref(), cx),
             Body::Assistant {
                 text,
                 streaming,
@@ -884,7 +1232,7 @@ impl Transcript {
                     .child(self.auth_card(id, cx))
                     .into_any_element()
             }
-            Body::Thinking { text } => self.thinking(id, text, cx),
+            Body::Thinking { .. } => self.thinking(id, cx),
             Body::Skill { name, body, .. } => self.skill(id, name, body.as_deref(), cx),
             Body::Tool(tool) => self.tool(id, tool, cx),
             Body::Group { .. } => self.group(id, &row.body, cx),
@@ -901,7 +1249,7 @@ impl Transcript {
             } => self.agent_line(id, left, tool, children, cx),
             Body::Plan(plan) => self.plan(plan, cx),
             Body::Permission(permission) => self.permission(permission, cx),
-            Body::Error { detail, raw } => self.error(id, detail, raw, cx),
+            Body::Error { detail, .. } => self.error(id, detail, cx),
             Body::Compact { label, summary } => self.compact(id, label, summary.as_deref(), cx),
             Body::Divider { label } => {
                 let t = tokens(cx);
@@ -1043,7 +1391,7 @@ impl Transcript {
             } else if let Some(name) = &user.prompt {
                 self.prompt_card(id, name, &user.text, cx)
             } else {
-                self.plain(id, &user.text, Type::Body, cx)
+                self.plain(id, Type::Body, cx)
             };
             bubble = bubble.child(div().w_full().child(body));
         }
@@ -1246,7 +1594,7 @@ impl Transcript {
                 .border_l_1()
                 .border_color(t.edge)
                 .pl(zpx(12.))
-                .child(self.plain(&format!("{id}#body"), body, Type::Body, cx))
+                .child(self.plain(&format!("{id}#body"), Type::Body, cx))
         });
         div()
             .flex()
@@ -1276,8 +1624,8 @@ impl Transcript {
                     review.viewed, review.files, review.count
                 )),
         );
-        if let Some(summary) = &review.summary {
-            card = card.child(self.plain(&format!("{id}#summary"), summary, Type::Body, cx));
+        if review.summary.is_some() {
+            card = card.child(self.plain(&format!("{id}#summary"), Type::Body, cx));
         }
         let items = review.items.iter().map(|item| {
             div()
@@ -1504,7 +1852,6 @@ impl Transcript {
     fn goal_iteration(
         &mut self,
         id: &str,
-        text: &str,
         message: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1513,7 +1860,7 @@ impl Transcript {
         let open = self.open.contains(&key);
         let t = tokens(cx);
         let prompt = open.then(|| {
-            let state = self.store.sync(id, &markdown::plain(text), cx);
+            let state = self.store.get(id);
             div()
                 .id(SharedString::from(format!("{id}#prompt")))
                 .mt(zpx(8.))
@@ -1525,7 +1872,9 @@ impl Transcript {
                 .bg(t.panel_2)
                 .p(zpx(12.))
                 .text_color(t.ink_dim)
-                .child(markdown::view(&state, cx).typed(Type::Body))
+                .when_some(state, |el, state| {
+                    el.child(markdown::view(state, cx).typed(Type::Body))
+                })
         });
         div()
             .flex()
@@ -1596,13 +1945,10 @@ impl Transcript {
             .into_any_element()
     }
 
-    fn thinking(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn thinking(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let open = self.open.contains(id);
         let key = format!("{id}#toggle");
-        let state = self
-            .store
-            .sync(&format!("{id}#text"), &markdown::plain(text), cx);
         div()
             .flex()
             .flex_col()
@@ -1615,23 +1961,27 @@ impl Transcript {
                     .child(div().italic().child("Thinking"))
                     .child(chevron(open, Some(&key), cx)),
             )
-            .when(open, |el| {
-                el.child(
-                    div()
-                        .mt(zpx(4.))
-                        .border_l_1()
-                        .border_color(t.edge)
-                        .pl(zpx(12.))
-                        .italic()
-                        .text_color(t.ink_dim)
-                        // `leading-prose`
-                        .child(
-                            markdown::view(&state, cx)
-                                .typed(Type::Ui)
-                                .line_height(relative(1.65)),
-                        ),
-                )
-            })
+            .when_some(
+                open.then(|| self.store.get(&format!("{id}#text")))
+                    .flatten(),
+                |el, state| {
+                    el.child(
+                        div()
+                            .mt(zpx(4.))
+                            .border_l_1()
+                            .border_color(t.edge)
+                            .pl(zpx(12.))
+                            .italic()
+                            .text_color(t.ink_dim)
+                            // `leading-prose`
+                            .child(
+                                markdown::view(state, cx)
+                                    .typed(Type::Ui)
+                                    .line_height(relative(1.65)),
+                            ),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -1728,7 +2078,15 @@ impl Transcript {
                             .child(tool.label.clone()),
                     )
                     .when_some(file, |el, file| {
-                        el.child(file_card(id, &file, tool.diff.clone(), cx))
+                        el.child(file_card(
+                            id,
+                            &tool.tool_use_id,
+                            &file,
+                            tool.has_diff,
+                            &self.diffs,
+                            &self.model,
+                            cx,
+                        ))
                     })
                     .when(!tool.args.is_empty(), |el| {
                         el.child(
@@ -1800,7 +2158,7 @@ impl Transcript {
             .border_color(t.edge)
             .pl(zpx(12.));
         if !tool.input.is_empty() {
-            body = body.child(self.pre(&format!("{id}#input"), &tool.input, 192., false, cx));
+            body = body.child(self.pre(&format!("{id}#input"), 192., false, cx));
         }
         if let Some(skill) = &tool.skill_body {
             body = body.child(
@@ -1822,15 +2180,8 @@ impl Transcript {
     }
 
     /// `ToolResultOutput`.
-    fn output(&mut self, key: &str, result: &ToolResult, cx: &mut Context<Self>) -> AnyElement {
-        let text = if !result.content.is_empty() {
-            result.content.as_str()
-        } else if result.is_error {
-            "(error, no output)"
-        } else {
-            "(no output)"
-        };
-        self.pre(key, text, 384., result.is_error, cx)
+    fn output(&self, key: &str, result: &ToolResult, cx: &App) -> AnyElement {
+        self.pre(key, 384., result.is_error, cx)
     }
 
     fn group(&mut self, id: &str, body: &Body, cx: &mut Context<Self>) -> AnyElement {
@@ -2273,28 +2624,28 @@ impl Transcript {
     }
 
     /// `ProtocolErrorBlock`.
-    fn error(&mut self, id: &str, detail: &str, raw: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn error(&mut self, id: &str, detail: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let open = self.open.contains(id);
-        let body = open.then(|| {
-            let state = self
-                .store
-                .sync(&format!("{id}#raw"), &markdown::plain(raw), cx);
-            div()
-                .id(SharedString::from(format!("{id}#raw")))
-                .border_t_1()
-                .border_color(t.edge)
-                .max_h(zpx(192.))
-                .overflow_y_scroll()
-                .px(zpx(12.))
-                .py(zpx(8.))
-                .text_color(t.ink_dim)
-                .child(
-                    markdown::view(&state, cx)
-                        .typed(Type::Meta)
-                        .font_family(fonts::MONO),
-                )
-        });
+        let body = open
+            .then(|| self.store.get(&format!("{id}#raw")))
+            .flatten()
+            .map(|state| {
+                div()
+                    .id(SharedString::from(format!("{id}#raw")))
+                    .border_t_1()
+                    .border_color(t.edge)
+                    .max_h(zpx(192.))
+                    .overflow_y_scroll()
+                    .px(zpx(12.))
+                    .py(zpx(8.))
+                    .text_color(t.ink_dim)
+                    .child(
+                        markdown::view(state, cx)
+                            .typed(Type::Meta)
+                            .font_family(fonts::MONO),
+                    )
+            });
         div()
             .flex()
             .flex_col()
@@ -2359,21 +2710,23 @@ impl Transcript {
                 .into_any_element(),
             None => div().flex_shrink_0().child(label).into_any_element(),
         };
-        let body = summary.filter(|_| open).map(|summary| {
-            let state = self.store.sync(&format!("{id}#summary"), summary, cx);
-            div()
-                .id(SharedString::from(format!("{id}#summary")))
-                .mt(zpx(8.))
-                .max_h(zpx(384.))
-                .overflow_y_scroll()
-                .rounded(zpx(6.))
-                .border_1()
-                .border_color(t.edge)
-                .bg(t.panel_2)
-                .p(zpx(12.))
-                .text_color(t.ink_dim)
-                .child(markdown::view(&state, cx))
-        });
+        let body = summary
+            .filter(|_| open)
+            .and_then(|_| self.store.get(&format!("{id}#summary")))
+            .map(|state| {
+                div()
+                    .id(SharedString::from(format!("{id}#summary")))
+                    .mt(zpx(8.))
+                    .max_h(zpx(384.))
+                    .overflow_y_scroll()
+                    .rounded(zpx(6.))
+                    .border_1()
+                    .border_color(t.edge)
+                    .bg(t.panel_2)
+                    .p(zpx(12.))
+                    .text_color(t.ink_dim)
+                    .child(markdown::view(state, cx))
+            });
         div()
             .flex()
             .flex_col()
@@ -2407,7 +2760,7 @@ impl Transcript {
         let t = tokens(cx);
         let stderr = stderr
             .filter(|_| bad && remedy.is_none())
-            .map(|s| self.pre(&format!("{id}#stderr"), s, 160., false, cx));
+            .map(|_| self.pre(&format!("{id}#stderr"), 160., false, cx));
         notice(label, bad, cx)
             .when_some(remedy, |el, remedy| {
                 el.child(
@@ -2441,11 +2794,7 @@ impl Transcript {
         let cancel = self.can_withdraw || message.client_message_id.is_none();
         let model = self.model.clone();
         let cancel_id = format!("queued:{index}:cancel");
-        let text = message
-            .prompt_name
-            .clone()
-            .unwrap_or_else(|| message.text.clone());
-        let body = self.plain(&format!("queued#{index}"), &text, Type::Body, cx);
+        let body = self.plain(&format!("queued#{index}"), Type::Body, cx);
         div()
             .flex()
             .flex_col()
@@ -2728,10 +3077,39 @@ fn file_chip(path: &str, cx: &App) -> impl IntoElement {
         .child(base_name(path).to_string())
 }
 
-/// `FileCard`: a file tool's path; an edit's diff opens on hover.
-fn file_card(id: &str, path: &str, diff: Option<EditDiff>, cx: &App) -> AnyElement {
+/// Resolves a tool's edit diff from cache or computes it lazily from the session model.
+fn resolve_diff(
+    diffs: &RefCell<DiffCache>,
+    model: &gpui::WeakEntity<SessionModel>,
+    tool_use_id: &str,
+    cx: &App,
+) -> Option<EditDiff> {
+    let model = model.upgrade()?;
+    let entry = model.read(cx).entry()?;
+    let (name, input) = entry.view.items.iter().find_map(|it| match &it.kind {
+        ItemKind::Tool {
+            tool_use_id: id,
+            name,
+            input,
+            ..
+        } if id == tool_use_id => Some((name.as_str(), input.as_str())),
+        _ => None,
+    })?;
+    diffs.borrow_mut().get_or_compute(tool_use_id, name, input)
+}
+
+/// `FileCard`: a file tool's path; an edit's diff opens on hover and computes lazily.
+fn file_card(
+    id: &str,
+    tool_use_id: &str,
+    path: &str,
+    has_diff: bool,
+    diffs: &Rc<RefCell<DiffCache>>,
+    model: &Entity<SessionModel>,
+    cx: &App,
+) -> AnyElement {
     let t = tokens(cx);
-    let glyph = if diff.is_some() { Key::Edit } else { Key::Doc };
+    let glyph = if has_diff { Key::Edit } else { Key::Doc };
     let card = div()
         .max_w(zpx(224.))
         .flex()
@@ -2764,18 +3142,28 @@ fn file_card(id: &str, path: &str, diff: Option<EditDiff>, cx: &App) -> AnyEleme
                 .child(base_name(path).to_string()),
         );
     let tracker = format!("file:{id}");
-    let Some(diff) = diff else {
+    if !has_diff {
         return tracked(tracker, card.relative()).into_any_element();
-    };
+    }
     let path = path.to_string();
+    let tool_use_id = tool_use_id.to_string();
     let popover_id = format!("diff:{id}");
+    let diffs = diffs.clone();
+    let model = model.downgrade();
     HoverCard::new(SharedString::from(tracker.clone()))
         .open_delay(Duration::ZERO)
         .close_delay(Duration::from_millis(120))
         .appearance(false)
         .anchor(gpui::Anchor::TopLeft)
         .trigger(tracked(tracker, card.relative()))
-        .content(move |_, _, cx| tracked(popover_id.clone(), diff_popover(&path, &diff, cx)))
+        .content(
+            move |_, _, cx| match resolve_diff(&diffs, &model, &tool_use_id, cx) {
+                Some(diff) => {
+                    tracked(popover_id.clone(), diff_popover(&path, &diff, cx)).into_any_element()
+                }
+                None => div().into_any_element(),
+            },
+        )
         .into_any_element()
 }
 
@@ -3206,7 +3594,7 @@ impl Render for Transcript {
             children.push(div().mt(zpx(16.)).child(card).into_any_element());
         }
         self.built.rows = rows;
-        self.painted = self.built_at;
+        self.painted = self.rows_rev;
         if self.held && !held_below {
             // The bars' column: the 90% content column less the avatar and its gap.
             let pane = self.scroll.bounds().size.width - zpx(40.).to_pixels(window.rem_size());
@@ -3235,7 +3623,11 @@ impl Render for Transcript {
         let (anchor_at, scroll) = (self.anchor_at.clone(), self.scroll.clone());
         let anchor_end_at = self.anchor_end_at.clone();
         let pad = zpx(20.).to_pixels(window.rem_size());
-        let (seen, model) = (self.divider_seen.clone(), self.model.clone());
+        let (seen, divider_span, model) = (
+            self.divider_seen.clone(),
+            self.divider_span.clone(),
+            self.model.clone(),
+        );
         let this = cx.entity().downgrade();
         if !reading {
             self.place.take();
@@ -3283,6 +3675,10 @@ impl Render for Transcript {
                         redraw(&this, cx);
                     }
                     let divider = divider_child.and_then(|at| bounds.get(at));
+                    divider_span.set(divider.map(|b| {
+                        let y = scroll.offset().y;
+                        (b.top() - y, b.bottom() - y)
+                    }));
                     if read_past(divider, scroll.bounds(), &seen) {
                         let model = model.clone();
                         cx.defer(move |cx| model.update(cx, |m, cx| m.clear_divider(cx)));
@@ -3304,7 +3700,7 @@ impl Render for Transcript {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
+            .on_scroll(cx.listener(Self::on_scroll))
             .p(zpx(20.))
             // WebKit's 8px scrollbar takes its width from the content while it shows.
             .when(overflows, |el| el.pr(zpx(28.)))
@@ -3466,4 +3862,592 @@ fn latest_pill(label: String, cx: &mut Context<Transcript>) -> impl IntoElement 
                 .child(icon(Key::ArrowDown, Size::Xs))
                 .child(label),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::features::session::kept::Kept;
+    use crate::features::session::model::Watch;
+    use crate::features::session::store::tests::restored;
+    use gpui::AppContext as _;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::{SessionEvent, Stage};
+    use hyprlayer_models::{Rgb, TerminalTheme, WorkstreamStatus, WorktreeMode};
+    use hyprlayer_server::streams::SessionFrame;
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[gpui::test]
+    fn partial_text_batch_updates_tail_row_without_rebuilding(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("hl-stream-test-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.stream".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let theme = TerminalTheme {
+            foreground: Rgb(255, 255, 255),
+            background: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            ansi: [Rgb(0, 0, 0); 16],
+            dark: true,
+        };
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+
+        let entry = restored(
+            vec![SessionEvent::UserMessage {
+                text: "hi".into(),
+                stage: None,
+                prompt_name: None,
+                client_message_id: None,
+                author: None,
+            }],
+            true,
+        );
+
+        let model = cx.new(|cx| {
+            SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
+        });
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
+        let transcript = cx.new(|cx| {
+            Transcript::new(
+                model.clone(),
+                ready,
+                None,
+                "/repo".into(),
+                (connection.clone(), io.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        // Opening PartialText creates a new streaming assistant row (structural).
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::PartialText {
+                    text: "Hello".into(),
+                    parent_id: None,
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let (tail_id, rebuilds_before, struct_before, stream_before) = cx.read(|cx| {
+            let tail_id = transcript
+                .read(cx)
+                .built
+                .rows
+                .last()
+                .expect("tail assistant row")
+                .id
+                .clone();
+            (
+                tail_id,
+                transcript.read(cx).built_at,
+                model.read(cx).structural_rev(),
+                model.read(cx).stream_rev(),
+            )
+        });
+
+        // A batch of PartialText deltas into the open row must take the streaming fast path.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![
+                    SessionFrame::Bare(SessionEvent::PartialText {
+                        text: " world".into(),
+                        parent_id: None,
+                    }),
+                    SessionFrame::Bare(SessionEvent::PartialText {
+                        text: "!".into(),
+                        parent_id: None,
+                    }),
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert_eq!(model.read(cx).structural_rev(), struct_before);
+            assert_eq!(model.read(cx).stream_rev(), stream_before + 1);
+            let t = transcript.read(cx);
+            assert_eq!(t.built_at, rebuilds_before);
+            let last = t.built.rows.last().expect("tail row");
+            assert_eq!(last.id, tail_id);
+            match &last.body {
+                Body::Assistant {
+                    text, streaming, ..
+                } => {
+                    assert_eq!(text, "Hello world!");
+                    assert!(streaming);
+                }
+                other => panic!("expected streaming assistant row, got {other:?}"),
+            }
+            let rendered = t
+                .store
+                .get(&tail_id)
+                .expect("tail TextViewState synced")
+                .read(cx)
+                .rendered_text()
+                .as_str()
+                .trim_end()
+                .to_string();
+            assert_eq!(rendered, "Hello world!");
+        });
+
+        // A structural event (TurnDone) advances structural_rev and triggers a full rebuild.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::TurnDone {
+                    cost_usd: None,
+                    num_turns: None,
+                    context_tokens: None,
+                    turn_status: None,
+                    thread_tokens: None,
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert_eq!(model.read(cx).structural_rev(), struct_before + 1);
+            let t = transcript.read(cx);
+            assert_eq!(t.built_at, rebuilds_before + 1);
+            match &t.built.rows.last().expect("tail row").body {
+                Body::Assistant { streaming, .. } => assert!(!streaming),
+                other => panic!("expected finalized assistant row, got {other:?}"),
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn partial_text_grows_mounted_assistant_when_hidden_task_update_follows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root =
+            std::env::temp_dir().join(format!("hl-stream-hidden-test-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.stream.hidden".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let theme = TerminalTheme {
+            foreground: Rgb(255, 255, 255),
+            background: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            ansi: [Rgb(0, 0, 0); 16],
+            dark: true,
+        };
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+
+        let entry = restored(
+            vec![SessionEvent::UserMessage {
+                text: "hi".into(),
+                stage: None,
+                prompt_name: None,
+                client_message_id: None,
+                author: None,
+            }],
+            true,
+        );
+
+        let model = cx.new(|cx| {
+            SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
+        });
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
+        let transcript = cx.new(|cx| {
+            Transcript::new(
+                model.clone(),
+                ready,
+                None,
+                "/repo".into(),
+                (connection.clone(), io.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        // Mount an open streaming assistant row.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::PartialText {
+                    text: "Hello".into(),
+                    parent_id: None,
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let tail_id = cx.read(|cx| {
+            transcript
+                .read(cx)
+                .built
+                .rows
+                .last()
+                .expect("mounted assistant row")
+                .id
+                .clone()
+        });
+
+        // Reader is scrolled up with the window held at the open assistant row.
+        transcript.update(cx, |t, _| {
+            t.stuck = false;
+            t.until = Some(tail_id.clone());
+        });
+
+        // A background TaskUpdate appends past `until` without closing the open assistant,
+        // making `built.hidden()` true while the assistant row remains mounted at the tail.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::BackgroundTaskUpdate {
+                    task_id: "bg-1".into(),
+                    tool_use_id: Some("tu-bg".into()),
+                    status: "completed".into(),
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let (rebuilds_before, struct_before, stream_before) = cx.read(|cx| {
+            let t = transcript.read(cx);
+            assert!(t.built.hidden());
+            assert_eq!(t.built.rows.last().expect("tail row").id, tail_id);
+            (
+                t.built_at,
+                model.read(cx).structural_rev(),
+                model.read(cx).stream_rev(),
+            )
+        });
+
+        // Later PartialText deltas must still grow the mounted assistant row via the fast path.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![
+                    SessionFrame::Bare(SessionEvent::PartialText {
+                        text: " world".into(),
+                        parent_id: None,
+                    }),
+                    SessionFrame::Bare(SessionEvent::PartialText {
+                        text: "!".into(),
+                        parent_id: None,
+                    }),
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert_eq!(model.read(cx).structural_rev(), struct_before);
+            assert_eq!(model.read(cx).stream_rev(), stream_before + 1);
+            let t = transcript.read(cx);
+            assert_eq!(t.built_at, rebuilds_before);
+            assert!(t.built.hidden());
+            let last = t.built.rows.last().expect("tail row");
+            assert_eq!(last.id, tail_id);
+            match &last.body {
+                Body::Assistant {
+                    text, streaming, ..
+                } => {
+                    assert_eq!(text, "Hello world!");
+                    assert!(streaming);
+                }
+                other => panic!("expected streaming assistant row, got {other:?}"),
+            }
+            let rendered = t
+                .store
+                .get(&tail_id)
+                .expect("tail TextViewState synced")
+                .read(cx)
+                .rendered_text()
+                .as_str()
+                .trim_end()
+                .to_string();
+            assert_eq!(rendered, "Hello world!");
+        });
+    }
+
+    #[gpui::test]
+    fn collapsed_thinking_skips_sync_until_opened_and_unchanged_rows_skip_re_escape(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = std::env::temp_dir().join(format!("hl-sync-test-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.sync".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let theme = TerminalTheme {
+            foreground: Rgb(255, 255, 255),
+            background: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            ansi: [Rgb(0, 0, 0); 16],
+            dark: true,
+        };
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+
+        let entry = restored(
+            vec![
+                SessionEvent::UserMessage {
+                    text: "explain *markdown*".into(),
+                    stage: None,
+                    prompt_name: None,
+                    client_message_id: None,
+                    author: None,
+                },
+                SessionEvent::Thinking {
+                    text: "deep *thought*".into(),
+                    parent_id: None,
+                },
+                SessionEvent::AssistantText {
+                    text: "Final answer".into(),
+                    parent_id: None,
+                    injected: false,
+                    auth_required: false,
+                },
+            ],
+            false,
+        );
+        let model = cx.new(|cx| {
+            SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
+        });
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
+        let transcript = cx.new(|cx| {
+            Transcript::new(
+                model.clone(),
+                ready,
+                None,
+                "/repo".into(),
+                (connection.clone(), io.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let (thinking_id, syncs_after_init) = cx.read(|cx| {
+            let t = transcript.read(cx);
+            let thinking_id = t
+                .built
+                .rows
+                .iter()
+                .find(|r| matches!(r.body, Body::Thinking { .. }))
+                .expect("thinking row")
+                .id
+                .clone();
+            // Collapsed thinking must NOT be synced into the markdown store.
+            assert!(t.store.get(&format!("{thinking_id}#text")).is_none());
+            // User + Assistant were synced (2 entries).
+            assert_eq!(t.store_syncs, 2);
+            (thinking_id, t.store_syncs)
+        });
+
+        // Rebuilding with unchanged content must skip re-escaping every existing row.
+        transcript.update(cx, |t, cx| t.rebuild(cx));
+        cx.read(|cx| {
+            assert_eq!(transcript.read(cx).store_syncs, syncs_after_init);
+        });
+
+        // Opening the thinking block syncs only that thinking block.
+        transcript.update(cx, |t, cx| t.toggle(&thinking_id, cx));
+        cx.read(|cx| {
+            let t = transcript.read(cx);
+            assert_eq!(t.store_syncs, syncs_after_init + 1);
+            let rendered = t
+                .store
+                .get(&format!("{thinking_id}#text"))
+                .expect("thinking synced once opened")
+                .read(cx)
+                .rendered_text()
+                .as_str()
+                .trim_end()
+                .to_string();
+            assert_eq!(rendered, "deep *thought*");
+        });
+    }
+
+    #[gpui::test]
+    fn lazy_file_card_diff_computes_on_first_lookup_and_hits_cache(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("hl-diff-test-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.diff".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let theme = TerminalTheme {
+            foreground: Rgb(255, 255, 255),
+            background: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            ansi: [Rgb(0, 0, 0); 16],
+            dark: true,
+        };
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+
+        let edit_input = serde_json::json!({
+            "file_path": "/repo/a.rs",
+            "old_string": "old",
+            "new_string": "new"
+        })
+        .to_string();
+        let entry = restored(
+            vec![
+                SessionEvent::ToolUse {
+                    id: "tu-hover".into(),
+                    name: "Edit".into(),
+                    input: edit_input,
+                    parent_id: None,
+                },
+                SessionEvent::ToolResult {
+                    tool_use_id: "tu-hover".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                    parent_id: None,
+                },
+            ],
+            false,
+        );
+        let model = cx.new(|cx| {
+            SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
+        });
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let ready = cx.new(|cx| Ready::new(model.clone(), ws, connection.clone(), io.clone(), cx));
+        let transcript = cx.new(|cx| {
+            Transcript::new(
+                model.clone(),
+                ready,
+                None,
+                "/repo".into(),
+                (connection.clone(), io.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let t = transcript.read(cx);
+            assert_eq!(t.diffs.borrow().computations(), 0);
+            let weak = model.downgrade();
+            let first = resolve_diff(&t.diffs, &weak, "tu-hover", cx).expect("computed diff");
+            assert_eq!(t.diffs.borrow().computations(), 1);
+            assert_eq!(first.additions, 1);
+            assert_eq!(first.deletions, 1);
+
+            let second = resolve_diff(&t.diffs, &weak, "tu-hover", cx).expect("cached diff");
+            assert_eq!(t.diffs.borrow().computations(), 1);
+            assert_eq!(second, first);
+        });
+    }
 }

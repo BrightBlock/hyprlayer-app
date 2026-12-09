@@ -7,7 +7,7 @@ use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::tools::{parse_input, subagent_type};
+use super::tools::parse_input;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,16 +35,19 @@ pub struct Task {
     pub status: TaskStatus,
 }
 
-fn field(input: &str, keys: &[&str]) -> String {
-    let obj = parse_input(input);
+fn field_in(obj: Option<&serde_json::Map<String, Value>>, keys: &[&str]) -> String {
     keys.iter()
-        .find_map(|k| match obj.as_ref()?.get(*k)? {
+        .find_map(|k| match obj?.get(*k)? {
             Value::String(s) => Some(s.clone()),
             Value::Number(n) => Some(n.to_string()),
             Value::Bool(b) => Some(b.to_string()),
             _ => None,
         })
         .unwrap_or_default()
+}
+
+fn field(input: &str, keys: &[&str]) -> String {
+    field_in(parse_input(input).as_ref(), keys)
 }
 
 fn first_line(value: &str) -> String {
@@ -68,11 +71,16 @@ fn spawned_task_id(content: &str) -> Option<String> {
 
 /// `isBackgroundSpawn`: an agent backgrounds unless told not to; Bash is the other way round.
 pub fn is_spawn(name: &str, input: &str) -> bool {
-    let background = parse_input(input).and_then(|o| o.get("run_in_background").cloned());
     match name {
         "Workflow" => true,
-        "Agent" | "Task" => background != Some(Value::Bool(false)),
-        "Bash" => background == Some(Value::Bool(true)),
+        "Agent" | "Task" => {
+            parse_input(input).and_then(|o| o.get("run_in_background").cloned())
+                != Some(Value::Bool(false))
+        }
+        "Bash" => {
+            parse_input(input).and_then(|o| o.get("run_in_background").cloned())
+                == Some(Value::Bool(true))
+        }
         _ => false,
     }
 }
@@ -113,9 +121,16 @@ pub fn tasks(items: &[TranscriptItem]) -> Vec<Task> {
                         continue;
                     }
                     if !open.iter().any(|t| &t.tool_use_id == tool_use_id) {
-                        let (desc, cmd) =
-                            (field(input, &["description"]), field(input, &["command"]));
-                        let kind = subagent_type(name, input);
+                        let obj = parse_input(input);
+                        let (desc, cmd) = (
+                            field_in(obj.as_ref(), &["description"]),
+                            field_in(obj.as_ref(), &["command"]),
+                        );
+                        let kind = if matches!(name.as_str(), "Agent" | "Task") {
+                            field_in(obj.as_ref(), &["subagent_type"])
+                        } else {
+                            String::new()
+                        };
                         let label = match (kind.is_empty(), desc.is_empty()) {
                             (false, false) => format!("{kind}: {desc}"),
                             (false, true) => kind,
@@ -146,16 +161,20 @@ pub fn tasks(items: &[TranscriptItem]) -> Vec<Task> {
                     }
                     continue;
                 }
-                let task_id = field(input, &["task_id", "shell_id"]);
                 match name.as_str() {
-                    "TaskStop" | "KillBash" if result.is_some() && !task_id.is_empty() => {
-                        if let Some(id) = ids.remove(&task_id) {
-                            close(&mut open, &id);
+                    "TaskStop" | "KillBash" => {
+                        if result.is_some() {
+                            let task_id = field(input, &["task_id", "shell_id"]);
+                            if !task_id.is_empty() {
+                                if let Some(id) = ids.remove(&task_id) {
+                                    close(&mut open, &id);
+                                }
+                            }
                         }
                         continue;
                     }
-                    "TaskStop" | "KillBash" => continue,
                     "TaskOutput" | "BashOutput" => {
+                        let task_id = field(input, &["task_id", "shell_id"]);
                         let Some(id) = ids.get(&task_id).cloned() else {
                             continue;
                         };
@@ -177,14 +196,16 @@ pub fn tasks(items: &[TranscriptItem]) -> Vec<Task> {
                     }
                     _ => {}
                 }
-                let read: Vec<(String, String)> = ids
-                    .iter()
-                    .filter(|(task_id, _)| input.contains(&format!("{task_id}.output")))
-                    .map(|(t, u)| (t.clone(), u.clone()))
-                    .collect();
-                for (task_id, id) in read {
-                    close(&mut open, &id);
-                    ids.remove(&task_id);
+                if !ids.is_empty() {
+                    let read: Vec<(String, String)> = ids
+                        .iter()
+                        .filter(|(task_id, _)| input.contains(&format!("{task_id}.output")))
+                        .map(|(t, u)| (t.clone(), u.clone()))
+                        .collect();
+                    for (task_id, id) in read {
+                        close(&mut open, &id);
+                        ids.remove(&task_id);
+                    }
                 }
             }
             _ => {}

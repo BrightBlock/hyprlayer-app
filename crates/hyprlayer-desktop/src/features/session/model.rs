@@ -234,9 +234,63 @@ pub struct SessionModel {
     sending: HashSet<u64>,
     /// Tracked sends whose caller reports their failure, so the composer and the tab don't.
     acks: HashMap<u64, Ack>,
+    /// Bumped whenever anything other than an in-place `PartialText` tail append changes.
+    structural_rev: u64,
+    /// Bumped on every `PartialText`-only batch appending to an already-open tail assistant item.
+    stream_rev: u64,
     tx: UnboundedSender<Msg>,
     _drain: Task<()>,
     _notices: Subscription,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameApplied {
+    Ignored,
+    Stream,
+    Structural,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StreamGuard {
+    items_len: usize,
+    open_assistant: Option<usize>,
+    state: SessionState,
+    streaming: bool,
+    compacting: bool,
+    held_len: usize,
+    queued_len: usize,
+    divider_seq: Option<i64>,
+    sync_local_rev: u64,
+    sync_remote_rev: u64,
+    sync_phase: Option<SyncPhase>,
+    sync_pending: usize,
+}
+
+impl StreamGuard {
+    fn of(entry: &SessionEntry) -> Self {
+        let sync = entry.sync.as_ref();
+        Self {
+            items_len: entry.view.items.len(),
+            open_assistant: entry.view.open_assistant_index(),
+            state: entry.view.state,
+            streaming: entry.view.streaming,
+            compacting: entry.view.compacting,
+            held_len: entry.held.len(),
+            queued_len: entry.queued.len(),
+            divider_seq: entry.divider.as_ref().map(|d| d.seq),
+            sync_local_rev: sync.map_or(0, |s| s.local_rev),
+            sync_remote_rev: sync.map_or(0, |s| s.remote_rev),
+            sync_phase: sync.map(|s| s.phase),
+            sync_pending: sync.map_or(0, |s| s.pending_turns.len()),
+        }
+    }
+}
+
+fn frame_event(frame: &SessionFrame) -> &SessionEvent {
+    match frame {
+        SessionFrame::Bare(event) => event,
+        SessionFrame::Item(item) => &item.event,
+    }
 }
 
 fn now_ms() -> f64 {
@@ -351,6 +405,8 @@ impl SessionModel {
             tickets: 0,
             sending: HashSet::new(),
             acks: HashMap::new(),
+            structural_rev: 0,
+            stream_rev: 0,
             tx,
             _drain: drain,
             _notices: notices,
@@ -395,6 +451,82 @@ impl SessionModel {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub fn structural_rev(&self) -> u64 {
+        self.structural_rev
+    }
+
+    pub fn stream_rev(&self) -> u64 {
+        self.stream_rev
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        entry: SessionEntry,
+        connection: Entity<Connection>,
+        io: Io,
+        watch: Entity<Watch>,
+        kept: Entity<Kept>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (tx, _rx) = unbounded_channel();
+        let self_id = connection.read(cx).identity().client_id.clone();
+        let kept_key = drafts::key(&connection.read(cx).target().name(), &entry.id);
+        let notices = cx.subscribe(&connection, |_, _, _: &Notice, _| {});
+        Self {
+            id: entry.id.clone(),
+            lead: false,
+            meta: None,
+            entry: Some(entry),
+            connection,
+            io,
+            watch,
+            self_id,
+            viewers: Viewers::default(),
+            epoch: 1,
+            stream: None,
+            pre_opened: None,
+            retry: 0,
+            auth: AuthWatch::default(),
+            auth_check: 0,
+            auth_polling: false,
+            returned: Vec::new(),
+            kept,
+            kept_key,
+            kept_last: Unsent::default(),
+            error: None,
+            tail_reads: true,
+            following: false,
+            worked_at: None,
+            armed: None,
+            tickets: 0,
+            sending: HashSet::new(),
+            acks: HashMap::new(),
+            structural_rev: 0,
+            stream_rev: 0,
+            tx,
+            _drain: Task::ready(()),
+            _notices: notices,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_frames_for_test(
+        &mut self,
+        frames: Vec<SessionFrame>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut iter = frames.into_iter();
+        let Some(first) = iter.next() else {
+            return;
+        };
+        let (tx, mut rx) = unbounded_channel();
+        for frame in iter {
+            let _ = tx.send(Msg::Frame(self.epoch, frame));
+        }
+        let leftover = self.drain_batch(Msg::Frame(self.epoch, first), &mut rx, cx);
+        assert!(leftover.is_none());
     }
 
     /// `None` until the first read lands.
@@ -565,6 +697,7 @@ impl SessionModel {
     pub fn clear_divider(&mut self, cx: &mut Context<Self>) {
         if let Some(entry) = self.entry.as_mut().filter(|e| e.divider.is_some()) {
             entry.divider = None;
+            self.structural_rev += 1;
             cx.notify();
         }
     }
@@ -753,14 +886,14 @@ impl SessionModel {
         (store::is_working(&entry.view) || recent).then(|| entry.workstream_id.clone())
     }
 
-    fn step(
+    fn apply_step(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
-    ) {
+    ) -> bool {
         let effects = {
             let Some(entry) = self.entry.as_mut() else {
-                return;
+                return false;
             };
             let ctx = Ctx {
                 now: now_ms(),
@@ -770,6 +903,10 @@ impl SessionModel {
             f(entry, &ctx)
         };
         self.run(effects, cx);
+        true
+    }
+
+    fn finish_step(&mut self, cx: &mut Context<Self>) {
         if self
             .entry
             .as_ref()
@@ -781,6 +918,17 @@ impl SessionModel {
         self.keep_unsent(cx);
         self.watch_auth(cx);
         cx.notify();
+    }
+
+    fn step(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
+    ) {
+        if self.apply_step(cx, f) {
+            self.structural_rev += 1;
+            self.finish_step(cx);
+        }
     }
 
     fn sent(
@@ -1009,6 +1157,7 @@ impl SessionModel {
                 viewers,
             } if *session_id == self.id => {
                 self.viewers.heard(viewers);
+                self.structural_rev += 1;
                 cx.notify();
             }
             RuntimeEvent::SessionLifecycle {
@@ -1047,32 +1196,102 @@ impl SessionModel {
     }
 
     /// Handles `first`, then drains consecutive queued `Frame`s up to `FRAME_BATCH` while the
-    /// lifecycle edge holds. A peeked non-frame message is returned for the next update.
+    /// lifecycle edge holds, settling acks, unsent persistence and notifications once for the
+    /// batch. A batch containing only in-place `PartialText` appends bumps `stream_rev` alone,
+    /// letting observers skip structural rebuilds. A peeked non-frame message is returned for the
+    /// next update.
     fn drain_batch(
         &mut self,
         first: Msg,
         rx: &mut UnboundedReceiver<Msg>,
         cx: &mut Context<Self>,
     ) -> Option<Msg> {
-        let is_frame = matches!(first, Msg::Frame(..));
-        let before = self.phase_key();
-        self.handle(first, cx);
-        if !is_frame || self.phase_key() != before {
+        let Msg::Frame(epoch, frame) = first else {
+            self.handle(first, cx);
             return None;
+        };
+        let before = self.phase_key();
+        let (mut any_stream, mut any_structural) = (false, false);
+        let mut record = |res: FrameApplied| match res {
+            FrameApplied::Ignored => {}
+            FrameApplied::Stream => any_stream = true,
+            FrameApplied::Structural => any_structural = true,
+        };
+        record(self.apply_frame(epoch, frame, cx));
+        let mut next_non_frame = None;
+        if self.phase_key() == before {
+            for _ in 1..FRAME_BATCH {
+                let Ok(next) = rx.try_recv() else {
+                    break;
+                };
+                match next {
+                    Msg::Frame(epoch, frame) => {
+                        record(self.apply_frame(epoch, frame, cx));
+                        if self.phase_key() != before {
+                            break;
+                        }
+                    }
+                    other => {
+                        next_non_frame = Some(other);
+                        break;
+                    }
+                }
+            }
         }
-        for _ in 1..FRAME_BATCH {
-            let Ok(next) = rx.try_recv() else {
-                return None;
+        if any_structural {
+            self.structural_rev += 1;
+            self.finish_step(cx);
+        } else if any_stream {
+            self.stream_rev += 1;
+            if self
+                .entry
+                .as_ref()
+                .is_some_and(|e| store::is_working(&e.view))
+            {
+                self.worked_at = Some(Instant::now());
+            }
+            cx.notify();
+        }
+        next_non_frame
+    }
+
+    fn apply_frame(
+        &mut self,
+        epoch: u64,
+        frame: SessionFrame,
+        cx: &mut Context<Self>,
+    ) -> FrameApplied {
+        if epoch != self.epoch {
+            return FrameApplied::Ignored;
+        }
+        let partial = match frame_event(&frame) {
+            SessionEvent::PartialText { text, parent_id } => {
+                Some(!text.is_empty() && parent_id.as_deref().is_none_or(str::is_empty))
+            }
+            _ => None,
+        };
+        let before = self.entry.as_ref().map(StreamGuard::of);
+        let effects = {
+            let Some(entry) = self.entry.as_mut() else {
+                return FrameApplied::Ignored;
             };
-            if !matches!(next, Msg::Frame(..)) {
-                return Some(next);
+            let ctx = Ctx {
+                now: now_ms(),
+                self_id: Some(&self.self_id),
+                mint: &mint,
+            };
+            store::dispatch(entry, frame, &ctx)
+        };
+        let effects_empty = effects.is_empty();
+        self.run(effects, cx);
+        let after = self.entry.as_ref().map(StreamGuard::of);
+        match (partial, effects_empty, before) {
+            (Some(true), true, Some(b)) if b.open_assistant.is_some() && Some(b) == after => {
+                FrameApplied::Stream
             }
-            self.handle(next, cx);
-            if self.phase_key() != before {
-                return None;
-            }
+            (Some(false), true, Some(b)) if Some(b) == after => FrameApplied::Ignored,
+            _ => FrameApplied::Structural,
         }
-        None
     }
 
     fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
@@ -1208,6 +1427,7 @@ impl SessionModel {
                 log::error!("restoring {} failed: {}", self.id, error.message);
                 self.fail(error);
                 self.meta = Some(meta);
+                self.structural_rev += 1;
                 cx.notify();
                 return;
             }
@@ -1230,6 +1450,7 @@ impl SessionModel {
         self.watch.update(cx, |w, _| w.schedule());
         self.run(effects, cx);
         self.keep_unsent(cx);
+        self.structural_rev += 1;
         cx.notify();
     }
 

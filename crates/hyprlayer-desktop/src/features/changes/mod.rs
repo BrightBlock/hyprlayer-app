@@ -7,19 +7,24 @@ mod commit;
 mod merge;
 pub mod ship;
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::ops::Range;
+#[cfg(test)]
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity,
-    FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, WeakEntity, Window,
+    div, list, relative, Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div,
+    Entity, FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    ListAlignment, ListState, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    WeakEntity, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -68,6 +73,7 @@ use crate::features::session::{ready, rows};
 use crate::features::settings::store::Settings;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::features::workshop::chrome::menu_item;
+use crate::list::changed_span;
 use crate::navigation::drawer::css;
 use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
@@ -259,6 +265,32 @@ pub struct ChangesPanel {
     expanded: BTreeSet<String>,
     dirs: BTreeMap<String, Read<(String, String), Vec<DirEntry>>>,
     open_dirs: BTreeSet<String>,
+    /// Incremented on each `refresh()`, so closed dirs are skipped and re-validated only if reopened.
+    dir_gen: u64,
+    dir_seen_gen: BTreeMap<String, u64>,
+    /// Incremented whenever `status` notifies; keys `cached_trees`.
+    status_rev: u64,
+    cached_trees: Option<CachedTrees>,
+    /// Last emitted Ship gate, so `GateMoved` fires only on an actual gate transition.
+    last_gate: Option<ship::Gate>,
+    changes_list: ListState,
+    changes_items: Vec<ChangeRow>,
+    changes_keys: Vec<String>,
+    commits_list: ListState,
+    commits_items: Vec<CommitRow>,
+    commits_keys: Vec<String>,
+    #[cfg(test)]
+    tree_builds: Cell<usize>,
+    #[cfg(test)]
+    built_change_rows: Rc<Cell<usize>>,
+    #[cfg(test)]
+    built_commit_rows: Rc<Cell<usize>>,
+    #[cfg(test)]
+    test_status: Option<WorktreeGitStatus>,
+    #[cfg(test)]
+    test_commits: Option<Vec<CommitEntry>>,
+    #[cfg(test)]
+    test_gate: Option<Option<ship::Gate>>,
     discarding: bool,
     discard_error: Option<UiError>,
     sessions: Read<(), Vec<ActiveSession>>,
@@ -949,34 +981,85 @@ fn badge(text: impl Into<SharedString>, bg: Hsla, ink: Hsla) -> Div {
 
 /// `TreeLevel`'s order: folders first, then `localeCompare`, which ignores case first and puts
 /// lowercase before uppercase.
-type TreeKey<'a> = (bool, String, Reverse<&'a str>);
+type TreeKey = (bool, String, Reverse<String>);
 
-fn tree_key(name: &str, file: bool) -> TreeKey<'_> {
-    (file, name.to_lowercase(), Reverse(name))
+fn tree_key(name: &str, file: bool) -> TreeKey {
+    (file, name.to_lowercase(), Reverse(name.to_string()))
 }
 
-/// `buildTree`: a changed file at each leaf.
+/// `buildTree`: each leaf indexes into `status.unstaged` or `status.staged` so the tree can be
+/// cached across renders without cloning `GitFileEntry`.
 #[derive(Default)]
-struct Node<'a> {
-    entry: Option<&'a GitFileEntry>,
-    children: BTreeMap<TreeKey<'a>, Node<'a>>,
+struct TreeNode {
+    entry: Option<usize>,
+    children: BTreeMap<TreeKey, TreeNode>,
 }
 
-fn build_tree(entries: &[GitFileEntry]) -> Node<'_> {
-    entries.iter().fold(Node::default(), |mut root, entry| {
-        let parts: Vec<&str> = entry.path.split('/').filter(|p| !p.is_empty()).collect();
-        if let Some((leaf, dirs)) = parts.split_last() {
-            let parent = dirs.iter().fold(&mut root, |node, dir| {
-                node.children.entry(tree_key(dir, false)).or_default()
-            });
-            parent
-                .children
-                .entry(tree_key(leaf, true))
-                .or_default()
-                .entry = Some(entry);
-        }
-        root
-    })
+struct CachedTrees {
+    rev: u64,
+    unstaged: TreeNode,
+    staged: TreeNode,
+}
+
+fn build_tree(entries: &[GitFileEntry]) -> TreeNode {
+    entries
+        .iter()
+        .enumerate()
+        .fold(TreeNode::default(), |mut root, (idx, entry)| {
+            let parts: Vec<&str> = entry.path.split('/').filter(|p| !p.is_empty()).collect();
+            if let Some((leaf, dirs)) = parts.split_last() {
+                let parent = dirs.iter().fold(&mut root, |node, dir| {
+                    node.children.entry(tree_key(dir, false)).or_default()
+                });
+                parent
+                    .children
+                    .entry(tree_key(leaf, true))
+                    .or_default()
+                    .entry = Some(idx);
+            }
+            root
+        })
+}
+
+enum ChangeRow {
+    DocsCard(Vec<(String, &'static str)>),
+    Loading,
+    Error(UiError),
+    EmptyCard,
+    LayoutToggle {
+        spaced: bool,
+    },
+    SectionHead {
+        staged: bool,
+        count: usize,
+        spaced: bool,
+    },
+    SectionEmpty,
+    TreeDir {
+        staged: bool,
+        name: String,
+        path: String,
+        open: bool,
+        depth: usize,
+    },
+    File {
+        staged: bool,
+        index: usize,
+        depth: usize,
+        leaf_only: bool,
+    },
+}
+
+enum CommitRow {
+    Loading,
+    Error(UiError),
+    EmptyCard(String),
+    Commit { index: usize },
+    FilesLoading,
+    FilesError(UiError),
+    FilesEmpty,
+    CommitFile { commit_idx: usize, file_idx: usize },
+    MoreFooter { total: usize, base: String },
 }
 
 /// `QuotaLow`.
@@ -1093,8 +1176,11 @@ impl ChangesPanel {
             cx.observe_global::<Commits>(|_, cx| cx.notify()),
             cx.observe_global::<ship::Shipping>(|_, cx| cx.notify()),
             cx.observe_self(|this, cx| {
-                cx.default_global::<GateMoved>();
-                this.checks.update(cx, |_, cx| cx.notify());
+                let gate = this.ship_gate(cx);
+                if gate != this.last_gate {
+                    this.last_gate = gate;
+                    cx.default_global::<GateMoved>();
+                }
             }),
         ];
         let pr = (!folder).then(|| {
@@ -1102,13 +1188,14 @@ impl ChangesPanel {
                 fetch(
                     |c: Arc<RpcClient>, ws: String| async move { c.workstream_pr_status(ws).await },
                 );
-            read(
-                &services,
-                workstream.clone(),
-                lookup,
-                &mut subscriptions,
-                cx,
-            )
+            let (connection, io) = (services.connection.clone(), services.io.clone());
+            let query =
+                cx.new(|cx| Query::new(workstream.clone(), &[], lookup, connection, io, cx));
+            subscriptions.push(cx.observe(&query, |this, _, cx| {
+                this.checks.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }));
+            query
         });
         // `useWorkstreamSessions`: the gate's newest implement session may have ended.
         let history = (!folder).then(|| {
@@ -1147,14 +1234,15 @@ impl ChangesPanel {
                 let docs = fetch(|c: Arc<RpcClient>, ws: String| async move {
                     c.list_workstream_docs(ws).await
                 });
+                let (connection, io) = (services.connection.clone(), services.io.clone());
+                let status_q =
+                    cx.new(|cx| Query::new(workstream.clone(), &[], status, connection, io, cx));
+                subscriptions.push(cx.observe(&status_q, |this, _, cx| {
+                    this.status_rev += 1;
+                    cx.notify();
+                }));
                 (
-                    Some(read(
-                        &services,
-                        workstream.clone(),
-                        status,
-                        &mut subscriptions,
-                        cx,
-                    )),
+                    Some(status_q),
                     Some(read(
                         &services,
                         workstream.clone(),
@@ -1196,6 +1284,29 @@ impl ChangesPanel {
             expanded: BTreeSet::new(),
             dirs: BTreeMap::new(),
             open_dirs: BTreeSet::new(),
+            dir_gen: 0,
+            dir_seen_gen: BTreeMap::new(),
+            status_rev: 1,
+            cached_trees: None,
+            last_gate: None,
+            changes_list: ListState::new(0, ListAlignment::Top, gpui::px(200.0)),
+            changes_items: Vec::new(),
+            changes_keys: Vec::new(),
+            commits_list: ListState::new(0, ListAlignment::Top, gpui::px(200.0)),
+            commits_items: Vec::new(),
+            commits_keys: Vec::new(),
+            #[cfg(test)]
+            tree_builds: Cell::new(0),
+            #[cfg(test)]
+            built_change_rows: Rc::default(),
+            #[cfg(test)]
+            built_commit_rows: Rc::default(),
+            #[cfg(test)]
+            test_status: None,
+            #[cfg(test)]
+            test_commits: None,
+            #[cfg(test)]
+            test_gate: None,
             discarding: false,
             discard_error: None,
             sessions,
@@ -1205,6 +1316,7 @@ impl ChangesPanel {
             checks,
             _subscriptions: subscriptions,
         };
+        this.last_gate = this.ship_gate(cx);
         this.watch(cx);
         if folder {
             this.open_dir(String::new(), cx);
@@ -1290,8 +1402,13 @@ impl ChangesPanel {
         if let Some(q) = &self.commits {
             q.update(cx, |q, cx| q.invalidate(cx));
         }
-        for q in self.dirs.values() {
-            q.update(cx, |q, cx| q.invalidate(cx));
+        self.dir_gen += 1;
+        let open: Vec<String> = self.open_dirs.iter().cloned().collect();
+        for path in open {
+            if let Some(q) = self.dirs.get(&path) {
+                q.update(cx, |q, cx| q.invalidate(cx));
+                self.dir_seen_gen.insert(path, self.dir_gen);
+            }
         }
     }
 
@@ -1606,8 +1723,20 @@ impl ChangesPanel {
             .and_then(|n| n.read(cx).workstream(&self.workstream, cx))
     }
 
-    fn git_status(&self, cx: &App) -> Option<WorktreeGitStatus> {
-        self.status.as_ref()?.read(cx).last().cloned()
+    fn git_status<'a>(&'a self, cx: &'a App) -> Option<&'a WorktreeGitStatus> {
+        #[cfg(test)]
+        if let Some(status) = &self.test_status {
+            return Some(status);
+        }
+        self.status.as_ref()?.read(cx).last()
+    }
+
+    fn commits_slice<'a>(&'a self, cx: &'a App) -> Option<&'a [CommitEntry]> {
+        #[cfg(test)]
+        if let Some(commits) = &self.test_commits {
+            return Some(commits.as_slice());
+        }
+        self.commits.as_ref()?.read(cx).last().map(Vec::as_slice)
     }
 
     fn changed(&self, cx: &App) -> usize {
@@ -1656,6 +1785,10 @@ impl ChangesPanel {
 
     /// Ship for this git workstream; `None` for a folder or before the lists load.
     pub fn ship_gate(&self, cx: &App) -> Option<ship::Gate> {
+        #[cfg(test)]
+        if let Some(gate) = &self.test_gate {
+            return gate.clone();
+        }
         let view = self.view(cx).filter(|_| !self.folder)?;
         // `useShipCheck`'s in-flight flag alone: `shipNow` focuses a working Ship session.
         Some(ship::gate(
@@ -1813,15 +1946,23 @@ impl ChangesPanel {
     fn open_dir(&mut self, path: String, cx: &mut Context<Self>) {
         if !self.open_dirs.remove(&path) {
             self.open_dirs.insert(path.clone());
-            let key = (self.workstream.clone(), path.clone());
-            self.dirs.entry(path).or_insert_with(|| {
+            let gen = self.dir_gen;
+            if let Some(existing) = self.dirs.get(&path) {
+                if self.dir_seen_gen.get(&path).copied().unwrap_or(0) < gen {
+                    existing.update(cx, |q, cx| q.invalidate(cx));
+                    self.dir_seen_gen.insert(path, gen);
+                }
+            } else {
+                let key = (self.workstream.clone(), path.clone());
                 let list = fetch(
                     |c: Arc<RpcClient>, (ws, path): (String, String)| async move {
                         c.worktree_list_dir(ws, path).await
                     },
                 );
-                read(&self.services, key, list, &mut self._subscriptions, cx)
-            });
+                let q = read(&self.services, key, list, &mut self._subscriptions, cx);
+                self.dirs.insert(path.clone(), q);
+                self.dir_seen_gen.insert(path, gen);
+            }
         }
         cx.notify();
     }
@@ -3199,50 +3340,266 @@ impl ChangesPanel {
             .into_any_element()
     }
 
-    fn render_changes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = tokens(cx);
+    fn ensure_trees(&mut self, cx: &App) {
+        if self
+            .cached_trees
+            .as_ref()
+            .is_some_and(|c| c.rev == self.status_rev)
+        {
+            return;
+        }
+        let Some(status) = self.git_status(cx) else {
+            return;
+        };
+        let unstaged = build_tree(&status.unstaged);
+        let staged = build_tree(&status.staged);
+        #[cfg(test)]
+        self.tree_builds.set(self.tree_builds.get() + 1);
+        self.cached_trees = Some(CachedTrees {
+            rev: self.status_rev,
+            unstaged,
+            staged,
+        });
+    }
+
+    fn push_tree_items(
+        node: &TreeNode,
+        prefix: &str,
+        depth: usize,
+        staged: bool,
+        collapsed: &BTreeSet<(bool, String)>,
+        entries: &[GitFileEntry],
+        out: &mut (Vec<ChangeRow>, Vec<String>),
+    ) {
+        let side = if staged { "s" } else { "u" };
+        for ((_, _, Reverse(name)), child) in &node.children {
+            let path = match prefix {
+                "" => name.clone(),
+                prefix => format!("{prefix}/{name}"),
+            };
+            match child.entry.filter(|_| child.children.is_empty()) {
+                Some(index) => {
+                    let entry_path = entries
+                        .get(index)
+                        .map(|e| e.path.as_str())
+                        .unwrap_or_default();
+                    out.1.push(format!("f:{side}:{depth}:{entry_path}"));
+                    out.0.push(ChangeRow::File {
+                        staged,
+                        index,
+                        depth,
+                        leaf_only: true,
+                    });
+                }
+                None => {
+                    let open = !collapsed.contains(&(staged, path.clone()));
+                    out.1.push(format!("d:{side}:{depth}:{open}:{path}"));
+                    out.0.push(ChangeRow::TreeDir {
+                        staged,
+                        name: name.clone(),
+                        path: path.clone(),
+                        open,
+                        depth,
+                    });
+                    if open {
+                        Self::push_tree_items(
+                            child,
+                            &path,
+                            depth + 1,
+                            staged,
+                            collapsed,
+                            entries,
+                            out,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_changes_list(&mut self, cx: &App) {
         let docs: Vec<(String, &'static str)> = self
             .docs
             .as_ref()
-            .and_then(|q| q.read(cx).last().cloned())
-            .unwrap_or_default()
+            .and_then(|q| q.read(cx).last())
             .into_iter()
-            .filter_map(|d| doc_kind(&d.doc_path).map(|k| (d.doc_path, k)))
+            .flatten()
+            .filter_map(|d| doc_kind(&d.doc_path).map(|k| (d.doc_path.clone(), k)))
             .collect();
-        let docs = (!docs.is_empty()).then(|| self.docs_card(docs, cx));
-        let status = self.status.as_ref().map(|q| {
-            let q = q.read(cx);
-            (q.last().cloned(), q.error().cloned())
-        });
-        let body = match status {
-            None => Vec::new(),
-            Some((None, None)) => vec![loading(&t)],
-            Some((_, Some(e))) => vec![note_for(&e, cx).into_any_element()],
-            Some((Some(status), None))
-                if status.staged.is_empty() && status.unstaged.is_empty() =>
-            {
-                vec![Self::card(
+        let has_docs = !docs.is_empty();
+        let mut items: Vec<ChangeRow> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        if has_docs {
+            let open = !self.docs_collapsed(cx);
+            keys.push(format!("docs:{open}:{}", docs.len()));
+            items.push(ChangeRow::DocsCard(docs));
+        }
+        let status_error = self
+            .status
+            .as_ref()
+            .and_then(|q| q.read(cx).error().cloned());
+        let has_status_source = self.status.is_some() || self.git_status(cx).is_some();
+        if let Some(err) = status_error {
+            keys.push(format!("err:{}", err.message));
+            items.push(ChangeRow::Error(err));
+        } else if !has_status_source {
+            // Folder workstream has no git status.
+        } else if let Some(status) = self.git_status(cx) {
+            if status.staged.is_empty() && status.unstaged.is_empty() {
+                keys.push("empty-card".into());
+                items.push(ChangeRow::EmptyCard);
+            } else {
+                if self.layout == Layout::Tree {
+                    self.ensure_trees(cx);
+                }
+                let Some(status) = self.git_status(cx) else {
+                    return;
+                };
+                keys.push(format!("toggle:{}:{has_docs}", self.layout.name()));
+                items.push(ChangeRow::LayoutToggle { spaced: has_docs });
+                for (staged, entries) in [(false, &status.unstaged), (true, &status.staged)] {
+                    let side = if staged { "s" } else { "u" };
+                    keys.push(format!("head:{side}:{}", entries.len()));
+                    items.push(ChangeRow::SectionHead {
+                        staged,
+                        count: entries.len(),
+                        spaced: true,
+                    });
+                    if entries.is_empty() {
+                        keys.push(format!("empty:{side}"));
+                        items.push(ChangeRow::SectionEmpty);
+                    } else {
+                        match self.layout {
+                            Layout::List => {
+                                for (index, e) in entries.iter().enumerate() {
+                                    keys.push(format!("l:{side}:{}", e.path));
+                                    items.push(ChangeRow::File {
+                                        staged,
+                                        index,
+                                        depth: 0,
+                                        leaf_only: false,
+                                    });
+                                }
+                            }
+                            Layout::Tree => {
+                                if let Some(trees) = &self.cached_trees {
+                                    let root = if staged {
+                                        &trees.staged
+                                    } else {
+                                        &trees.unstaged
+                                    };
+                                    let mut out =
+                                        (std::mem::take(&mut items), std::mem::take(&mut keys));
+                                    Self::push_tree_items(
+                                        root,
+                                        "",
+                                        0,
+                                        staged,
+                                        &self.collapsed,
+                                        entries,
+                                        &mut out,
+                                    );
+                                    (items, keys) = out;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            keys.push("loading".into());
+            items.push(ChangeRow::Loading);
+        }
+        if let Some((range, count)) = changed_span(&self.changes_keys, &keys) {
+            self.changes_list.splice(range, count);
+        }
+        self.changes_items = items;
+        self.changes_keys = keys;
+    }
+
+    fn render_changes_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_changes_list(cx);
+        let panel = cx.entity();
+        #[cfg(test)]
+        let built = self.built_change_rows.clone();
+        list(self.changes_list.clone(), move |ix, _window, cx| {
+            let t = tokens(cx);
+            let this = panel.read(cx);
+            let Some(item) = this.changes_items.get(ix) else {
+                return div().into_any_element();
+            };
+            #[cfg(test)]
+            built.set(built.get() + 1);
+            match item {
+                ChangeRow::DocsCard(docs) => this.docs_card(docs, &panel, cx),
+                ChangeRow::Loading => loading(&t),
+                ChangeRow::Error(e) => note_for(e, cx).into_any_element(),
+                ChangeRow::EmptyCard => Self::card(
                     "No changes yet",
                     t.ink,
                     "Edits in this workstream's worktree show up here.",
                     &t,
-                )]
+                ),
+                ChangeRow::LayoutToggle { spaced } => {
+                    let el = this.layout_toggle(&panel, cx);
+                    if *spaced {
+                        div().mt(zpx(12.0)).child(el).into_any_element()
+                    } else {
+                        el
+                    }
+                }
+                ChangeRow::SectionHead {
+                    staged,
+                    count,
+                    spaced,
+                } => this.section_head(*staged, *count, *spaced, &panel, cx),
+                ChangeRow::SectionEmpty => div()
+                    .px(zpx(4.0))
+                    .pb(zpx(4.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim.opacity(0.7))
+                    .child("Nothing here.")
+                    .into_any_element(),
+                ChangeRow::TreeDir {
+                    staged,
+                    name,
+                    path,
+                    open,
+                    depth,
+                } => Self::tree_dir(name, path, *open, *depth, *staged, &panel, cx),
+                ChangeRow::File {
+                    staged,
+                    index,
+                    depth,
+                    leaf_only,
+                } => {
+                    let entry = this.git_status(cx).and_then(|s| {
+                        let slice = if *staged { &s.staged } else { &s.unstaged };
+                        slice.get(*index)
+                    });
+                    match entry {
+                        Some(e) => {
+                            let label = renamed_label(&e.path, e.old_path.as_deref(), *leaf_only);
+                            this.file_row(e, *staged, *depth, label, &panel, cx)
+                        }
+                        None => div().into_any_element(),
+                    }
+                }
             }
-            Some((Some(status), None)) => vec![
-                self.layout_toggle(cx),
-                self.section(false, &status.unstaged, cx),
-                self.section(true, &status.staged, cx),
-            ],
-        };
-        docs.into_iter().chain(body).collect()
+        })
+        .flex_1()
+        .min_h_0()
+        .p(zpx(12.0))
+        .into_any_element()
     }
 
     /// The List and Tree segments.
-    fn layout_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn layout_toggle(&self, panel: &Entity<Self>, cx: &App) -> AnyElement {
         let t = tokens(cx);
         let segments = [Layout::List, Layout::Tree].into_iter().map(|layout| {
             let id = format!("changes-view:{}", layout.name());
             let on = self.layout == layout;
+            let weak = panel.downgrade();
             tracked(
                 id.clone(),
                 div()
@@ -3260,10 +3617,12 @@ impl ChangesPanel {
                     .text_color(if on { t.ink } else { t.ink_dim })
                     .when(on, |b| b.bg(t.panel_2))
                     .hover(move |s| s.bg(t.panel_2))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.layout = layout;
-                        cx.notify();
-                    }))
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.layout = layout;
+                            cx.notify();
+                        });
+                    })
                     .child(match layout {
                         Layout::List => "List",
                         Layout::Tree => "Tree",
@@ -3285,7 +3644,12 @@ impl ChangesPanel {
     }
 
     /// `DocsSection`, collapsible.
-    fn docs_card(&self, docs: Vec<(String, &'static str)>, cx: &mut Context<Self>) -> AnyElement {
+    fn docs_card(
+        &self,
+        docs: &[(String, &'static str)],
+        panel: &Entity<Self>,
+        cx: &App,
+    ) -> AnyElement {
         let t = tokens(cx);
         let open = !self.docs_collapsed(cx);
         let label = format!(
@@ -3293,6 +3657,7 @@ impl ChangesPanel {
             if open { "Hide" } else { "Show" },
             docs.len()
         );
+        let toggle_weak = panel.downgrade();
         let head = tracked(
             "changes-docs-toggle",
             div()
@@ -3307,7 +3672,9 @@ impl ChangesPanel {
                 .cursor_pointer()
                 .hover(move |s| s.text_color(t.ink))
                 .tooltip(tip(label))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_docs(cx)))
+                .on_click(move |_, _, cx| {
+                    let _ = toggle_weak.update(cx, |this, cx| this.toggle_docs(cx));
+                })
                 .child(
                     div()
                         .typed(Type::Ui)
@@ -3334,11 +3701,12 @@ impl ChangesPanel {
         let rows: Vec<AnyElement> = match open {
             false => Vec::new(),
             true => docs
-                .into_iter()
+                .iter()
                 .map(|(path, kind)| {
                     let id = format!("changes-doc:{path}");
-                    let spec = TabSpec::keyed(DOC, path.clone(), doc_title(&path));
+                    let spec = TabSpec::keyed(DOC, path.clone(), doc_title(path));
                     let (bg, ink) = doc_tone(kind, &t);
+                    let weak = panel.downgrade();
                     tracked(
                         id.clone(),
                         div()
@@ -3353,7 +3721,7 @@ impl ChangesPanel {
                             .py(zpx(4.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.edge.opacity(0.5)))
-                            .tooltip(tip(path))
+                            .tooltip(tip(path.clone()))
                             .child(icon(Key::File, IconSize::Xs))
                             .child(
                                 div()
@@ -3374,11 +3742,11 @@ impl ChangesPanel {
                                     .typed(Type::UiSm)
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(ink)
-                                    .child(kind),
+                                    .child(*kind),
                             )
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.open_tab(spec.clone(), cx)),
-                            ),
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| this.open_tab(spec.clone(), cx));
+                            }),
                     )
                     .into_any_element()
                 })
@@ -3397,11 +3765,13 @@ impl ChangesPanel {
             .into_any_element()
     }
 
-    fn section(
+    fn section_head(
         &self,
         staged: bool,
-        entries: &[GitFileEntry],
-        cx: &mut Context<Self>,
+        count: usize,
+        spaced: bool,
+        panel: &Entity<Self>,
+        cx: &App,
     ) -> AnyElement {
         let t = tokens(cx);
         let (title, all_label, all_id) = if staged {
@@ -3409,8 +3779,9 @@ impl ChangesPanel {
         } else {
             ("UNSTAGED", "Stage all", "changes-stage-all")
         };
-        let paths: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
-        let head = div()
+        let weak = panel.downgrade();
+        div()
+            .when(spaced, |el| el.mt(zpx(12.0)))
             .mb(zpx(4.0))
             .px(zpx(4.0))
             .flex()
@@ -3420,9 +3791,9 @@ impl ChangesPanel {
                 div()
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
-                    .child(format!("{title} {}", entries.len())),
+                    .child(format!("{title} {count}")),
             )
-            .when(!entries.is_empty(), |el| {
+            .when(count > 0, |el| {
                 el.child(tracked(
                     all_id,
                     div()
@@ -3435,80 +3806,40 @@ impl ChangesPanel {
                         .text_color(t.ink_dim)
                         .cursor_pointer()
                         .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.git(!staged, paths.clone(), window, cx)
-                        }))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                let paths: Vec<String> = this
+                                    .git_status(cx)
+                                    .map(|s| {
+                                        let list = if staged { &s.staged } else { &s.unstaged };
+                                        list.iter().map(|e| e.path.clone()).collect()
+                                    })
+                                    .unwrap_or_default();
+                                if !paths.is_empty() {
+                                    this.git(!staged, paths, window, cx);
+                                }
+                            });
+                        })
                         .child(all_label),
                 ))
-            });
-        let rows: Vec<AnyElement> = match (entries.is_empty(), self.layout) {
-            (true, _) => vec![div()
-                .px(zpx(4.0))
-                .pb(zpx(4.0))
-                .typed(Type::Ui)
-                .text_color(t.ink_dim.opacity(0.7))
-                .child("Nothing here.")
-                .into_any_element()],
-            (false, Layout::List) => entries
-                .iter()
-                .map(|e| {
-                    let label = renamed_label(&e.path, e.old_path.as_deref(), false);
-                    self.file_row(e, staged, 0, label, cx)
-                })
-                .collect(),
-            (false, Layout::Tree) => self.tree_rows(&build_tree(entries), "", 0, staged, cx),
-        };
-        div().child(head).children(rows).into_any_element()
-    }
-
-    /// `TreeLevel`.
-    fn tree_rows(
-        &self,
-        node: &Node,
-        prefix: &str,
-        depth: usize,
-        staged: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        node.children
-            .iter()
-            .flat_map(|((_, _, Reverse(name)), child)| {
-                let path = match prefix {
-                    "" => name.to_string(),
-                    prefix => format!("{prefix}/{name}"),
-                };
-                match child.entry.filter(|_| child.children.is_empty()) {
-                    Some(e) => {
-                        let label = renamed_label(&e.path, e.old_path.as_deref(), true);
-                        vec![self.file_row(e, staged, depth, label, cx)]
-                    }
-                    None => {
-                        let open = !self.collapsed.contains(&(staged, path.clone()));
-                        let head = self.tree_dir(name, &path, open, depth, staged, cx);
-                        let inner = match open {
-                            true => self.tree_rows(child, &path, depth + 1, staged, cx),
-                            false => Vec::new(),
-                        };
-                        std::iter::once(head).chain(inner).collect()
-                    }
-                }
             })
-            .collect()
+            .into_any_element()
     }
 
     fn tree_dir(
-        &self,
         name: &str,
         path: &str,
         open: bool,
         depth: usize,
         staged: bool,
-        cx: &mut Context<Self>,
+        panel: &Entity<Self>,
+        cx: &App,
     ) -> AnyElement {
         let t = tokens(cx);
         let side = if staged { "s" } else { "u" };
         let id = format!("change-dir:{side}:{path}");
         let key = (staged, path.to_string());
+        let weak = panel.downgrade();
         tracked(
             id.clone(),
             row(SharedString::from(id), Tier::Compact, cx)
@@ -3530,12 +3861,14 @@ impl ChangesPanel {
                         .text_color(t.ink_dim)
                         .child(name.to_string()),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.collapsed.remove(&key) {
-                        this.collapsed.insert(key.clone());
-                    }
-                    cx.notify();
-                })),
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if !this.collapsed.remove(&key) {
+                            this.collapsed.insert(key.clone());
+                        }
+                        cx.notify();
+                    });
+                }),
         )
         .into_any_element()
     }
@@ -3546,7 +3879,8 @@ impl ChangesPanel {
         staged: bool,
         depth: usize,
         label: String,
-        cx: &mut Context<Self>,
+        panel: &Entity<Self>,
+        cx: &App,
     ) -> AnyElement {
         let t = tokens(cx);
         let side = if staged { "s" } else { "u" };
@@ -3560,9 +3894,10 @@ impl ChangesPanel {
             path: entry.path.clone(),
         };
         let path = entry.path.clone();
-        let panel = cx.entity();
+        let panel_menu = panel.clone();
         let toggle = {
             let path = path.clone();
+            let weak = panel.downgrade();
             tracked(
                 toggle_id.clone(),
                 div()
@@ -3579,10 +3914,12 @@ impl ChangesPanel {
                     .group_hover(group.clone(), |s| s.opacity(1.))
                     .hover(move |s| s.bg(t.edge.opacity(0.7)).text_color(t.ink))
                     .tooltip(tip(if staged { "Unstage" } else { "Stage" }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        this.git(!staged, vec![path.clone()], window, cx)
-                    }))
+                        let _ = weak.update(cx, |this, cx| {
+                            this.git(!staged, vec![path.clone()], window, cx)
+                        });
+                    })
                     .child(icon(
                         if staged { Key::ArrowUp } else { Key::ArrowDown },
                         IconSize::Sm,
@@ -3590,6 +3927,7 @@ impl ChangesPanel {
             )
         };
         let menu_key = key.clone();
+        let open_weak = panel.downgrade();
         let el = row(SharedString::from(id.clone()), Tier::Compact, cx)
             .group(group)
             .gap(zpx(8.0))
@@ -3617,12 +3955,14 @@ impl ChangesPanel {
                     .child(label),
             )
             .child(toggle)
-            .on_click(cx.listener(move |this, _, _, cx| this.open_diff(key.clone(), cx)))
+            .on_click(move |_, _, cx| {
+                let _ = open_weak.update(cx, |this, cx| this.open_diff(key.clone(), cx));
+            })
             .context_menu(move |menu, _, _| {
                 let item = |id: &'static str, label: &'static str| {
                     PopupMenuItem::element(move |_, _| tracked(id, div().relative().child(label)))
                 };
-                let (p1, p2, p3) = (panel.clone(), panel.clone(), panel.clone());
+                let (p1, p2, p3) = (panel_menu.clone(), panel_menu.clone(), panel_menu.clone());
                 let (path1, path2) = (path.clone(), path.clone());
                 let key = menu_key.clone();
                 menu.item(
@@ -3719,42 +4059,155 @@ impl ChangesPanel {
         div().children(rows.collect::<Vec<_>>()).into_any_element()
     }
 
-    fn render_commits(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = tokens(cx);
-        let Some(query) = &self.commits else {
-            return Vec::new();
-        };
-        let (commits, error) = {
-            let q = query.read(cx);
-            (q.last().cloned(), q.error().cloned())
-        };
-        let commits = match (commits, error) {
-            (None, None) => return vec![loading(&t)],
-            (_, Some(e)) => return vec![note_for(&e, cx).into_any_element()],
-            (Some(commits), None) => commits,
-        };
-        let (base, ahead) = self
-            .view(cx)
-            .map(|v| (v.item.base_branch, v.git.base.ahead as usize))
-            .unzip();
-        if commits.is_empty() {
-            let base = base.unwrap_or_else(|| "its base branch".into());
-            return vec![Self::card(
-                "No commits yet",
-                t.ink,
-                mono(
-                    "Commits this workstream adds on top of ",
-                    &base,
-                    " show up here.",
-                ),
-                &t,
-            )];
+    fn sync_commits_list(&mut self, cx: &App) {
+        let mut items: Vec<CommitRow> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        let error = self
+            .commits
+            .as_ref()
+            .and_then(|q| q.read(cx).error().cloned());
+        let has_source = self.commits.is_some() || self.commits_slice(cx).is_some();
+        if let Some(e) = error {
+            keys.push(format!("err:{}", e.message));
+            items.push(CommitRow::Error(e));
+        } else if !has_source {
+            // Commits query not started yet.
+        } else if let Some(commits) = self.commits_slice(cx) {
+            let (base, ahead) = self
+                .view(cx)
+                .map(|v| (v.item.base_branch, v.git.base.ahead as usize))
+                .unzip();
+            if commits.is_empty() {
+                let base = base.unwrap_or_else(|| "its base branch".into());
+                keys.push(format!("empty:{base}"));
+                items.push(CommitRow::EmptyCard(base));
+            } else {
+                for (index, c) in commits.iter().enumerate() {
+                    let open = self.expanded.contains(&c.sha);
+                    keys.push(format!("c:{}:{open}", c.sha));
+                    items.push(CommitRow::Commit { index });
+                    if open {
+                        let read = self.commit_files.get(&c.sha).map(|q| {
+                            let q = q.read(cx);
+                            (q.last().map(Vec::len), q.error().cloned())
+                        });
+                        match read {
+                            None | Some((None, None)) => {
+                                keys.push(format!("cf-load:{}", c.sha));
+                                items.push(CommitRow::FilesLoading);
+                            }
+                            Some((_, Some(e))) => {
+                                keys.push(format!("cf-err:{}:{}", c.sha, e.message));
+                                items.push(CommitRow::FilesError(e));
+                            }
+                            Some((Some(0), None)) => {
+                                keys.push(format!("cf-empty:{}", c.sha));
+                                items.push(CommitRow::FilesEmpty);
+                            }
+                            Some((Some(len), None)) => {
+                                for file_idx in 0..len {
+                                    keys.push(format!("cf:{}:{file_idx}", c.sha));
+                                    items.push(CommitRow::CommitFile {
+                                        commit_idx: index,
+                                        file_idx,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(total) =
+                    ahead.filter(|&total| commits.len() == LISTED_COMMITS && total > LISTED_COMMITS)
+                {
+                    let base = base.unwrap_or_else(|| "<base>".into());
+                    keys.push(format!("more:{total}:{base}"));
+                    items.push(CommitRow::MoreFooter { total, base });
+                }
+            }
+        } else {
+            keys.push("loading".into());
+            items.push(CommitRow::Loading);
         }
-        let more = ahead
-            .filter(|&total| commits.len() == LISTED_COMMITS && total > LISTED_COMMITS)
-            .map(|total| {
-                let base = base.unwrap_or_else(|| "<base>".into());
-                div()
+        if let Some((range, count)) = changed_span(&self.commits_keys, &keys) {
+            self.commits_list.splice(range, count);
+        }
+        self.commits_items = items;
+        self.commits_keys = keys;
+    }
+
+    fn render_commits_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_commits_list(cx);
+        let panel = cx.entity();
+        #[cfg(test)]
+        let built = self.built_commit_rows.clone();
+        list(self.commits_list.clone(), move |ix, _window, cx| {
+            let t = tokens(cx);
+            let this = panel.read(cx);
+            let Some(item) = this.commits_items.get(ix) else {
+                return div().into_any_element();
+            };
+            #[cfg(test)]
+            built.set(built.get() + 1);
+            match item {
+                CommitRow::Loading => loading(&t),
+                CommitRow::Error(e) => note_for(e, cx).into_any_element(),
+                CommitRow::EmptyCard(base) => Self::card(
+                    "No commits yet",
+                    t.ink,
+                    mono(
+                        "Commits this workstream adds on top of ",
+                        base,
+                        " show up here.",
+                    ),
+                    &t,
+                ),
+                CommitRow::Commit { index } => {
+                    match this.commits_slice(cx).and_then(|c| c.get(*index)) {
+                        Some(c) => this.commit_row(c, &panel, cx),
+                        None => div().into_any_element(),
+                    }
+                }
+                CommitRow::FilesLoading => div()
+                    .py(zpx(4.0))
+                    .pl(zpx(26.0))
+                    .child(spinner(IconSize::Xs, &t))
+                    .into_any_element(),
+                CommitRow::FilesError(e) => div()
+                    .py(zpx(4.0))
+                    .pl(zpx(26.0))
+                    .pr(zpx(4.0))
+                    .child(note_for(e, cx))
+                    .into_any_element(),
+                CommitRow::FilesEmpty => div()
+                    .pl(zpx(26.0))
+                    .pr(zpx(4.0))
+                    .pb(zpx(4.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim.opacity(0.7))
+                    .child("No files changed.")
+                    .into_any_element(),
+                CommitRow::CommitFile {
+                    commit_idx,
+                    file_idx,
+                } => {
+                    let entry = this
+                        .commits_slice(cx)
+                        .and_then(|c| c.get(*commit_idx))
+                        .and_then(|c| {
+                            let file = this
+                                .commit_files
+                                .get(&c.sha)?
+                                .read(cx)
+                                .last()?
+                                .get(*file_idx)?;
+                            Some((c.sha.as_str(), file))
+                        });
+                    match entry {
+                        Some((sha, f)) => this.commit_file(sha, f, &panel, cx),
+                        None => div().into_any_element(),
+                    }
+                }
+                CommitRow::MoreFooter { total, base } => div()
                     .px(zpx(6.0))
                     .py(zpx(8.0))
                     .typed(Type::Ui)
@@ -3765,20 +4218,21 @@ impl ChangesPanel {
                         &format!("git log {base}..HEAD"),
                         " lists the rest.",
                     ))
-                    .into_any_element()
-            });
-        commits
-            .iter()
-            .map(|c| self.commit_row(c, cx))
-            .chain(more)
-            .collect()
+                    .into_any_element(),
+            }
+        })
+        .flex_1()
+        .min_h_0()
+        .p(zpx(12.0))
+        .into_any_element()
     }
 
-    fn commit_row(&self, commit: &CommitEntry, cx: &mut Context<Self>) -> AnyElement {
+    fn commit_row(&self, commit: &CommitEntry, panel: &Entity<Self>, cx: &App) -> AnyElement {
         let t = tokens(cx);
         let open = self.expanded.contains(&commit.sha);
         let id = format!("commit:{}", commit.sha);
         let sha = commit.sha.clone();
+        let weak = panel.downgrade();
         let head = tracked(
             id.clone(),
             row(SharedString::from(id), Tier::Compact, cx)
@@ -3809,7 +4263,9 @@ impl ChangesPanel {
                         .text_color(t.ink)
                         .child(commit.subject.clone()),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.expand(sha.clone(), cx))),
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.expand(sha.clone(), cx));
+                }),
         );
         let meta = div()
             .pl(zpx(26.0))
@@ -3822,47 +4278,16 @@ impl ChangesPanel {
             .child(commit.author.clone())
             .child("·")
             .child(relative_time(commit.time_ms));
-        let files: Vec<AnyElement> = if open {
-            let read = self.commit_files.get(&commit.sha).map(|q| {
-                let q = q.read(cx);
-                (q.last().cloned(), q.error().cloned())
-            });
-            match read {
-                None | Some((None, None)) => vec![div()
-                    .py(zpx(4.0))
-                    .pl(zpx(26.0))
-                    .child(spinner(IconSize::Xs, &t))
-                    .into_any_element()],
-                Some((_, Some(e))) => vec![div()
-                    .py(zpx(4.0))
-                    .pl(zpx(26.0))
-                    .pr(zpx(4.0))
-                    .child(note_for(&e, cx))
-                    .into_any_element()],
-                Some((Some(files), None)) if files.is_empty() => vec![div()
-                    .pl(zpx(26.0))
-                    .pr(zpx(4.0))
-                    .pb(zpx(4.0))
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim.opacity(0.7))
-                    .child("No files changed.")
-                    .into_any_element()],
-                Some((Some(files), None)) => files
-                    .iter()
-                    .map(|f| self.commit_file(&commit.sha, f, cx))
-                    .collect(),
-            }
-        } else {
-            Vec::new()
-        };
-        div()
-            .child(head)
-            .child(meta)
-            .children(files)
-            .into_any_element()
+        div().child(head).child(meta).into_any_element()
     }
 
-    fn commit_file(&self, sha: &str, entry: &GitFileEntry, cx: &mut Context<Self>) -> AnyElement {
+    fn commit_file(
+        &self,
+        sha: &str,
+        entry: &GitFileEntry,
+        panel: &Entity<Self>,
+        cx: &App,
+    ) -> AnyElement {
         let t = tokens(cx);
         let id = format!("commit-file:{sha}:{}", entry.path);
         let (sign, color) = glyph(&entry.change, &t);
@@ -3870,6 +4295,7 @@ impl ChangesPanel {
             at: At::Commit(sha.to_string()),
             path: entry.path.clone(),
         };
+        let weak = panel.downgrade();
         tracked(
             id.clone(),
             row(SharedString::from(id), Tier::Compact, cx)
@@ -3896,7 +4322,9 @@ impl ChangesPanel {
                         .text_color(t.ink)
                         .child(renamed_label(&entry.path, entry.old_path.as_deref(), false)),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.open_diff(key.clone(), cx))),
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.open_diff(key.clone(), cx));
+                }),
         )
         .into_any_element()
     }
@@ -3997,13 +4425,31 @@ impl ChangesPanel {
 
 impl Render for ChangesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match self.pane {
-            Pane::Changes => self.render_changes(cx),
-            Pane::Commits => vec![div().children(self.render_commits(cx)).into_any_element()],
-            Pane::Files => vec![div()
-                .children(self.render_dir("", 0, cx))
-                .into_any_element()],
-            Pane::Memory => self.render_memory(cx),
+        let content = match self.pane {
+            Pane::Changes => self.render_changes_list(cx),
+            Pane::Commits => self.render_commits_list(cx),
+            Pane::Files => div()
+                .id("changes-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(zpx(12.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(12.0))
+                .child(div().children(self.render_dir("", 0, cx)))
+                .into_any_element(),
+            Pane::Memory => div()
+                .id("changes-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(zpx(12.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(12.0))
+                .children(self.render_memory(cx))
+                .into_any_element(),
         };
         div()
             .size_full()
@@ -4012,17 +4458,295 @@ impl Render for ChangesPanel {
             .text_color(tokens(cx).ink)
             .children(self.render_header(cx))
             .child(self.render_tabs(cx))
-            .child(
+            .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size, TestAppContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+    use hyprlayer_ui::track::Tracker;
+
+    use crate::connection::Connection;
+    use crate::io::Io;
+
+    struct EmptyRoot;
+    impl Render for EmptyRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    fn setup_panel(
+        cx: &mut TestAppContext,
+    ) -> (Entity<ChangesPanel>, &mut gpui::VisualTestContext) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hl-changes-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let (_, vcx) = cx.add_window_view(|_, _| EmptyRoot);
+        let panel = vcx.update(|_, cx| {
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let services = Services {
+                nav: WeakEntity::new_invalid(),
+                connection: connection.clone(),
+                io: io.clone(),
+            };
+            let sessions = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let bootstrap = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let settings = cx.new(|cx| Settings::new(bootstrap, connection, io, cx));
+            cx.new(|cx| {
+                ChangesPanel::new(services, "ws-test".into(), false, sessions, settings, cx)
+            })
+        });
+        (panel, vcx)
+    }
+
+    fn sample_status(n: usize) -> WorktreeGitStatus {
+        let unstaged = (0..n)
+            .map(|i| GitFileEntry {
+                path: format!("src/dir-{}/file-{i:03}.rs", i % 10),
+                old_path: None,
+                change: "modified".into(),
+            })
+            .collect();
+        WorktreeGitStatus {
+            staged: Vec::new(),
+            unstaged,
+        }
+    }
+
+    fn sample_commits(n: usize) -> Vec<CommitEntry> {
+        (0..n)
+            .map(|i| CommitEntry {
+                sha: format!("sha-{i:04}abcdef"),
+                subject: format!("Commit number {i}"),
+                author: "alice".into(),
+                time_ms: 1_760_000_000_000.0 - (i as f64) * 60_000.0,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn changes_and_commits_virtualize_500_rows(cx: &mut TestAppContext) {
+        let (panel, cx) = setup_panel(cx);
+        panel.update(cx, |p, _| {
+            p.test_status = Some(sample_status(500));
+            p.test_commits = Some(sample_commits(500));
+            p.built_change_rows.set(0);
+        });
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, _| {
+            div().size_full().flex().child(panel.clone())
+        });
+
+        let built_changes = panel.read_with(cx, |p, _| p.built_change_rows.get());
+        assert!(
+            built_changes > 0 && built_changes < 50,
+            "expected only visible + overdraw rows for 500 changes, got {built_changes}"
+        );
+        let dumped = panel.read_with(cx, |p, cx| {
+            p.dump(cx)["unstaged"].as_array().map(Vec::len).unwrap_or(0)
+        });
+        assert_eq!(
+            dumped, 500,
+            "dump() must enumerate all 500 unstaged changes"
+        );
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "change:u:src/dir-0/file-000.rs").is_some());
+            assert!(Tracker::find(cx, "change:u:src/dir-9/file-499.rs").is_none());
+        });
+
+        // Switch to Commits pane and verify 500 commits are also virtualized.
+        panel.update(cx, |p, _| {
+            p.pane = Pane::Commits;
+            p.built_commit_rows.set(0);
+        });
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, _| {
+            div().size_full().flex().child(panel.clone())
+        });
+
+        let built_commits = panel.read_with(cx, |p, _| p.built_commit_rows.get());
+        assert!(
+            built_commits > 0 && built_commits < 50,
+            "expected only visible + overdraw rows for 500 commits, got {built_commits}"
+        );
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "commit:sha-0000abcdef").is_some());
+            assert!(Tracker::find(cx, "commit:sha-0499abcdef").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn tree_is_memoized_across_folder_toggles_and_renders(cx: &mut TestAppContext) {
+        let (panel, cx) = setup_panel(cx);
+        panel.update(cx, |p, _| {
+            p.test_status = Some(sample_status(200));
+            p.layout = Layout::Tree;
+        });
+        let draw = |cx: &mut gpui::VisualTestContext, panel: &Entity<ChangesPanel>| {
+            cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, _| {
+                div().size_full().flex().child(panel.clone())
+            });
+        };
+
+        draw(cx, &panel);
+        assert_eq!(panel.read_with(cx, |p, _| p.tree_builds.get()), 1);
+
+        // Collapsing a folder and redrawing must reuse the cached BTreeMap.
+        panel.update(cx, |p, cx| {
+            p.collapsed.insert((false, "src/dir-0".into()));
+            cx.notify();
+        });
+        draw(cx, &panel);
+        assert_eq!(panel.read_with(cx, |p, _| p.tree_builds.get()), 1);
+
+        // Advancing status_rev invalidates and rebuilds once.
+        panel.update(cx, |p, cx| {
+            p.status_rev += 1;
+            cx.notify();
+        });
+        draw(cx, &panel);
+        assert_eq!(panel.read_with(cx, |p, _| p.tree_builds.get()), 2);
+    }
+
+    #[gpui::test]
+    fn gate_moved_fires_only_on_real_gate_change(cx: &mut TestAppContext) {
+        struct Watcher;
+        impl Render for Watcher {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div()
-                    .id("changes-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(zpx(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(12.0))
-                    .children(body),
-            )
+            }
+        }
+
+        let (panel, cx) = setup_panel(cx);
+        let fires = Rc::new(Cell::new(0usize));
+        let initial = ship::Gate {
+            live_pr: false,
+            blocked: Some("Checking".into()),
+            ready: false,
+            shipping: false,
+        };
+        panel.update(cx, |p, _| {
+            p.test_gate = Some(Some(initial.clone()));
+            p.last_gate = Some(initial.clone());
+        });
+        let _watcher = cx.update(|_, cx| {
+            let f = fires.clone();
+            cx.new(|cx| {
+                cx.observe_global::<GateMoved>(move |_, _| f.set(f.get() + 1))
+                    .detach();
+                Watcher
+            })
+        });
+        cx.run_until_parked();
+        fires.set(0);
+
+        // Tab switches, layout toggles, and folder toggles must not emit GateMoved.
+        panel.update(cx, |p, cx| {
+            p.pane = Pane::Commits;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        panel.update(cx, |p, cx| {
+            p.pane = Pane::Changes;
+            p.layout = Layout::Tree;
+            p.collapsed.insert((false, "src".into()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            fires.get(),
+            0,
+            "tab and folder toggles must not emit GateMoved"
+        );
+
+        // A real gate transition emits GateMoved exactly once.
+        let ready = ship::Gate {
+            live_pr: false,
+            blocked: None,
+            ready: true,
+            shipping: false,
+        };
+        panel.update(cx, |p, cx| {
+            p.test_gate = Some(Some(ready));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(fires.get(), 1, "a real gate change must emit GateMoved");
+
+        // Another notify with the same gate emits nothing.
+        panel.update(cx, |p, cx| {
+            p.base_menu = !p.base_menu;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(fires.get(), 1);
+    }
+
+    #[gpui::test]
+    fn worktree_changed_refetches_only_currently_open_dirs(cx: &mut TestAppContext) {
+        let (panel, cx) = setup_panel(cx);
+        panel.update(cx, |p, cx| {
+            p.open_dir("src".into(), cx);
+            p.open_dir("tests".into(), cx);
+            // Close "tests", leaving only "src" open.
+            p.open_dir("tests".into(), cx);
+            assert!(p.open_dirs.contains("src"));
+            assert!(!p.open_dirs.contains("tests"));
+            assert!(p.dirs.contains_key("tests"));
+            p.refresh(cx);
+        });
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.dir_seen_gen.get("src"), Some(&p.dir_gen));
+            assert!(
+                p.dir_seen_gen.get("tests").copied().unwrap_or(0) < p.dir_gen,
+                "closed dir must not be refreshed on WorktreeChanged"
+            );
+        });
+
+        // Reopening "tests" refreshes it on demand.
+        panel.update(cx, |p, cx| p.open_dir("tests".into(), cx));
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.dir_seen_gen.get("tests"), Some(&p.dir_gen));
+        });
     }
 }

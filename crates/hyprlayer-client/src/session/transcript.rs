@@ -196,6 +196,12 @@ pub struct SessionView {
     /// ending its background task), by tool use id.
     #[serde(skip)]
     pub call_times: HashMap<String, (f64, Option<f64>)>,
+    /// Undecided permission cards currently in `items`.
+    #[serde(skip)]
+    open_permissions: usize,
+    /// Index of the open top-level streaming assistant item in `items`, if any.
+    #[serde(skip)]
+    open_assistant_idx: Option<usize>,
 }
 
 impl SessionView {
@@ -217,7 +223,34 @@ impl SessionView {
             pending_question: None,
             queued_questions: Vec::new(),
             call_times: HashMap::new(),
+            open_permissions: 0,
+            open_assistant_idx: None,
         }
+    }
+
+    pub fn open_assistant_index(&self) -> Option<usize> {
+        self.open_assistant_idx
+    }
+
+    pub fn retain_items(&mut self, f: impl FnMut(&TranscriptItem) -> bool) {
+        self.items.retain(f);
+        self.reindex();
+    }
+
+    pub fn truncate_items(&mut self, len: usize) {
+        self.items.truncate(len);
+        self.reindex();
+    }
+
+    fn reindex(&mut self) {
+        self.open_permissions = self
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, ItemKind::Permission { decision: None, .. }))
+            .count();
+        self.open_assistant_idx = self.items.iter().rposition(|it| {
+            matches!(&it.kind, ItemKind::Assistant { streaming: true, parent_id, .. } if !truthy(parent_id))
+        });
     }
 
     /// The log time of an event just folded.
@@ -261,9 +294,7 @@ pub fn is_terminal(state: SessionState) -> bool {
 }
 
 pub fn has_pending_permission(view: &SessionView) -> bool {
-    view.items
-        .iter()
-        .any(|it| matches!(it.kind, ItemKind::Permission { decision: None, .. }))
+    view.open_permissions > 0
 }
 
 pub fn parked_state(view: &SessionView) -> SessionState {
@@ -363,6 +394,9 @@ fn question_tool_use(view: &SessionView) -> Option<String> {
 
 // Its card's decision was local only; a restore would offer it again, and turnDone would park on it.
 fn settle_subagent_ask(view: &mut SessionView, tool_use_id: &str) {
+    if view.open_permissions == 0 {
+        return;
+    }
     let Some(i) = view.items.iter().position(|it| {
         matches!(&it.kind, ItemKind::Permission { decision: None, tool_use_id: Some(t), .. } if t == tool_use_id)
     }) else {
@@ -377,6 +411,7 @@ fn settle_subagent_ask(view: &mut SessionView, tool_use_id: &str) {
         return;
     };
     *decision = Some(PermissionDecision::Allow);
+    view.open_permissions = view.open_permissions.saturating_sub(1);
     let request_id = request_id.clone();
     if view
         .pending_permission
@@ -402,7 +437,7 @@ fn settle_answered_prompt(view: &mut SessionView, tool_name: &str, tool_use_id: 
             questions.remove(at);
             answered = true;
         }
-    } else {
+    } else if view.open_permissions > 0 {
         for it in view.items.iter_mut().rev() {
             let ItemKind::Permission {
                 request_id,
@@ -427,6 +462,7 @@ fn settle_answered_prompt(view: &mut SessionView, tool_name: &str, tool_use_id: 
                 continue;
             }
             *decision = Some(PermissionDecision::Allow);
+            view.open_permissions = view.open_permissions.saturating_sub(1);
             if view
                 .pending_permission
                 .as_ref()
@@ -443,12 +479,6 @@ fn settle_answered_prompt(view: &mut SessionView, tool_name: &str, tool_use_id: 
     // A result after turnDone is a stopped call settling; only an answered prompt resumes the turn.
     view.streaming = view.streaming || answered;
     view.state = parked_state(view);
-}
-
-fn open_assistant_index(items: &[TranscriptItem]) -> Option<usize> {
-    items.iter().rposition(|it| {
-        matches!(&it.kind, ItemKind::Assistant { streaming: true, parent_id, .. } if !truthy(parent_id))
-    })
 }
 
 fn streamed_assistant_index(items: &[TranscriptItem], text: &str) -> Option<usize> {
@@ -517,9 +547,11 @@ fn queued_command_seam(items: &[TranscriptItem]) -> Seam {
     }
 }
 
-fn close_open_assistant(items: &mut [TranscriptItem]) {
-    if let Some(i) = open_assistant_index(items) {
-        if let ItemKind::Assistant { streaming, .. } = &mut items[i].kind {
+pub fn close_open_assistant(view: &mut SessionView) {
+    if let Some(i) = view.open_assistant_idx.take() {
+        if let Some(ItemKind::Assistant { streaming, .. }) =
+            view.items.get_mut(i).map(|it| &mut it.kind)
+        {
             *streaming = false;
         }
     }
@@ -527,7 +559,19 @@ fn close_open_assistant(items: &mut [TranscriptItem]) {
 
 fn append(view: &mut SessionView, kind: ItemKind, close_assistant: bool, seq: Option<i64>) {
     if close_assistant {
-        close_open_assistant(&mut view.items);
+        close_open_assistant(view);
+    }
+    if matches!(&kind, ItemKind::Permission { decision: None, .. }) {
+        view.open_permissions += 1;
+    } else if matches!(
+        &kind,
+        ItemKind::Assistant {
+            streaming: true,
+            parent_id,
+            ..
+        } if !truthy(parent_id)
+    ) {
+        view.open_assistant_idx = Some(view.items.len());
     }
     view.items.push(TranscriptItem {
         id: format!("i{}", view.counter),
@@ -696,7 +740,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             if truthy(parent_id) || text.is_empty() {
                 return false;
             }
-            if let Some(i) = open_assistant_index(&view.items) {
+            if let Some(i) = view.open_assistant_idx {
                 if let ItemKind::Assistant { text: held, .. } = &mut view.items[i].kind {
                     held.push_str(text);
                 }
@@ -855,7 +899,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                 .collect();
             all.push(asked);
             set_questions(view, all);
-            close_open_assistant(&mut view.items);
+            close_open_assistant(view);
             view.state = SessionState::AwaitingQuestion;
             view.streaming = true;
             true
@@ -898,7 +942,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             ..
         } => {
             settle_reload(&mut view.items);
-            close_open_assistant(&mut view.items);
+            close_open_assistant(view);
             view.state = parked_state(view);
             view.streaming = false;
             view.cost_usd = cost_usd.or(view.cost_usd);
@@ -915,7 +959,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             code,
             stderr_tail,
         } => {
-            close_open_assistant(&mut view.items);
+            close_open_assistant(view);
             expire_pending_in_place(view);
             if *outcome == ExitOutcome::Detached {
                 view.streaming = false;
@@ -1083,7 +1127,7 @@ fn reduce_assistant_text(
             } = &mut view.items[at].kind
             {
                 *slot = Some(summary.to_string());
-                if let Some(open) = open_assistant_index(&view.items) {
+                if let Some(open) = view.open_assistant_idx.take() {
                     view.items.remove(open);
                 }
                 view.streaming = true;
@@ -1108,7 +1152,7 @@ fn reduce_assistant_text(
             parent_id: parent_id.clone(),
         };
         if !child {
-            if let Some(open) = open_assistant_index(&view.items) {
+            if let Some(open) = view.open_assistant_idx.take() {
                 // Takes the open block's place and id; the row's seq is not stamped.
                 view.items[open].kind = make;
                 view.items[open].seq = None;
@@ -1144,7 +1188,7 @@ fn reduce_assistant_text(
     }
     let (reasoning, answer) = split_inline_thinking(text);
     if let Some(reasoning) = reasoning {
-        let open = open_assistant_index(&view.items);
+        let open = view.open_assistant_idx.take();
         let at = open.or_else(|| streamed_assistant_index(&view.items, text));
         let mut built = vec![TranscriptItem {
             id: format!("i{}", view.counter),
@@ -1177,7 +1221,7 @@ fn reduce_assistant_text(
         return true;
     }
 
-    if let Some(idx) = open_assistant_index(&view.items) {
+    if let Some(idx) = view.open_assistant_idx.take() {
         if let ItemKind::Assistant {
             text: held,
             streaming,
@@ -1291,6 +1335,9 @@ fn close_ask(view: &mut SessionView, request_id: &str, decision: PermissionDecis
         } = &mut it.kind
         {
             if r == request_id && matches!(d, None | Some(PermissionDecision::Withdrawn)) {
+                if d.is_none() {
+                    view.open_permissions = view.open_permissions.saturating_sub(1);
+                }
                 *d = Some(decision);
             }
         }
@@ -1324,15 +1371,18 @@ fn close_question(view: &mut SessionView, request_id: &str) -> bool {
 /// Closes every ask outside `open`: the asks a live harness said it waits on, and any asked since.
 pub fn settle_unwaited_asks(view: &mut SessionView, open: &HashSet<String>) {
     // No row says how it closed; its tool's row shows what ran.
-    for it in &mut view.items {
-        if let ItemKind::Permission {
-            request_id,
-            decision: d @ None,
-            ..
-        } = &mut it.kind
-        {
-            if !open.contains(request_id) {
-                *d = Some(PermissionDecision::Allow);
+    if view.open_permissions > 0 {
+        for it in &mut view.items {
+            if let ItemKind::Permission {
+                request_id,
+                decision: d @ None,
+                ..
+            } = &mut it.kind
+            {
+                if !open.contains(request_id) {
+                    *d = Some(PermissionDecision::Allow);
+                    view.open_permissions = view.open_permissions.saturating_sub(1);
+                }
             }
         }
     }
@@ -1352,13 +1402,16 @@ pub fn settle_unwaited_asks(view: &mut SessionView, open: &HashSet<String>) {
 }
 
 fn expire_pending_in_place(view: &mut SessionView) {
-    for it in &mut view.items {
-        if let ItemKind::Permission {
-            decision: d @ None, ..
-        } = &mut it.kind
-        {
-            *d = Some(PermissionDecision::Expired);
+    if view.open_permissions > 0 {
+        for it in &mut view.items {
+            if let ItemKind::Permission {
+                decision: d @ None, ..
+            } = &mut it.kind
+            {
+                *d = Some(PermissionDecision::Expired);
+            }
         }
+        view.open_permissions = 0;
     }
     // A question has no transcript card of its own, so it leaves one behind.
     for question in open_questions(view) {
@@ -1387,13 +1440,16 @@ fn expire_pending_prompts(mut view: SessionView) -> SessionView {
 }
 
 pub fn cancel_pending_prompts(view: &mut SessionView) {
-    for it in &mut view.items {
-        if let ItemKind::Permission {
-            decision: d @ None, ..
-        } = &mut it.kind
-        {
-            *d = Some(PermissionDecision::Deny);
+    if view.open_permissions > 0 {
+        for it in &mut view.items {
+            if let ItemKind::Permission {
+                decision: d @ None, ..
+            } = &mut it.kind
+            {
+                *d = Some(PermissionDecision::Deny);
+            }
         }
+        view.open_permissions = 0;
     }
     view.pending_permission = None;
     view.pending_question = None;
@@ -1441,5 +1497,129 @@ mod tests {
             compacting_after_each(vec![started(), sent, boundary, started(), done]),
             [true, true, false, true, false]
         );
+    }
+
+    fn assert_indices(view: &SessionView) {
+        let perms = view
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, ItemKind::Permission { decision: None, .. }))
+            .count();
+        let assistant = view.items.iter().rposition(|it| {
+            matches!(&it.kind, ItemKind::Assistant { streaming: true, parent_id, .. } if !truthy(parent_id))
+        });
+        assert_eq!(view.open_permissions, perms);
+        assert_eq!(has_pending_permission(view), perms > 0);
+        assert_eq!(view.open_assistant_index(), assistant);
+    }
+
+    #[test]
+    fn open_permission_and_assistant_indices_match_scans_across_lifecycle() {
+        let mut view = SessionView::new(SessionState::Running);
+        assert_indices(&view);
+
+        // Open a streaming assistant and append to it.
+        for delta in ["hello ", "world"] {
+            reduce_event(
+                &mut view,
+                &SessionEvent::PartialText {
+                    text: delta.into(),
+                    parent_id: None,
+                },
+                None,
+            );
+            assert_indices(&view);
+        }
+        assert_eq!(view.open_assistant_index(), Some(0));
+
+        // Ask two permissions; closes the open assistant and raises open_permissions to 2.
+        for id in ["p1", "p2"] {
+            reduce_event(
+                &mut view,
+                &SessionEvent::PermissionAsk {
+                    request_id: id.into(),
+                    tool_name: "Bash".into(),
+                    input: r#"{"command":"ls"}"#.into(),
+                    tool_use_id: Some(format!("t-{id}")),
+                },
+                None,
+            );
+            assert_indices(&view);
+        }
+        assert_eq!(view.open_permissions, 2);
+
+        // Withdraw p1, then record its final outcome (must not decrement twice).
+        reduce_event(
+            &mut view,
+            &SessionEvent::PermissionResolved {
+                request_id: "p1".into(),
+                allow: false,
+                withdrawn: true,
+                by: None,
+            },
+            None,
+        );
+        assert_indices(&view);
+        assert_eq!(view.open_permissions, 1);
+
+        reduce_event(
+            &mut view,
+            &SessionEvent::PermissionResolved {
+                request_id: "p1".into(),
+                allow: true,
+                withdrawn: false,
+                by: None,
+            },
+            None,
+        );
+        assert_indices(&view);
+        assert_eq!(view.open_permissions, 1);
+
+        // ToolResult settles p2.
+        reduce_event(
+            &mut view,
+            &SessionEvent::ToolUse {
+                id: "t-p2".into(),
+                name: "Bash".into(),
+                input: r#"{"command":"ls"}"#.into(),
+                parent_id: None,
+            },
+            None,
+        );
+        reduce_event(
+            &mut view,
+            &SessionEvent::ToolResult {
+                tool_use_id: "t-p2".into(),
+                content: "ok".into(),
+                is_error: false,
+                parent_id: None,
+            },
+            None,
+        );
+        assert_indices(&view);
+        assert_eq!(view.open_permissions, 0);
+
+        // Open assistant again, then truncate and retain.
+        reduce_event(
+            &mut view,
+            &SessionEvent::PartialText {
+                text: "streaming".into(),
+                parent_id: None,
+            },
+            None,
+        );
+        assert_indices(&view);
+        assert!(view.open_assistant_index().is_some());
+
+        view.retain_items(|it| !matches!(it.kind, ItemKind::Tool { .. }));
+        assert_indices(&view);
+        assert!(view.open_assistant_index().is_some());
+
+        close_open_assistant(&mut view);
+        assert_indices(&view);
+        assert_eq!(view.open_assistant_index(), None);
+
+        view.truncate_items(1);
+        assert_indices(&view);
     }
 }

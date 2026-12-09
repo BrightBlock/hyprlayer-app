@@ -272,6 +272,8 @@ pub struct Navigation {
     shown: Option<(String, u32)>,
     /// One read per GitHub owner, shared by every row that shows it.
     pub(crate) avatars: HashMap<String, RepoAvatar>,
+    /// Virtualized projects/workstreams sidebar list state.
+    pub(crate) projects_list: crate::features::projects::ProjectsList,
     /// Written through `set_overlay`.
     pub overlay: Option<Overlay>,
     /// `layer_seq` when the overlay last opened; only meaningful while it is open.
@@ -626,6 +628,7 @@ impl Navigation {
             tab_pills: HashMap::new(),
             tab_glides: false,
             avatars: HashMap::new(),
+            projects_list: crate::features::projects::ProjectsList::default(),
             controls: Default::default(),
             toast: None,
             lost_at: None,

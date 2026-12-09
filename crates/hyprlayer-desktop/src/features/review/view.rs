@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, relative, Anchor, AnyElement, App, Context, Div, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    anchored, deferred, div, list, relative, Anchor, AnyElement, App, Context, Div, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Sizable as _;
@@ -26,13 +26,14 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::model::{self, basename, dirname, Chip, Group, GroupBy, GroupKind};
+use super::model::{self, basename, dirname, Chip, GroupBy, GroupKind};
 use super::slots::{act, badge, item, tag, Tone};
 use super::{coverage, ReviewTab, Showing};
 use crate::effects::{self, Effect};
 use crate::features::changes::{self, ship};
 use crate::features::plan;
 use crate::features::settings::ui::{segmented, segmented_with, Pick};
+use crate::list::changed_span;
 use crate::navigation::Navigation;
 use crate::state::DiffMode;
 
@@ -371,14 +372,22 @@ impl ReviewTab {
 
     fn tree(&self, review: &ReviewView, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
         let t = tokens(cx);
-        let viewed = self.viewed(cx);
+        let viewed: Rc<HashSet<String>> =
+            Rc::new(self.viewed(cx).into_iter().map(str::to_string).collect());
         let threads = model::group_threads(&review.comments);
-        let open = model::open_counts(&threads, &review.notes);
+        let open = Rc::new(model::open_counts(&threads, &review.notes));
         let selected = self.current(cx).map(|(_, f)| f.path.clone());
         let needle = self.filter.read(cx).value().trim().to_lowercase();
         let matches =
             |f: &&ReviewFile| needle.is_empty() || f.path.to_lowercase().contains(&needle);
-        let changed: HashSet<&str> = review
+        let file_index: HashMap<&str, usize> = review
+            .files
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.as_str(), i))
+            .collect();
+        let changed_set: HashSet<&str> = review
             .changed_since_round
             .iter()
             .map(String::as_str)
@@ -387,67 +396,166 @@ impl ReviewTab {
             .files
             .files
             .iter()
-            .filter(|f| changed.contains(f.path.as_str()))
+            .filter(|f| changed_set.contains(f.path.as_str()))
             .filter(matches)
             .collect();
-        let ctx = &RowCtx {
-            viewed: &viewed,
-            open: &open,
-            selected: selected.as_deref(),
-            weak,
-        };
-        let changed_rows = (!changed.is_empty()).then(|| {
-            let title = div()
-                .px(zpx(8.))
-                .pt(zpx(10.))
-                .pb(zpx(6.))
-                .typed(Type::Ui)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.ink_2)
-                .child("Changed since your review")
-                .into_any_element();
-            std::iter::once(title).chain(
-                changed
-                    .iter()
-                    .map(|f| file_row(f, "review-changed", ctx, cx)),
-            )
-        });
-        let (groups, toggle) = self.layout(cx);
-        let group_rows = groups
-            .into_iter()
-            .filter_map(|group| {
-                let files: Vec<&ReviewFile> = group.files.iter().copied().filter(matches).collect();
-                // A filter drops the groups it empties; unfiltered, an empty task says so.
-                if !needle.is_empty() && files.is_empty() {
-                    return None;
+        let mut rows: Vec<TreeRow> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        if !changed.is_empty() {
+            keys.push("changed-title".into());
+            rows.push(TreeRow::ChangedTitle);
+            for f in &changed {
+                if let Some(&idx) = file_index.get(f.path.as_str()) {
+                    keys.push(format!("changed:{}", f.path));
+                    rows.push(TreeRow::ChangedFile(idx));
                 }
-                let empty = (group.kind == GroupKind::Task && files.is_empty()).then(|| {
-                    tracked(
-                        format!("review-group-empty:{}", group.key),
-                        div()
-                            .pl(zpx(32.))
-                            .pr(zpx(12.))
-                            .pb(zpx(4.))
-                            .typed(Type::Ui)
-                            .text_color(t.ink_4)
-                            .child("No code changes for this task."),
-                    )
-                    .into_any_element()
-                });
-                Some(
-                    group_header(group, &t).into_iter().chain(empty).chain(
-                        files
-                            .into_iter()
-                            .map(move |f| file_row(f, "review-file", ctx, cx)),
-                    ),
+            }
+        }
+        let (groups, toggle) = self.layout(cx);
+        for group in groups {
+            let files: Vec<&ReviewFile> = group.files.iter().copied().filter(matches).collect();
+            // A filter drops the groups it empties; unfiltered, an empty task says so.
+            if !needle.is_empty() && files.is_empty() {
+                continue;
+            }
+            match group.kind {
+                GroupKind::Folder => {
+                    if let Some(title) = group.title {
+                        keys.push(format!("folder:{title}"));
+                        rows.push(TreeRow::FolderHeader(title));
+                    }
+                }
+                GroupKind::Task => {
+                    keys.push(format!("task:{}", group.key));
+                    rows.push(TreeRow::TaskHeader {
+                        key: group.key.clone(),
+                        title: group.title,
+                        detail: group.detail,
+                    });
+                }
+            }
+            if group.kind == GroupKind::Task && files.is_empty() {
+                keys.push(format!("empty:{}", group.key));
+                rows.push(TreeRow::EmptyTask(group.key));
+            }
+            for f in files {
+                if let Some(&idx) = file_index.get(f.path.as_str()) {
+                    keys.push(format!("file:{}", f.path));
+                    rows.push(TreeRow::File(idx));
+                }
+            }
+        }
+        if rows.is_empty() {
+            keys.push("no-match".into());
+            rows.push(TreeRow::NoMatch);
+        }
+        {
+            let mut prev = self.tree_keys.borrow_mut();
+            if let Some((range, count)) = changed_span(&prev, &keys) {
+                self.tree_list.splice(range, count);
+                *prev = keys;
+            }
+        }
+        let rows = Rc::new(rows);
+        let list_weak = weak.clone();
+        #[cfg(test)]
+        let built = self.built_tree_rows.clone();
+        let tree_view = list(self.tree_list.clone(), move |ix, _window, cx| {
+            let t = tokens(cx);
+            let Some(item) = rows.get(ix) else {
+                return div().into_any_element();
+            };
+            #[cfg(test)]
+            built.set(built.get() + 1);
+            match item {
+                TreeRow::ChangedTitle => div()
+                    .px(zpx(8.))
+                    .pt(zpx(10.))
+                    .pb(zpx(6.))
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink_2)
+                    .child("Changed since your review")
+                    .into_any_element(),
+                TreeRow::FolderHeader(title) => div()
+                    .px(zpx(8.))
+                    .pt(zpx(10.))
+                    .pb(zpx(4.))
+                    .typed(Type::Meta)
+                    .text_color(t.ink_4)
+                    .truncate()
+                    .child(title.clone())
+                    .into_any_element(),
+                TreeRow::TaskHeader { key, title, detail } => tracked(
+                    format!("review-group:{key}"),
+                    div()
+                        .relative()
+                        .px(zpx(8.))
+                        .pt(zpx(10.))
+                        .pb(zpx(6.))
+                        .child(
+                            div()
+                                .typed(Type::Ui)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.ink_2)
+                                .truncate()
+                                .children(title.clone()),
+                        )
+                        .children(detail.as_ref().map(|detail| {
+                            div()
+                                .typed(Type::Meta)
+                                .text_color(t.ink_4)
+                                .truncate()
+                                .child(detail.clone())
+                        })),
                 )
-            })
-            .flatten();
-        let sections: Vec<AnyElement> = changed_rows
-            .into_iter()
-            .flatten()
-            .chain(group_rows)
-            .collect();
+                .into_any_element(),
+                TreeRow::EmptyTask(key) => tracked(
+                    format!("review-group-empty:{key}"),
+                    div()
+                        .relative()
+                        .pl(zpx(32.))
+                        .pr(zpx(12.))
+                        .pb(zpx(4.))
+                        .typed(Type::Ui)
+                        .text_color(t.ink_4)
+                        .child("No code changes for this task."),
+                )
+                .into_any_element(),
+                TreeRow::ChangedFile(idx) | TreeRow::File(idx) => {
+                    let prefix = match item {
+                        TreeRow::ChangedFile(_) => "review-changed",
+                        _ => "review-file",
+                    };
+                    let Some(tab) = list_weak.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let tab_ref = tab.read(cx);
+                    let Some(file) = tab_ref.data(cx).and_then(|r| r.files.files.get(*idx)) else {
+                        return div().into_any_element();
+                    };
+                    let ctx = RowCtx {
+                        viewed: &viewed,
+                        open: &open,
+                        selected: selected.as_deref(),
+                        weak: &list_weak,
+                    };
+                    file_row(file, prefix, &ctx, cx)
+                }
+                TreeRow::NoMatch => div()
+                    .px(zpx(8.))
+                    .py(zpx(4.))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("No matching files")
+                    .into_any_element(),
+            }
+        })
+        .flex_1()
+        .min_h_0()
+        .px(zpx(4.))
+        .pt(zpx(2.))
+        .pb(zpx(10.));
         let toggle = toggle.map(|by| {
             let value = match by {
                 GroupBy::Task => "task",
@@ -480,7 +588,6 @@ impl ReviewTab {
                     cx,
                 ))
         });
-        let none_match = sections.is_empty();
         div()
             .w(zpx(288.))
             .flex_none()
@@ -520,27 +627,7 @@ impl ReviewTab {
                     ))
                     .children(toggle),
             )
-            .child(
-                div()
-                    .id("review-tree")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(zpx(4.))
-                    .pt(zpx(2.))
-                    .pb(zpx(10.))
-                    .children(sections)
-                    .when(none_match, |d| {
-                        d.child(
-                            div()
-                                .px(zpx(8.))
-                                .py(zpx(4.))
-                                .typed(Type::Ui)
-                                .text_color(t.ink_dim)
-                                .child("No matching files"),
-                        )
-                    }),
-            )
+            .child(tree_view)
             .into_any_element()
     }
 
@@ -787,53 +874,25 @@ impl ReviewTab {
     }
 }
 
+enum TreeRow {
+    ChangedTitle,
+    ChangedFile(usize),
+    FolderHeader(String),
+    TaskHeader {
+        key: String,
+        title: Option<String>,
+        detail: Option<String>,
+    },
+    EmptyTask(String),
+    File(usize),
+    NoMatch,
+}
+
 struct RowCtx<'a> {
-    viewed: &'a HashSet<&'a str>,
+    viewed: &'a HashSet<String>,
     open: &'a HashMap<String, usize>,
     selected: Option<&'a str>,
     weak: &'a WeakEntity<ReviewTab>,
-}
-
-/// `GroupHeader`: a folder's `dir/`, or a task's title over its phase line and count.
-fn group_header(group: Group, t: &Tokens) -> Option<AnyElement> {
-    match group.kind {
-        GroupKind::Folder => group.title.map(|title| {
-            div()
-                .px(zpx(8.))
-                .pt(zpx(10.))
-                .pb(zpx(4.))
-                .typed(Type::Meta)
-                .text_color(t.ink_4)
-                .truncate()
-                .child(title)
-                .into_any_element()
-        }),
-        GroupKind::Task => Some(
-            tracked(
-                format!("review-group:{}", group.key),
-                div()
-                    .px(zpx(8.))
-                    .pt(zpx(10.))
-                    .pb(zpx(6.))
-                    .child(
-                        div()
-                            .typed(Type::Ui)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.ink_2)
-                            .truncate()
-                            .children(group.title),
-                    )
-                    .children(group.detail.map(|detail| {
-                        div()
-                            .typed(Type::Meta)
-                            .text_color(t.ink_4)
-                            .truncate()
-                            .child(detail)
-                    })),
-            )
-            .into_any_element(),
-        ),
-    }
 }
 
 fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyElement {
@@ -1054,4 +1113,135 @@ fn back(nav: gpui::WeakEntity<crate::navigation::Navigation>, t: &Tokens) -> imp
             .child(icon(Key::ChevronLeft, IconSize::Sm))
             .child("Chat"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size, AppContext as _, Entity, TestAppContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::review::diff::ReviewFileList;
+    use hyprlayer_models::review::ReviewStatus;
+    use hyprlayer_ui::theme;
+    use hyprlayer_ui::track::Tracker;
+
+    use crate::connection::Connection;
+    use crate::features::open_in::OpenIn;
+    use crate::io::Io;
+    use crate::navigation::Services;
+
+    struct EmptyRoot;
+    impl Render for EmptyRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    struct TreeHost(Entity<ReviewTab>);
+    impl Render for TreeHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let weak = self.0.downgrade();
+            let tab = self.0.read(cx);
+            let Some(review) = tab.data(cx) else {
+                return div().into_any_element();
+            };
+            div()
+                .size_full()
+                .flex()
+                .child(tab.tree(review, &weak, cx))
+                .into_any_element()
+        }
+    }
+
+    #[gpui::test]
+    fn review_tree_virtualizes_500_files(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hl-review-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| EmptyRoot);
+        let files: Vec<ReviewFile> = (0..500)
+            .map(|i| ReviewFile {
+                path: format!("src/mod-{:02}/file-{i:03}.rs", i / 25),
+                old_path: None,
+                change: FileChangeKind::Modified,
+                additions: 3,
+                deletions: 1,
+                content_oid: format!("oid-{i:03}"),
+                binary: false,
+            })
+            .collect();
+        let review = ReviewView {
+            id: "rev-1".into(),
+            workstream_id: "ws-1".into(),
+            status: ReviewStatus::InProgress,
+            files: ReviewFileList {
+                base: "main".into(),
+                merge_base: None,
+                base_resolved: true,
+                files,
+                additions: 1500,
+                deletions: 500,
+            },
+            viewed: Vec::new(),
+            comments: Vec::new(),
+            notes: Vec::new(),
+            rounds: Vec::new(),
+            changed_since_round: Vec::new(),
+        };
+        let (tab, host) = cx.update(|window, cx| {
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let services = Services {
+                nav: WeakEntity::new_invalid(),
+                connection: connection.clone(),
+                io: io.clone(),
+            };
+            cx.set_global(services.clone());
+            let open_in = cx.new(|cx| OpenIn::new(WeakEntity::new_invalid(), &connection, &io, cx));
+            let review_entity = cx.new(|_| review);
+            let tab = cx.new(|cx| {
+                let mut t = ReviewTab::new("ws-1".into(), services, open_in, window, cx);
+                t.test_review = Some(review_entity);
+                t
+            });
+            let host = cx.new(|_| TreeHost(tab.clone()));
+            (tab, host)
+        });
+
+        cx.update(|_, cx| Tracker::clear(cx));
+        tab.update(cx, |t, _| t.built_tree_rows.set(0));
+        cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+
+        let built = tab.read_with(cx, |t, _| t.built_tree_rows.get());
+        assert!(
+            built > 0 && built < 50,
+            "expected only visible + overdraw rows for 500 review files, got {built}"
+        );
+        let dumped = tab.read_with(cx, |t, cx| {
+            t.dump(cx)["files"].as_array().map(Vec::len).unwrap_or(0)
+        });
+        assert_eq!(dumped, 500, "dump() must enumerate all 500 review files");
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "review-file:src/mod-00/file-000.rs").is_some());
+            assert!(Tracker::find(cx, "review-file:src/mod-19/file-499.rs").is_none());
+        });
+    }
 }

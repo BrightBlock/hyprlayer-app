@@ -526,8 +526,15 @@ impl Composer {
         let target = self.connection.read(cx).target().name();
         self.draft_key = drafts::key(&target, model.read(cx).id());
         self.stage = stage;
+        let mut last_rev = model.read(cx).structural_rev();
         self._session = vec![
-            cx.observe(&model, |this, _, cx| this.follow_model(cx)),
+            cx.observe(&model, move |this, model, cx| {
+                let rev = model.read(cx).structural_rev();
+                if rev != last_rev {
+                    last_rev = rev;
+                    this.follow_model(cx);
+                }
+            }),
             cx.subscribe_in(&model, window, |this, _, notice, window, cx| {
                 if *notice == SessionNotice::Returned {
                     this.take_returned(window, cx);

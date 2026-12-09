@@ -806,8 +806,14 @@ impl SessionTab {
         self.follow(&composer, window, cx);
         let transcript = view.read(cx).transcript.clone();
         let session = model.read(cx).id().to_string();
+        let mut last_rev = model.read(cx).structural_rev();
         self._model = vec![
-            cx.observe(&model, |this, model, cx| {
+            cx.observe(&model, move |this, model, cx| {
+                let rev = model.read(cx).structural_rev();
+                if rev == last_rev {
+                    return;
+                }
+                last_rev = rev;
                 if let (true, Some(nav)) = (
                     model.read(cx).sign_in_card_closed(),
                     this.shared.navigation.upgrade(),

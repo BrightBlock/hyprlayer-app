@@ -186,6 +186,14 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         }
     }
 
+    #[cfg(test)]
+    pub fn seed(&mut self, value: T, cx: &mut Context<Self>) {
+        self.value = Some((0, value));
+        self.read = Read::Fresh;
+        self.error = None;
+        cx.notify();
+    }
+
     pub fn invalidate(&mut self, cx: &mut Context<Self>) {
         self.read = match self.read {
             Read::InFlight { .. } => Read::InFlight { again: true },
