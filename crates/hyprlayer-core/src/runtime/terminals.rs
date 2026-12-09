@@ -1316,43 +1316,46 @@ pub(crate) fn capture_antigravity(
     }
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
     if let Some(worktree) = worktree {
-        let matched = antigravity_workspace_ids(&base, worktree);
-        if !matched.is_empty() {
-            if let Some((_, id)) = candidates.iter().find(|(_, id)| matched.contains(id)) {
-                return Some(id.clone());
-            }
-        }
+        // When a worktree is known, require positive attribution in `conversation_summaries.db`:
+        // never fall back to a conversation from another workspace or an unattributed dir.
+        let matched = antigravity_workspace_ids(&base, worktree)?;
+        return candidates
+            .into_iter()
+            .find(|(_, id)| matched.contains(id))
+            .map(|(_, id)| id);
     }
     candidates.into_iter().next().map(|(_, id)| id)
 }
 
-/// Conversation ids `conversation_summaries.db` records for `worktree`; empty if the DB is absent or locked.
-fn antigravity_workspace_ids(base: &Path, worktree: &str) -> std::collections::HashSet<String> {
+/// Conversation ids `conversation_summaries.db` attributes to `worktree`; `None` if the DB is absent or unreadable.
+fn antigravity_workspace_ids(
+    base: &Path,
+    worktree: &str,
+) -> Option<std::collections::HashSet<String>> {
     use rusqlite::{Connection, OpenFlags};
 
     let db_path = base.join("conversation_summaries.db");
-    let Ok(conn) = Connection::open_with_flags(
+    let conn = Connection::open_with_flags(
         &db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return Default::default();
-    };
+    )
+    .ok()?;
     let _ = conn.busy_timeout(Duration::from_millis(200));
-    let Ok(mut stmt) = conn
+    let mut stmt = conn
         .prepare("SELECT conversation_id, workspace_uris FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 200")
-    else {
-        return Default::default();
-    };
+        .ok()?;
     let want = canonical_workspace(worktree);
-    let Ok(rows) = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    }) else {
-        return Default::default();
-    };
-    rows.flatten()
-        .filter(|(_, uris)| workspace_uris_match(uris, &want))
-        .map(|(id, _)| id)
-        .collect()
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()?;
+    Some(
+        rows.flatten()
+            .filter(|(_, uris)| workspace_uris_match(uris, &want))
+            .map(|(id, _)| id)
+            .collect(),
+    )
 }
 
 fn canonical_workspace(path: &str) -> String {
@@ -1629,9 +1632,41 @@ mod tests {
             capture_antigravity(home.path(), Some("/ws/beta"), anchor, &[]),
             Some("conv-b".to_string())
         );
+        // A worktree with no matching conversation in the DB must NOT fall back to another workspace's dir.
+        assert_eq!(
+            capture_antigravity(home.path(), Some("/ws/gamma"), anchor, &[]),
+            None
+        );
+        // Excluding alpha's only conversation must also return None rather than falling back to beta.
+        assert_eq!(
+            capture_antigravity(
+                home.path(),
+                Some("/ws/alpha"),
+                anchor,
+                &["conv-a".to_string()]
+            ),
+            None
+        );
         assert_eq!(
             capture_antigravity(home.path(), None, anchor, &[]),
             Some("conv-b".to_string())
+        );
+    }
+
+    #[test]
+    fn capture_antigravity_returns_none_for_known_worktree_without_summaries_db() {
+        let home = tempfile::tempdir().unwrap();
+        let brain = home
+            .path()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain");
+        std::fs::create_dir_all(brain.join("unattributed")).unwrap();
+        let anchor = mtime_ms(&brain.join("unattributed")).unwrap();
+
+        assert_eq!(
+            capture_antigravity(home.path(), Some("/ws/alpha"), anchor, &[]),
+            None
         );
     }
 

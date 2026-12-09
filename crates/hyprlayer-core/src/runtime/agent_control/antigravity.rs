@@ -3,6 +3,7 @@
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
@@ -209,6 +210,23 @@ pub(super) fn numbered_prompt(rows: &[String]) -> Option<NumberedPrompt> {
     })
 }
 
+/// Tool implied by an Antigravity permission prompt's question line (the last non-empty line of
+/// `NumberedPrompt::text`). Unrecognized or generic prompts return `None` so callers fail closed.
+pub(super) fn permission_tool(prompt_text: &str) -> Option<&'static str> {
+    match prompt_text
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())?
+        .trim()
+    {
+        "Run this command?" => Some("Bash"),
+        "Accept this file edit?" => Some("Edit"),
+        "Allow creation of this file?" => Some("Write"),
+        "Allow access to this URL?" => Some("WebFetch"),
+        _ => None,
+    }
+}
+
 /// Path to an Antigravity CLI conversation's compact transcript log.
 pub fn brain_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
     home.join(".gemini")
@@ -295,6 +313,14 @@ fn events(last: Option<Seen>, now: Seen) -> &'static [(&'static str, Option<&'st
     }
 }
 
+struct ClearOnDrop(Arc<AtomicBool>);
+
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Reports what the launch's screen shows until its PTY ends.
 pub(crate) fn watch(
     runtime: Weak<HyprlayerRuntime>,
@@ -306,19 +332,26 @@ pub(crate) fn watch(
     let mut reader = pty.subscribe();
     let launched_at = now_ms();
     drop(pty);
-    let seen_now = move || screen.rows().and_then(|rows| classify(&rows));
+    let seen_now = move || {
+        let rows = screen.rows()?;
+        let seen = classify(&rows)?;
+        Some((seen, rows))
+    };
     tokio::spawn(async move {
         let mut last = None;
-        let mut capturing = false;
+        let capturing = Arc::new(AtomicBool::new(false));
         while reader.skip().await {
             tokio::time::sleep(COALESCE).await;
-            let Some(mut now) = seen_now() else {
+            let Some((mut now, mut rows)) = seen_now() else {
                 continue;
             };
             if now.idle() && last.is_some_and(|l: Seen| !l.idle()) {
                 tokio::time::sleep(IDLE_HOLD).await;
-                match seen_now().filter(|again| again.idle()) {
-                    Some(again) => now = again,
+                match seen_now().filter(|(again, _)| again.idle()) {
+                    Some((again, again_rows)) => {
+                        now = again;
+                        rows = again_rows;
+                    }
                     None => continue,
                 }
             }
@@ -337,37 +370,49 @@ pub(crate) fn watch(
                     continue;
                 }
                 let last_assistant_message = if event == "Stop" {
-                    current
+                    match current
                         .as_ref()
                         .and_then(|s| s.agent.provider_session_id.as_deref())
-                        .and_then(|sid| {
+                    {
+                        Some(sid) => {
                             let path = brain_transcript_path(&rt.environment.home_dir, sid);
-                            last_reply_from_transcript(&path)
-                        })
+                            tokio::task::spawn_blocking(move || last_reply_from_transcript(&path))
+                                .await
+                                .ok()
+                                .flatten()
+                        }
+                        None => None,
+                    }
                 } else {
                     None
                 };
+                let tool_name = match event {
+                    "PermissionRequest" => numbered_prompt(&rows)
+                        .and_then(|p| permission_tool(&p.text))
+                        .map(str::to_string),
+                    _ => tool.map(str::to_string),
+                };
                 let signal = AgentSignal {
                     event: event.to_string(),
-                    tool_name: tool.map(str::to_string),
+                    tool_name,
                     last_assistant_message,
                     ..Default::default()
                 };
                 rt.agent_control().report_pty_signal(&terminal_id, &signal);
             }
             if now == Seen::Working
-                && !capturing
                 && current
                     .as_ref()
                     .is_some_and(|s| s.agent.provider_session_id.is_none())
+                && !capturing.swap(true, Ordering::AcqRel)
             {
-                capturing = true;
                 let after_ms = (now_ms() - TURN_CAPTURE_SKEW_MS).max(launched_at);
                 spawn_capture(
                     runtime.clone(),
                     terminal_id.clone(),
                     worktree.clone(),
                     after_ms,
+                    Arc::clone(&capturing),
                 );
             }
             last = Some(now);
@@ -375,15 +420,17 @@ pub(crate) fn watch(
     });
 }
 
-/// Retries brain-directory capture after the first turn starts, stopping as soon as hooks,
-/// statusLine, or the brain directory supplies the conversation id.
+/// Retries brain-directory capture after a turn starts, stopping as soon as hooks,
+/// statusLine, or an atomic brain-directory claim supplies the conversation id.
 fn spawn_capture(
     runtime: Weak<HyprlayerRuntime>,
     terminal_id: String,
     worktree: String,
     after_ms: f64,
+    capturing: Arc<AtomicBool>,
 ) {
     tokio::spawn(async move {
+        let _guard = ClearOnDrop(capturing);
         for _ in 0..CAPTURE_TRIES {
             let Some(rt) = runtime.upgrade() else {
                 return;
@@ -412,8 +459,11 @@ fn spawn_capture(
             .ok()
             .flatten();
             if let Some(id) = found {
-                rt.pty_agents.set_provider_session_id(&terminal_id, id);
-                return;
+                if rt.pty_agents.claim_captured_session_id(&terminal_id, id) {
+                    return;
+                }
+                // Lost a concurrent claim race or a hook filled our id; re-poll immediately.
+                continue;
             }
             drop(rt);
             tokio::time::sleep(CAPTURE_POLL).await;
@@ -480,6 +530,8 @@ mod tests {
             "   rm probe.txt",
             "Run this command?",
             "> 1. Yes, run command",
+            "  2. Yes, and always allow in this conversation for commands that start with 'rm'",
+            "  3. Yes, and always allow for commands that start with 'rm'",
             "  4. No, cancel",
             "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
             "esc to cancel{model}",
@@ -675,10 +727,20 @@ mod tests {
             perm.options,
             vec![
                 (1, "Yes, run command".to_string()),
+                (
+                    2,
+                    "Yes, and always allow in this conversation for commands that start with 'rm'"
+                        .to_string()
+                ),
+                (
+                    3,
+                    "Yes, and always allow for commands that start with 'rm'".to_string()
+                ),
                 (4, "No, cancel".to_string()),
             ]
         );
         assert_eq!(perm.highlighted, Some(1));
+        assert_eq!(permission_tool(&perm.text), Some("Bash"));
 
         let q = numbered_prompt(&question()).expect("question prompt parsed");
         assert_eq!(q.text, "Question 1/1: Do you prefer red or blue?");
@@ -730,6 +792,44 @@ mod tests {
             Some("complete untruncated answer")
         );
     }
+
+    #[test]
+    fn permission_tool_identifies_known_prompts_and_fails_closed_on_unknown() {
+        assert_eq!(
+            permission_tool("Requesting permission for:\nrm probe.txt\nRun this command?"),
+            Some("Bash")
+        );
+        assert_eq!(
+            permission_tool("Requesting permission for:\nsrc/main.rs\nAccept this file edit?"),
+            Some("Edit")
+        );
+        assert_eq!(
+            permission_tool("Requesting permission for:\nsrc/new.rs\nAllow creation of this file?"),
+            Some("Write")
+        );
+        assert_eq!(
+            permission_tool(
+                "Requesting permission for:\nhttps://example.com\nAllow access to this URL?"
+            ),
+            Some("WebFetch")
+        );
+        // Generic file access or arbitrary tool calls fail closed (`None`).
+        assert_eq!(
+            permission_tool("Requesting permission for:\n/etc/hosts\nAllow access to this file?"),
+            None
+        );
+        assert_eq!(
+            permission_tool("Requesting permission for:\nmcp/tool\nAllow calling this tool?"),
+            None
+        );
+        // A command preview containing another question string cannot spoof the final question line.
+        assert_eq!(
+            permission_tool(
+                "Requesting permission for:\necho 'Accept this file edit?'\nRun this command?"
+            ),
+            Some("Bash")
+        );
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -755,12 +855,12 @@ mod integration {
     /// A fake `agy` TUI that reproduces agy 1.5.27's startup banner, empty post-paste footer,
     /// bracketed paste + Enter, permission prompt navigation, Esc interrupt, and brain transcript.
     const FAKE_AGY: &str = r#"#!/usr/bin/env python3
-import json, os, select, sys, termios, time, tty
+import json, os, select, sqlite3, sys, termios, time, tty
 
 argv = sys.argv[1:]
 log_dir = __LOG_DIR__
 home_dir = __HOME_DIR__
-conv_id = __CONV_ID__
+conv_id = __CONV_ID__ or f"agy-conv-pid-{os.getpid()}"
 for i, a in enumerate(argv):
     if a == "--conversation" and i + 1 < len(argv):
         conv_id = argv[i + 1]
@@ -824,24 +924,64 @@ def paint_ready(interrupted=False):
         f"? for shortcuts{MODEL}",
     ])
 
-def paint_perm(idx):
-    opts = [(1, "Yes, run command"), (2, "Yes, always allow rm"), (4, "No, cancel")]
+def paint_perm(idx, unknown=False):
+    if unknown:
+        opts = [(1, "Yes, allow tool call"), (2, "No, cancel")]
+        header = [
+            "Tool",
+            RULE,
+            "Requesting permission for:",
+            "   mcp/custom_tool",
+            "Allow calling this tool?",
+        ]
+    else:
+        opts = [
+            (1, "Yes, run command"),
+            (2, "Yes, and always allow in this conversation for commands that start with 'rm'"),
+            (3, "Yes, and always allow for commands that start with 'rm'"),
+            (4, "No, cancel"),
+        ]
+        header = [
+            "Command",
+            RULE,
+            "Requesting permission for:",
+            "   rm probe.txt",
+            "Run this command?",
+        ]
     opt_lines = []
     for i, (num, label) in enumerate(opts):
         prefix = "> " if i == idx else "  "
         opt_lines.append(f"{prefix}{num}. {label}")
     paint([
-        "Command",
-        RULE,
-        "Requesting permission for:",
-        "   rm probe.txt",
-        "Run this command?",
+        *header,
         *opt_lines,
         "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
         f"esc to cancel{MODEL}",
     ])
 
+def register_conversation():
+    db_path = os.path.join(home_dir, ".gemini", "antigravity-cli", "conversation_summaries.db")
+    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=10.0)
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS conversation_summaries ("
+            "conversation_id TEXT PRIMARY KEY, "
+            "workspace_uris TEXT NOT NULL, "
+            "last_modified_time TEXT NOT NULL)"
+        )
+        uri = "file://" + os.getcwd()
+        conn.execute(
+            "INSERT OR REPLACE INTO conversation_summaries "
+            "(conversation_id, workspace_uris, last_modified_time) VALUES (?, ?, ?)",
+            (conv_id, json.dumps([uri]), "2026-04-16T00:00:00Z"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
 def append_transcript(entry):
+    register_conversation()
     tdir = os.path.join(home_dir, ".gemini", "antigravity-cli", "brain", conv_id, ".system_generated", "logs")
     os.makedirs(tdir, exist_ok=True)
     with open(os.path.join(tdir, "transcript.jsonl"), "a") as f:
@@ -861,7 +1001,8 @@ try:
     in_paste = False
     state = "ready"
     perm_idx = 0
-    perm_nums = [1, 2, 4]
+    perm_unknown = False
+    perm_nums = [1, 2, 3, 4]
     finish_file = os.path.join(log_dir, "finish")
 
     while True:
@@ -908,14 +1049,14 @@ try:
                 buf = buf[3:]
                 if state == "perm" and perm_idx > 0:
                     perm_idx -= 1
-                    paint_perm(perm_idx)
+                    paint_perm(perm_idx, perm_unknown)
                 continue
 
             if buf.startswith(b"\x1b[B"):
                 buf = buf[3:]
                 if state == "perm" and perm_idx + 1 < len(perm_nums):
                     perm_idx += 1
-                    paint_perm(perm_idx)
+                    paint_perm(perm_idx, perm_unknown)
                 continue
 
             # Could be an incomplete escape sequence; wait briefly if just `\x1b[`.
@@ -959,11 +1100,20 @@ try:
                     paint_working()
                     if "EXIT_NOW" in prompt:
                         sys.exit(0)
+                    elif "ASK_UNKNOWN_PERM" in prompt:
+                        state = "perm"
+                        perm_idx = 0
+                        perm_unknown = True
+                        perm_nums = [1, 2]
+                        time.sleep(0.15)
+                        paint_perm(perm_idx, True)
                     elif "ASK_PERM" in prompt:
                         state = "perm"
                         perm_idx = 0
+                        perm_unknown = False
+                        perm_nums = [1, 2, 3, 4]
                         time.sleep(0.15)
-                        paint_perm(perm_idx)
+                        paint_perm(perm_idx, False)
                     elif "STAY_BUSY" in prompt:
                         state = "busy"
                     else:
@@ -1040,9 +1190,17 @@ finally:
     }
 
     fn install_fake_agy(root: &Path, log_dir: &Path) -> String {
+        install_fake_agy_with_id(root, log_dir, Some(CONV_ID))
+    }
+
+    fn install_fake_agy_with_id(root: &Path, log_dir: &Path, conv_id: Option<&str>) -> String {
         use std::os::unix::fs::PermissionsExt;
         let path = root.join("fake-agy");
         let home = root.join("home");
+        let conv_literal = match conv_id {
+            Some(id) => serde_json::to_string(id).unwrap(),
+            None => "None".to_string(),
+        };
         let body = FAKE_AGY
             .replace(
                 "__LOG_DIR__",
@@ -1052,7 +1210,7 @@ finally:
                 "__HOME_DIR__",
                 &serde_json::to_string(&home.display().to_string()).unwrap(),
             )
-            .replace("__CONV_ID__", &serde_json::to_string(CONV_ID).unwrap());
+            .replace("__CONV_ID__", &conv_literal);
         std::fs::write(&path, body).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path.display().to_string()
@@ -1314,21 +1472,23 @@ finally:
             .await
             .expect("read_pty_prompt parses agy permission prompt");
         assert_eq!(prompt.kind, ScreenAsk::Permission);
-        assert_eq!(prompt.options.len(), 3, "{prompt:?}");
-        assert!(
-            rt.agent_control()
-                .answer_prompt(
-                    &lead,
-                    PromptAnswer::Screen {
-                        terminal_id: tid.clone(),
-                        prompt_id: prompt.prompt_id.clone(),
-                        option: 2,
-                    },
-                )
-                .await
-                .is_err(),
-            "standing grant option 2 must be refused"
-        );
+        assert_eq!(prompt.options.len(), 4, "{prompt:?}");
+        for standing_option in [2, 3] {
+            assert!(
+                rt.agent_control()
+                    .answer_prompt(
+                        &lead,
+                        PromptAnswer::Screen {
+                            terminal_id: tid.clone(),
+                            prompt_id: prompt.prompt_id.clone(),
+                            option: standing_option,
+                        },
+                    )
+                    .await
+                    .is_err(),
+                "standing grant option {standing_option} must be refused"
+            );
+        }
         rt.agent_control()
             .answer_prompt(
                 &lead,
@@ -1579,5 +1739,117 @@ finally:
             Some(CONV_ID)
         );
         rt2.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn antigravity_concurrent_capture_in_same_worktree_hook_override_and_unknown_tool_ceiling(
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let log_dir = root.path().join("logs");
+        // `None` makes each fake-agy process create its own unique PID-based conversation id.
+        let fake_agy = install_fake_agy_with_id(root.path(), &log_dir, None);
+        let rt = open_runtime(root.path(), true).await;
+        let (_main, child_ws, lead) =
+            setup_engine_and_workstreams(&rt, root.path(), &fake_agy).await;
+
+        // Spawn two Antigravity agents concurrently in the SAME worktree.
+        let req = |title: &str, prompt: &str| SpawnPtyAgentRequest {
+            workstream_id: child_ws.clone(),
+            engine_id: "antigravity".into(),
+            stage: None,
+            attached_docs: Vec::new(),
+            prompt: Some(prompt.into()),
+            bypass: false,
+            permission_mode: Some(PermissionMode::Auto),
+            model: None,
+            effort: None,
+            title: Some(title.into()),
+        };
+        let ac = rt.agent_control();
+        let (a1, a2) = tokio::join!(
+            ac.spawn_pty_agent(&lead, req("Agy 1", "STAY_BUSY one")),
+            ac.spawn_pty_agent(&lead, req("Agy 2", "ASK_UNKNOWN_PERM two")),
+        );
+        let t1 = a1.unwrap().terminal_id;
+        let t2 = a2.unwrap().terminal_id;
+
+        // Both must capture non-null, distinct conversation IDs atomically.
+        assert!(
+            eventually(Duration::from_secs(15), || {
+                let id1 = rt
+                    .pty_agents
+                    .snapshot(&t1)
+                    .and_then(|s| s.agent.provider_session_id);
+                let id2 = rt
+                    .pty_agents
+                    .snapshot(&t2)
+                    .and_then(|s| s.agent.provider_session_id);
+                matches!((id1, id2), (Some(a), Some(b)) if a != b)
+            })
+            .await,
+            "two concurrent agy agents in the same worktree must claim distinct conversation ids"
+        );
+
+        // A hook signal carrying the agent's real conversationId overrides a fallback-captured id.
+        rt.agent_control().report_pty_signal(
+            &t1,
+            &hyprlayer_models::AgentSignal {
+                event: "UserPromptSubmit".into(),
+                session_id: Some("hook-authoritative-conv".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rt.pty_agents
+                .snapshot(&t1)
+                .and_then(|s| s.agent.provider_session_id)
+                .as_deref(),
+            Some("hook-authoritative-conv")
+        );
+
+        // An unknown Antigravity permission prompt ("Allow calling this tool?") fails closed
+        // for an Auto-mode caller on Allow, while Deny succeeds.
+        let waited = rt
+            .agent_control()
+            .wait_pty_agent(&lead, &t2, WaitUntil::NeedsYou, 15_000)
+            .await
+            .unwrap();
+        assert_eq!(waited.state, "needs_you");
+        let prompt = rt
+            .agent_control()
+            .read_pty_prompt(&lead, &t2)
+            .await
+            .expect("unknown tool permission prompt parsed");
+        assert_eq!(prompt.kind, ScreenAsk::Permission);
+        let err = rt
+            .agent_control()
+            .answer_prompt(
+                &lead,
+                PromptAnswer::Screen {
+                    terminal_id: t2.clone(),
+                    prompt_id: prompt.prompt_id.clone(),
+                    option: 1,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("above what this agent's own auto mode allows"),
+            "unknown tool must fail closed for Auto mode, got: {err}"
+        );
+        rt.agent_control()
+            .answer_prompt(
+                &lead,
+                PromptAnswer::Screen {
+                    terminal_id: t2.clone(),
+                    prompt_id: prompt.prompt_id.clone(),
+                    option: 2,
+                },
+            )
+            .await
+            .expect("denying unknown tool prompt succeeds");
+
+        rt.shutdown().await;
     }
 }

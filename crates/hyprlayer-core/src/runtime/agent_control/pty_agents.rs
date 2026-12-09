@@ -100,6 +100,9 @@ struct Entry {
     saved: Option<PtyAgentSync>,
     nudge_owed: bool,
     mode_held: bool,
+    /// True when `provider_session_id` came from fallback brain capture rather than the agent's
+    /// own launch flags, hooks, or statusLine, so an authoritative report can override it.
+    session_id_captured: bool,
     /// Held only to revoke on drop, when the entry goes.
     _token: Option<TokenGuard>,
 }
@@ -300,6 +303,7 @@ impl PtyAgents {
                 saved,
                 nudge_owed,
                 mode_held,
+                session_id_captured: false,
                 _token: token,
             });
             self.emit(entry);
@@ -455,20 +459,39 @@ impl PtyAgents {
         }
     }
 
-    /// Stores a captured conversation id once the engine creates one on disk.
-    pub(crate) fn set_provider_session_id(self: &Arc<Self>, terminal_id: &str, session_id: String) {
+    /// Atomically claims a fallback-captured conversation id if no other live entry of the same
+    /// engine already holds it and this terminal has none yet. Returns `true` if claimed.
+    pub(crate) fn claim_captured_session_id(
+        self: &Arc<Self>,
+        terminal_id: &str,
+        session_id: String,
+    ) -> bool {
         if session_id.is_empty() {
-            return;
+            return false;
         }
         let mut entries = lock(&self.entries);
-        if let Some(entry) = entries.get_mut(terminal_id) {
-            if entry.agent.provider_session_id.is_some() {
-                return;
-            }
-            let before = entry.agent.clone();
-            entry.agent.provider_session_id = Some(session_id);
-            self.publish(entry, terminal_id, &before);
+        let Some(engine_id) = entries.get(terminal_id).map(|e| e.agent.engine_id.clone()) else {
+            return false;
+        };
+        let taken = entries.iter().any(|(tid, e)| {
+            tid != terminal_id
+                && e.agent.engine_id == engine_id
+                && e.agent.provider_session_id.as_deref() == Some(session_id.as_str())
+        });
+        if taken {
+            return false;
         }
+        let Some(entry) = entries.get_mut(terminal_id) else {
+            return false;
+        };
+        if entry.agent.provider_session_id.is_some() {
+            return false;
+        }
+        let before = entry.agent.clone();
+        entry.agent.provider_session_id = Some(session_id);
+        entry.session_id_captured = true;
+        self.publish(entry, terminal_id, &before);
+        true
     }
 
     pub(crate) fn known_provider_session_ids(&self, engine_id: &str) -> Vec<String> {
@@ -569,7 +592,12 @@ impl PtyAgents {
             unprompt(&mut entry.agent);
         }
         let remote = entry.remote.clone();
-        fold(&mut entry.agent, &mut entry.asks, signal);
+        fold(
+            &mut entry.agent,
+            &mut entry.asks,
+            &mut entry.session_id_captured,
+            signal,
+        );
         let hook_mode = remote.as_ref().is_none_or(|r| !r.mode_reported());
         fold_status(&mut entry.agent, signal, hook_mode);
         let rollout = signal
@@ -651,6 +679,7 @@ impl PtyAgents {
             let is_agy = entry.agent.engine_id == ANTIGRAVITY_ENGINE;
             if let Some(session_id) = report.session_id.filter(|id| !id.is_empty()) {
                 entry.agent.provider_session_id = Some(session_id);
+                entry.session_id_captured = false;
             }
             let status = &mut entry.agent.status;
             if !is_agy || report.model.is_some() {
@@ -1033,7 +1062,12 @@ fn settles(state: PtyAgentState, mirrored: bool) -> bool {
     }
 }
 
-fn fold(agent: &mut PtyAgent, asks: &mut Vec<ToolKey>, signal: &AgentSignal) {
+fn fold(
+    agent: &mut PtyAgent,
+    asks: &mut Vec<ToolKey>,
+    session_id_captured: &mut bool,
+    signal: &AgentSignal,
+) {
     let was_asking = asking(agent.state);
     let tool = || {
         signal
@@ -1051,9 +1085,16 @@ fn fold(agent: &mut PtyAgent, asks: &mut Vec<ToolKey>, signal: &AgentSignal) {
             })
     };
     if let Some(id) = signal.session_id.as_ref().filter(|id| !id.is_empty()) {
-        if signal.event == "SessionStart" || agent.provider_session_id.is_none() {
+        if signal.event == "SessionStart"
+            || agent.provider_session_id.is_none()
+            || *session_id_captured
+        {
             agent.provider_session_id = Some(id.clone());
+            *session_id_captured = false;
         }
+    } else if signal.event == "SessionStart" && *session_id_captured {
+        agent.provider_session_id = None;
+        *session_id_captured = false;
     }
     match signal.event.as_str() {
         "SessionStart" => {
@@ -1087,9 +1128,18 @@ fn fold(agent: &mut PtyAgent, asks: &mut Vec<ToolKey>, signal: &AgentSignal) {
         }
         "PermissionRequest" => {
             agent.state = PtyAgentState::AwaitingPermission;
-            // A question's own `PreToolUse` already holds its key, and only one `PostToolUse` follows.
-            let key = tool().filter(|key| key.0 != "AskUserQuestion" || !asks.contains(key));
-            asks.extend(key);
+            match tool() {
+                None => asks.clear(),
+                Some(key) => {
+                    // A question's own `PreToolUse` already holds its key, and only one `PostToolUse` follows.
+                    if key.0 != "AskUserQuestion" {
+                        asks.retain(|a| a.0 != "AskUserQuestion");
+                        asks.push(key);
+                    } else if !asks.contains(&key) {
+                        asks.push(key);
+                    }
+                }
+            }
         }
         "Notification" if was_asking => {}
         "Notification" => match signal.notification_type.as_deref() {
@@ -1288,10 +1338,12 @@ mod tests {
         agy.engine_id = ANTIGRAVITY_ENGINE.into();
         agy.provider_session_id = None;
         let mut asks = Vec::new();
+        let mut captured = false;
 
         fold(
             &mut agy,
             &mut asks,
+            &mut captured,
             &AgentSignal {
                 event: "UserPromptSubmit".into(),
                 session_id: Some("conv-1".into()),
@@ -1300,10 +1352,12 @@ mod tests {
         );
         assert_eq!(agy.state, PtyAgentState::Working);
         assert_eq!(agy.provider_session_id.as_deref(), Some("conv-1"));
+        assert!(!captured);
 
         fold(
             &mut agy,
             &mut asks,
+            &mut captured,
             &AgentSignal {
                 event: "SessionStart".into(),
                 session_id: Some("conv-2".into()),
@@ -1311,5 +1365,63 @@ mod tests {
             },
         );
         assert_eq!(agy.provider_session_id.as_deref(), Some("conv-2"));
+        assert!(!captured);
+    }
+
+    #[test]
+    fn hook_signal_overrides_a_fallback_captured_session_id() {
+        let mut agy = agent(PtyAgentState::Working);
+        agy.engine_id = ANTIGRAVITY_ENGINE.into();
+        agy.provider_session_id = Some("wrong-fallback".into());
+        let mut asks = Vec::new();
+        let mut captured = true;
+
+        // PreInvocation (`UserPromptSubmit`) carrying the agent's real conversationId must correct it.
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                session_id: Some("real-conv".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.provider_session_id.as_deref(), Some("real-conv"));
+        assert!(!captured);
+
+        // Once authoritative, a non-SessionStart signal does not clobber it.
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "Stop".into(),
+                session_id: Some("other".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.provider_session_id.as_deref(), Some("real-conv"));
+    }
+
+    #[test]
+    fn toolless_permission_request_clears_stale_question_asks() {
+        let mut agy = agent(PtyAgentState::Working);
+        agy.engine_id = ANTIGRAVITY_ENGINE.into();
+        let mut asks = vec![("AskUserQuestion".into(), None)];
+        let mut captured = false;
+
+        fold(
+            &mut agy,
+            &mut asks,
+            &mut captured,
+            &AgentSignal {
+                event: "PermissionRequest".into(),
+                tool_name: None,
+                ..Default::default()
+            },
+        );
+        assert_eq!(agy.state, PtyAgentState::AwaitingPermission);
+        assert!(asks.is_empty(), "stale AskUserQuestion must be cleared");
     }
 }

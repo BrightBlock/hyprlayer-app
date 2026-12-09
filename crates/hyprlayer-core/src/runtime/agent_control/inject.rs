@@ -358,12 +358,15 @@ pub fn antigravity_settings(
             }
             Some("acceptEdits") => {
                 obj.insert("agentMode".into(), "accept-edits".into());
+                obj.insert("toolPermission".into(), "request-review".into());
             }
             Some("auto") => {
                 obj.insert("agentMode".into(), "auto".into());
+                obj.insert("toolPermission".into(), "request-review".into());
             }
             Some("plan") => {
                 obj.insert("agentMode".into(), "plan".into());
+                obj.insert("toolPermission".into(), "request-review".into());
             }
             _ => {}
         }
@@ -437,6 +440,25 @@ mod tests {
         assert_eq!(s2["statusLine"]["stack_with_default"], false);
         assert_eq!(s2["statusLine"]["padding"], 1);
         assert!(s2.get("agentMode").is_none());
+        assert!(s2.get("toolPermission").is_none());
+
+        // Every non-bypass mode pins toolPermission so a user's settings.json cannot widen it.
+        for (mode, expected_agent_mode, expected_perm) in [
+            ("default", "", "request-review"),
+            ("dontAsk", "", "strict"),
+            ("acceptEdits", "accept-edits", "request-review"),
+            ("auto", "auto", "request-review"),
+            ("plan", "plan", "request-review"),
+        ] {
+            let pinned = antigravity_settings(
+                Path::new("/usr/bin/hyprlayer-server"),
+                home.path(),
+                Some(mode),
+                false,
+            );
+            assert_eq!(pinned["agentMode"], expected_agent_mode, "mode={mode}");
+            assert_eq!(pinned["toolPermission"], expected_perm, "mode={mode}");
+        }
     }
 
     #[test]

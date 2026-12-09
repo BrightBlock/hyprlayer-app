@@ -24,14 +24,30 @@ const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 const QUESTION_TOOL: &str = "AskUserQuestion";
 const PAINT_WAIT: Duration = Duration::from_secs(5);
 
+/// Single-call permission approvals observed on Antigravity CLI 1.5.27.
+/// Everything else (e.g. "Yes, and always allow ...", "Yes, elevate", "Yes, use Auto mode ...")
+/// is treated as a standing or elevated grant and refused.
+const AGY_SINGLE_ALLOW: [&str; 7] = [
+    "Yes",
+    "Yes, run command",
+    "Yes, accept this change",
+    "Yes, allow creation",
+    "Yes, allow access",
+    "Yes, allow tool call",
+    "Yes, grant permission",
+];
+
 /// Whether a spawner in `mode` may approve `tool` for its child; denying is always open to it.
 /// Approving ExitPlanMode changes the child's mode, so that stays the user's.
+/// An empty/unknown tool fails closed for every non-bypass mode.
 fn may_approve(mode: PermissionMode, tool: &str) -> bool {
     tool != "ExitPlanMode"
         && match mode {
+            PermissionMode::BypassPermissions => true,
+            _ if tool.is_empty() => false,
             PermissionMode::Plan | PermissionMode::DontAsk | PermissionMode::Default => false,
             PermissionMode::AcceptEdits => EDIT_TOOLS.contains(&tool),
-            PermissionMode::Auto | PermissionMode::BypassPermissions => true,
+            PermissionMode::Auto => true,
         }
 }
 
@@ -43,22 +59,23 @@ enum Choice {
     Standing,
 }
 
-fn choice(label: &str) -> Choice {
-    let lower = label.to_ascii_lowercase();
-    if label == "Yes"
-        || (label.starts_with("Yes,")
-            && !lower.contains("always")
-            && !lower.contains("session")
-            && !lower.contains("don't ask")
-            && !lower.contains("allow all")
-            && !lower.contains("workspace")
-            && !lower.contains("trust"))
-    {
-        Choice::Allow
-    } else if label.starts_with("No") {
-        Choice::Deny
-    } else {
-        Choice::Standing
+fn choice(engine_id: &str, label: &str) -> Choice {
+    match engine_id {
+        ANTIGRAVITY_ENGINE => {
+            if AGY_SINGLE_ALLOW.contains(&label) {
+                Choice::Allow
+            } else if label.starts_with("No") && !label.to_ascii_lowercase().contains("always") {
+                Choice::Deny
+            } else {
+                Choice::Standing
+            }
+        }
+        // Claude's exact allowlist from main: only bare "Yes" is single-call.
+        _ => match label {
+            "Yes" => Choice::Allow,
+            l if l.starts_with("No") => Choice::Deny,
+            _ => Choice::Standing,
+        },
     }
 }
 
@@ -335,9 +352,15 @@ impl AgentControlService<'_> {
                 ))
             })?;
         if screen_ask(&now) == ScreenAsk::Permission {
-            match choice(&label) {
+            match choice(&engine_id, &label) {
                 Choice::Allow => {
-                    let tool = now.asks.last().cloned().unwrap_or_default();
+                    let tool = if engine_id == ANTIGRAVITY_ENGINE {
+                        antigravity::permission_tool(&shown.text)
+                            .map(str::to_string)
+                            .unwrap_or_default()
+                    } else {
+                        now.asks.last().cloned().unwrap_or_default()
+                    };
                     self.check_ceiling(identity, &tool).await?
                 }
                 Choice::Deny => {}
@@ -411,18 +434,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn choice_allows_single_call_approvals_and_refuses_standing_grants() {
-        assert_eq!(choice("Yes"), Choice::Allow);
-        assert_eq!(choice("Yes, run command"), Choice::Allow);
-        assert_eq!(choice("Yes, allow once"), Choice::Allow);
-        assert_eq!(choice("No"), Choice::Deny);
-        assert_eq!(choice("No, cancel"), Choice::Deny);
-        assert_eq!(choice("Yes, and don't ask again for rm"), Choice::Standing);
+    fn claude_choice_allows_only_exact_yes_and_refuses_all_other_yes_wordings() {
+        assert_eq!(choice("claude-code", "Yes"), Choice::Allow);
+        assert_eq!(choice("claude-code", "No"), Choice::Deny);
         assert_eq!(
-            choice("Yes, allow all edits during this session"),
-            Choice::Standing
+            choice("claude-code", "No, and tell Claude what to do differently"),
+            Choice::Deny
         );
-        assert_eq!(choice("Yes, always allow this command"), Choice::Standing);
-        assert_eq!(choice("Always allow"), Choice::Standing);
+        for standing in [
+            "Yes, run command",
+            "Yes, allow for this conversation",
+            "Yes, for this project",
+            "Yes, allow edits to all files",
+            "Yes, and don't ask again for rm",
+            "Yes, and don\u{2019}t ask again for rm",
+            "Yes, allow all edits during this session",
+        ] {
+            assert_eq!(
+                choice("claude-code", standing),
+                Choice::Standing,
+                "claude must treat {standing:?} as standing"
+            );
+        }
+    }
+
+    #[test]
+    fn antigravity_choice_uses_strict_single_call_allowlist() {
+        for allow in [
+            "Yes",
+            "Yes, run command",
+            "Yes, accept this change",
+            "Yes, allow creation",
+            "Yes, allow access",
+            "Yes, allow tool call",
+            "Yes, grant permission",
+        ] {
+            assert_eq!(choice(ANTIGRAVITY_ENGINE, allow), Choice::Allow, "{allow}");
+        }
+        assert_eq!(choice(ANTIGRAVITY_ENGINE, "No"), Choice::Deny);
+        assert_eq!(choice(ANTIGRAVITY_ENGINE, "No, cancel"), Choice::Deny);
+        assert_eq!(
+            choice(ANTIGRAVITY_ENGINE, "No, reject this change"),
+            Choice::Deny
+        );
+
+        for standing in [
+            "Yes, and always allow in this conversation for commands that start with 'rm'",
+            "Yes, and always allow for commands that start with 'rm'",
+            "Yes, allow for this conversation",
+            "Yes, for this project",
+            "Yes, allow edits to all files",
+            "Yes, and don\u{2019}t ask again",
+            "Yes, grant permission for '/tmp'",
+            "Yes, elevate",
+            "Yes, use Auto mode until you exit",
+            "Yes, I trust this folder",
+            "No, and always deny for commands that start with 'rm'",
+            "Always allow",
+        ] {
+            assert_eq!(
+                choice(ANTIGRAVITY_ENGINE, standing),
+                Choice::Standing,
+                "antigravity must treat {standing:?} as standing"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_tool_fails_closed_for_non_bypass_modes() {
+        assert!(!may_approve(PermissionMode::Auto, ""));
+        assert!(!may_approve(PermissionMode::AcceptEdits, ""));
+        assert!(!may_approve(PermissionMode::Default, ""));
+        assert!(!may_approve(PermissionMode::Plan, ""));
+        assert!(!may_approve(PermissionMode::DontAsk, ""));
+        assert!(may_approve(PermissionMode::BypassPermissions, ""));
+
+        assert!(may_approve(PermissionMode::Auto, "Bash"));
+        assert!(!may_approve(PermissionMode::AcceptEdits, "Bash"));
+        assert!(may_approve(PermissionMode::AcceptEdits, "Edit"));
+        assert!(!may_approve(PermissionMode::Auto, "ExitPlanMode"));
     }
 }

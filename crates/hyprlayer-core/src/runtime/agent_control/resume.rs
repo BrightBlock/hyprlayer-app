@@ -940,8 +940,9 @@ mod tests {
                 .join("brain")
                 .join(conv_id);
             std::fs::create_dir_all(&brain).unwrap();
-            rt.pty_agents
-                .set_provider_session_id(&launched.terminal_id, conv_id.into());
+            assert!(rt
+                .pty_agents
+                .claim_captured_session_id(&launched.terminal_id, conv_id.into()));
             rt.pty_agents.flush_store();
             let stored = rt
                 .db
