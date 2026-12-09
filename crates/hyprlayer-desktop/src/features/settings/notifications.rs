@@ -1,5 +1,5 @@
 //! Notifications (`NotificationsSettings.tsx`): whether an agent that needs you raises a toast,
-//! whether it plays a sound, whether a blocked CLI agent notifies, and a test post that says how
+//! whether a blocked CLI agent notifies, whether it plays a sound, and a test post that says how
 //! it went.
 
 use gpui::{div, App, Context, IntoElement, ParentElement as _, Render, Styled as _, Window};
@@ -137,10 +137,15 @@ impl Render for Notifications {
                     [
                         ui::row(
                             "Notify when an agent needs you",
-                            Some(
-                                "Show a toast when a session pauses for permission or a question.",
-                            ),
+                            Some("When an agent stops for a permission or a question."),
                             self.toggle("enabled", s.notifications.enabled, cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                        ui::row(
+                            "Notify when an agent is blocked",
+                            Some("When a CLI tab needs your input."),
+                            self.toggle("notify-on-blocked", blocked, cx),
                             cx,
                         )
                         .into_any_element(),
@@ -148,13 +153,6 @@ impl Render for Notifications {
                             "Play sound",
                             None,
                             self.toggle("sound", s.notifications.sound, cx),
-                            cx,
-                        )
-                        .into_any_element(),
-                        ui::row(
-                            "Notify when an agent is blocked",
-                            Some("When a CLI agent needs your input."),
-                            self.toggle("notify-on-blocked", blocked, cx),
                             cx,
                         )
                         .into_any_element(),

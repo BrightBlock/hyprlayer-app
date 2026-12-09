@@ -26,11 +26,7 @@ use super::ui;
 const LABEL_W: f32 = 128.0;
 const PREFIX_W: f32 = 112.0;
 const DUPLICATE: &str = "Another branch type already uses this prefix.";
-const PLACEHOLDERS: [&str; 3] = [
-    "Bug fix",
-    "fix/",
-    "fix, bug, crash — single words; empty uses the label, \"-\" never suggests",
-];
+const PLACEHOLDERS: [&str; 3] = ["Bug fix", "fix/", "fix, bug, crash"];
 
 /// The valid rows, sent when they differ from the stored list.
 pub struct Commit(pub Vec<BranchPrefix>);

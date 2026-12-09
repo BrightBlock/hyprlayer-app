@@ -14,6 +14,7 @@ use hyprlayer_core::settings::AppSettings;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -297,26 +298,42 @@ impl Storage {
         let browse = click(move |window, cx| {
             let _ = this.update(cx, |s, cx| s.browse(location, window, cx));
         });
-        ui::row(
-            location.title(),
-            Some(location.detail()),
-            div()
-                .flex()
-                .items_center()
-                .gap(zpx(8.0))
-                .child(
-                    ui::field(location.id(), self.field(location), 240.0)
-                        .font_family(fonts::mono().family),
-                )
-                .child(ui::button(
-                    format!("{}:browse", location.id()),
-                    "Browse…",
-                    false,
-                    browse,
-                    cx,
-                )),
-            cx,
-        )
+        let t = tokens(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(2.0))
+            .py(zpx(14.0))
+            .child(
+                div()
+                    .typed(Type::Body)
+                    .text_color(t.ink)
+                    .child(location.title()),
+            )
+            .child(ui::copy(location.detail(), cx))
+            .child(
+                div()
+                    .mt(zpx(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .child(tracked(
+                        location.id(),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(fonts::mono().family)
+                            .child(self.field(location).clone()),
+                    ))
+                    .child(ui::button(
+                        format!("{}:browse", location.id()),
+                        "Browse…",
+                        false,
+                        browse,
+                        cx,
+                    )),
+            )
     }
 
     fn restart_banner(&self, cx: &App) -> impl IntoElement {

@@ -21,8 +21,7 @@ export function BinariesSettings({ binaries }: { binaries: BinaryStatus[] }) {
       />
       <Card>
         <p className={SETTINGS_CARD_DESCRIPTION}>
-          The app searches your shell PATH plus common install locations. Set an explicit path if a
-          tool isn't found.
+          Hyprlayer finds these on your PATH. Locate one to override it.
         </p>
         <div className="mt-3 space-y-2">
           {binaries.map((b) => (

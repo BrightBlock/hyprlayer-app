@@ -88,7 +88,7 @@ impl Section {
         match self {
             Self::General => ("General", None),
             Self::Appearance => ("Appearance", None),
-            Self::Keyboard => ("Keyboard", None),
+            Self::Keyboard => ("Keyboard", Some("Click a shortcut to change it.")),
             Self::Notifications => (
                 "Notifications",
                 Some("Desktop notifications from your system."),
@@ -177,13 +177,13 @@ const NAV: [NavGroup; 4] = [
             (
                 NavEntry::Section(Section::AgentControl),
                 "Agent access",
-                Key::Agents,
+                Key::Permissions,
             ),
             (NavEntry::Section(Section::Goals), "Goals", Key::Goal),
             (
                 NavEntry::Section(Section::CliAgents),
                 "CLI agents",
-                Key::Multiplexer,
+                Key::Terminal,
             ),
             (NavEntry::Workshop, "Workshop", Key::Workshop),
         ],
@@ -201,7 +201,7 @@ const NAV: [NavGroup; 4] = [
         label: "Connection",
         entries: &[
             (NavEntry::Section(Section::Servers), "Servers", Key::Server),
-            (NavEntry::Section(Section::Binaries), "Tools", Key::Console),
+            (NavEntry::Section(Section::Binaries), "Tools", Key::Tool),
             (NavEntry::Section(Section::About), "About", Key::Info),
         ],
     },

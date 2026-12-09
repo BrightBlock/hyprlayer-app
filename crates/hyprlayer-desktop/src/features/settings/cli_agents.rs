@@ -467,7 +467,7 @@ impl Render for CliAgents {
             ui::card(cx)
                 .children(error.map(|e| div().mb(zpx(12.0)).child(ui::note(e, true, cx))))
                 .child(ui::rows(
-                    [
+                    std::iter::once(
                         ui::row(
                             "Multiplexer mode",
                             Some("New agent tabs open a CLI instead of the chat."),
@@ -475,7 +475,9 @@ impl Render for CliAgents {
                             cx,
                         )
                         .into_any_element(),
-                        engines.into_any_element(),
+                    )
+                    .chain(m.enabled.then(|| engines.into_any_element()))
+                    .chain(m.enabled.then(|| {
                         ui::row(
                             "Default CLI",
                             Some(if mac {
@@ -486,15 +488,17 @@ impl Render for CliAgents {
                             default_engine.min_w(zpx(176.0)),
                             cx,
                         )
-                        .into_any_element(),
+                        .into_any_element()
+                    }))
+                    .chain(m.enabled.then(|| {
                         ui::row(
                             "Commit, Ship and other app actions open in",
                             Some("Where Commit, Ship and plan builds run."),
                             actions.min_w(zpx(176.0)),
                             cx,
                         )
-                        .into_any_element(),
-                    ],
+                        .into_any_element()
+                    })),
                     cx,
                 )),
         )

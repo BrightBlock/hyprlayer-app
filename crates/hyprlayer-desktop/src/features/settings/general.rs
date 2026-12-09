@@ -273,25 +273,26 @@ impl Render for General {
                                 cx,
                             )
                             .into_any_element(),
-                            ui::row(
-                                "Setup wizard",
-                                Some("Repair agent links or change your thoughts repo."),
-                                ui::button(
-                                    "settings:general:rerun-setup",
-                                    "Re-run setup",
-                                    false,
-                                    click(move |_, cx| {
-                                        let _ =
-                                            nav.update(cx, |_, cx| cx.emit(NavEvent::OpenSetup));
-                                    }),
-                                    cx,
-                                ),
-                                cx,
-                            )
-                            .into_any_element(),
                         ],
                         cx,
                     )),
+            )
+            .child(
+                ui::card(cx)
+                    .child(ui::card_head(
+                        "Setup wizard",
+                        Some("Repair agent links or change your thoughts repo."),
+                        cx,
+                    ))
+                    .child(div().flex().child(ui::button(
+                        "settings:general:rerun-setup",
+                        "Re-run setup",
+                        false,
+                        click(move |_, cx| {
+                            let _ = nav.update(cx, |_, cx| cx.emit(NavEvent::OpenSetup));
+                        }),
+                        cx,
+                    ))),
             )
     }
 }

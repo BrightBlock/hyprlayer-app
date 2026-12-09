@@ -448,11 +448,11 @@ impl Render for OllamaTab {
             .when(!opencode, |el| {
                 el.child(
                     ui::card(cx)
-                        .child(
-                            div()
-                                .flex()
-                                .child(ui::badge("OpenCode required", ui::Tone::Warn, cx)),
-                        )
+                        .child(div().flex().child(ui::badge(
+                            "OpenCode required",
+                            ui::Tone::Warn,
+                            cx,
+                        )))
                         .child(
                             ui::copy(
                                 "Ollama models require OpenCode. Install it from the OpenCode tab.",
@@ -470,11 +470,8 @@ impl Render for OllamaTab {
                     ui::card(cx)
                         .child(ui::card_title("Local install (optional)", cx).mb(zpx(12.0)))
                         .child(
-                            ui::card_desc(
-                                "Only needed for local Ollama installs. Remote setups can ignore this.",
-                                cx,
-                            )
-                            .mb(zpx(8.0)),
+                            ui::card_desc("Only needed when Ollama runs on this machine.", cx)
+                                .mb(zpx(8.0)),
                         )
                         .child(self.binary.clone()),
                 )

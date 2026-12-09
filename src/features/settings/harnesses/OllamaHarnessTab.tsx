@@ -275,7 +275,7 @@ export function OllamaHarnessTab({
         <Card>
           <SettingsCardTitle>Local install (optional)</SettingsCardTitle>
           <p className={cx("mb-2", SETTINGS_CARD_DESCRIPTION)}>
-            Only needed for local Ollama installs. Remote setups can ignore this.
+            Only needed when Ollama runs on this machine.
           </p>
           <BinaryCard status={status} />
         </Card>

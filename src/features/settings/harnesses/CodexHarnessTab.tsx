@@ -224,8 +224,7 @@ export function CodexHarnessTab({
           <>
             {usingAllDefault && (
               <p className="mt-3 text-ui text-ink-dim">
-                Every model Codex offers is available in the composer by default. Remove any you
-                don&apos;t want, or reset to restore the full list.
+                Every Codex model shows in the composer until you remove one.
               </p>
             )}
             <div className="mt-3 space-y-1.5">
@@ -575,14 +574,6 @@ function AdvancedCard({ status }: { status?: BinaryStatus }) {
                 Open in Finder <Icon name="external" size="xs" />
               </button>
             )}
-            <a
-              className="inline-flex items-center gap-1 text-ui text-ink-dim hover:text-ink"
-              href={DOCS_URL}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Docs <Icon name="external" size="xs" />
-            </a>
             <button
               type="button"
               className="ml-auto flex items-center gap-1 text-ui text-ink-dim hover:text-ink"
@@ -594,9 +585,8 @@ function AdvancedCard({ status }: { status?: BinaryStatus }) {
 
           {!installed && (
             <p className="text-ui text-ink-dim">
-              Install with <code className="font-mono">npm i -g @openai/codex</code> or{" "}
-              <code className="font-mono">brew install codex</code>, then run{" "}
-              <code className="font-mono">codex login</code> and hit Refresh.
+              Install Codex to use it here.{" "}
+              <code className="font-mono text-ink-2">npm i -g @openai/codex</code>
             </p>
           )}
 

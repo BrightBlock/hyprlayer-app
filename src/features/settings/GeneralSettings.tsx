@@ -143,12 +143,12 @@ function BrowserAndQuitCard({ settings }: { settings: AppSettings }) {
   return (
     <SettingsCard>
       {targets.isError && (
-        <div className="mb-3">
+        <div className="pt-3.5">
           <ErrorNote error={targets.error} />
         </div>
       )}
       {save.isError && (
-        <div className="mb-3">
+        <div className="pt-3.5">
           <ErrorNote error={save.error} onDismiss={() => save.reset()} />
         </div>
       )}

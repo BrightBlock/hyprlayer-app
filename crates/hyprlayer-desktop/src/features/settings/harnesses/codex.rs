@@ -15,7 +15,9 @@ use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::settings::CodexSettings;
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
@@ -27,9 +29,9 @@ use super::models::codex_efforts;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     auth_card, auth_section, binary, binary_card, call_in, commit_ship, commit_ship_dump,
-    counted_title, detail_rows, disclosure, docs, error_note, install_badge, installed, intro,
-    item_row, link, loading, login, login_button, on, patch, primary, providers, query, query_dump,
-    reauth, refresh_settings, reveal_binary, spinning, Op,
+    counted_title, detail_rows, disclosure, error_note, install_badge, installed, intro, item_row,
+    link, loading, login, login_button, on, patch, primary, providers, query, query_dump, reauth,
+    refresh_settings, reveal_binary, spinning, Op,
 };
 use crate::catalog::{codex_stale, unique};
 use crate::query::Query;
@@ -591,7 +593,7 @@ impl CodexTab {
         });
         card.when(using_all, |el| {
             el.child(ui::copy(
-                "Every Codex model is in the composer until you remove it.",
+                "Every Codex model shows in the composer until you remove one.",
                 cx,
             ))
         })
@@ -606,7 +608,11 @@ impl CodexTab {
             .gap(zpx(12.0))
             .child(disclosure(
                 "settings:harness:codex:advanced",
-                if installed { "Advanced" } else { "Install Codex" },
+                if installed {
+                    "Advanced"
+                } else {
+                    "Install Codex"
+                },
                 open,
                 on(&this, move |t, _, cx| {
                     t.advanced = Some(!open);
@@ -628,23 +634,21 @@ impl CodexTab {
                             |t: &mut Self| &mut t.reveal_failed,
                             cx,
                         ))
-                        .child(docs("settings:harness:codex:advanced:docs", DOCS_URL, cx))
                         .child(div().flex_1())
                         .child(link(
                             "settings:harness:codex:redetect",
-                            if self.redetect.busy { "Refreshing…" } else { "Refresh" },
+                            if self.redetect.busy {
+                                "Refreshing…"
+                            } else {
+                                "Refresh"
+                            },
                             Some(Key::Retry),
                             self.redetect.busy,
                             on(&this, |t, _, cx| t.redetect(cx)),
                             cx,
                         )),
                 )
-                .when(!installed, |el| {
-                    el.child(ui::copy(
-                        "Install with npm i -g @openai/codex or brew install codex, then run codex login and hit Refresh.",
-                        cx,
-                    ))
-                })
+                .when(!installed, |el| el.child(install_hint(cx)))
                 .children(error_note(self.redetect.error.as_ref(), cx))
                 .child(
                     div()
@@ -697,6 +701,23 @@ impl CodexTab {
             "error": store.error.as_ref().map(|e| &e.message),
         })
     }
+}
+
+/// "Install Codex to use it here.", then the install command as code.
+fn install_hint(cx: &App) -> Div {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(zpx(6.0))
+        .child(ui::copy("Install Codex to use it here.", cx))
+        .child(
+            div()
+                .typed(Type::Meta)
+                .text_color(t.ink_2)
+                .child("npm i -g @openai/codex"),
+        )
 }
 
 impl Render for CodexTab {

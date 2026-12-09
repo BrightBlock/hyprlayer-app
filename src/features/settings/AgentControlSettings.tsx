@@ -42,7 +42,7 @@ export function AgentControlSettings({ settings }: { settings: AppSettings }) {
               />
             }
           >
-            Read lets agents see other agents. Full also lets them start, message and stop them.
+            Read sees other agents; Full can also start, message and stop them.
           </SettingRow>
           <SettingRow
             title="Max depth"

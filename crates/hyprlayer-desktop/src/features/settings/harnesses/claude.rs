@@ -801,27 +801,17 @@ impl Render for ClaudeTab {
     }
 }
 
-/// The copy names the extension in accent, then the Docs link, as Tauri's inline anchors.
 fn chrome_detail(cx: &App) -> Div {
-    const COPY: &str =
-        "Let Claude Code control your Chrome browser. Requires the Claude in Chrome extension.";
-    const NAME: &str = "Claude in Chrome";
-    let t = tokens(cx);
-    let at = COPY.find(NAME).unwrap_or(0);
-    let accent = gpui::HighlightStyle {
-        color: Some(t.accent),
-        ..Default::default()
-    };
     div()
         .flex()
-        .flex_col()
-        .items_start()
+        .flex_wrap()
+        .items_center()
+        .gap(zpx(4.0))
+        .child(ui::copy("Needs the Claude in Chrome extension.", cx))
         .child(
-            div().typed(Type::Ui).text_color(t.ink_dim).child(
-                gpui::StyledText::new(COPY).with_highlights([(at..at + NAME.len(), accent)]),
-            ),
+            docs("settings:harness:claude:chrome:docs", CHROME_DOCS, cx)
+                .text_color(tokens(cx).accent),
         )
-        .child(docs("settings:harness:claude:chrome:docs", CHROME_DOCS, cx).text_color(t.accent))
 }
 
 /// `visibleModels`, or every enabled catalog model while it's unset.

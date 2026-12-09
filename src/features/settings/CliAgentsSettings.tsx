@@ -11,10 +11,9 @@ import {
 } from "@/features/multiplexer/engines";
 import { EngineGlyph } from "@/components/EngineGlyph";
 import { Icon } from "@/components/Icon";
-import { SETTINGS_CARD_DESCRIPTION, SETTINGS_CARD_TITLE } from "@/components/SettingsCard";
+import { SETTINGS_CARD_DESCRIPTION, SETTINGS_CARD_TITLE, SettingsCard } from "@/components/SettingsCard";
 import {
   Button,
-  Card,
   ChordHint,
   cx,
   Dialog,
@@ -198,20 +197,18 @@ export function CliAgentsSettings({ settings }: { settings: AppSettings }) {
         )}
       </div>
 
-      <Card>
-        <div className="divide-y divide-edge/50">
-          <SettingRow
-            title="Reopen CLI agents after restart"
-            control={
-              <Toggle
-                aria-label="Reopen CLI agents after restart"
-                checked={cfg.persistAcrossRestarts}
-                onChange={(v) => patchMux({ persistAcrossRestarts: v })}
-              />
-            }
-          />
-        </div>
-      </Card>
+      <SettingsCard>
+        <SettingRow
+          title="Reopen CLI agents after restart"
+          control={
+            <Toggle
+              aria-label="Reopen CLI agents after restart"
+              checked={cfg.persistAcrossRestarts}
+              onChange={(v) => patchMux({ persistAcrossRestarts: v })}
+            />
+          }
+        />
+      </SettingsCard>
 
       <Dialog open={addOpen} onClose={() => setAddOpen(false)} title="Add a CLI">
         <form

@@ -284,7 +284,7 @@ export function BranchPrefixEditor({
                             aria-label="Keywords"
                             className={COMPACT_FIELD}
                             placeholder={
-                              'fix, bug, crash — single words; empty uses the label, "-" never suggests'
+                              "fix, bug, crash"
                             }
                             value={row.keywords}
                             disabled={disabled}
@@ -367,7 +367,7 @@ export function BranchPrefixEditor({
                       aria-label="Keywords"
                       className={COMPACT_FIELD}
                       placeholder={
-                        'fix, bug, crash — single words; empty uses the label, "-" never suggests'
+                        "fix, bug, crash"
                       }
                       value={adding.keywords}
                       disabled={disabled}

@@ -22,6 +22,7 @@ import {
 import {
   SETTINGS_CARD_DESCRIPTION,
   SETTINGS_CARD_TITLE,
+  SettingsCard,
   SettingsCardTitle,
 } from "@/components/SettingsCard";
 import {
@@ -106,26 +107,28 @@ export function ClaudeHarnessTab({
         </div>
       </Card>
 
-      <Card>
-        <div className="divide-y divide-edge/50">
-          <SettingRow
-            title="Use Claude Code with Chrome"
-            control={
-              <Toggle
-                aria-label="Use Claude Code with Chrome"
-                checked={claude.chromeEnabled ?? false}
-                onChange={(v) => patchClaude({ chromeEnabled: v })}
-              />
-            }
+      <SettingsCard>
+        <SettingRow
+          title="Use Claude Code with Chrome"
+          control={
+            <Toggle
+              aria-label="Use Claude Code with Chrome"
+              checked={claude.chromeEnabled ?? false}
+              onChange={(v) => patchClaude({ chromeEnabled: v })}
+            />
+          }
+        >
+          Needs the Claude in Chrome extension.{" "}
+          <a
+            className="inline-flex items-center gap-1 text-accent hover:underline"
+            href={CHROME_DOCS}
+            target="_blank"
+            rel="noreferrer"
           >
-            Needs the{" "}
-            <a className="text-accent hover:underline" href={CHROME_DOCS} target="_blank" rel="noreferrer">
-              Claude in Chrome
-            </a>{" "}
-            extension.
-          </SettingRow>
-        </div>
-      </Card>
+            Docs <Icon name="external" size="xs" />
+          </a>
+        </SettingRow>
+      </SettingsCard>
 
       <Card>
         <SettingsCardTitle className="mb-0">Defaults for new chats</SettingsCardTitle>

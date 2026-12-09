@@ -131,12 +131,6 @@ impl Render for AppearanceTab {
                             .on_click(move |_, _, cx| set(&nav, |a| a.set_theme(mode), cx)),
                     )
                 });
-        let omarchy_about = if show_omarchy {
-            " “Omarchy” follows your Linux desktop's active theme and updates automatically when it changes."
-        } else {
-            ""
-        };
-        let about = format!("“System” follows your OS light/dark setting.{omarchy_about}");
 
         let nav = self.nav.clone();
         let zoom = ui::stepper(
@@ -243,7 +237,10 @@ impl Render for AppearanceTab {
             .child(
                 ui::card(cx)
                     .child(ui::card_title("Theme", cx).mb(zpx(12.0)))
-                    .child(ui::card_desc(about, cx))
+                    .child(ui::card_desc(
+                        "“System” follows your OS light or dark setting.",
+                        cx,
+                    ))
                     .child(
                         div()
                             .mt(zpx(12.0))

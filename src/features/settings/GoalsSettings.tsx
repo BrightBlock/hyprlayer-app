@@ -7,6 +7,7 @@ import { SETTINGS_CARD_DESCRIPTION, SettingsCardTitle } from "@/components/Setti
 import { Card, cx, DropdownSelect, ErrorNote, SettingRow } from "@/components/ui";
 
 import { NumberField } from "./NumberField";
+import { SettingsPageHeading } from "./SettingsPageHeading";
 import { goalSettings, withGoals } from "./settingsPatches";
 import { titleModelFromValue, titleModelGroups, titleModelValue } from "./titleModel";
 
@@ -17,7 +18,7 @@ export function GoalsSettings({ settings }: { settings: AppSettings }) {
 
   return (
     <>
-      <h1 className="text-h3 text-ink">Goals</h1>
+      <SettingsPageHeading title="Goals" description="Limits that keep a goal from running away." />
       <Card>
         <SettingsCardTitle className="mb-0">Limits for new goals</SettingsCardTitle>
         <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>Running goals keep their limits.</p>

@@ -206,7 +206,7 @@ impl Render for AgentControl {
                     [
                         ui::row(
                             "Access",
-                            Some("Read lets agents see other agents. Full also lets them start, message and stop them."),
+                            Some("Read sees other agents; Full can also start, message and stop them."),
                             access.w(zpx(120.0)),
                             cx,
                         )
