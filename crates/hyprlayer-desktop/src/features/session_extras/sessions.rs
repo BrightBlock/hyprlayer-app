@@ -198,6 +198,10 @@ pub struct AgentSessions {
     test_current: Option<Vec<Current>>,
     #[cfg(test)]
     test_archived: Option<Vec<Archived>>,
+    #[cfg(test)]
+    placeholder_updates: usize,
+    #[cfg(test)]
+    follow_calls: usize,
     _filter: Option<Subscription>,
     _follow: Vec<Subscription>,
 }
@@ -241,6 +245,10 @@ impl AgentSessions {
             test_current: None,
             #[cfg(test)]
             test_archived: None,
+            #[cfg(test)]
+            placeholder_updates: 0,
+            #[cfg(test)]
+            follow_calls: 0,
             _filter: None,
             _follow: follow,
         }
@@ -248,6 +256,10 @@ impl AgentSessions {
 
     /// The list is one workstream's; switching or leaving closes it.
     fn follow(&mut self, workstream: Option<&str>, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.follow_calls += 1;
+        }
         if self.workstream.as_deref() == workstream {
             return;
         }
@@ -308,6 +320,7 @@ impl AgentSessions {
     fn set_open(&mut self, open: bool, view: View, window: &mut Window, cx: &mut Context<Self>) {
         // `follow` and `close` shut it without a window, so the filter clears on the next open too.
         let opening = open && !self.open;
+        let view_changed = self.view != view;
         self.open = open;
         self.cursor = None;
         self.active = 0;
@@ -321,10 +334,14 @@ impl AgentSessions {
         if let (true, Some(ptys)) = (opening, &self.ptys) {
             ptys.update(cx, |q, cx| q.invalidate(cx));
         }
-        if let (true, Some(filter)) = (open, &self.filter) {
-            filter.read(cx).focus_handle(cx).focus(window, cx);
-        }
         if open {
+            let created = self.ensure_filter(window, cx);
+            if view_changed && !created {
+                self.sync_placeholder(window, cx);
+            }
+            if let Some(filter) = &self.filter {
+                filter.read(cx).focus_handle(cx).focus(window, cx);
+            }
             if let Some(nav) = self.nav.upgrade() {
                 nav.update(cx, |n, cx| {
                     n.status_open = false;
@@ -333,6 +350,33 @@ impl AgentSessions {
             }
         }
         cx.notify();
+    }
+
+    fn set_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == view {
+            return;
+        }
+        self.view = view;
+        self.sync_placeholder(window, cx);
+        cx.notify();
+    }
+
+    fn placeholder_for(view: View) -> &'static str {
+        match view {
+            View::Current => "Filter by title or prompt",
+            View::Archived => "Filter by name or model",
+        }
+    }
+
+    fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = &self.filter {
+            let placeholder = Self::placeholder_for(self.view);
+            filter.update(cx, |f, cx| f.set_placeholder(placeholder, window, cx));
+            #[cfg(test)]
+            {
+                self.placeholder_updates += 1;
+            }
+        }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -677,26 +721,38 @@ impl AgentSessions {
         true
     }
 
-    fn filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        if let Some(filter) = &self.filter {
-            return filter.clone();
+    /// Creates the filter input on first open (outside `render`), setting the current view's
+    /// placeholder once. Returns `true` when freshly constructed.
+    fn ensure_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.filter.is_some() {
+            return false;
         }
-        let filter = cx.new(|cx| InputState::new(window, cx));
+        let placeholder = Self::placeholder_for(self.view);
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        #[cfg(test)]
+        {
+            self.placeholder_updates += 1;
+        }
         self._filter = Some(cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.cursor = None;
                 cx.notify();
             }
         }));
-        // Made on the first open, so it takes the focus `set_open` had nothing to give.
-        filter.read(cx).focus_handle(cx).focus(window, cx);
-        self.filter = Some(filter.clone());
-        filter
+        self.filter = Some(filter);
+        true
     }
 }
 
 fn sessions_entity(cx: &App) -> Option<Entity<AgentSessions>> {
     extras(cx).map(|e| e.sessions.clone())
+}
+
+/// Syncs `AgentSessions` to the active workstream on route transitions (outside `render`).
+pub fn follow(workstream: Option<&str>, cx: &mut App) {
+    if let Some(s) = sessions_entity(cx) {
+        s.update(cx, |s, cx| s.follow(workstream, cx));
+    }
 }
 
 /// `view.toggleArchivedAgents`, from the workstream page's key context.
@@ -758,11 +814,8 @@ fn segmented(
             label: label.into(),
             on: view == which,
             disabled: false,
-            on_click: Some(Box::new(move |_, _, cx| {
-                let _ = me.update(cx, |s, cx| {
-                    s.view = which;
-                    cx.notify();
-                });
+            on_click: Some(Box::new(move |_, window, cx| {
+                let _ = me.update(cx, |s, cx| s.set_view(which, window, cx));
             })),
         }
     };
@@ -1188,15 +1241,9 @@ impl AgentSessions {
         .into_any_element()
     }
 
-    fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let me = cx.weak_entity();
-        let filter = self.filter(window, cx);
-        let placeholder = match self.view {
-            View::Current => "Filter by title or prompt",
-            View::Archived => "Filter by name or model",
-        };
-        filter.update(cx, |f, cx| f.set_placeholder(placeholder, window, cx));
         let current = self.current(cx).len();
         let archived = self.archived(cx).len();
         let list = match self.view {
@@ -1251,15 +1298,18 @@ impl AgentSessions {
                                         .text_color(t.ink_dim)
                                         .child(icon(Key::Search, Size::Sm)),
                                 )
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&filter)
-                                            .appearance(false)
-                                            .placeholder_alpha(1.0)
-                                            .typed(Type::Ui)
-                                            .px(zpx(0.)),
-                                    ),
-                                ),
+                                .child(div().flex_1().min_w_0().when_some(
+                                    self.filter.as_ref(),
+                                    |el, filter| {
+                                        el.child(
+                                            Input::new(filter)
+                                                .appearance(false)
+                                                .placeholder_alpha(1.0)
+                                                .typed(Type::Ui)
+                                                .px(zpx(0.)),
+                                        )
+                                    },
+                                )),
                         )),
                 )
                 .child(list),
@@ -1271,7 +1321,6 @@ impl AgentSessions {
 /// The status bar's sessions button and its popover, flush left of Server; `None` off a workstream.
 pub fn button(workstream: Option<&str>, cx: &mut Context<Navigation>) -> Option<AnyElement> {
     let entity = sessions_entity(cx)?;
-    entity.update(cx, |s, cx| s.follow(workstream, cx));
     workstream?;
     let t = tokens(cx);
     let (open, count, live) = {
@@ -1473,12 +1522,13 @@ mod tests {
             theme::install(look.mode, look.tokens, cx);
         });
         let (_, cx) = cx.add_window_view(|_, _| EmptyRoot);
-        let (entity, host) = cx.update(|_, cx| {
+        let (entity, host) = cx.update(|window, cx| {
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
             let s = cx.new(|cx| {
                 let mut s = AgentSessions::new(connection, io, WeakEntity::new_invalid(), cx);
                 s.test_current = Some(make_current(current));
                 s.test_archived = Some(make_archived(archived));
+                s.ensure_filter(window, cx);
                 s
             });
             let host = cx.new(|_| PanelHost(s.clone()));
@@ -1633,5 +1683,49 @@ mod tests {
             assert!(Tracker::find(cx, "archived:arch-000").is_some());
             assert!(Tracker::find(cx, "archived:arch-150").is_none());
         });
+    }
+
+    #[gpui::test]
+    fn panel_render_never_resets_placeholder_or_creates_filter(cx: &mut TestAppContext) {
+        let (entity, host, cx) = setup_sessions(5, 5, cx);
+        let viewport = size(px(500.), px(700.));
+        cx.simulate_resize(viewport);
+
+        cx.update(|window, cx| {
+            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
+        });
+        let initial_filter =
+            entity.read_with(cx, |s, _| s.filter.clone().expect("filter made on open"));
+        let updates_after_open = entity.read_with(cx, |s, _| s.placeholder_updates);
+        assert_eq!(updates_after_open, 1);
+
+        // Repeated renders in the same view must not call `set_placeholder` or recreate `filter`.
+        for _ in 0..5 {
+            cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+                div().size_full().flex().child(host.clone())
+            });
+        }
+        assert_eq!(
+            entity.read_with(cx, |s, _| s.placeholder_updates),
+            1,
+            "rendering the sessions panel must not update placeholder on every frame"
+        );
+        assert_eq!(
+            entity.read_with(cx, |s, _| s.filter.clone()),
+            Some(initial_filter.clone()),
+        );
+
+        // Switching views updates the placeholder once, then repeated renders leave it untouched.
+        cx.update(|window, cx| {
+            entity.update(cx, |s, cx| s.set_view(View::Archived, window, cx));
+        });
+        assert_eq!(entity.read_with(cx, |s, _| s.placeholder_updates), 2);
+        for _ in 0..5 {
+            cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+                div().size_full().flex().child(host.clone())
+            });
+        }
+        assert_eq!(entity.read_with(cx, |s, _| s.placeholder_updates), 2);
+        assert_eq!(entity.read_with(cx, |s, _| s.follow_calls), 0);
     }
 }

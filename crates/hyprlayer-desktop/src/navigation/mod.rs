@@ -977,7 +977,9 @@ impl Navigation {
                 self.workstreams.update(cx, |q, cx| q.invalidate(cx));
             }
         }
-        std::mem::replace(&mut self.route, route)
+        let previous = std::mem::replace(&mut self.route, route);
+        session_extras::sessions::follow(self.route.item(), cx);
+        previous
     }
 
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
