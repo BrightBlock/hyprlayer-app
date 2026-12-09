@@ -20,6 +20,7 @@ use hyprlayer_core::skill_sources::{
     SkillInstallStepKind, SkillSourceInput, SkillfishCandidate,
 };
 use hyprlayer_models::{SkillScope, SkillTarget};
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
@@ -35,7 +36,7 @@ use super::{
 };
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
-    badge, callout, card, error_note, segmented, text_input, toggle_row, Btn, Segment, Tone,
+    callout, card, error_note, segmented, text_input, toggle_row, Btn, Segment,
 };
 use crate::query::{fetch, Query};
 use crate::services::Services;

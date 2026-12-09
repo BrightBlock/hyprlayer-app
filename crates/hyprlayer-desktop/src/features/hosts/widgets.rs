@@ -169,32 +169,6 @@ pub fn icon_button(
     tracked(id, el).into_any_element()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Ok,
-    Warn,
-    Bad,
-}
-
-pub fn badge(tone: Tone, label: impl Into<SharedString>, cx: &App) -> Div {
-    let t = tokens(cx);
-    let (bg, fg) = match tone {
-        Tone::Ok => (t.ok.opacity(0.15), t.ok),
-        Tone::Warn => (t.warn.opacity(0.15), t.warn_ink),
-        Tone::Bad => (t.bad.opacity(0.15), t.bad),
-    };
-    div()
-        .flex_none()
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .rounded(zpx(3.0))
-        .bg(bg)
-        .text_color(fg)
-        .typed(Type::Ui)
-        .font_weight(FontWeight::MEDIUM)
-        .child(label.into())
-}
-
 pub fn spinner(cx: &App) -> Spinner {
     Spinner::new().xsmall().color(tokens(cx).ink_dim)
 }

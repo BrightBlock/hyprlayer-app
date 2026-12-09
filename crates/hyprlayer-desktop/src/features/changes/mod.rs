@@ -975,20 +975,6 @@ fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui:
 }
 
 /// `Badge`.
-fn badge(text: impl Into<SharedString>, bg: Hsla, ink: Hsla) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .rounded(zpx(3.0))
-        .bg(bg)
-        .typed(Type::Ui)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(ink)
-        .child(text.into())
-}
-
 /// `TreeLevel`'s order: folders first, then `localeCompare`, which ignores case first and puts
 /// lowercase before uppercase.
 type TreeKey = (bool, String, Reverse<String>);
@@ -3254,7 +3240,7 @@ impl ChangesPanel {
                     .child(pane.label()),
             )
         });
-        let dim = |n: String| badge(n, t.edge.opacity(0.6), t.ink_dim);
+        let dim = |n: String| hyprlayer_ui::badge::badge(n, hyprlayer_ui::badge::Tone::Dim, cx);
         let count = match self.pane {
             Pane::Changes => Some(dim(self.changed(cx).to_string())),
             Pane::Memory => self
@@ -3262,7 +3248,9 @@ impl ChangesPanel {
                 .as_ref()
                 .and_then(|q| q.read(cx).last())
                 .map(|m| match m.key_check {
-                    MemoryKeyCheck::Mismatch => badge("!", t.warn.opacity(0.15), t.warn_ink),
+                    MemoryKeyCheck::Mismatch => {
+                        hyprlayer_ui::badge::badge("!", hyprlayer_ui::badge::Tone::Warn, cx)
+                    }
                     _ => dim(m.files.len().to_string()),
                 }),
             Pane::Commits | Pane::Files => None,

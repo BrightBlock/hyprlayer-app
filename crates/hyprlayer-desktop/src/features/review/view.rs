@@ -16,6 +16,7 @@ use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::FileChangeKind;
 use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::badge::{soft as badge, tag, Tone};
 use hyprlayer_ui::button::{button, sm, web_button, Look, Scale, Variant};
 use hyprlayer_ui::checkbox::checkbox;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
@@ -27,7 +28,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{self, basename, dirname, Chip, GroupBy, GroupKind};
-use super::slots::{act, badge, item, tag, Tone};
+use super::slots::{act, item};
 use super::{coverage, ReviewTab, Showing};
 use crate::effects::{self, Effect};
 use crate::features::changes::{self, ship};

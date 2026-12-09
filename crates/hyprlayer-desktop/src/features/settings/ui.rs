@@ -238,42 +238,6 @@ pub fn dismiss_error(id: SharedString, dismiss: Click, cx: &App) -> Stateful<Div
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Ok,
-    Warn,
-    Bad,
-    Dim,
-    Accent,
-}
-
-/// `Badge`: a filled tag tinted by its tone.
-pub fn badge(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
-    let t = tokens(cx);
-    let (bg, ink) = match tone {
-        Tone::Ok => (t.ok.opacity(0.15), t.ok),
-        Tone::Warn => (t.warn.opacity(0.15), t.warn_ink),
-        Tone::Bad => (t.bad.opacity(0.15), t.bad),
-        Tone::Dim => (t.edge.opacity(0.6), t.ink_dim),
-        Tone::Accent => (t.panel_2, t.ink),
-    };
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .rounded(zpx(3.0))
-        .when(tone == Tone::Accent, |el| {
-            el.border_1().border_color(t.edge)
-        })
-        .bg(bg)
-        .typed(Type::Ui)
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(ink)
-        .child(text.into())
-}
-
 /// `Button`'s ghost variant; `disabled` drops the click.
 pub fn button(
     id: impl Into<SharedString>,

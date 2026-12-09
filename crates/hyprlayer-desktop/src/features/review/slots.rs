@@ -3,14 +3,15 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window,
+    div, AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window,
 };
 use gpui_component::button::Button;
 use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
+use hyprlayer_ui::badge::{soft as badge, tag, Tone};
 use hyprlayer_ui::button::{button, primary as primary_button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
@@ -109,45 +110,6 @@ fn card(t: &Tokens) -> Div {
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
-}
-
-#[derive(Clone, Copy)]
-pub enum Tone {
-    Dim,
-    Accent,
-    Warn,
-    Ok,
-    Bad,
-}
-
-pub fn badge(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
-    pill(label, tone, t)
-        .typed(Type::Ui)
-        .font_weight(FontWeight::MEDIUM)
-}
-
-pub fn tag(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
-    pill(label, tone, t)
-        .typed(Type::Meta)
-        .font_weight(FontWeight::SEMIBOLD)
-}
-
-fn pill(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
-    let (bg, ink): (Hsla, Hsla) = match tone {
-        Tone::Dim => (t.panel_2, t.ink_dim),
-        Tone::Accent => (t.accent_soft, t.accent),
-        Tone::Warn => (t.warn.opacity(0.12), t.warn_ink),
-        Tone::Ok => (t.ok.opacity(0.12), t.ok),
-        Tone::Bad => (t.bad.opacity(0.12), t.bad_ink),
-    };
-    div()
-        .flex_none()
-        .px(zpx(6.))
-        .py(zpx(1.))
-        .rounded(zpx(3.))
-        .bg(bg)
-        .text_color(ink)
-        .child(label.into())
 }
 
 fn state_badge(c: &ReviewComment, agent: &str) -> (String, Tone) {

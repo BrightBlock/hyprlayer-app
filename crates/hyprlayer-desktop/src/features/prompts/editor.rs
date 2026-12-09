@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -24,8 +25,7 @@ use super::library::{Menu, PromptLibrary, Recording, Selected};
 use super::model::{is_builtin_modified, slug, BuiltinId, PROMPT_INPUT_TOKEN, PROMPT_VARS};
 use super::parts::{chord_pill, code_chip, label, mac};
 use crate::features::workshop::chrome::{
-    badge, card, error_note, menu, menu_above, menu_item, text_area, text_input, toggle, with_code,
-    Btn, Tone,
+    card, error_note, menu, menu_above, menu_item, text_area, text_input, toggle, with_code, Btn,
 };
 
 impl PromptLibrary {

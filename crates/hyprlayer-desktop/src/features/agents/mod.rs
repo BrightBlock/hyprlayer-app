@@ -21,6 +21,7 @@ use hyprlayer_core::agents::{AgentContextFile, AgentFile, AgentMcpServer, AgentO
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::settings::{AgentLibrarySettings, AppSettings};
 use hyprlayer_proto::WireError;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
@@ -38,8 +39,8 @@ pub use self::model::{is_system, visible_agents, AgentTab};
 use self::parts::{context_menu, folder_color, ComboEvent, FolderCombo};
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
-    badge, empty_state, frame, list_card_row, list_header, menu_item, nav_filter_row,
-    nav_group_label, text_input, toggle, Btn, Card, Tone,
+    empty_state, frame, list_card_row, list_header, menu_item, nav_filter_row, nav_group_label,
+    text_input, toggle, Btn, Card,
 };
 use crate::features::workshop::{Scope, WorkshopRequest};
 use crate::query::{fetch, Query};

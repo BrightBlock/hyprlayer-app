@@ -10,6 +10,7 @@ use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::projects::{BackendHealthCheck, HealthStatus, ProjectInspection};
 use hyprlayer_core::ScriptKind;
 use hyprlayer_models::Harness;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputState};
@@ -23,7 +24,7 @@ use crate::error::UiError;
 use crate::features::lead::harness::parse_lead_harness;
 use crate::features::library::spine;
 use crate::features::settings::branch_types::{icon_button, row_button};
-use crate::features::settings::ui::{self, Tone};
+use crate::features::settings::ui;
 
 struct Row {
     kind: ScriptKind,
@@ -745,7 +746,7 @@ impl ProjectSettings {
                 .items_start()
                 .gap(zpx(12.0))
                 .py(zpx(6.0))
-                .child(ui::badge(status_label(check.status), tone, cx))
+                .child(badge(status_label(check.status), tone, cx))
                 .child(
                     div()
                         .min_w_0()

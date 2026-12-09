@@ -14,6 +14,7 @@ use hyprlayer_core::models::{CreateStep, StepStatus};
 use hyprlayer_core::repos::{
     github_repo_name, is_reserved_repo_name, GithubOwner, GithubOwnerKind, GitignoreTemplate,
 };
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::brand::{mark, Brand};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
@@ -23,7 +24,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::error::UiError;
 use crate::features::projects::path;
-use crate::features::settings::ui::{self, Choice, Click, Tone};
+use crate::features::settings::ui::{self, Choice, Click};
 
 use super::{
     key_of, on, sanitize_project_name, text, trim_separators, AddProject, CreateSpec, Folder, Form,
@@ -1098,7 +1099,7 @@ impl AddProject {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.ink)
                     .child(label.clone()),
-                form.spec().map(|_| ui::badge("new", Tone::Dim, cx)),
+                form.spec().map(|_| badge("new", Tone::Dim, cx)),
             ))
             .when_some(github, |el, g| {
                 el.child(connector(cx)).child(summary_row(
@@ -1113,7 +1114,7 @@ impl AddProject {
                         .typed(Type::Meta)
                         .text_color(t.ink)
                         .child(format!("{}/{}", g.owner, g.name)),
-                    Some(ui::badge(
+                    Some(badge(
                         if g.private { "private" } else { "public" },
                         Tone::Dim,
                         cx,
@@ -1130,8 +1131,7 @@ impl AddProject {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.ink)
                         .child(p),
-                    form.folder_is_new()
-                        .then(|| ui::badge("new", Tone::Dim, cx)),
+                    form.folder_is_new().then(|| badge("new", Tone::Dim, cx)),
                 ))
             });
         let heading = div()

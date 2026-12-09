@@ -17,6 +17,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::{DirBrowseEntry, DirListing};
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::rows::{row, Tier};
@@ -27,7 +28,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::connection::Connection;
 use crate::error::UiError;
-use crate::features::settings::ui::{self, Tone};
+use crate::features::settings::ui;
 use crate::io::Io;
 use crate::navigation::Navigation;
 
@@ -412,9 +413,7 @@ impl Render for Picker {
                                     .child(icon(Key::Folder, IconSize::Xs)),
                             )
                             .child(div().min_w_0().flex_1().truncate().child(name))
-                            .when(entry.is_repo, |el| {
-                                el.child(ui::badge("repo", Tone::Dim, cx))
-                            }),
+                            .when(entry.is_repo, |el| el.child(badge("repo", Tone::Dim, cx))),
                     )
                     .into_any_element()
                 } else {

@@ -12,6 +12,7 @@ use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::providers::ClaudeAuthStatus;
 use hyprlayer_core::settings::{ClaudeSettings, ProviderSettings};
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -251,8 +252,8 @@ impl ClaudeTab {
         let connected = data.as_ref().is_some_and(|d| d.connected);
         let badge = match (loading(q), connected) {
             (true, _) => spinning("Checking…", cx),
-            (false, true) => ui::badge("Connected", ui::Tone::Ok, cx),
-            (false, false) => ui::badge("Not signed in", ui::Tone::Warn, cx),
+            (false, true) => badge("Connected", Tone::Ok, cx),
+            (false, false) => badge("Not signed in", Tone::Warn, cx),
         };
         let refresh = {
             let status = status.clone();
@@ -509,13 +510,13 @@ impl ClaudeTab {
         let rows = explicit.iter().map(|k| {
             let m = model_option(k, catalog);
             let badges = [
-                (!known.contains(&m.key), "custom", ui::Tone::Dim),
-                (m.unlisted, "unlisted", ui::Tone::Dim),
-                (m.disabled, "disabled by org policy", ui::Tone::Warn),
+                (!known.contains(&m.key), "custom", Tone::Dim),
+                (m.unlisted, "unlisted", Tone::Dim),
+                (m.disabled, "disabled by org policy", Tone::Warn),
             ]
             .into_iter()
             .filter(|(shown, ..)| *shown)
-            .map(|(_, text, tone)| ui::badge(text, tone, cx))
+            .map(|(_, text, tone)| badge(text, tone, cx))
             .collect();
             let next: Vec<String> = explicit.iter().filter(|e| *e != k).cloned().collect();
             let (ctx, catalog) = (self.ctx.clone(), catalog.to_vec());

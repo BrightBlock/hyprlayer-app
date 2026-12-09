@@ -12,6 +12,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::settings::{AppSettings, CustomPrompt};
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -26,10 +27,10 @@ use super::model::{
 use super::parts::{chord_hint, icon_button, mac};
 use super::preview::Preview;
 use crate::connection::Notice;
-use crate::features::workshop::chrome::{badge, text_input, Btn, Tone};
 use crate::features::workshop::chrome::{
     frame, list_card_row, list_header, nav_filter_row, nav_group_label, Card,
 };
+use crate::features::workshop::chrome::{text_input, Btn};
 use crate::features::workshop::toast::Toast;
 use crate::features::workshop::WorkshopRequest;
 use crate::services::Services;

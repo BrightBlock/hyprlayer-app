@@ -9,6 +9,7 @@ use gpui::{
     Window,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use hyprlayer_ui::badge::Tone;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -420,42 +421,6 @@ impl Btn {
             .child(self.label);
         tracked(self.id, el)
     }
-}
-
-/// `BadgeTone`; `callout` reads Warn and Bad.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Ok,
-    Warn,
-    Bad,
-    Dim,
-    Accent,
-}
-
-/// `Badge`.
-pub fn badge(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
-    let t = tokens(cx);
-    let el = div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(zpx(3.0))
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .typed(Type::Ui)
-        .font_weight(FontWeight::MEDIUM);
-    match tone {
-        Tone::Ok => el.bg(t.ok.opacity(0.15)).text_color(t.ok),
-        Tone::Warn => el.bg(t.warn.opacity(0.15)).text_color(t.warn_ink),
-        Tone::Bad => el.bg(t.bad.opacity(0.15)).text_color(t.bad),
-        Tone::Dim => el.bg(t.edge.opacity(0.6)).text_color(t.ink_dim),
-        Tone::Accent => el
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel_2)
-            .text_color(t.ink),
-    }
-    .child(label.into())
 }
 
 /// `Callout` in its warn or bad tone.

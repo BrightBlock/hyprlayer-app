@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -100,21 +100,6 @@ pub fn task_box(done: bool, cx: &App) -> Div {
                 .child(icon(Key::Check, Size::Xs))
         })
         .when(!done, |el| el.border_1().border_color(t.edge))
-}
-
-/// The stage badge and the plan doc's chips, both `leading-none` in the webview.
-pub fn chip(label: impl Into<SharedString>, bg: Hsla, ink: Hsla) -> Div {
-    div()
-        .flex_none()
-        .px(zpx(9.0))
-        .py(zpx(3.0))
-        .rounded(zpx(3.0))
-        .bg(bg)
-        .text_color(ink)
-        .typed(Type::UiSm)
-        .leading_none(Type::UiSm)
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(label.into())
 }
 
 /// A failed call's message and remedy under the header, until dismissed or the next try.
