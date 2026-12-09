@@ -12,7 +12,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::Sizable as _;
 use hyprlayer_core::docs::vocab::{DocScope, DocStatus, DocType};
-use hyprlayer_ui::brand::{mark, Brand};
+use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::{web_button, Look, Scale};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -551,7 +551,10 @@ impl DocDetail {
                 .gap(zpx(6.0))
                 .typed(Type::UiSm)
                 .text_color(t.ink_dim)
-                .child(mark(Brand::of_harness(agent.harness.as_str()), Size::Xs))
+                .child(mark(
+                    crate::format::harness_brand(agent.harness.as_str()),
+                    Size::Xs,
+                ))
                 .child("Written by")
                 .map(|el| match link {
                     Some(link) => el.child(link),

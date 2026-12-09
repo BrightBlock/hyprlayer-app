@@ -11,7 +11,7 @@ use hyprlayer_client::error::AppError;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_ui::brand::{mark, Brand};
+use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::icon::Size;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -338,7 +338,7 @@ fn harness_picker(value: &str, on: ui::Pick, cx: &App) -> impl IntoElement {
                                 .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
                         }
                     })
-                    .child(mark(Brand::of_harness(&key), Size::Md))
+                    .child(mark(crate::format::harness_brand(&key), Size::Md))
                     .child(div().truncate().child(*label))
                     .on_click(move |_, window, cx| on(&key, window, cx)),
             )

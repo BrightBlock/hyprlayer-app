@@ -16,7 +16,7 @@ use gpui_component::Sizable as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::vocab::{DocScope, DocStatus, DocType};
 use hyprlayer_core::index::{DocMeta, QueryResult};
-use hyprlayer_ui::brand::{mark, Brand};
+use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -170,7 +170,7 @@ fn avatar(doc: &DocMeta, t: Tokens) -> AnyElement {
     let brand = doc
         .agent
         .as_ref()
-        .map(|a| Brand::of_harness(a.harness.as_str()));
+        .map(|a| crate::format::harness_brand(a.harness.as_str()));
     let circle = || {
         div()
             .size(zpx(28.0))
