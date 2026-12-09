@@ -191,6 +191,26 @@ pub fn harness_label(harness: Option<Harness>) -> &'static str {
     }
 }
 
+pub fn stage_label(stage: hyprlayer_core::Stage) -> &'static str {
+    match stage {
+        hyprlayer_core::Stage::Research => "Research",
+        hyprlayer_core::Stage::Plan => "Plan",
+        hyprlayer_core::Stage::Implement => "Implement",
+        hyprlayer_core::Stage::Validate => "Validate",
+        hyprlayer_core::Stage::Commit => "Commit",
+        hyprlayer_core::Stage::Ship => "Ship",
+        hyprlayer_core::Stage::Revise => "Revise",
+        hyprlayer_core::Stage::General => "General",
+    }
+}
+
+pub fn session_title(s: &hyprlayer_models::Session) -> String {
+    s.title
+        .clone()
+        .or_else(|| s.preview.clone())
+        .unwrap_or_else(|| stage_label(s.stage).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

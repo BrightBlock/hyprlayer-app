@@ -19,7 +19,7 @@ use gpui::{Anchor, Focusable as _};
 use gpui_component::input::MoveDown;
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::{Harness, SessionState, Stage};
+use hyprlayer_core::{Harness, SessionState};
 use hyprlayer_models::{PtyAgent, PtyAgentState, Session};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::button::{button as ui_button, Variant};
@@ -140,18 +140,7 @@ struct Archived {
     session: Option<String>,
 }
 
-pub(crate) fn stage_label(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Research => "Research",
-        Stage::Plan => "Plan",
-        Stage::Implement => "Implement",
-        Stage::Validate => "Validate",
-        Stage::Commit => "Commit",
-        Stage::Ship => "Ship",
-        Stage::Revise => "Revise",
-        Stage::General => "General",
-    }
-}
+pub(crate) use crate::format::{session_title, stage_label};
 
 /// `harnessOption(...).label`.
 fn harness_label(harness: Harness) -> &'static str {
@@ -176,13 +165,6 @@ fn compact_age(epoch_ms: f64) -> String {
         _ if days < 365 => format!("{}mo", days / 30),
         _ => format!("{}y", days / 365),
     }
-}
-
-pub(crate) fn session_title(s: &Session) -> String {
-    s.title
-        .clone()
-        .or_else(|| s.preview.clone())
-        .unwrap_or_else(|| stage_label(s.stage).to_string())
 }
 
 type Sessions = Entity<Query<String, Vec<Session>>>;
@@ -1391,6 +1373,7 @@ mod tests {
     use super::*;
     use gpui::{point, px, size, Render, TestAppContext};
     use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::Stage;
     use hyprlayer_ui::theme;
     use hyprlayer_ui::track::Tracker;
 

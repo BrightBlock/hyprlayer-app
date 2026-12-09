@@ -473,7 +473,12 @@ pub fn open(composer: Entity<Composer>, place: &TabPlace, window: &mut Window, c
     });
     let project_path = place.project.clone();
     let panel = cx.new(|cx| DocsPanel::new(&composer, project, project_path, target, window, cx));
-    composer.update(cx, |c, _| c.library = Some(panel.downgrade()));
+    let weak = panel.downgrade();
+    composer.update(cx, |c, _| {
+        c.library = Some(std::rc::Rc::new(move |cx| {
+            weak.upgrade().map(|p| p.read(cx).dump(cx))
+        }));
+    });
     window.open_dialog(cx, move |dialog, window, _| {
         sized(dialog, Size::X2, window)
             .title(title("Attach context from library"))

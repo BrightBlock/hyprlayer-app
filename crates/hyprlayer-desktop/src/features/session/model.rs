@@ -34,10 +34,9 @@ use super::sync::SyncPhase;
 use super::written;
 use crate::connection::{Connection, Notice};
 use crate::error::UiError;
-use crate::features::settings::reauth::SignIns;
-use crate::features::settings::HarnessTab;
 use crate::io::Io;
 use crate::navigation::toast::Tone;
+use crate::navigation::{HarnessTab, SignIns};
 
 const FOLD_PAGE: u32 = 2000;
 const PULL_PAGE: u32 = 200;

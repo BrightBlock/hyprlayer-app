@@ -34,6 +34,7 @@ pub mod settings_store;
 pub mod shell;
 pub mod single_instance;
 pub mod state;
+pub mod status_controls;
 pub mod tabs;
 pub mod terminal_theme;
 pub mod update;

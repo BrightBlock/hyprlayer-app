@@ -38,8 +38,6 @@ use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
-use crate::features::settings::HarnessTab;
-use crate::features::statusbar::controls::Picks;
 use crate::features::terminal::TERMINAL;
 use crate::io::Io;
 use crate::keymap::{
@@ -48,10 +46,12 @@ use crate::keymap::{
     SessionScrollTopIfEmpty, SessionStop, SessionTogglePlan, When,
 };
 use crate::navigation::toast::{Toast, Tone};
+use crate::navigation::HarnessTab;
 use crate::navigation::{Navigation, Route};
 use crate::notifications;
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
+use crate::tabs::tree::Picks;
 use crate::tabs::tree::TabSpec;
 use crate::tabs::tree::{AttachedDoc, HANDOFF};
 
@@ -431,12 +431,9 @@ impl SessionTab {
                     kinds::request(&this.place, Change::Open(spec), cx);
                 }
                 ComposerEvent::Clear => this.clear(window, cx),
-                ComposerEvent::Library => crate::features::workstreams::docs::open(
-                    composer.clone(),
-                    &this.place,
-                    window,
-                    cx,
-                ),
+                ComposerEvent::Library => {
+                    super::cards::open_library_docs(composer.clone(), &this.place, window, cx)
+                }
                 ComposerEvent::OpenDoc(path) => this.open_doc(path, window, cx),
                 ComposerEvent::DetachDoc(path) => {
                     kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)

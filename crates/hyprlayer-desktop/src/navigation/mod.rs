@@ -56,7 +56,7 @@ use crate::features::session::tab::SessionTab;
 use crate::features::session::tasks;
 use crate::features::session_extras;
 use crate::features::settings::reauth::Reauth;
-use crate::features::settings::{HarnessTab, Section, SettingsPage};
+use crate::features::settings::{Section, SettingsPage};
 use crate::features::system::System;
 use crate::features::terminal::{AgentState, Detected, TerminalView};
 use crate::io::Io;
@@ -144,6 +144,35 @@ pub enum SettingsSection {
     Binaries,
     About,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HarnessTab {
+    #[default]
+    Claude,
+    Codex,
+    Opencode,
+    Ollama,
+}
+
+impl From<hyprlayer_core::Harness> for HarnessTab {
+    fn from(h: hyprlayer_core::Harness) -> Self {
+        match h {
+            hyprlayer_core::Harness::Claude => Self::Claude,
+            hyprlayer_core::Harness::Codex => Self::Codex,
+            hyprlayer_core::Harness::Opencode => Self::Opencode,
+        }
+    }
+}
+
+/// The latest successful sign-in, which an open sign-in card retries on, as Tauri's count does:
+/// a login that replaces an expired one gains nothing the auth poll could see.
+#[derive(Default)]
+pub struct SignIns {
+    pub latest: Option<HarnessTab>,
+}
+
+impl Global for SignIns {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -623,6 +652,10 @@ impl Navigation {
         crate::features::review::register(cx);
         crate::seams::register_browse_folder(
             std::rc::Rc::new(crate::features::projects::browse::open),
+            cx,
+        );
+        crate::features::session::cards::register_open_library_docs(
+            std::rc::Rc::new(crate::features::workstreams::docs::open),
             cx,
         );
         let mut clicks = crate::notify::clicks();

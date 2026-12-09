@@ -1,0 +1,126 @@
+//! Pure status-bar session control snapshot and menu types shared between the status bar
+//! cluster and terminal-agent controls.
+
+use hyprlayer_core::{Harness, PermissionMode};
+use hyprlayer_ui::brand::Brand;
+use serde_json::{json, Value};
+
+use crate::catalog::Tier;
+
+/// `OptionMenuItem`; `disabled` holds the reason.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub key: String,
+    pub label: String,
+    pub hint: Option<String>,
+    pub brand: Option<Brand>,
+    pub disabled: Option<String>,
+    pub accent: bool,
+    pub danger: bool,
+}
+
+impl Item {
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            hint: None,
+            brand: None,
+            disabled: None,
+            accent: false,
+            danger: false,
+        }
+    }
+
+    pub fn tier(t: Tier) -> Self {
+        Self::new(t.key, t.label)
+    }
+}
+
+/// `OptionMenuGroup`: one harness's rows, and its "More models" fold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub brand: Brand,
+    pub items: Vec<Item>,
+    pub more: Vec<Item>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub label: String,
+    pub active: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Permission {
+    pub mode: PermissionMode,
+    /// The harness put itself in plan mode, which it leaves on its own.
+    pub planning: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextUse {
+    pub tokens: u32,
+    pub window: u32,
+    /// The CLI's own rounded figure, which wins over `meterPercent`.
+    pub reported: Option<u32>,
+}
+
+impl ContextUse {
+    /// `meterPercent`.
+    pub fn percent(self) -> u32 {
+        self.reported.unwrap_or_else(|| {
+            (100 * u64::from(self.tokens) / u64::from(self.window)).min(100) as u32
+        })
+    }
+
+    pub fn used(self) -> f32 {
+        (self.tokens as f32 / self.window as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// `SessionControlsSnapshot`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Controls {
+    /// None for a terminal agent whose engine is no harness.
+    pub harness: Option<Harness>,
+    /// False once the session has ended, unless its start failed.
+    pub interactive: bool,
+    pub context: Option<ContextUse>,
+    /// None on OpenCode, which has no mode menu.
+    pub permission: Option<Permission>,
+    /// `permissionChoices`: a terminal agent's relaunch toggle, whose pill is always live.
+    pub choices: Option<Vec<PermissionMode>>,
+    /// None for a terminal agent that hasn't reported one.
+    pub model: Option<Choice>,
+    pub groups: Vec<Group>,
+    /// None on OpenCode and on a Claude model with no tiers.
+    pub effort: Option<(Choice, Vec<Item>)>,
+    /// `actions.restart`: a terminal agent's Restart button.
+    pub restart: bool,
+}
+
+impl Controls {
+    pub fn dump(&self) -> Value {
+        json!({
+            "harness": self.harness.map(Harness::as_str),
+            "interactive": self.interactive,
+            "context": self.context.map(|c| json!({ "tokens": c.tokens, "window": c.window })),
+            "permission": self.permission.map(|p| json!({ "mode": p.mode, "planning": p.planning })),
+            "model": self.model.as_ref().map(|m| json!({ "label": m.label, "active": m.active })),
+            "effort": self.effort.as_ref().map(|(c, _)| json!({ "label": c.label, "active": c.active })),
+            "efforts": self.effort.as_ref().map(|(_, items)| items.iter().map(|i| &i.key).collect::<Vec<_>>()),
+        })
+    }
+}
+
+/// What a menu pick changes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pick {
+    /// A namespaced key: `claude:sonnet`, `codex:<id>`, `opencode:<provider>/<id>`.
+    Model(String),
+    Effort(String),
+    Permission(PermissionMode),
+}

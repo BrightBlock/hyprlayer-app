@@ -4,16 +4,19 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyView, App, Entity, Global, Subscription, Window};
+use gpui::{AnyElement, AnyView, App, Context, Entity, Global, Subscription, Window};
 use hyprlayer_client::session::transcript::TranscriptItem;
 use hyprlayer_core::models::Workstream;
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::settings::CustomPrompt;
 use serde_json::Value;
 
+use super::composer::Composer;
 use super::model::SessionModel;
 use crate::connection::Connection;
 use crate::features::goals::session_goal::SessionGoal;
 use crate::io::Io;
+use crate::tabs::kinds::TabPlace;
 
 /// What the session around a goal handoff card does for it: the composer is the session view's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,10 +67,28 @@ pub type GoalCardFactory = Rc<
     ) -> Option<(Box<dyn GoalCardSlot>, Subscription)>,
 >;
 
+/// The composer's own `set_text`: the draft and where its caret lands.
+pub type ComposerFill = fn(&mut Composer, &str, usize, &mut Window, &mut Context<'_, Composer>);
+
+pub type AboveComposer = Rc<
+    dyn Fn(
+        &[CustomPrompt],
+        &[(String, &CustomPrompt)],
+        &str,
+        &str,
+        ComposerFill,
+        &mut Context<Composer>,
+    ) -> Option<AnyElement>,
+>;
+
+pub type OpenLibraryDocs = Rc<dyn Fn(Entity<Composer>, &TabPlace, &mut Window, &mut App)>;
+
 #[derive(Default, Clone)]
 struct Cards {
     ready: Option<ReadyFactory>,
     goal_card: Option<GoalCardFactory>,
+    above_composer: Option<AboveComposer>,
+    open_library_docs: Option<OpenLibraryDocs>,
 }
 
 impl Global for Cards {}
@@ -78,6 +99,42 @@ pub fn register_ready(f: ReadyFactory, cx: &mut App) {
 
 pub fn register_goal_card(f: GoalCardFactory, cx: &mut App) {
     cx.default_global::<Cards>().goal_card = Some(f);
+}
+
+pub fn register_above_composer(f: AboveComposer, cx: &mut App) {
+    cx.default_global::<Cards>().above_composer = Some(f);
+}
+
+pub fn register_open_library_docs(f: OpenLibraryDocs, cx: &mut App) {
+    cx.default_global::<Cards>().open_library_docs = Some(f);
+}
+
+pub fn above_composer(
+    prompts: &[CustomPrompt],
+    offered: &[(String, &CustomPrompt)],
+    project: &str,
+    draft: &str,
+    fill: ComposerFill,
+    cx: &mut Context<Composer>,
+) -> Option<AnyElement> {
+    let render = cx
+        .try_global::<Cards>()
+        .and_then(|c| c.above_composer.clone())?;
+    render(prompts, offered, project, draft, fill, cx)
+}
+
+pub fn open_library_docs(
+    composer: Entity<Composer>,
+    place: &TabPlace,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(open) = cx
+        .try_global::<Cards>()
+        .and_then(|c| c.open_library_docs.clone())
+    {
+        open(composer, place, window, cx);
+    }
 }
 
 pub fn new_ready(

@@ -32,13 +32,11 @@ use gpui::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window,
 };
-use hyprlayer_models::Harness;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::connection::Connection;
@@ -186,25 +184,7 @@ const NAV: [NavGroup; 4] = [
     },
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum HarnessTab {
-    #[default]
-    Claude,
-    Codex,
-    Opencode,
-    Ollama,
-}
-
-impl From<Harness> for HarnessTab {
-    fn from(h: Harness) -> Self {
-        match h {
-            Harness::Claude => Self::Claude,
-            Harness::Codex => Self::Codex,
-            Harness::Opencode => Self::Opencode,
-        }
-    }
-}
+pub use crate::navigation::HarnessTab;
 
 /// What a section's page is handed.
 #[derive(Clone)]
