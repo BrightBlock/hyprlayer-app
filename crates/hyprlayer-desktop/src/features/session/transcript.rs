@@ -3903,7 +3903,7 @@ mod tests {
             dark: true,
         };
         let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
-        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
         let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
 
         let entry = restored(
@@ -4077,7 +4077,7 @@ mod tests {
             dark: true,
         };
         let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
-        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
         let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
 
         let entry = restored(
@@ -4251,7 +4251,7 @@ mod tests {
             dark: true,
         };
         let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
-        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
         let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
 
         let entry = restored(
@@ -4373,7 +4373,7 @@ mod tests {
             dark: true,
         };
         let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
-        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
         let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
 
         let edit_input = serde_json::json!({

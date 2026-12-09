@@ -2166,9 +2166,10 @@ pub struct Watch {
     /// The server replaces a connection's watched set, so an empty one goes out once to clear it.
     serving: bool,
     every: Duration,
+    // Drop `_drain` before `timer` so `ticks` closes on the UI thread before `clock` drops `tick`.
+    _drain: Task<()>,
     timer: UnboundedSender<Timer>,
     sends: u64,
-    _drain: Task<()>,
     _notices: Subscription,
 }
 
@@ -2200,9 +2201,26 @@ impl Watch {
             models: Vec::new(),
             serving: false,
             every: POLL,
+            _drain: drain,
             timer,
             sends: 0,
-            _drain: drain,
+            _notices: notices,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
+        let (timer, _timers) = unbounded_channel();
+        let notices = cx.subscribe(&connection, |_, _, _: &Notice, _| {});
+        Self {
+            connection,
+            io,
+            models: Vec::new(),
+            serving: false,
+            every: POLL,
+            _drain: Task::ready(()),
+            timer,
+            sends: 0,
             _notices: notices,
         }
     }
