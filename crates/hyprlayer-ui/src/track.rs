@@ -107,7 +107,7 @@ impl Tracker {
 /// Zero-cost placeholder when tracking is compiled out of release builds.
 #[cfg(not(any(debug_assertions, feature = "track", test)))]
 #[derive(Default)]
-pub struct Tracker;
+pub struct Tracker(());
 
 #[cfg(not(any(debug_assertions, feature = "track", test)))]
 impl Tracker {
@@ -193,7 +193,7 @@ impl Carry {
 
 #[cfg(not(any(debug_assertions, feature = "track", test)))]
 #[derive(Clone, Default)]
-pub struct Carry;
+pub struct Carry(());
 
 #[cfg(not(any(debug_assertions, feature = "track", test)))]
 impl Carry {
@@ -396,7 +396,7 @@ mod tests {
 
     #[gpui::test]
     fn tracker_and_carry_record_visible_bounds(cx: &mut TestAppContext) {
-        assert!(ENABLED);
+        const { assert!(ENABLED) };
         let renders = Rc::new(Cell::new(0));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let child = cx.new(|_| CachedChild {
