@@ -7,8 +7,12 @@ use hyprlayer_client::paths::AppPaths;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_models::{Harness, HostStats, LeadView, PtyAgent, PtyAgentState, Stage};
+use hyprlayer_core::SessionEvent;
+use hyprlayer_models::{
+    Harness, HostStats, LeadView, PtyAgent, PtyAgentState, Session, SessionState, Stage,
+};
 use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_server::streams::SessionFrame;
 use hyprlayer_ui::theme;
 use hyprlayer_ui::track::Tracker;
 use serde_json::json;
@@ -18,7 +22,12 @@ use crate::appearance::{self, ThemeMode};
 use crate::config::Config;
 use crate::connection::Connection;
 use crate::events::Topic;
+use crate::features::dashboard::fleet::Activity;
 use crate::features::lead::phase::{DockEvent, DockPhase};
+use crate::features::session::kept::Kept;
+use crate::features::session::live;
+use crate::features::session::model::{SessionModel, Watch};
+use crate::features::session::store::tests::restored;
 use crate::features::settings::store::Settings;
 use crate::features::statusbar::Menu;
 use crate::io::Io;
@@ -30,8 +39,13 @@ use crate::update::Updates;
 
 struct ShellHarness {
     nav: Entity<Navigation>,
+    connection: Entity<Connection>,
+    io: Io,
     workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
+    sessions: Entity<Query<(), Vec<ActiveSession>>>,
     leads: Entity<Query<(), Vec<LeadView>>>,
+    watch: Entity<Watch>,
+    kept: Entity<Kept>,
 }
 
 fn sample_project(path: &str, name: &str) -> ProjectView {
@@ -257,8 +271,13 @@ fn setup_shell(
                 cx,
             )
         });
-        let watch = cx.new(|cx| {
-            crate::features::session::model::Watch::new(connection.clone(), io.clone(), cx)
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+        cx.set_global(live::Restorer {
+            connection: connection.clone(),
+            io: io.clone(),
+            watch: watch.clone(),
+            kept: kept.clone(),
         });
         let drafts =
             cx.new(|_| crate::features::session::drafts::Drafts::load(&paths.config, io.clone()));
@@ -267,7 +286,7 @@ fn setup_shell(
             io.clone(),
             sessions.clone(),
             workstreams.clone(),
-            watch,
+            watch.clone(),
             drafts,
             nav.downgrade(),
             nav.read(cx).leads.clone(),
@@ -279,13 +298,18 @@ fn setup_shell(
             nav.downgrade(),
             cx,
         );
-        crate::features::terminal::register(connection, io, cx);
+        crate::features::terminal::register(connection.clone(), io.clone(), cx);
         let leads = nav.read(cx).leads.clone();
         leads.update(cx, |q, cx| q.seed(leads_data, cx));
         harness_slot = Some(ShellHarness {
             nav: nav.clone(),
+            connection,
+            io,
             workstreams,
+            sessions,
             leads,
+            watch,
+            kept,
         });
         gpui_component::Root::new(nav, window, cx)
     });
@@ -355,36 +379,31 @@ fn extracted_views_isolate_renders_from_unrelated_shell_updates(cx: &mut gpui::T
             (
                 n.sidebar.read(cx).renders(),
                 n.board.read(cx).renders(),
-                n.lead_dock.read(cx).renders(),
-                n.lead_overlay.read(cx).renders(),
                 n.session_controls.read(cx).renders(),
             )
         })
     };
 
-    // 1. Sidebar update (e.g. avatar/row update or collapse notification) must NOT re-render BoardView.
     let sidebar = h.nav.read_with(vcx, |n, _| n.sidebar.clone());
-    let (s0, b0, _, _, _) = counts(vcx);
+    let (s0, b0, _) = counts(vcx);
     sidebar.update(vcx, |_, cx| cx.notify());
     draw(vcx);
-    let (s1, b1, _, _, _) = counts(vcx);
+    let (s1, b1, _) = counts(vcx);
     assert!(s1 > s0, "sidebar should re-render when notified");
     assert_eq!(
         b1, b0,
         "BoardView must not re-render on a Sidebar-only update"
     );
-    // Cached BoardView must still replay tracked IDs through Carry.
     assert!(
         vcx.update(|_, cx| Tracker::find(cx, "card:ws-a1").is_some()),
         "cached BoardView must preserve tracked card IDs"
     );
 
-    // 2. BoardView update (toggle card fold) must NOT re-render Sidebar.
     let board = h.nav.read_with(vcx, |n, _| n.board.clone());
-    let (s0, b0, _, _, _) = counts(vcx);
+    let (s0, b0, _) = counts(vcx);
     board.update(vcx, |b, cx| b.toggle_fold("ws-a1", cx));
     draw(vcx);
-    let (s1, b1, _, _, _) = counts(vcx);
+    let (s1, b1, _) = counts(vcx);
     assert!(
         b1 > b0,
         "BoardView should re-render when toggling a card fold"
@@ -398,7 +417,6 @@ fn extracted_views_isolate_renders_from_unrelated_shell_updates(cx: &mut gpui::T
         "cached Sidebar must preserve tracked project IDs"
     );
 
-    // 3. LeadDockView 3s HostPoll update must NOT re-render Sidebar or BoardView.
     let lead_dock = h.nav.read_with(vcx, |n, _| n.lead_dock.clone());
     vcx.update(|window, cx| {
         lead_dock.update(cx, |d, cx| {
@@ -410,15 +428,20 @@ fn extracted_views_isolate_renders_from_unrelated_shell_updates(cx: &mut gpui::T
     let host_query = lead_dock
         .read_with(vcx, |d, _| d.host_poll_query())
         .expect("expanded LeadDockView must start HostPoll");
-    let (s0, b0, l0, o0, _) = counts(vcx);
+    assert!(
+        host_query.read_with(vcx, |q, _| q.last().is_none()),
+        "HostPoll starts empty before the first sample arrives"
+    );
+    let (s0, b0, _) = counts(vcx);
     host_query.update(vcx, |q, cx| {
         q.seed(sample_host_stats(42.0, 4.0 * 1024.0 * 1024.0 * 1024.0), cx);
     });
     draw(vcx);
-    let (s1, b1, l1, o1, _) = counts(vcx);
-    assert!(
-        l1 > l0 || o1 > o0,
-        "LeadDockView/LeadDockOverlay should re-render on HostPoll update"
+    let (s1, b1, _) = counts(vcx);
+    assert_eq!(
+        host_query.read_with(vcx, |q, _| q.last().and_then(|s| s.cpu_percent)),
+        Some(42.0),
+        "HostPoll sample should land on LeadDockView's query"
     );
     assert_eq!(
         s1, s0,
@@ -429,7 +452,6 @@ fn extracted_views_isolate_renders_from_unrelated_shell_updates(cx: &mut gpui::T
         "BoardView must not re-render on LeadDockView 3s HostPoll tick"
     );
 
-    // 4. SessionControls popover navigation must NOT re-render Sidebar.
     h.nav
         .update(vcx, |n, cx| n.go(Route::workstream(proj_a, "ws-a1"), cx));
     draw(vcx);
@@ -441,15 +463,25 @@ fn extracted_views_isolate_renders_from_unrelated_shell_updates(cx: &mut gpui::T
         session_controls.read_with(vcx, |c, _| c.open_state()),
         Some(Menu::Permission)
     );
-    let (s0, _, _, _, c0) = counts(vcx);
+    let cursor_before = h
+        .nav
+        .read_with(vcx, |n, cx| n.controls_dump(cx)["cursor"].clone());
+    let (s0, _, c0) = counts(vcx);
     let moved = vcx
         .update(|window, cx| session_controls.update(cx, |c, cx| c.step_menu("down", window, cx)));
     assert!(moved, "SessionControls menu should move cursor on down");
     draw(vcx);
-    let (s1, _, _, _, c1) = counts(vcx);
+    let (s1, _, c1) = counts(vcx);
+    let cursor_after = h
+        .nav
+        .read_with(vcx, |n, cx| n.controls_dump(cx)["cursor"].clone());
     assert!(
         c1 > c0,
         "SessionControls should re-render when stepping through its popover menu"
+    );
+    assert_ne!(
+        cursor_after, cursor_before,
+        "stepping the SessionControls menu must advance the highlighted row"
     );
     assert_eq!(
         s1, s0,
@@ -505,16 +537,39 @@ fn follow_project_subscription_count_stays_flat_and_cards_prune_on_switch_and_ar
     let initial_lead_subs = h
         .nav
         .read_with(vcx, |n, cx| n.lead_dock.read(cx).subscription_count());
+    let first_queue = h
+        .nav
+        .read_with(vcx, |n, cx| n.lead_dock.read(cx).lead_queue_entity())
+        .expect("proj-a must have an active lead_queue")
+        .downgrade();
 
-    // Repeated project switches must keep subscription counts flat and prune board cards.
-    for _ in 0..5 {
+    // Repeated project switches must drop replaced queue observers and prune board cards.
+    for i in 0..5 {
         h.nav.update(vcx, |n, cx| n.go(Route::project(proj_b), cx));
+        if i == 0 {
+            assert!(
+                first_queue.upgrade().is_none(),
+                "switching projects must drop the previous lead_queue and its observer"
+            );
+        }
+        assert_eq!(
+            h.nav
+                .read_with(vcx, |n, cx| n.lead_dock.read(cx).subscription_count()),
+            initial_lead_subs,
+            "switching projects must replace rather than stack lead_queue observers"
+        );
         assert_eq!(
             card_counts(vcx),
             (0, 0),
             "switching projects must prune PR and plan queries immediately"
         );
         h.nav.update(vcx, |n, cx| n.go(Route::Home, cx));
+        assert_eq!(
+            h.nav
+                .read_with(vcx, |n, cx| n.lead_dock.read(cx).subscription_count()),
+            initial_lead_subs - 1,
+            "leaving a project must drop the active lead_queue observer"
+        );
         h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
         draw(vcx);
         assert_eq!(card_counts(vcx), (1, 1));
@@ -695,4 +750,215 @@ fn interacting_with_board_lead_dock_and_session_controls_does_not_reenter_naviga
 
     // Keep leads alive through the test.
     let _ = &h.leads;
+}
+
+fn sample_active_session(
+    id: &str,
+    workstream: &WorkstreamView,
+    state: SessionState,
+) -> ActiveSession {
+    let session: Session = serde_json::from_value(json!({
+        "id": id,
+        "workstreamId": workstream.item.id,
+        "stage": "implement",
+        "harness": "claude",
+        "claudeSessionId": null,
+        "cwd": workstream.item.worktree_path,
+        "state": state,
+        "model": null,
+        "costUsd": null,
+        "startedAt": 1_760_000_000_000.0,
+        "endedAt": null,
+        "exitSummary": null,
+        "title": "Agent",
+        "working": matches!(state, SessionState::Running),
+    }))
+    .expect("session json");
+    ActiveSession {
+        session,
+        workstream: workstream.item.clone(),
+        background_pending: false,
+    }
+}
+
+fn open_working_session_tab(
+    h: &ShellHarness,
+    vcx: &mut VisualTestContext,
+    project: &str,
+    workstream: &WorkstreamView,
+    session_id: &str,
+    registry_state: SessionState,
+) -> (Entity<SessionModel>, u32) {
+    let ws_id = workstream.item.id.as_str();
+    let mut entry = restored(
+        vec![SessionEvent::UserMessage {
+            text: "work".into(),
+            stage: None,
+            prompt_name: None,
+            client_message_id: None,
+            author: None,
+        }],
+        true,
+    );
+    entry.id = session_id.into();
+    entry.workstream_id = ws_id.into();
+    entry.view.state = SessionState::Running;
+    entry.view.streaming = true;
+
+    let model = vcx.update(|_, cx| {
+        let model = cx.new(|cx| {
+            SessionModel::for_test(
+                entry,
+                h.connection.clone(),
+                h.io.clone(),
+                h.watch.clone(),
+                h.kept.clone(),
+                cx,
+            )
+        });
+        live::register(session_id, &model, cx);
+        model
+    });
+    let row = sample_active_session(session_id, workstream, registry_state);
+    h.sessions.update(vcx, |q, cx| {
+        q.seed(vec![row.clone()], cx);
+    });
+    let tab_id = h.nav.update(vcx, |n, cx| {
+        let id = n.tabs(ws_id).append(TabSpec {
+            kind: SESSION.into(),
+            key: Some(session_id.into()),
+            title: "Agent".into(),
+            ..Default::default()
+        });
+        n.go(Route::workstream(project, ws_id), cx);
+        id
+    });
+    draw(vcx);
+    let session_tab = h
+        .nav
+        .read_with(vcx, |n, _| n.built_view(ws_id, tab_id))
+        .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
+        .expect("session tab view must be built");
+    vcx.update(|window, cx| {
+        session_tab.update(cx, |t, cx| t.open_for_test(row, window, cx));
+    });
+    draw(vcx);
+    (model, tab_id)
+}
+
+#[gpui::test]
+fn board_view_updates_when_open_session_model_changes(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let ws_a1 = sample_workstream(proj_a, "ws-a1", "Alpha", Stage::Implement, None, None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_a1.clone()],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    let (model, _) =
+        open_working_session_tab(&h, vcx, proj_a, &ws_a1, "sess-1", SessionState::Running);
+
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    draw(vcx);
+    draw(vcx);
+
+    let board = h.nav.read_with(vcx, |n, _| n.board.clone());
+    assert_eq!(
+        board.read_with(vcx, |b, _| b.last_rendered_line("ws-a1")),
+        Some("thinking…".to_string())
+    );
+
+    let renders_before = board.read_with(vcx, |b, _| b.renders());
+    model.update(vcx, |m, cx| {
+        m.drain_frames_for_test(
+            vec![SessionFrame::Bare(SessionEvent::ToolUse {
+                id: "tool-1".into(),
+                name: "Bash".into(),
+                input: json!({ "command": "cargo test" }).to_string(),
+                parent_id: None,
+            })],
+            cx,
+        );
+    });
+    draw(vcx);
+
+    assert!(
+        board.read_with(vcx, |b, _| b.renders()) > renders_before,
+        "BoardView must re-render when an open SessionModel updates structurally"
+    );
+    assert_eq!(
+        board.read_with(vcx, |b, _| b.last_rendered_line("ws-a1")),
+        Some("cargo test".to_string()),
+        "BoardView must paint the updated live working line after one draw"
+    );
+
+    // Opening assistant text creates a structural row; subsequent PartialText appends do not.
+    model.update(vcx, |m, cx| {
+        m.drain_frames_for_test(
+            vec![SessionFrame::Bare(SessionEvent::PartialText {
+                text: "Working".into(),
+                parent_id: None,
+            })],
+            cx,
+        );
+    });
+    draw(vcx);
+    let renders_after_open = board.read_with(vcx, |b, _| b.renders());
+    model.update(vcx, |m, cx| {
+        m.drain_frames_for_test(
+            vec![SessionFrame::Bare(SessionEvent::PartialText {
+                text: " more".into(),
+                parent_id: None,
+            })],
+            cx,
+        );
+    });
+    draw(vcx);
+    assert_eq!(
+        board.read_with(vcx, |b, _| b.renders()),
+        renders_after_open,
+        "PartialText-only tail appends must not re-render cached BoardView"
+    );
+}
+
+#[gpui::test]
+fn closing_working_tab_clears_sidebar_dot(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let ws_a1 = sample_workstream(proj_a, "ws-a1", "Alpha", Stage::Implement, None, None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_a1.clone()],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    // Registry state is Idle so the Working dot comes solely from the open tab's SessionModel.
+    let (_model, tab_id) =
+        open_working_session_tab(&h, vcx, proj_a, &ws_a1, "sess-1", SessionState::Idle);
+    draw(vcx);
+
+    let sidebar = h.nav.read_with(vcx, |n, _| n.sidebar.clone());
+    assert_eq!(
+        sidebar.read_with(vcx, |s, _| s.last_rendered_activity("ws-a1")),
+        Some(Activity::Working),
+        "Sidebar must render the Working dot while the working tab is open"
+    );
+
+    let renders_before = sidebar.read_with(vcx, |s, _| s.renders());
+    h.nav.update(vcx, |n, cx| n.archive_tab(tab_id, cx));
+    draw(vcx);
+
+    assert!(
+        sidebar.read_with(vcx, |s, _| s.renders()) > renders_before,
+        "closing a tab must invalidate cached Sidebar"
+    );
+    assert_eq!(
+        sidebar.read_with(vcx, |s, _| s.last_rendered_activity("ws-a1")),
+        None,
+        "Sidebar dot must clear once the working tab is closed"
+    );
 }

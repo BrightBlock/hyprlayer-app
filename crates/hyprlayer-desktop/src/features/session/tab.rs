@@ -306,6 +306,16 @@ impl SessionTab {
         self.model.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_for_test(
+        &mut self,
+        row: ActiveSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(row, false, window, cx);
+    }
+
     pub fn session_id(&self) -> Option<&str> {
         self.place.spec.key.as_deref()
     }

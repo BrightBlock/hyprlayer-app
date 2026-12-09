@@ -376,7 +376,12 @@ impl LeadDockView {
 
     #[cfg(test)]
     pub(crate) fn subscription_count(&self) -> usize {
-        self._subscriptions.len()
+        self._subscriptions.len() + usize::from(self.lead_queue.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lead_queue_entity(&self) -> Option<LeadQueue> {
+        self.lead_queue.as_ref().map(|(_, q, _)| q.clone())
     }
 
     #[cfg(test)]
