@@ -23,11 +23,18 @@
                 "pass"
               ]
             ],
+            "order": [
+              "scripts",
+              "lead",
+              "files",
+              "branches",
+              "health"
+            ],
             "painted": [
-              "storage"
+              "scripts"
             ],
             "patterns": [],
-            "section": "storage",
+            "section": "scripts",
             "source": "builtin",
             "states": {
               "detail": "ready",
@@ -39,11 +46,11 @@
             "storage": "git",
             "title": "Project settings: demo"
           },
-          "guard": "every section loads under the project's name, and the body opens on Storage alone",
+          "guard": "every section loads under the project's name, the list runs Scripts to Backend health, and the body opens on Scripts alone",
           "ok": true
         }
       ],
-      "step": "the opener shows a git project's storage, files, branch types, scripts and health"
+      "step": "the opener shows a git project's files, branch types, scripts and health"
     },
     {
       "guards": [
@@ -56,14 +63,6 @@
                   "health"
                 ],
                 "section": "health",
-                "shown": true
-              },
-              {
-                "page": "scripts",
-                "painted": [
-                  "scripts"
-                ],
-                "section": "scripts",
                 "shown": true
               },
               {
@@ -91,11 +90,11 @@
                 "shown": true
               },
               {
-                "page": "storage",
+                "page": "scripts",
                 "painted": [
-                  "storage"
+                  "scripts"
                 ],
-                "section": "storage",
+                "section": "scripts",
                 "shown": true
               }
             ]
@@ -131,6 +130,26 @@
         }
       ],
       "step": "the Lead section sets the project's harness and Remote Control on the dock's own state"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "openedWithFile": true,
+            "toast": {
+              "action": null,
+              "bad": true,
+              "body": "This project has no .claude/agents/lead-engineer.md yet.",
+              "left": 5,
+              "message": "Couldn't open the file",
+              "tone": "bad"
+            }
+          },
+          "guard": "no file: the toast says so and nothing opens; with the file: one open for that path",
+          "ok": true
+        }
+      ],
+      "step": "Open file toasts while the project has no rules file, then opens the one it gets"
     },
     {
       "guards": [
@@ -365,13 +384,12 @@
               ]
             ],
             "listed": [
-              "storage",
               "scripts",
               "health"
             ],
             "storage": "local folder"
           },
-          "guard": "no Lead, worktree files or branch types in the list, the local folder badge and the not-a-repository note",
+          "guard": "no Lead, worktree files or branch types in the list, and the body opens on Scripts",
           "ok": true
         }
       ],
