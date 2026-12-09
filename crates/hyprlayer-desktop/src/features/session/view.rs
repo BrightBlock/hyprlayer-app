@@ -152,16 +152,6 @@ impl SessionView {
                     | ComposerEvent::Mode(_) => {}
                 },
             ),
-            {
-                let mut last_rev = model.read(cx).structural_rev();
-                cx.observe(&model, move |_, model, cx| {
-                    let rev = model.read(cx).structural_rev();
-                    if rev != last_rev {
-                        last_rev = rev;
-                        cx.notify();
-                    }
-                })
-            },
         ];
         subscriptions.extend(card_events);
         Self {

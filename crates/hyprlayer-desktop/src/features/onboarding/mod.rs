@@ -162,15 +162,18 @@ impl Onboarding {
             error: None,
         };
         let me = cx.entity().downgrade();
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe(&bootstrap, |this, _, cx| {
                 this.sync(cx);
                 cx.notify();
             }),
-            cx.observe(&name, |_, _, cx| cx.notify()),
             cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) && this.can_continue(cx) {
-                    this.next(window, cx);
+                match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } if this.can_continue(cx) => {
+                        this.next(window, cx);
+                    }
+                    _ => {}
                 }
             }),
             // Window-wide, as the webview's `useEscape` and Enter-to-continue are.
@@ -198,7 +201,11 @@ impl Onboarding {
             &thoughts.url,
             &thoughts.location,
         ] {
-            cx.observe(field, |_, _, cx| cx.notify()).detach();
+            subscriptions.push(cx.subscribe(field, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
         }
         let mut this = Self {
             services,

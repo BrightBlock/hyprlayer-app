@@ -403,39 +403,39 @@ impl SessionTab {
             }));
             c.set_nudge_dismissed(dismissed, cx);
         });
-        // Its mode badges the tab's pill, which the shell paints, so the shell hears of a change.
-        self._composer = vec![
-            cx.observe(composer, |_, _, cx| cx.notify()),
-            cx.subscribe_in(
-                composer,
-                window,
-                |this, composer, event, window, cx| match event {
-                    ComposerEvent::Started(row, stream) => {
-                        this.started(row, stream.borrow_mut().take(), window, cx)
-                    }
-                    ComposerEvent::Mode(stage) => this.set_mode(*stage, cx),
-                    ComposerEvent::Goal(start) => {
-                        let spec = GoalRequest::Start(start.clone()).tab();
-                        kinds::request(&this.place, Change::Open(spec), cx);
-                    }
-                    ComposerEvent::Clear => this.clear(window, cx),
-                    ComposerEvent::Library => crate::features::workstreams::docs::open(
-                        composer.clone(),
-                        &this.place,
-                        window,
-                        cx,
-                    ),
-                    ComposerEvent::OpenDoc(path) => this.open_doc(path, window, cx),
-                    ComposerEvent::DetachDoc(path) => {
-                        kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
-                    }
-                    ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
-                    ComposerEvent::DismissNudge => this.dismiss_nudge(cx),
-                    ComposerEvent::ClearAndResume => this.clear_and_resume(window, cx),
-                    ComposerEvent::Sent | ComposerEvent::JumpTo(_) | ComposerEvent::ShowAsk(_) => {}
-                },
-            ),
-        ];
+        // Its mode badges the tab's pill, which the shell paints, so Mode emits a notify.
+        self._composer = vec![cx.subscribe_in(
+            composer,
+            window,
+            |this, composer, event, window, cx| match event {
+                ComposerEvent::Started(row, stream) => {
+                    this.started(row, stream.borrow_mut().take(), window, cx)
+                }
+                ComposerEvent::Mode(stage) => {
+                    this.set_mode(*stage, cx);
+                    cx.notify();
+                }
+                ComposerEvent::Goal(start) => {
+                    let spec = GoalRequest::Start(start.clone()).tab();
+                    kinds::request(&this.place, Change::Open(spec), cx);
+                }
+                ComposerEvent::Clear => this.clear(window, cx),
+                ComposerEvent::Library => crate::features::workstreams::docs::open(
+                    composer.clone(),
+                    &this.place,
+                    window,
+                    cx,
+                ),
+                ComposerEvent::OpenDoc(path) => this.open_doc(path, window, cx),
+                ComposerEvent::DetachDoc(path) => {
+                    kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
+                }
+                ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
+                ComposerEvent::DismissNudge => this.dismiss_nudge(cx),
+                ComposerEvent::ClearAndResume => this.clear_and_resume(window, cx),
+                ComposerEvent::Sent | ComposerEvent::JumpTo(_) | ComposerEvent::ShowAsk(_) => {}
+            },
+        )];
     }
 
     /// `recapIfAway`: only a turn that ended out of view, and not one of a running goal's.
