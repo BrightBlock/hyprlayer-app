@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    div, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -14,7 +14,10 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use crate::connection::{Connection, Status};
+
 const SHOWN_FOR: Duration = Duration::from_millis(5000);
+const COUNTDOWN_TICK: Duration = Duration::from_secs(1);
 
 /// The lost-link card's right inset and width, which the toast sits left of while it shows.
 const BESIDE_RECOVERY: f32 = 12.0 + 340.0 + 12.0;
@@ -41,6 +44,7 @@ pub struct Toast {
     current: Option<Shown>,
     /// Which `show` this is, so an older timer never hides a newer toast.
     shown: u64,
+    hide_task: Option<Task<()>>,
 }
 
 impl Toast {
@@ -59,34 +63,20 @@ impl Toast {
             bad,
             at: Instant::now(),
         });
-        cx.spawn(async move |this, cx| {
+        self.hide_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SHOWN_FOR).await;
             let _ = this.update(cx, |this, cx| {
                 if this.shown == shown {
                     this.hide(cx);
                 }
             });
-        })
-        .detach();
-        // Repaints the countdown on the webview's 200ms tick.
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(200))
-                .await;
-            let live = this.update(cx, |this, cx| {
-                cx.notify();
-                this.shown == shown && this.current.is_some()
-            });
-            if !live.unwrap_or(false) {
-                break;
-            }
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
     fn hide(&mut self, cx: &mut Context<Self>) {
         self.current = None;
+        self.hide_task = None;
         cx.notify();
     }
 
@@ -97,18 +87,82 @@ impl Toast {
     }
 }
 
-/// The card at the page's bottom right, left of the lost-link card while that shows.
-pub fn card(toast: &Entity<Toast>, lost: bool, cx: &App) -> Option<AnyElement> {
-    let shown = toast.read(cx).current.clone()?;
-    let remaining = shown.remaining();
-    let t = tokens(cx);
-    let (glyph, bg) = if shown.bad {
-        (Key::Close, t.bad)
-    } else {
-        (Key::Check, t.ok)
-    };
-    let toast = toast.downgrade();
-    Some(
+/// Child view that renders the Workshop toast and ticks its countdown once per second without
+/// re-rendering `WorkshopPage`.
+pub struct ToastView {
+    toast: Entity<Toast>,
+    connection: Entity<Connection>,
+    tick: Option<Task<()>>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl ToastView {
+    pub fn new(
+        toast: Entity<Toast>,
+        connection: Entity<Connection>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = [
+            cx.observe(&toast, |this, _, cx| {
+                this.retick(cx);
+                cx.notify();
+            }),
+            cx.observe(&connection, |this, _, cx| {
+                if this.toast.read(cx).current.is_some() {
+                    cx.notify();
+                }
+            }),
+        ];
+        let mut this = Self {
+            toast,
+            connection,
+            tick: None,
+            _subscriptions: subscriptions,
+        };
+        this.retick(cx);
+        this
+    }
+
+    fn retick(&mut self, cx: &mut Context<Self>) {
+        let shown = self.toast.read(cx).current.is_some();
+        match (shown, self.tick.is_some()) {
+            (true, false) => {
+                self.tick = Some(cx.spawn(async move |this, cx| loop {
+                    cx.background_executor().timer(COUNTDOWN_TICK).await;
+                    let live = this.update(cx, |this, cx| {
+                        let shown = this.toast.read(cx).current.is_some();
+                        if shown {
+                            cx.notify();
+                        } else {
+                            this.tick = None;
+                        }
+                        shown
+                    });
+                    if !live.unwrap_or(false) {
+                        return;
+                    }
+                }));
+            }
+            (false, true) => self.tick = None,
+            _ => {}
+        }
+    }
+}
+
+impl Render for ToastView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(shown) = self.toast.read(cx).current.clone() else {
+            return div().absolute().size_0().into_any_element();
+        };
+        let lost = matches!(self.connection.read(cx).status(), Status::Lost { .. });
+        let remaining = shown.remaining();
+        let t = tokens(cx);
+        let (glyph, bg) = if shown.bad {
+            (Key::Close, t.bad)
+        } else {
+            (Key::Check, t.ok)
+        };
+        let toast = self.toast.downgrade();
         tracked(
             "workshop-toast",
             div()
@@ -198,6 +252,6 @@ pub fn card(toast: &Entity<Toast>, lost: bool, cx: &App) -> Option<AnyElement> {
                         ),
                 )),
         )
-        .into_any_element(),
-    )
+        .into_any_element()
+    }
 }

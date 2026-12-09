@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use self::bundle::BundleFooter;
 use self::chrome::{bordered_row, error_note, menu, NAV_WIDTH};
 use self::skills::SkillLibrary;
-use self::toast::Toast;
+use self::toast::{Toast, ToastView};
 use crate::error::UiError;
 use crate::features::agents::{visible_agents, AgentLibrary, AgentTab};
 use crate::features::prompts::{custom_prompts, PromptLibrary, BUILTIN_PROMPTS};
@@ -199,21 +199,25 @@ pub struct WorkshopPage {
     /// Leaving a section drops its view, as leaving it clears the webview's selection params.
     view: Option<Current>,
     footer: Option<Entity<BundleFooter>>,
-    _reads: [Subscription; 3],
+    toast_view: Entity<ToastView>,
+    _reads: [Subscription; 2],
     _settings: Subscription,
 }
 
-fn observe_reads(scope: &Scope, cx: &mut Context<WorkshopPage>) -> [Subscription; 3] {
+fn observe_reads(scope: &Scope, cx: &mut Context<WorkshopPage>) -> [Subscription; 2] {
     [
         cx.observe(&scope.agents, |_, _, cx| cx.notify()),
         cx.observe(&scope.skills, |_, _, cx| cx.notify()),
-        cx.observe(&scope.toast, |_, _, cx| cx.notify()),
     ]
 }
 
 impl WorkshopPage {
     pub fn new(services: Services, cx: &mut Context<Self>) -> Self {
         let toast = cx.new(|_| Toast::default());
+        let toast_view = {
+            let (toast, connection) = (toast.clone(), services.connection.clone());
+            cx.new(|cx| ToastView::new(toast, connection, cx))
+        };
         let scope = Scope::read(&services, None, toast, cx);
         let reads = observe_reads(&scope, cx);
         let settings = cx.observe(&services.settings, |this, _, cx| this.drop_gone_project(cx));
@@ -225,6 +229,7 @@ impl WorkshopPage {
             scope_open: false,
             view: None,
             footer: None,
+            toast_view,
             _reads: reads,
             _settings: settings,
         }
@@ -708,11 +713,6 @@ impl Render for WorkshopPage {
             Shown::Skills(v) => v.into_any_element(),
             Shown::Prompts(v) => v.into_any_element(),
         };
-        let lost = matches!(
-            self.services.connection.read(cx).status(),
-            crate::connection::Status::Lost { .. }
-        );
-        let toast = toast::card(&self.scope.toast, lost, cx);
         tracked(
             "workshop",
             div()
@@ -722,7 +722,7 @@ impl Render for WorkshopPage {
                 .flex()
                 .children(nav)
                 .child(div().flex_1().min_w_0().min_h_0().flex().child(body))
-                .children(toast),
+                .child(self.toast_view.clone()),
         )
     }
 }
