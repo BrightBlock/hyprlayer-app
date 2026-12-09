@@ -40,7 +40,7 @@ use super::{
 };
 use crate::error::{error_banner as error_note, UiError};
 use crate::events::Topic;
-use crate::features::plan::doc::{self, PlanDoc};
+use crate::plan_doc::{self as doc, PlanDoc};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace};

@@ -24,6 +24,7 @@ pub mod omarchy;
 #[cfg(feature = "perf-probe")]
 pub mod perf;
 pub mod persist;
+pub mod plan_doc;
 pub mod query;
 pub mod relaunch;
 pub mod services;

@@ -36,7 +36,7 @@ use crate::connection::Notice;
 use crate::events::Topic;
 use crate::features::changes::ship;
 use crate::features::goals::{GoalRequest, StartRequest};
-use crate::features::plan::tracker::{phase_line, Tracked};
+use crate::plan_doc::tracker::{phase_line, Tracked};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};

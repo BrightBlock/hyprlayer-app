@@ -56,11 +56,12 @@ use crate::features::goals::aside::check_ticks;
 use crate::features::goals::display::iteration_spend;
 use crate::features::goals::session_goal::SessionGoal;
 use crate::features::review::handoff::{self, GoalCard};
-use crate::features::{changes, plan as plans, review};
+use crate::features::{changes, review};
 use crate::format::elapsed;
 use crate::format::relative_time;
 use crate::io::Io;
 use crate::keymap;
+use crate::plan_doc;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
@@ -662,7 +663,7 @@ impl Transcript {
             if self.plan_facts.contains_key(&key) {
                 continue;
             }
-            let doc = plan.text.as_deref().map(|text| plans::doc::parse(text, ""));
+            let doc = plan.text.as_deref().map(|text| plan_doc::parse(text, ""));
             let facts = PlanFacts {
                 phases: doc.as_ref().map_or(0, |d| d.phases.len()),
                 title: doc.map(|d| d.title),
@@ -688,7 +689,7 @@ impl Transcript {
             let Ok(doc) = doc else {
                 return;
             };
-            let parsed = plans::doc::parse(&doc.content, &key);
+            let parsed = plan_doc::parse(&doc.content, &key);
             let facts = PlanFacts {
                 phases: parsed.phases.len(),
                 title: Some(parsed.title),

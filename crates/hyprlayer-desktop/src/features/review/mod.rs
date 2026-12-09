@@ -52,14 +52,14 @@ use crate::connection::Notice;
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::open_in::OpenIn;
-use crate::features::plan::doc::{self as plan_doc, PlanDoc};
-use crate::features::plan::tracker;
 use crate::features::session::model::SessionModel;
 use crate::features::session::store::SessionEntry;
 use crate::features::session::transcript::harness_label;
 use crate::features::session::{live, rows};
 use crate::io::Io;
 use crate::navigation::{Navigation, Services};
+use crate::plan_doc::tracker;
+use crate::plan_doc::{self, PlanDoc};
 use crate::query::{fetch, Query};
 use crate::state::DiffMode;
 

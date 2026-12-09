@@ -33,13 +33,13 @@ use super::{BoardFrame, BoardView, Column, Live};
 use crate::events::Topic;
 use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::{fleet, model::compact_age};
-use crate::features::plan::doc as plan_doc;
 use crate::features::projects::activity_fill;
 use crate::features::review::flow::{known_pr, pr_query, PrQuery};
 use crate::features::session::live;
 use crate::features::session_extras::sessions::stage_label;
 use crate::format::{compact_count, now_ms};
 use crate::navigation::Navigation;
+use crate::plan_doc;
 use crate::query::{fetch, Query};
 
 type PlanProgress = (u64, usize, Option<(usize, usize)>);

@@ -21,7 +21,7 @@ use super::flow::harness_label;
 use super::lifecycle::{Act, LifecycleSteps};
 use super::seams::Seams;
 use super::widgets::{self, Btn};
-use crate::features::plan::doc::basename;
+use crate::plan_doc::basename;
 
 pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })

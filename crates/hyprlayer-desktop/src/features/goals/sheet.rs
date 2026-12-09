@@ -10,7 +10,7 @@ use super::checks::{
     check_phases, compare_phase_ids, dir_inside, final_check, home_of, phase_allows,
 };
 use super::Launch;
-use crate::features::plan::doc::PlanDoc;
+use crate::plan_doc::PlanDoc;
 
 pub const GATE_RULE: &str = "A goal needs at least one command, evaluator or validation check.";
 pub const OUTSIDE_RULE: &str = "A check's directory must be inside the worktree.";
@@ -451,7 +451,7 @@ pub fn check_kind_label(check: &GoalCheck) -> &'static str {
     }
 }
 
-fn phase_done(phase: &crate::features::plan::doc::Phase) -> bool {
+fn phase_done(phase: &crate::plan_doc::Phase) -> bool {
     let mut boxes = phase.rows.iter().filter(|r| !r.is_manual()).peekable();
     boxes.peek().is_some() && boxes.all(|r| r.checked)
 }

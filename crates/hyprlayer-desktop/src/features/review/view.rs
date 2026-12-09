@@ -33,9 +33,9 @@ use super::slots::{act, item};
 use super::{coverage, ReviewTab, Showing};
 use crate::effects::{self, Effect};
 use crate::features::changes::{self, ship};
-use crate::features::plan;
 use crate::list::changed_span;
 use crate::navigation::Navigation;
+use crate::plan_doc as plan;
 use crate::state::DiffMode;
 
 /// `CHANGE_GLYPH`.
