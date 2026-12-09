@@ -15,6 +15,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_core::pr::PrSummary;
 use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::field::input;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -22,7 +23,6 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::error::UiError;
-use crate::features::settings::ui::input;
 use crate::navigation::Navigation;
 use crate::services::Services;
 

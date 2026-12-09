@@ -477,7 +477,7 @@ impl Onboarding {
     fn name_step(&self, window: &Window, cx: &mut Context<Self>) -> Shell {
         let t = tokens(cx);
         let enabled = self.can_continue(cx);
-        let name = crate::features::settings::ui::input(&self.name, window, cx);
+        let name = hyprlayer_ui::field::input(&self.name, window, cx);
         Shell {
             title: "Your name",
             lede: None,

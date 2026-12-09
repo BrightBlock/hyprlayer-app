@@ -3,11 +3,10 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, canvas, deferred, div, AnyElement, App, ClickEvent, Div, ElementId, Entity,
-    FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    anchored, canvas, deferred, div, AnyElement, App, ClickEvent, Div, ElementId, FontWeight,
+    Global, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
-use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -284,24 +283,7 @@ pub fn detail_width(window: &Window, cx: &App) -> f32 {
         })
 }
 
-/// `TextInput`: `text-body` on `panel-2` inside an `edge` border, 3px round.
-pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
-    let t = tokens(cx);
-    Input::new(state)
-        .typed(Type::Body)
-        .bg(t.panel_2)
-        .border_color(t.edge)
-        .rounded(zpx(3.0))
-}
-
-/// A `<textarea>` on `panel-2` in `token`. It pads 10×8 inside; a caller adds what its `p-*` needs beyond that.
-pub fn text_area(state: &Entity<TextareaState>, token: Type, cx: &App) -> Textarea {
-    let t = tokens(cx);
-    Textarea::new(state)
-        .typed(token)
-        .bg(t.panel_2)
-        .border_color(t.edge)
-}
+pub use hyprlayer_ui::field::{text_area, text_input};
 
 pub type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 

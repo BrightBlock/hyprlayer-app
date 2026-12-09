@@ -20,6 +20,7 @@ use hyprlayer_ui::button::{web_button_state, Look, Scale};
 use hyprlayer_ui::dialog::{sized, title, Size};
 use hyprlayer_ui::note::error_note;
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::select::Menus;
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -29,7 +30,6 @@ use serde_json::{json, Value};
 use crate::events::Topic;
 use crate::features::files::editor::TextEditor;
 use crate::features::files::Save;
-use crate::features::settings::ui::Menus;
 use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Query};
 
