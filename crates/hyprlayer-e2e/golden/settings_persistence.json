@@ -19,7 +19,7 @@
       "guards": [
         {
           "evidence": {
-            "dev_tools": true,
+            "automerge": true,
             "worktree_root": "$SANDBOX/home/elsewhere"
           },
           "guard": "the server returns the settings it stored",
@@ -98,7 +98,7 @@
       "guards": [
         {
           "evidence": {
-            "dev_tools": true,
+            "automerge": true,
             "worktree_root": "$SANDBOX/home/elsewhere"
           },
           "guard": "settings survive the restart",

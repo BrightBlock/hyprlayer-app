@@ -80,7 +80,6 @@ pub struct AppSettings {
     pub multiplexer: MultiplexerSettings,
     pub goals: GoalSettings,
     pub agent_control: AgentControlSettings,
-    pub dev_tools: bool,
     pub full_disk_access_notice_dismissed: bool,
 }
 
@@ -528,10 +527,6 @@ pub struct ClaudeSettings {
     pub use_bedrock: bool,
     pub use_vertex: bool,
     pub chrome_enabled: bool,
-
-    pub review_model: Option<String>,
-    pub review_effort: Option<String>,
-    pub default_fast_mode: bool,
 }
 
 // Hand-written so `{:?}` never prints the API key; the exhaustive destructure
@@ -552,9 +547,6 @@ impl std::fmt::Debug for ClaudeSettings {
             use_bedrock,
             use_vertex,
             chrome_enabled,
-            review_model,
-            review_effort,
-            default_fast_mode,
         } = self;
         f.debug_struct("ClaudeSettings")
             .field("default_model", default_model)
@@ -570,9 +562,6 @@ impl std::fmt::Debug for ClaudeSettings {
             .field("use_bedrock", use_bedrock)
             .field("use_vertex", use_vertex)
             .field("chrome_enabled", chrome_enabled)
-            .field("review_model", review_model)
-            .field("review_effort", review_effort)
-            .field("default_fast_mode", default_fast_mode)
             .finish()
     }
 }
@@ -634,7 +623,6 @@ pub struct CodexSettings {
     pub commit_model: Option<String>,
     pub commit_effort: Option<String>,
     pub selected_models: Vec<String>,
-    pub personality: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1426,14 +1414,6 @@ mod tests {
         assert_eq!(sparse.prompts.custom[0].chord, None);
         assert!(!sparse.prompts.custom[0].pinned);
         assert!(sparse.prompts.custom[0].overrides.is_empty());
-    }
-
-    #[test]
-    fn dev_tools_defaults_off() {
-        let s: AppSettings = serde_json::from_str("{}").unwrap();
-        assert!(!s.dev_tools);
-        let on: AppSettings = serde_json::from_str(r#"{"devTools":true}"#).unwrap();
-        assert!(on.dev_tools);
     }
 
     const V0_7_SETTINGS_FIXTURE: &str = include_str!(concat!(

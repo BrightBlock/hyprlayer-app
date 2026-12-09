@@ -219,18 +219,6 @@ export function AdvancedSettings({ settings }: { settings: AppSettings }) {
             }
           />
           <SettingRow
-            title="Developer tools"
-            control={
-              <Toggle
-                aria-label="Developer tools"
-                checked={settings.devTools ?? false}
-                onChange={(v) => save.mutate({ ...settings, devTools: v })}
-              />
-            }
-          >
-            Web inspector, PTY byte log, IPC trace.
-          </SettingRow>
-          <SettingRow
             title="Logs"
             control={
               <div className="flex gap-2">

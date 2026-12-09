@@ -35,10 +35,10 @@ describe("patches", () => {
   });
 
   it("leaves unrelated slices untouched", () => {
-    const s: AppSettings = { devTools: true, git: { automerge: true } };
+    const s: AppSettings = { git: { automerge: true }, goals: { maxIterations: 7 } };
     const next = withConfirmQuit(s, false);
     expect(next.quit).toEqual({ confirm: false });
-    expect(next.devTools).toBe(true);
+    expect(next.goals).toBe(s.goals);
     expect(next.git).toBe(s.git);
   });
 

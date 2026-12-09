@@ -582,11 +582,11 @@ fn gpui_settings() {
         .handle()
         .block_on(client.get_app_settings())
         .expect("get_app_settings");
-    let dev_tools = !base.dev_tools;
+    let automerge = !base.git.automerge;
     let store_entity = settings_store_of(&shell);
-    shell
-        .cx
-        .update(|cx| store_entity.update(cx, |s, cx| s.save(move |a| a.dev_tools = dev_tools, cx)));
+    shell.cx.update(|cx| {
+        store_entity.update(cx, |s, cx| s.save(move |a| a.git.automerge = automerge, cx))
+    });
     let middle = override_ollama(&mut shell, None);
     shell.cx.update(|cx| {
         store_entity.update(cx, |s, cx| {
@@ -604,7 +604,7 @@ fn gpui_settings() {
         "both patches and the override reset are on the server; the reset didn't undo the first patch",
         settled
             && middle.get() == Some(true)
-            && after.dev_tools == dev_tools
+            && after.git.automerge == automerge
             && after.full_disk_access_notice_dismissed
             && !after.binary_overrides.contains_key(&BinaryKind::Ollama),
         json!({ "settled": settled, "landed": middle.get() }),
@@ -905,22 +905,19 @@ fn server_settings_through_the_ui(
         }),
     );
 
-    j.step("Agent control, Notifications and Advanced");
+    j.step("Agent control and Notifications");
     open(shell, "agentControl", "settings:agent-control:access");
     shell.click("settings:agent-control:access");
     shell.click("settings:agent-control:access:full");
     open(shell, "notifications", "settings:notifications:sound");
     shell.click("settings:notifications:sound");
-    open(shell, "advanced", "settings:advanced:dev-tools");
-    shell.click("settings:advanced:dev-tools");
     let (settled, _) = shell.wait(SETTLE, idle);
     let read = io.handle().block_on(server_settings(j, client));
     j.guard(
-        "Full access, sound off and developer tools on reach the server",
+        "Full access and sound off reach the server",
         settled
             && read.agent_control.level.as_str() == "full"
-            && read.notifications.sound != before.notifications.sound
-            && read.dev_tools != before.dev_tools,
+            && read.notifications.sound != before.notifications.sound,
         json!({ "level": read.agent_control.level.as_str() }),
     );
 
