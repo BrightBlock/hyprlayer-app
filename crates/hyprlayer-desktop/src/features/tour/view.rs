@@ -172,7 +172,7 @@ fn card_frame(t: Tokens, cx: &App) -> Div {
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
-        .shadow(elevation::pop(cx))
+        .shadow(elevation::tour(cx))
 }
 
 /// The edge facing the anchor gets the caret: a 9px square turned 45°.

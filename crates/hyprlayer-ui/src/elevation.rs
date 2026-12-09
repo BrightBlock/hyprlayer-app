@@ -42,3 +42,8 @@ pub fn pop(cx: &App) -> Vec<BoxShadow> {
 pub fn pop_for_mode(mode: Mode) -> Vec<BoxShadow> {
     shadow_for(mode, 8., 20., 0.6, 0.12)
 }
+
+/// Coach-mark card shadow: 20px GPUI sigma blur (40px CSS blur), offset (0, 8).
+pub fn tour(cx: &App) -> Vec<BoxShadow> {
+    shadow(8., 40., 0.6, 0.12, cx)
+}
