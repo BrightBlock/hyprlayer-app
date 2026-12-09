@@ -545,7 +545,12 @@ impl Navigation {
             cx.new(|cx| crate::features::statusbar::SessionControls::new(nav, services, leads, cx))
         };
         let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, window, cx);
+        let nav_entity = cx.entity();
         let subscriptions = vec![
+            cx.observe(&nav_entity, |this, _, cx| {
+                this.sync_lead_aside(cx);
+                this.sync_sessions_follow(cx);
+            }),
             // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
             cx.observe(&ptys, |this, _, cx| {
                 this.reconcile_spawned_ptys(cx);
@@ -981,11 +986,22 @@ impl Navigation {
             }
         }
         let previous = std::mem::replace(&mut self.route, route);
-        session_extras::sessions::follow(self.route.item(), cx);
+        self.sync_sessions_follow(cx);
         if self.route == Route::Library {
             self.poke_library(cx);
         }
         previous
+    }
+
+    fn sync_lead_aside(&mut self, cx: &mut Context<Self>) {
+        let project = crate::features::changes::aside_lead_project(self, cx);
+        self.lead_panel
+            .update(cx, |p, cx| p.set_project(project, cx));
+    }
+
+    fn sync_sessions_follow(&self, cx: &mut Context<Self>) {
+        let ws = self.scripts_workstream(cx);
+        session_extras::sessions::follow(ws.as_deref(), cx);
     }
 
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {

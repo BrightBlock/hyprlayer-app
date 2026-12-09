@@ -17,7 +17,8 @@ mod tests;
 mod ui;
 
 pub use aside::{
-    aside, checks, dump, follow_plan, panel, plan_available, resize, shows, toggle, PlanAsideKey,
+    aside, aside_lead_project, checks, dump, follow_plan, panel, plan_available, resize, shows,
+    toggle, PlanAsideKey,
 };
 
 #[cfg(test)]

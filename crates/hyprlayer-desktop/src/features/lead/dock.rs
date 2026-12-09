@@ -202,10 +202,10 @@ impl LeadPanelView {
     pub(crate) fn set_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         if self.project != project {
             self.project = project.clone();
-            self.dock
-                .update(cx, |d, cx| d.set_aside_project(project, cx));
             cx.notify();
         }
+        self.dock
+            .update(cx, |d, cx| d.set_aside_project(project, cx));
     }
 }
 
@@ -413,9 +413,10 @@ impl LeadDockView {
     }
 
     fn set_aside_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
-        if self.aside_project != project {
-            self.aside_project = project;
-            self.poke_sync(cx);
+        let changed = self.aside_project != project;
+        self.aside_project = project;
+        if changed || (self.aside_project.is_some() && self.dock.host.is_none()) {
+            self.sync_host_poll(cx);
         }
     }
 
@@ -474,11 +475,6 @@ impl LeadDockView {
 
     pub(crate) fn phase(&self) -> DockPhase {
         self.dock.phase
-    }
-
-    pub(crate) fn stop_host(&mut self) {
-        self.aside_project = None;
-        self.dock.stop_host();
     }
 
     pub(crate) fn sync(&mut self, props: LeadDockProps, cx: &mut Context<Self>) {

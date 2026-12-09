@@ -274,6 +274,13 @@ fn setup_shell_inner(
             settings,
         );
         cx.set_global(services.clone());
+        crate::features::review::register_lifecycle(
+            services.clone(),
+            &paths.config,
+            &host_id,
+            &io,
+            cx,
+        );
         let nav = cx.new(|cx| {
             Navigation::new(
                 services,
@@ -1277,5 +1284,208 @@ fn library_open_before_bootstrap_does_not_reenter_navigation_and_respects_pause_
     assert!(
         focused_on_return,
         "M2: returning to Library must focus list_focus after Navigation::render"
+    );
+}
+
+#[gpui::test]
+fn aside_lead_panel_restarts_host_poll_after_segment_switch_and_library_roundtrip(
+    cx: &mut gpui::TestAppContext,
+) {
+    let proj_a = "/tmp/proj-a";
+    let ws_lead = sample_workstream(proj_a, "ws-lead", "Lead", Stage::General, None, None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_lead.clone()],
+        Vec::new(),
+        vec![sample_lead(proj_a)],
+        cx,
+    );
+
+    // Attach a session tab holding the Lead's session + a written plan so the aside switcher
+    // shows both Plan and Lead segments.
+    let (model, _tab_id) =
+        open_working_session_tab(&h, vcx, proj_a, &ws_lead, "sess-lead", SessionState::Running);
+    model.update(vcx, |m, cx| {
+        m.drain_frames_for_test(
+            vec![
+                SessionFrame::Bare(SessionEvent::ToolUse {
+                    id: "tool-plan".into(),
+                    name: "Write".into(),
+                    input: json!({
+                        "file_path": "/tmp/proj-a/thoughts/shared/plans/p1.md",
+                        "content": "# Plan\n## Phase 1\n- [ ] step\n",
+                    })
+                    .to_string(),
+                    parent_id: None,
+                }),
+                SessionFrame::Bare(SessionEvent::ToolResult {
+                    tool_use_id: "tool-plan".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                    parent_id: None,
+                }),
+            ],
+            cx,
+        );
+    });
+    h.nav.update(vcx, |n, cx| {
+        n.state.changes_hidden = false;
+        n.state.aside_view = crate::state::AsideView::Changes;
+        cx.notify();
+    });
+    draw(vcx);
+
+    let lead_dock = h.nav.read_with(vcx, |n, _| n.lead_dock.clone());
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()),
+        "B4: Lead panel in workstream aside must start HostPoll"
+    );
+
+    // Real entry point: click Plan segment -> HostPoll stops.
+    click_tracked(vcx, "aside-view:plan");
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_none()),
+        "switching aside to Plan must stop HostPoll"
+    );
+
+    // Real entry point: click Changes (Lead) segment -> HostPoll MUST restart.
+    click_tracked(vcx, "aside-view:changes");
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()),
+        "B4: switching Lead -> Plan -> Lead in aside must restart HostPoll"
+    );
+
+    // Real entry point: hide and re-show aside via changes::toggle.
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            crate::features::changes::toggle(n, window, cx);
+        });
+    });
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_none()),
+        "hiding aside must stop HostPoll"
+    );
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            crate::features::changes::toggle(n, window, cx);
+        });
+    });
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()),
+        "B4: showing aside again must restart HostPoll"
+    );
+
+    // Route to Library and back to ws-lead -> HostPoll stops on Library and restarts on return.
+    h.nav.update(vcx, |n, cx| n.go(Route::Library, cx));
+    draw(vcx);
+    assert!(lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_none()));
+
+    h.nav
+        .update(vcx, |n, cx| n.go(Route::workstream(proj_a, "ws-lead"), cx));
+    draw(vcx);
+    assert!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()),
+        "B4: workstream -> Library -> workstream roundtrip must restart aside HostPoll"
+    );
+}
+
+#[gpui::test]
+fn sessions_button_follows_expanded_lead_workstream_on_board(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let ws_lead = sample_workstream(proj_a, "ws-lead", "Lead", Stage::General, None, None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_lead],
+        Vec::new(),
+        vec![sample_lead(proj_a)],
+        cx,
+    );
+
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    draw(vcx);
+    assert_eq!(
+        vcx.update(|_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()),
+        serde_json::Value::Null,
+        "collapsed Lead on board should leave AgentSessions following None"
+    );
+
+    // Real entry point: expand the Lead on the project board.
+    let lead_dock = h.nav.read_with(vcx, |n, _| n.lead_dock.clone());
+    vcx.update(|window, cx| {
+        lead_dock.update(cx, |d, cx| {
+            d.lead_go(DockEvent::Expand, window, cx);
+            d.lead_go(DockEvent::Settled, window, cx);
+        });
+    });
+    vcx.run_until_parked();
+    draw(vcx);
+    assert_eq!(
+        vcx.update(|_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()),
+        json!("ws-lead"),
+        "B5: expanding Lead on a project board must make AgentSessions follow the Lead workstream"
+    );
+
+    // Collapsing the Lead clears AgentSessions.workstream back to None.
+    vcx.update(|window, cx| {
+        lead_dock.update(cx, |d, cx| {
+            d.lead_go(DockEvent::Minimize, window, cx);
+            d.lead_go(DockEvent::Settled, window, cx);
+            d.lead_go(DockEvent::Settled, window, cx);
+        });
+    });
+    vcx.run_until_parked();
+    draw(vcx);
+    assert_eq!(
+        vcx.update(|_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()),
+        serde_json::Value::Null,
+        "B5: collapsing Lead on a project board must stop AgentSessions from following ws-lead"
+    );
+}
+
+#[gpui::test]
+fn navigation_toggle_scripts_dock_opens_and_closes_without_double_lease(
+    cx: &mut gpui::TestAppContext,
+) {
+    let proj_a = "/tmp/proj-a";
+    let ws_a1 = sample_workstream(proj_a, "ws-a1", "Alpha", Stage::Implement, None, None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_a1],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    h.nav
+        .update(vcx, |n, cx| n.go(Route::workstream(proj_a, "ws-a1"), cx));
+    draw(vcx);
+
+    // Real entry point: Navigation::on_terminal_open -> toggle_scripts_dock -> Scripts::toggle.
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.on_terminal_open(&crate::keymap::TerminalOpen, window, cx);
+        });
+    });
+    draw(vcx);
+    assert!(
+        h.nav
+            .read_with(vcx, |n, cx| n.scripts.read(cx).dock.ws("ws-a1").open()),
+        "B1: on_terminal_open must open scripts dock without panicking"
+    );
+
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.on_terminal_open(&crate::keymap::TerminalOpen, window, cx);
+        });
+    });
+    draw(vcx);
+    assert!(
+        !h.nav
+            .read_with(vcx, |n, cx| n.scripts.read(cx).dock.ws("ws-a1").open()),
+        "B1: second on_terminal_open must close scripts dock cleanly"
     );
 }
