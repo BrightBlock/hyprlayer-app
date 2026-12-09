@@ -378,6 +378,12 @@ impl Hosts {
     pub fn save(&mut self, file: HostsFile, cx: &mut Context<Self>) -> Task<bool> {
         if !self.loaded {
             log::warn!("refusing hosts.json save before initial load completes");
+            self.save_error = Some(UiError {
+                code: "hosts_not_loaded".into(),
+                message: "Still loading hosts — try again in a moment.".into(),
+                remedy: None,
+            });
+            cx.notify();
             return Task::ready(false);
         }
         self.file_rev += 1;
@@ -1152,6 +1158,10 @@ mod tests {
         // Before `run_until_parked`, initial load has not landed on the UI thread yet.
         assert!(!hosts.read_with(&cx, |h, _| h.is_loaded()));
         let save_task = hosts.update(&mut cx, |h, cx| h.save(HostsFile::default(), cx));
+        assert!(
+            hosts.read_with(&cx, |h, _| h.save_error.is_some()),
+            "refusing save before initial load must surface a user-facing save_error"
+        );
 
         let result = Arc::new(AtomicBool::new(true));
         let done = Arc::new(AtomicBool::new(false));
