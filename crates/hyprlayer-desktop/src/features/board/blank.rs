@@ -183,15 +183,17 @@ impl BoardView {
             )
         });
         let lead = (!blank.folder).then_some(Key::Branch);
+        let nav_new = self.nav.clone();
         let new = cta("board-blank-new", blank.action(), lead)
             .px(zpx(16.0))
             .border_color(t.accent)
             .bg(t.accent)
             .text_color(t.accent_ink)
             .hover(move |s| s.bg(t.accent_hover))
-            .on_click(cx.listener(|this, _, window, cx| {
-                let _ = this.nav.update(cx, |n, cx| n.new_workstream(window, cx));
-            }));
+            .on_click(move |_, window, cx| {
+                let _ = nav_new.update(cx, |n, cx| n.new_workstream(window, cx));
+            });
+        let nav_restore = self.nav.clone();
         let restore = (blank.archived > 0).then(|| {
             cta("board-blank-restore", "Restore an archived one", None)
                 .px(zpx(15.0))
@@ -199,9 +201,9 @@ impl BoardView {
                 .bg(t.panel.opacity(0.7))
                 .text_color(t.ink_2)
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let _ = this.nav.update(cx, |n, cx| n.open_archive(window, cx));
-                }))
+                .on_click(move |_, window, cx| {
+                    let _ = nav_restore.update(cx, |n, cx| n.open_archive(window, cx));
+                })
         });
         let [first, second] = blank.title();
         tracked(

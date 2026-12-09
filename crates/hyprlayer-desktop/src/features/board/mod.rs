@@ -14,9 +14,7 @@ use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_core::CoreError;
 use hyprlayer_models::workstream::PrState;
-use hyprlayer_models::{
-    GoalSource, LeadView, SessionState, Stage, WorkstreamStatus, WorktreeMode,
-};
+use hyprlayer_models::{GoalSource, LeadView, SessionState, Stage, WorkstreamStatus, WorktreeMode};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::button::{button, with_icon, Variant};
 use hyprlayer_ui::fonts;
@@ -539,7 +537,7 @@ impl BoardView {
                 .bg(t.warn.opacity(0.07))
                 .cursor_pointer()
                 .hover(move |s| s.border_color(t.warn.opacity(0.7)))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
+                .on_click(self.on_open_card(id, cx))
                 .child(
                     div()
                         .flex()
@@ -606,18 +604,29 @@ impl BoardView {
         })
     }
 
-    /// `openSession`: a tab only for the fleet's live session, so an idle card opens none.
-    pub(super) fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
-        let session = (self.services.workstream(id, cx))
-            .and_then(|view| self.card_live(&view, cx))
-            .and_then(|live| live.session);
-        let id = id.to_string();
-        let _ = self.nav.update(cx, |n, cx| {
-            n.open_workstream(&id, cx);
-            if let Some(session) = session {
-                n.select_session_tab(&id, &session, Stage::General, cx);
-            }
-        });
+    /// Click handler that reads the live session before navigating, so `Navigation::go` never
+    /// re-enters a borrowed `BoardView`.
+    pub(super) fn on_open_card(
+        &self,
+        id: String,
+        cx: &Context<Self>,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+        let (board, nav) = (cx.weak_entity(), self.nav.clone());
+        move |_, _, cx| {
+            let session = board.upgrade().and_then(|b| {
+                let b = b.read(cx);
+                b.services
+                    .workstream(&id, cx)
+                    .and_then(|view| b.card_live(&view, cx))
+                    .and_then(|live| live.session)
+            });
+            let _ = nav.update(cx, |n, cx| {
+                n.open_workstream(&id, cx);
+                if let Some(session) = session {
+                    n.select_session_tab(&id, &session, Stage::General, cx);
+                }
+            });
+        }
     }
 
     /// Attach or Change PR…, Detach PR #N, and Run until met… for a workstream carrying a plan.
@@ -668,14 +677,8 @@ impl BoardView {
         let Some(nav) = self.nav.upgrade() else {
             return;
         };
-        let sessions: Vec<String> = nav
-            .read(cx)
-            .session_tabs(id)
-            .map(str::to_string)
-            .collect();
-        keys.update(cx, |k, cx| {
-            sessions.iter().for_each(|s| k.want(s, cx))
-        });
+        let sessions: Vec<String> = nav.read(cx).session_tabs(id).map(str::to_string).collect();
+        keys.update(cx, |k, cx| sessions.iter().for_each(|s| k.want(s, cx)));
     }
 
     fn render_lead_chip(&self, project: &str, cx: &App) -> Option<AnyElement> {
@@ -770,22 +773,25 @@ impl BoardView {
                 self.card(placed, column, frame, ask, cx)
             }));
             if column == Column::Merged {
+                let nav = self.nav.clone();
                 list = list.children(merged.iter().take(MERGED_VISIBLE).map(|a| {
                     let key = format!("merged:{}", a.item.id);
+                    let nav = nav.clone();
                     tracked(
                         key.clone(),
                         merged_card(&a.item.title, &a.item.branch, cx)
                             .id(SharedString::from(key))
                             .relative()
                             .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let _ = this.nav.update(cx, |n, cx| n.open_archive(window, cx));
-                            })),
+                            .on_click(move |_, window, cx| {
+                                let _ = nav.update(cx, |n, cx| n.open_archive(window, cx));
+                            }),
                     )
                 }));
                 if merged.len() > MERGED_VISIBLE {
                     let more = format!("+{} more today", merged.len() - MERGED_VISIBLE);
                     let ink = t.ink;
+                    let nav = self.nav.clone();
                     list = list.child(
                         div()
                             .id("merged-more")
@@ -797,9 +803,9 @@ impl BoardView {
                             .typed(Type::Meta)
                             .text_color(t.ink_4)
                             .hover(move |s| s.text_color(ink))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let _ = this.nav.update(cx, |n, cx| n.open_archive(window, cx));
-                            }))
+                            .on_click(move |_, window, cx| {
+                                let _ = nav.update(cx, |n, cx| n.open_archive(window, cx));
+                            })
                             .child(more),
                     );
                 }
@@ -831,7 +837,9 @@ impl BoardView {
             let members: Vec<&WorkstreamView> = frame
                 .shown
                 .iter()
-                .filter(|w| Triage::of(frame.live_of(&w.item.id).map(|live| live.activity)) == group)
+                .filter(|w| {
+                    Triage::of(frame.live_of(&w.item.id).map(|live| live.activity)) == group
+                })
                 .collect();
             if members.is_empty() {
                 continue;
@@ -893,7 +901,7 @@ impl BoardView {
                 )
                 .gap(zpx(8.0))
                 .typed(Type::Ui)
-                .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
+                .on_click(self.on_open_card(id, cx))
                 .child(
                     cell(220.0, w.item.title.clone())
                         .typed(Type::Body)
@@ -957,6 +965,8 @@ impl Render for BoardView {
             self.board_frame(&project, nav, cx)
         };
         if frame.all.is_empty() {
+            self.cards
+                .retain_workstreams(&HashSet::new(), &HashSet::new());
             return self.render_blank(&project, window, cx);
         }
         self.want_card_reads(&project, &frame, cx);
@@ -1028,9 +1038,12 @@ impl Render for BoardView {
                     .gap(zpx(8.0))
                     .typed(Type::Body)
                     .font_weight(FontWeight::MEDIUM)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let _ = this.nav.update(cx, |n, cx| n.new_workstream(window, cx));
-                    })),
+                    .on_click({
+                        let nav = self.nav.clone();
+                        move |_, window, cx| {
+                            let _ = nav.update(cx, |n, cx| n.new_workstream(window, cx));
+                        }
+                    }),
             ));
         let body = match view {
             BoardMode::Board => self.render_columns(&project, &frame, cx),
@@ -1089,8 +1102,9 @@ impl Navigation {
 
     fn has_project_workstreams(&self, project: &str, cx: &App) -> bool {
         self.workstreams.read(cx).last().is_some_and(|l| {
-            l.iter()
-                .any(|w| w.item.project_path == project && w.item.status == WorkstreamStatus::Active)
+            l.iter().any(|w| {
+                w.item.project_path == project && w.item.status == WorkstreamStatus::Active
+            })
         })
     }
 

@@ -53,10 +53,13 @@ impl BoardView {
             .projects(cx)
             .map(<[_]>::to_vec)
             .unwrap_or_default();
+        let board = cx.weak_entity();
+        let nav = self.nav.clone();
         let rows = projects.into_iter().map(|p| {
             let current = p.path == project;
             let key: SharedString = format!("project-picker:{}", p.path).into();
             let path = p.path.clone();
+            let (board, nav) = (board.clone(), nav.clone());
             tracked(
                 key.clone(),
                 div()
@@ -74,12 +77,12 @@ impl BoardView {
                     .text_color(if current { t.ink } else { t.ink_2 })
                     .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .hover(move |s| s.bg(t.edge.opacity(0.5)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_picker(cx);
+                    .on_click(move |_, _, cx| {
+                        let _ = board.update(cx, |this, cx| this.close_picker(cx));
                         if !current {
-                            let _ = this.nav.update(cx, |n, cx| n.go(Route::project(&path), cx));
+                            let _ = nav.update(cx, |n, cx| n.go(Route::project(&path), cx));
                         }
-                    }))
+                    })
                     .child(div().min_w_0().flex_1().truncate().child(p.mapped_name))
                     .when(current, |el| el.child(icon(Key::Check, Size::Xs))),
             )

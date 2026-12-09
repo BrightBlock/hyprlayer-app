@@ -297,7 +297,9 @@ impl BoardView {
             .filter(|(_, column, _, _)| *column == Column::Implementing)
             .filter_map(|(_, _, _, plan)| plan.as_deref())
             .collect();
-        self.cards.prs.retain(|id, _| wanted_prs.contains(id.as_str()));
+        self.cards
+            .prs
+            .retain(|id, _| wanted_prs.contains(id.as_str()));
         self.cards
             .plans
             .retain(|path, _| wanted_plans.contains(path.as_str()));
@@ -324,7 +326,7 @@ impl BoardView {
         }
     }
 
-    fn toggle_fold(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_fold(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.cards.open_folds.remove(id) {
             self.cards.open_folds.insert(id.to_string());
         }
@@ -345,8 +347,8 @@ impl BoardView {
         let key = format!("card:{id}");
         let archiving = self.props.archiving.contains(&id);
         let live = frame.live_of(&id);
-        let waiting = ask.is_some()
-            || live.is_some_and(|l| l.activity == fleet::Activity::NeedsYou);
+        let waiting =
+            ask.is_some() || live.is_some_and(|l| l.activity == fleet::Activity::NeedsYou);
         let hover = if waiting {
             t.warn.opacity(0.7)
         } else {
@@ -363,11 +365,16 @@ impl BoardView {
             .cursor_pointer()
             .tab_index(0)
             .focus_visible(|s| s.bg(t.panel_2))
-            .on_click(cx.listener({
-                let id = id.clone();
-                move |this, _, _, cx| this.open_card(&id, cx)
-            }))
-            .child(self.card_title(w, column, live, waiting, frame.driving.contains(&id), &t, cx))
+            .on_click(self.on_open_card(id.clone(), cx))
+            .child(self.card_title(
+                w,
+                column,
+                live,
+                waiting,
+                frame.driving.contains(&id),
+                &t,
+                cx,
+            ))
             .child(card_place(placed, session_info.clone(), cx))
             .children(Self::card_line(live, ask, waiting).map(|line| {
                 div()
@@ -538,7 +545,8 @@ impl BoardView {
             .carried_plan(&w.item.id, cx)
             .filter(|_| column == Column::Implementing)?;
         let doc = self.cards.plans.get(&path)?.0.read(cx).last()?;
-        self.cards.cached_progress(&path, doc.mtime_ms, &doc.content)
+        self.cards
+            .cached_progress(&path, doc.mtime_ms, &doc.content)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -574,7 +582,11 @@ impl BoardView {
                 .then(|| pr_number(w))
                 .flatten()
                 .map(|n| {
-                    let lookup = self.cards.prs.get(id).and_then(|(q, _, _)| q.read(cx).last());
+                    let lookup = self
+                        .cards
+                        .prs
+                        .get(id)
+                        .and_then(|(q, _, _)| q.read(cx).last());
                     pr_summary(
                         n,
                         known_pr(lookup).filter(|s| s.state != LookupState::Closed),
@@ -730,7 +742,7 @@ impl BoardView {
             row(SharedString::from(key), Tier::Compact, cx)
                 .gap(zpx(8.0))
                 .px(zpx(6.0))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
+                .on_click(self.on_open_card(id, cx))
                 .child(mark)
                 .child(
                     div()
