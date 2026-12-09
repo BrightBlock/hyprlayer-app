@@ -410,7 +410,9 @@ impl SessionTab {
                 composer,
                 window,
                 |this, composer, event, window, cx| match event {
-                    ComposerEvent::Started(row) => this.started(row, window, cx),
+                    ComposerEvent::Started(row, stream) => {
+                        this.started(row, stream.borrow_mut().take(), window, cx)
+                    }
                     ComposerEvent::Mode(stage) => this.set_mode(*stage, cx),
                     ComposerEvent::Goal(start) => {
                         let spec = GoalRequest::Start(start.clone()).tab();
@@ -650,7 +652,13 @@ impl SessionTab {
 
     /// The tab holds the session it started, and opens it once the row is listed.
     /// `onSessionStarted`: a new session may be nudged again.
-    fn started(&mut self, row: &ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
+    fn started(
+        &mut self,
+        row: &ActiveSession,
+        stream: Option<super::model::PreOpenedStream>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.place.spec.key = Some(row.session.id.clone());
         self.place.spec.handoff_nudge_dismissed = false;
         let update = TabUpdate {
@@ -667,7 +675,7 @@ impl SessionTab {
             nav.update(cx, |n, _| n.plan_seen_without.insert(id));
         }
         self.shared.sessions.update(cx, |q, cx| q.invalidate(cx));
-        self.open(row.clone(), true, window, cx);
+        self.open_with_stream(row.clone(), true, stream, window, cx);
     }
 
     /// Opens the model once the row is listed; a model whose open failed is replaced, so the
@@ -753,6 +761,17 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_with_stream(row, focus, None, window, cx);
+    }
+
+    fn open_with_stream(
+        &mut self,
+        row: ActiveSession,
+        focus: bool,
+        stream: Option<super::model::PreOpenedStream>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.origin = Some(row.session.origin);
         // Kept on the tab, so closing it later never has to guess (`markAgentTabSeen`).
         if self.place.spec.origin != self.origin {
@@ -764,7 +783,7 @@ impl SessionTab {
             kinds::update(&self.place, update, cx);
         }
         // The review may already hold the session's model; the tab shares it.
-        let Some(model) = live::restore(&row.session, cx) else {
+        let Some(model) = live::restore_with_stream(&row.session, stream, cx) else {
             return;
         };
         let s = &self.shared;
@@ -1035,10 +1054,21 @@ fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
         if let Some(agent) = agent {
             return Some(Sender::Pty(agent));
         }
+        let mut tasks = tokio::task::JoinSet::new();
         for ws in workstreams {
-            let ended =
-                (client.list_sessions(ws).await.ok().into_iter().flatten()).find(|s| s.id == id);
-            if let Some(session) = ended {
+            let (client, id) = (client.clone(), id.clone());
+            tasks.spawn(async move {
+                client
+                    .list_sessions(ws)
+                    .await
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .find(|s| s.id == id)
+            });
+        }
+        while let Some(res) = tasks.join_next().await {
+            if let Ok(Some(session)) = res {
                 return Some(Sender::Ended(session));
             }
         }

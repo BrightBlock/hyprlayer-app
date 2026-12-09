@@ -226,8 +226,11 @@ pub enum ComposerEvent {
     Goal(Box<StartRequest>),
     /// An unstarted tab's mode pick, which its tab keeps.
     Mode(Stage),
-    /// The first send started this session; the tab opens it from this row.
-    Started(Box<ActiveSession>),
+    /// The first send started this session; the tab opens it directly on its pre-opened stream.
+    Started(
+        Box<ActiveSession>,
+        std::rc::Rc<std::cell::RefCell<Option<super::model::PreOpenedStream>>>,
+    ),
     /// `handleClear`: end this session and start over in the same tab.
     Clear,
     /// `onBrowseDocs`: the tab opens "Attach context from library" for this composer.
@@ -1241,6 +1244,7 @@ impl Composer {
         let docs = (self.chips(cx).into_iter().map(|c| c.path))
             .chain(self.attachments.iter().map(|a| a.path.clone()))
             .collect();
+        let with_meta = self.connection.read(cx).transcript_sync();
         let reply = (self.io).spawn(start(
             client,
             workstream,
@@ -1249,6 +1253,7 @@ impl Composer {
             text,
             docs,
             prompt_name,
+            with_meta,
         ));
         cx.spawn_in(window, async move |this, cx| {
             let result = reply
@@ -1257,10 +1262,13 @@ impl Composer {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.starting = false;
                 match result {
-                    Ok(session) => {
+                    Ok((session, stream)) => {
                         this.attachments.clear();
                         this.set_text("", 0, window, cx);
-                        cx.emit(ComposerEvent::Started(Box::new(session)));
+                        cx.emit(ComposerEvent::Started(
+                            Box::new(session),
+                            std::rc::Rc::new(std::cell::RefCell::new(Some(stream))),
+                        ));
                     }
                     Err(e) => this.error = Some(e.message),
                 }
@@ -2592,9 +2600,10 @@ fn stage_label(stage: Stage) -> &'static str {
     }
 }
 
-/// `startSession`: opens the session, launches its harness, and hands back its id; the tab's own
-/// model attaches once the row is listed.
+/// `startSession`: opens the session, launches its harness, and hands back both its row and the
+/// live stream so `SessionModel` consumes it directly without cancelling and re-opening.
 /// A launch that fails still binds the tab, as `startSession` does: the session records the exit.
+#[allow(clippy::too_many_arguments)]
 async fn start(
     client: Arc<RpcClient>,
     workstream: Workstream,
@@ -2603,7 +2612,8 @@ async fn start(
     input: String,
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
-) -> Result<ActiveSession, WireError> {
+    with_meta: bool,
+) -> Result<(ActiveSession, super::model::PreOpenedStream), WireError> {
     let launch = match launch {
         Some(launch) => launch,
         None => Launch::from_settings(client.get_app_settings().await.ok().as_ref()),
@@ -2621,8 +2631,8 @@ async fn start(
             prompt_name,
             ..StreamStartOpts::default()
         },
-        echo_user_messages: false,
-        with_meta: false,
+        echo_user_messages: true,
+        with_meta,
         all_partials: false,
     };
     let (response, stream_id, events) = client.open_session_stream(request).await?;
@@ -2635,11 +2645,19 @@ async fn start(
     if let Err(e) = client.launch_and_converse(session.id.clone()).await {
         log::warn!("session {} failed to launch: {}", session.id, e.message);
     }
-    let _ = client.cancel_stream(stream_id).await;
-    drop(events);
-    Ok(ActiveSession {
-        session,
-        workstream,
-        background_pending: false,
-    })
+    let stream = super::model::PreOpenedStream {
+        client,
+        stream_id,
+        events,
+        harness: session.harness,
+        permission_mode: session.requested_permission_mode.or(launch.permission),
+    };
+    Ok((
+        ActiveSession {
+            session,
+            workstream,
+            background_pending: false,
+        },
+        stream,
+    ))
 }

@@ -11,7 +11,7 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use super::drafts;
 use super::kept::Kept;
-use super::model::{Ack, SessionModel, Watch};
+use super::model::{Ack, PreOpenedStream, SessionModel, Watch};
 use crate::connection::Connection;
 use crate::io::Io;
 
@@ -49,6 +49,15 @@ pub fn all(cx: &App) -> Vec<Entity<SessionModel>> {
 /// `restoreSessionIfNeeded`: the open model, else one read from the log with the sends saved
 /// for it (`unsentFromLastLoad`). Each session has one model; it lives while a holder keeps it.
 pub fn restore(session: &Session, cx: &mut App) -> Option<Entity<SessionModel>> {
+    restore_with_stream(session, None, cx)
+}
+
+/// Like `restore`, adopting a freshly opened `StartStageSession` stream when one is handed in.
+pub fn restore_with_stream(
+    session: &Session,
+    stream: Option<PreOpenedStream>,
+    cx: &mut App,
+) -> Option<Entity<SessionModel>> {
     // A model whose open failed is replaced, so the next want retries it.
     if let Some(model) = get(&session.id, cx)
         .filter(|m| m.read(cx).entry().is_some() || m.read(cx).error().is_none())
@@ -64,8 +73,18 @@ pub fn restore(session: &Session, cx: &mut App) -> Option<Entity<SessionModel>> 
     );
     let key = drafts::key(&connection.read(cx).target().name(), &session.id);
     let unsent = kept.read(cx).get(&key);
-    let model =
-        cx.new(|cx| SessionModel::open(session, unsent, connection, io, watch.clone(), kept, cx));
+    let model = cx.new(|cx| {
+        SessionModel::open_with_stream(
+            session,
+            unsent,
+            stream,
+            connection,
+            io,
+            watch.clone(),
+            kept,
+            cx,
+        )
+    });
     watch.update(cx, |w, _| w.track(&model));
     register(&session.id, &model, cx);
     Some(model)

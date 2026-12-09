@@ -78,8 +78,8 @@ pub(crate) fn pty_tab(p: PtyAgent) -> TabSpec {
 async fn spawned(
     client: &hyprlayer_client::client::RpcClient,
 ) -> Result<(Vec<ActiveSession>, Vec<PtyAgent>), WireError> {
-    let sessions = client.list_active_sessions().await?;
-    let ptys = client.list_pty_agents(None).await?;
+    let (sessions, ptys) =
+        tokio::try_join!(client.list_active_sessions(), client.list_pty_agents(None))?;
     Ok((
         (sessions.into_iter())
             .filter(|a| a.session.origin == SessionOrigin::Agent && a.session.archived_at.is_none())
@@ -156,10 +156,15 @@ async fn read(
     client: &hyprlayer_client::client::RpcClient,
     workstream: String,
 ) -> Result<Running, WireError> {
+    let (settings, sessions, ptys) = tokio::try_join!(
+        client.get_app_settings(),
+        client.list_active_sessions(),
+        client.list_pty_agents(Some(workstream)),
+    )?;
     Ok(Running {
-        settings: client.get_app_settings().await?,
-        sessions: client.list_active_sessions().await?,
-        ptys: client.list_pty_agents(Some(workstream)).await?,
+        settings,
+        sessions,
+        ptys,
     })
 }
 

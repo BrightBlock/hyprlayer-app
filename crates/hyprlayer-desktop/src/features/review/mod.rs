@@ -1143,12 +1143,28 @@ impl ReviewTab {
                 viewed: true,
             })
             .collect();
+        if reqs.is_empty() {
+            return;
+        }
         self.marking_all = true;
         cx.notify();
         self.call(
             move |c| async move {
+                let limit = Arc::new(tokio::sync::Semaphore::new(8));
+                let mut tasks = tokio::task::JoinSet::new();
                 for req in reqs {
-                    c.set_review_file_viewed(req).await?;
+                    let (c, limit) = (c.clone(), limit.clone());
+                    tasks.spawn(async move {
+                        let _permit = limit.acquire().await;
+                        c.set_review_file_viewed(req).await
+                    });
+                }
+                while let Some(res) = tasks.join_next().await {
+                    match res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => return Err(e),
+                        Err(e) => return Err(WireError::internal(e.to_string())),
+                    }
                 }
                 Ok(())
             },

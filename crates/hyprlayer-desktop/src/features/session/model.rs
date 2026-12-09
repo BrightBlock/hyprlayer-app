@@ -184,6 +184,16 @@ enum Msg {
     AuthDue(u64),
 }
 
+/// A live stream already opened by `StartStageSession`, handed directly to `SessionModel` so it
+/// does not cancel the stream and re-open a second `ResumeSession` stream.
+pub struct PreOpenedStream {
+    pub client: Arc<RpcClient>,
+    pub stream_id: u64,
+    pub events: SessionEvents,
+    pub harness: Harness,
+    pub permission_mode: Option<PermissionMode>,
+}
+
 pub struct SessionModel {
     id: String,
     /// A Lead's send may go to a successor on another engine.
@@ -198,6 +208,7 @@ pub struct SessionModel {
     /// Bumped per attach and detach; frames from an older stream are dropped.
     epoch: u64,
     stream: Option<Stream>,
+    pre_opened: Option<PreOpenedStream>,
     /// Only the latest paced retry fires.
     retry: u64,
     auth: AuthWatch,
@@ -263,6 +274,22 @@ impl SessionModel {
         kept: Entity<Kept>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::open_with_stream(session, unsent, None, connection, io, watch, kept, cx)
+    }
+
+    /// Opens a session model, adopting an already-opened `StartStageSession` stream directly when
+    /// provided instead of cancelling and re-opening via `ResumeSession`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_stream(
+        session: &Session,
+        unsent: Unsent,
+        pre_opened: Option<PreOpenedStream>,
+        connection: Entity<Connection>,
+        io: Io,
+        watch: Entity<Watch>,
+        kept: Entity<Kept>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, mut rx) = unbounded_channel();
         let drain = cx.spawn(async move |this, cx| {
             let mut pending = None;
@@ -307,6 +334,7 @@ impl SessionModel {
             viewers: Viewers::default(),
             epoch: 0,
             stream: None,
+            pre_opened: None,
             retry: 0,
             auth: AuthWatch::default(),
             auth_check: 0,
@@ -329,7 +357,28 @@ impl SessionModel {
         };
         cx.observe_global::<SignIns>(|this, cx| this.signed_in(cx))
             .detach();
-        this.read_open(cx);
+        if let Some(pre) = pre_opened {
+            let requested = pre.permission_mode;
+            let synced = this.synced(cx);
+            this.pre_opened = Some(pre);
+            let opened = Opened {
+                read: Read {
+                    entries: Vec::new(),
+                    cursor: LogCursor::Empty,
+                    revs: synced.then_some(Revs {
+                        rev: 0,
+                        reset_rev: 0,
+                    }),
+                    open: None,
+                },
+                live: true,
+                requested,
+                tail_refused: false,
+            };
+            this.opened(Ok(opened), cx);
+        } else {
+            this.read_open(cx);
+        }
         this
     }
 
@@ -1416,6 +1465,18 @@ impl SessionModel {
     }
 
     fn attach(&mut self, attempt: u8, cx: &mut Context<Self>) {
+        if let Some(pre) = self.pre_opened.take() {
+            let attached = Attached {
+                harness: pre.harness,
+                permission_mode: pre.permission_mode,
+                turn_started_at: Some(now_ms()),
+            };
+            let _ = self.tx.send(Msg::Attached(
+                attempt,
+                Ok((attached, pre.stream_id, pre.events, pre.client)),
+            ));
+            return;
+        }
         let Some(entry) = &self.entry else {
             return;
         };

@@ -140,7 +140,7 @@ impl SessionView {
                     ComposerEvent::ShowAsk(item) => this
                         .transcript
                         .update(cx, |t, cx| t.scroll_to_item(item, cx)),
-                    ComposerEvent::Started(_)
+                    ComposerEvent::Started(..)
                     | ComposerEvent::DismissNudge
                     | ComposerEvent::ClearAndResume
                     | ComposerEvent::Goal(_)
