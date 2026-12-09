@@ -80,6 +80,10 @@ name = "gpui_archive"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_archive_on_merge"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_attach_pr"
 required-features = ["gpui"]
 

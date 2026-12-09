@@ -3,6 +3,9 @@
 mod archive;
 mod attach_pr;
 pub mod docs;
+mod merged;
+
+pub use merged::MergeWatch;
 
 pub use attach_pr::attach_pr_dialog;
 
@@ -399,6 +402,7 @@ impl Navigation {
         self.tabs(id);
         self.follow_written(id, cx);
         self.follow_pty_agents(id, cx);
+        self.follow_merge(id, window, cx);
         crate::features::changes::follow_plan(self, cx);
         let body = match crate::features::review::workspace(self, id, window, cx) {
             Some(review) => div().flex_1().min_h_0().child(review).into_any_element(),
