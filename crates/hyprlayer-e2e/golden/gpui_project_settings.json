@@ -23,7 +23,11 @@
                 "pass"
               ]
             ],
+            "painted": [
+              "storage"
+            ],
             "patterns": [],
+            "section": "storage",
             "source": "builtin",
             "states": {
               "detail": "ready",
@@ -35,11 +39,72 @@
             "storage": "git",
             "title": "Project settings: demo"
           },
-          "guard": "every section loads under the project's name, and each one paints",
+          "guard": "every section loads under the project's name, and the body opens on Storage alone",
           "ok": true
         }
       ],
       "step": "the opener shows a git project's storage, files, branch types, scripts and health"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "selected": [
+              {
+                "page": "health",
+                "painted": [
+                  "health"
+                ],
+                "section": "health",
+                "shown": true
+              },
+              {
+                "page": "scripts",
+                "painted": [
+                  "scripts"
+                ],
+                "section": "scripts",
+                "shown": true
+              },
+              {
+                "page": "branches",
+                "painted": [
+                  "branches"
+                ],
+                "section": "branches",
+                "shown": true
+              },
+              {
+                "page": "files",
+                "painted": [
+                  "files"
+                ],
+                "section": "files",
+                "shown": true
+              },
+              {
+                "page": "lead",
+                "painted": [
+                  "lead"
+                ],
+                "section": "lead",
+                "shown": true
+              },
+              {
+                "page": "storage",
+                "painted": [
+                  "storage"
+                ],
+                "section": "storage",
+                "shown": true
+              }
+            ]
+          },
+          "guard": "each entry selects its section, and the body paints that one and no other",
+          "ok": true
+        }
+      ],
+      "step": "selecting a section in the list shows only that section"
     },
     {
       "guards": [
@@ -227,7 +292,7 @@
             "rechecked": true,
             "runs": 2
           },
-          "guard": "the button runs the checks once more, and the section list brings each result into view",
+          "guard": "the button runs the checks once more, and each result paints",
           "ok": true
         }
       ],
@@ -299,9 +364,14 @@
                 "pass"
               ]
             ],
+            "listed": [
+              "storage",
+              "scripts",
+              "health"
+            ],
             "storage": "local folder"
           },
-          "guard": "no worktree files or branch types, the local folder badge and the not-a-repository note",
+          "guard": "no Lead, worktree files or branch types in the list, the local folder badge and the not-a-repository note",
           "ok": true
         }
       ],
