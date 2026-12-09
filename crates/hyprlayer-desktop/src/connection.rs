@@ -95,7 +95,7 @@ enum Msg {
     Event(u64, RuntimeEvent),
     Missed(u64),
     Ended(u64),
-    ReconnectDue,
+    ReconnectDue(u64),
 }
 
 pub struct Connection {
@@ -113,6 +113,8 @@ pub struct Connection {
     /// A user's retry pressed while another attempt ran.
     retry_queued: bool,
     pacer: Option<JoinHandle<()>>,
+    /// Bumped whenever a pacer is cancelled or replaced so queued ticks from older pacers are dropped.
+    pacer_gen: u64,
     /// Next index in `RECONNECT_DELAYS`; only advances once a failed attempt schedules the next retry.
     pacer_step: usize,
     terminal: TerminalTheme,
@@ -144,6 +146,7 @@ impl Connection {
             signed_in_after_launch: false,
             retry_queued: false,
             pacer: None,
+            pacer_gen: 0,
             pacer_step: 0,
             terminal,
             transcript_sync: false,
@@ -363,6 +366,14 @@ impl Connection {
                     Status::Lost { .. } => Status::Lost { error: Some(error) },
                     _ => Status::Blocked { title, error },
                 };
+                if let Some(halt) = halt {
+                    log::error!(
+                        "stopped retrying ({halt:?}): only the user can clear this failure"
+                    );
+                    self.halted = Some(halt);
+                    self.stop_pacer();
+                    self.pacer_step = 0;
+                }
                 let immediate = match (std::mem::take(&mut self.retry_queued), launch_sign_in) {
                     (true, _) => {
                         self.retry(cx);
@@ -376,17 +387,8 @@ impl Connection {
                     }
                     (false, false) => false,
                 };
-                match halt {
-                    Some(halt) => {
-                        log::error!(
-                            "stopped retrying ({halt:?}): only the user can clear this failure"
-                        );
-                        self.halted = Some(halt);
-                        self.stop_pacer();
-                        self.pacer_step = 0;
-                    }
-                    None if !immediate => self.schedule_pacer(),
-                    None => {}
+                if !immediate && self.halted.is_none() {
+                    self.schedule_pacer();
                 }
                 cx.notify();
             }
@@ -408,7 +410,7 @@ impl Connection {
                 cx.emit(Notice::Lost);
                 cx.notify();
             }
-            Msg::ReconnectDue => {
+            Msg::ReconnectDue(pacer_gen) if pacer_gen == self.pacer_gen => {
                 self.pacer = None;
                 self.connect(cx);
             }
@@ -421,6 +423,7 @@ impl Connection {
     }
 
     fn stop_pacer(&mut self) {
+        self.pacer_gen = self.pacer_gen.wrapping_add(1);
         if let Some(pacer) = self.pacer.take() {
             pacer.abort();
         }
@@ -429,12 +432,13 @@ impl Connection {
     /// Schedules the next single retry step; does not advance while an attempt is in flight.
     fn schedule_pacer(&mut self) {
         self.stop_pacer();
+        let pacer_gen = self.pacer_gen;
         let delay = reconnect_delay(self.pacer_step);
         self.pacer_step = self.pacer_step.saturating_add(1);
         let tx = self.tx.clone();
         self.pacer = Some(self.io.handle().spawn(async move {
             tokio::time::sleep(delay).await;
-            let _ = tx.send(Msg::ReconnectDue);
+            let _ = tx.send(Msg::ReconnectDue(pacer_gen));
         }));
     }
 }
@@ -545,8 +549,7 @@ mod tests {
     use super::*;
     use crate::appearance::{self, ThemeMode};
 
-    #[test]
-    fn pacer_does_not_advance_while_attempt_is_in_flight() {
+    fn test_connection() -> (std::path::PathBuf, TestAppContext, gpui::Entity<Connection>) {
         let dir = std::env::temp_dir().join(format!(
             "hyprlayer-conn-pacer-test-{}",
             uuid::Uuid::new_v4()
@@ -566,13 +569,20 @@ mod tests {
         let mut cx = TestAppContext::single();
         let terminal = appearance::look(ThemeMode::Dark, Mode::Dark, None).terminal;
         let conn = cx.new(|cx| Connection::new(config, io, terminal, cx));
+        (dir, cx, conn)
+    }
+
+    #[test]
+    fn pacer_does_not_advance_while_attempt_is_in_flight() {
+        let (dir, mut cx, conn) = test_connection();
 
         conn.update(&mut cx, |c, cx| {
             // Simulate a connect attempt in flight (e.g., slow SSH handshake).
             c.attempting = true;
             c.generation = 1;
-            // Even if a stale ReconnectDue arrives, pacer_step must stay at 0.
-            c.handle(Msg::ReconnectDue, cx);
+            let pacer_gen = c.pacer_gen;
+            // Even if a ReconnectDue arrives while attempting, pacer_step must stay at 0.
+            c.handle(Msg::ReconnectDue(pacer_gen), cx);
             assert_eq!(c.pacer_step, 0);
             assert!(c.pacer.is_none());
 
@@ -601,6 +611,68 @@ mod tests {
             assert_eq!(reconnect_delay(2), Duration::from_secs(5));
             assert_eq!(reconnect_delay(3), Duration::from_secs(15));
             assert_eq!(reconnect_delay(4), Duration::from_secs(30));
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_retry_clears_halt_from_failing_attempt() {
+        let (dir, mut cx, conn) = test_connection();
+
+        conn.update(&mut cx, |c, cx| {
+            c.attempting = true;
+            c.generation = 1;
+            c.retry(cx);
+            assert!(c.retry_queued);
+
+            c.handle(
+                Msg::Failed {
+                    generation: 1,
+                    title: "sign in cancelled".into(),
+                    error: UiError {
+                        code: "remote_sign_in_cancelled".into(),
+                        message: "cancelled".into(),
+                        remedy: None,
+                    },
+                },
+                cx,
+            );
+
+            assert!(c.halted.is_none(), "queued retry must clear the halt");
+            assert!(c.attempting, "queued retry must start a fresh attempt");
+            assert_eq!(c.generation, 2);
+            assert!(c.pacer.is_none());
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_reconnect_due_is_ignored_and_does_not_start_second_chain() {
+        let (dir, mut cx, conn) = test_connection();
+
+        conn.update(&mut cx, |c, cx| {
+            c.schedule_pacer();
+            let stale_gen = c.pacer_gen;
+            assert!(c.pacer.is_some());
+
+            // Cancelling and rescheduling (or stopping) invalidates stale_gen.
+            c.schedule_pacer();
+            let current_gen = c.pacer_gen;
+            assert_ne!(stale_gen, current_gen);
+
+            // Stale tick must leave the active pacer untouched and not start an attempt.
+            c.handle(Msg::ReconnectDue(stale_gen), cx);
+            assert!(c.pacer.is_some());
+            assert!(!c.attempting);
+            assert_eq!(c.generation, 0);
+
+            // Even after stop_pacer, the stale tick must not start a retry chain.
+            c.stop_pacer();
+            c.handle(Msg::ReconnectDue(current_gen), cx);
+            assert!(!c.attempting);
+            assert_eq!(c.generation, 0);
         });
 
         let _ = std::fs::remove_dir_all(&dir);
