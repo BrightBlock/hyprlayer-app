@@ -201,6 +201,8 @@ pub struct AgentSessions {
     #[cfg(test)]
     placeholder_updates: usize,
     #[cfg(test)]
+    last_placeholder: Option<&'static str>,
+    #[cfg(test)]
     follow_calls: usize,
     _filter: Option<Subscription>,
     _follow: Vec<Subscription>,
@@ -247,6 +249,8 @@ impl AgentSessions {
             test_archived: None,
             #[cfg(test)]
             placeholder_updates: 0,
+            #[cfg(test)]
+            last_placeholder: None,
             #[cfg(test)]
             follow_calls: 0,
             _filter: None,
@@ -348,6 +352,8 @@ impl AgentSessions {
                     cx.notify();
                 });
             }
+        } else if view_changed {
+            self.sync_placeholder(window, cx);
         }
         cx.notify();
     }
@@ -375,6 +381,7 @@ impl AgentSessions {
             #[cfg(test)]
             {
                 self.placeholder_updates += 1;
+                self.last_placeholder = Some(placeholder);
             }
         }
     }
@@ -732,6 +739,7 @@ impl AgentSessions {
         #[cfg(test)]
         {
             self.placeholder_updates += 1;
+            self.last_placeholder = Some(placeholder);
         }
         self._filter = Some(cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -1727,5 +1735,44 @@ mod tests {
         }
         assert_eq!(entity.read_with(cx, |s, _| s.placeholder_updates), 2);
         assert_eq!(entity.read_with(cx, |s, _| s.follow_calls), 0);
+    }
+
+    #[gpui::test]
+    fn closing_from_archived_and_reopening_restores_current_placeholder(cx: &mut TestAppContext) {
+        let (entity, host, cx) = setup_sessions(5, 5, cx);
+        let viewport = size(px(500.), px(700.));
+        cx.simulate_resize(viewport);
+
+        // Open on Current -> switch to Archived -> close with View::Current (as Popover dismiss does)
+        // -> reopen on Current: placeholder must revert to Current, not stay stale on Archived.
+        cx.update(|window, cx| {
+            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
+            entity.update(cx, |s, cx| s.set_view(View::Archived, window, cx));
+        });
+        assert_eq!(
+            entity.read_with(cx, |s, _| s.last_placeholder),
+            Some(AgentSessions::placeholder_for(View::Archived))
+        );
+
+        cx.update(|window, cx| {
+            entity.update(cx, |s, cx| s.set_open(false, View::Current, window, cx));
+            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
+        });
+        assert_eq!(
+            entity.read_with(cx, |s, _| s.last_placeholder),
+            Some(AgentSessions::placeholder_for(View::Current)),
+            "B6: reopening after dismissing from Archived must restore Current placeholder"
+        );
+
+        let updates_after_reopen = entity.read_with(cx, |s, _| s.placeholder_updates);
+        for _ in 0..3 {
+            cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+                div().size_full().flex().child(host.clone())
+            });
+        }
+        assert_eq!(
+            entity.read_with(cx, |s, _| s.placeholder_updates),
+            updates_after_reopen
+        );
     }
 }
