@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{FocusTrapElement as _, Sizable as _};
-use hyprlayer_ui::dialog::Size;
+use hyprlayer_ui::dialog::{modal, Modal, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{self, tokens, Mode};
@@ -20,7 +20,6 @@ use serde_json::{json, Value};
 use super::System;
 use crate::effects::{self, Effect};
 use crate::error::UiError;
-use crate::features::hosts::widgets::{modal, Modal};
 use crate::features::settings::store;
 use crate::features::settings::ui::{self, click};
 use crate::keymap::Dismiss;

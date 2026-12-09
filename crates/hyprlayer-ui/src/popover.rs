@@ -3,10 +3,12 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, Bounds, BoxShadow, Div,
     Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    PathBuilder, Pixels, Rems, RenderOnce, SharedString, Styled, Window,
+    PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled, Window,
 };
 use gpui_base::{GlobalState, TextSelection};
 use gpui_component::popover::Popover;
@@ -15,6 +17,8 @@ use gpui_component::Selectable;
 use crate::elevation;
 use crate::scale::{zpx, BASE_REM};
 use crate::theme::{tokens, Mode};
+use crate::track::tracked;
+use crate::type_scale::{Type, Typed as _};
 
 pub fn popover(id: impl Into<ElementId>) -> Popover {
     Popover::new(id).anchor(Anchor::TopLeft).offset(px(4.0))
@@ -217,6 +221,134 @@ pub fn roving_step(from: usize, len: usize, key: &str) -> Option<usize> {
         "end" => Some(last),
         _ => None,
     }
+}
+
+/// `ContextMenuItem` (`MenuItem`); the caller adds `on_click` when it is enabled.
+pub fn menu_item(
+    id: impl Into<SharedString>,
+    label: impl IntoElement,
+    danger: bool,
+    disabled: bool,
+    hint: Option<&'static str>,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let id = id.into();
+    tracked(
+        id.clone(),
+        div()
+            .id(id)
+            .relative()
+            .w_full()
+            .rounded(zpx(3.0))
+            .px(zpx(10.0))
+            .py(zpx(6.0))
+            .typed(Type::Body)
+            .map(|el| match (danger, disabled) {
+                (_, true) => el
+                    .opacity(0.5)
+                    .text_color(if danger { t.bad } else { t.ink }),
+                (true, false) => el
+                    .cursor_pointer()
+                    .text_color(t.bad)
+                    .hover(move |s| s.bg(t.bad.opacity(0.1))),
+                (false, false) => el
+                    .cursor_pointer()
+                    .text_color(t.ink)
+                    .hover(move |s| s.bg(t.panel_2)),
+            })
+            .child(label)
+            .children(hint.map(|h| {
+                div()
+                    .mt(zpx(2.0))
+                    .typed(Type::Ui)
+                    .text_color(t.warn_ink)
+                    .child(h)
+            })),
+    )
+}
+
+/// A `Popover` menu under its trigger: a click outside closes it.
+pub fn menu(
+    id: &'static str,
+    min_width: f32,
+    items: Vec<AnyElement>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    placed_menu(id, min_width, items, on_dismiss, false, window, cx)
+}
+
+/// `Popover side="top"`: the caller puts it before its trigger, so it opens upward from the trigger's top.
+pub fn menu_above(
+    id: &'static str,
+    min_width: f32,
+    items: Vec<AnyElement>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    placed_menu(id, min_width, items, on_dismiss, true, window, cx)
+}
+
+fn placed_menu(
+    id: &'static str,
+    min_width: f32,
+    items: Vec<AnyElement>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    above: bool,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let t = tokens(cx);
+    let size = window.viewport_size();
+    let backdrop = deferred(
+        anchored().position(point(px(0.0), px(0.0))).child(
+            div()
+                .id(ElementId::Name(format!("{id}-backdrop").into()))
+                .w(size.width)
+                .h(size.height)
+                .occlude()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    on_dismiss(window, cx)
+                }),
+        ),
+    )
+    .with_priority(1);
+    let panel = deferred(
+        anchored()
+            .when(above, |a| a.anchor(Anchor::BottomLeft))
+            .snap_to_window_with_margin(px(8.0))
+            .child(tracked(
+                id,
+                div()
+                    .id(id)
+                    .relative()
+                    .map(|el| {
+                        if above {
+                            el.mb(zpx(4.0))
+                        } else {
+                            el.mt(zpx(4.0))
+                        }
+                    })
+                    .min_w(zpx(min_width))
+                    .max_h(zpx(288.0))
+                    .overflow_y_scroll()
+                    .rounded(zpx(5.0))
+                    .border_1()
+                    .border_color(t.edge)
+                    .bg(t.panel)
+                    .p(zpx(4.0))
+                    .shadow_md()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(items),
+            )),
+    )
+    .with_priority(2);
+    div().child(backdrop).child(panel)
 }
 
 #[cfg(test)]

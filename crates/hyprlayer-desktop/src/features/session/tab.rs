@@ -21,7 +21,7 @@ use gpui_component::button::Button;
 use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::Variant;
-use hyprlayer_ui::dialog::{sized, Size as DialogSize};
+use hyprlayer_ui::dialog::{confirm_footer as footer, sized, Size as DialogSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -42,7 +42,6 @@ use crate::features::settings::HarnessTab;
 use crate::features::statusbar::controls::Picks;
 use crate::features::system::notifications;
 use crate::features::terminal::TERMINAL;
-use crate::features::workstreams::footer;
 use crate::io::Io;
 use crate::keymap::{
     SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionScrollBottom,

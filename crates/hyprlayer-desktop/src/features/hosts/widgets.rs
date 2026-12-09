@@ -12,7 +12,6 @@ use gpui_component::spinner::Spinner;
 use gpui_component::FocusableExt as _;
 use gpui_component::Sizable as _;
 use hyprlayer_ui::button::faded_primary;
-use hyprlayer_ui::dialog::Size;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputState};
@@ -226,111 +225,7 @@ pub fn label(text: &str, cx: &App) -> Div {
         .child(text.to_uppercase())
 }
 
-pub struct Modal {
-    pub id: &'static str,
-    pub size: Size,
-    pub top: bool,
-    pub seams: bool,
-    pub title: Option<AnyElement>,
-    /// Escape and the backdrop call it; `closable` also shows the close button.
-    pub on_close: Option<OnClick>,
-    pub closable: bool,
-    pub body: AnyElement,
-    pub footer: Option<AnyElement>,
-}
-
-/// `Dialog`: a backdrop and a panel, drawn above the shell. Input below it is occluded.
-pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
-    let t = tokens(cx);
-    let header = m.title.is_some() || m.closable;
-    let close = m.on_close.map(std::rc::Rc::new);
-    let header_row = header.then(|| {
-        let button = close.clone().filter(|_| m.closable).map(|close| {
-            icon_button(
-                format!("{}-close", m.id),
-                Key::Close,
-                false,
-                true,
-                Box::new(move |e, w, cx| close(e, w, cx)),
-                cx,
-            )
-        });
-        div()
-            .flex_none()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap(zpx(8.0))
-            .px(zpx(16.0))
-            .py(zpx(12.0))
-            .when(m.seams, |el| el.border_b_1().border_color(t.edge))
-            .child(
-                div()
-                    .min_w_0()
-                    .typed(Type::Body)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.ink)
-                    .children(m.title),
-            )
-            .children(button)
-    });
-    let panel = div()
-        .id(SharedString::from(format!("{}-panel", m.id)))
-        .relative()
-        .w_full()
-        .max_w(m.size.width())
-        .max_h_full()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .rounded(zpx(5.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel)
-        .shadow_2xl()
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .children(header_row)
-        .child(
-            div()
-                .id(SharedString::from(format!("{}-body", m.id)))
-                .min_h_0()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .overflow_y_scroll()
-                .p(zpx(16.0))
-                .child(m.body),
-        )
-        .children(m.footer.map(|f| {
-            div()
-                .flex_none()
-                .px(zpx(16.0))
-                .py(zpx(12.0))
-                .when(m.seams, |el| el.border_t_1().border_color(t.edge))
-                .child(f)
-        }));
-    let top = window.viewport_size().height * 0.06;
-    let backdrop = close;
-    tracked(
-        m.id,
-        div()
-            .id(m.id)
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .justify_center()
-            .p(zpx(16.0))
-            .bg(t.surface.opacity(0.7))
-            .when(m.top, |el| el.items_start().pt(top))
-            .when(!m.top, |el| el.items_center())
-            .when_some(backdrop, |el, close| {
-                el.on_click(move |e, w, cx| close(e, w, cx))
-            })
-            .child(panel),
-    )
-    .into_any_element()
-}
+pub use hyprlayer_ui::dialog::{modal, Modal};
 
 /// One paragraph whose `(text, strong)` parts flow inline; strong parts take `strong`.
 pub fn rich(token: Type, base: Hsla, strong: Hsla, parts: &[(&str, bool)]) -> Div {

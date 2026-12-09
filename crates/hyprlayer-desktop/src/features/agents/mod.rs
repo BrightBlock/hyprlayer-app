@@ -1474,13 +1474,10 @@ impl AgentLibrary {
 
 /// `ConfirmDialog`'s footer: Cancel, then the committing action.
 fn dialog_footer(action: gpui::Stateful<gpui::Div>, cx: &App) -> impl IntoElement {
-    div()
-        .w_full()
-        .flex()
-        .justify_end()
-        .gap(zpx(8.0))
-        .child(Btn::new("dialog-cancel", "Cancel").render(|_, w, cx| w.close_dialog(cx), cx))
-        .child(action)
+    hyprlayer_ui::dialog::footer(
+        Btn::new("dialog-cancel", "Cancel").render(|_, w, cx| w.close_dialog(cx), cx),
+        action,
+    )
 }
 
 impl Render for AgentLibrary {
