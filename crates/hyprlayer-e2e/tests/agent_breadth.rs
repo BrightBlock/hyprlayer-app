@@ -887,6 +887,14 @@ async fn agent_breadth() {
         mcp.call("kill_agent", json!({ "session_id": id })).await;
     }
 
+    let mut settings = c.get_app_settings().await.expect("get_app_settings");
+    settings.goals.max_iterations = 7;
+    settings.goals.max_cost_usd = 3.5;
+    settings.goals.max_active_secs = 1800;
+    c.set_app_settings(settings)
+        .await
+        .expect("set_app_settings");
+
     j.step("start_goal on itself");
     let goal = parsed(
         &mcp.call(
@@ -906,6 +914,41 @@ async fn agent_breadth() {
         "in bypass, a command-checked goal with no target runs on the caller's own session and meets",
         goal["sessionId"] == json!(lead) && ended == "met",
         json!({ "sessionId": goal["sessionId"], "status": ended }),
+    );
+    let limits = |goal_id: String| {
+        let c = c.clone();
+        async move {
+            let limits = c.get_goal(goal_id).await.expect("get_goal").goal.limits;
+            json!({
+                "maxIterations": limits.max_iterations,
+                "maxCostUsd": limits.max_cost_usd,
+                "maxActiveSecs": limits.max_active_secs,
+            })
+        }
+    };
+    let omitted = limits(goal_id.clone()).await;
+    j.step("start_goal takes a limit the agent omits from the Goals settings");
+    let second = parsed(
+        &mcp.call(
+            "start_goal",
+            json!({
+                "condition": "E2E_LIMITS_GOAL",
+                "work_prompt": "Raise the counter.",
+                "checks": [{ "kind": "command", "command": "test -f counter.txt", "timeoutSecs": 30 }],
+                "limits": { "maxIterations": 2 },
+            }),
+        )
+        .await,
+    );
+    let second_id = text(&second, "/goalId");
+    j.alias(&second_id, "$LIMITS_GOAL");
+    wait_goal(&c, &second_id).await;
+    let named = limits(second_id).await;
+    j.guard(
+        "a goal with no limits takes every one from Settings, and a named limit beats Settings for itself alone",
+        omitted == json!({ "maxIterations": 7, "maxCostUsd": 3.5, "maxActiveSecs": 1800 })
+            && named == json!({ "maxIterations": 2, "maxCostUsd": 3.5, "maxActiveSecs": 1800 }),
+        json!({ "omitted": omitted, "named": named }),
     );
     set_mode(&mut j, &c, &lead, PermissionMode::Default).await;
     let swap = wire(

@@ -572,6 +572,15 @@ impl HyprlayerRuntime {
 }
 
 impl GoalService<'_> {
+    /// For an agent's start: a limit it left out takes Settings › Goals, one it named stands.
+    pub async fn fill_omitted_limits(&self, spec: GoalSpec, harness: Harness) -> GoalSpec {
+        let settings = self.runtime.settings.get().await;
+        GoalSpec {
+            limits: with_omitted_limits(spec.limits, &settings.goals, harness),
+            ..spec
+        }
+    }
+
     pub async fn start(
         &self,
         request: StartGoalRequest,
@@ -1171,6 +1180,22 @@ fn derived_limits(goals: &GoalSettings, harness: Harness) -> GoalLimits {
     }
 }
 
+/// An agent names the limits it cares about. Zero iterations or seconds, or no cap in the
+/// harness's unit, are values `validate_spec` refuses, so they can only mean "not given".
+fn with_omitted_limits(given: GoalLimits, goals: &GoalSettings, harness: Harness) -> GoalLimits {
+    let settings = derived_limits(goals, harness);
+    let or_setting = |given: u32, setting: u32| if given == 0 { setting } else { given };
+    GoalLimits {
+        max_iterations: or_setting(given.max_iterations, settings.max_iterations),
+        max_cost_usd: given
+            .max_cost_usd
+            .filter(|cost| *cost > 0.0)
+            .or(settings.max_cost_usd),
+        max_tokens: given.max_tokens.filter(|t| *t > 0).or(settings.max_tokens),
+        max_active_secs: or_setting(given.max_active_secs, settings.max_active_secs),
+    }
+}
+
 /// A plan or repo command before it becomes a check.
 struct ProposedCommand {
     command: String,
@@ -1403,4 +1428,44 @@ fn first_paragraph_under(body: &str, heading: &str) -> Option<String> {
         .take_while(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
     (!paragraph.is_empty()).then(|| paragraph.join(" "))
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    fn configured() -> GoalSettings {
+        GoalSettings {
+            max_iterations: 7,
+            max_cost_usd: 3.5,
+            max_tokens: 500_000,
+            max_active_secs: 1_800,
+            evaluator_model: None,
+        }
+    }
+
+    fn named(max_iterations: u32, max_cost_usd: Option<f64>, max_active_secs: u32) -> GoalLimits {
+        GoalLimits {
+            max_iterations,
+            max_cost_usd,
+            max_tokens: None,
+            max_active_secs,
+        }
+    }
+
+    #[test]
+    fn a_limit_left_out_takes_the_goals_setting_in_the_harnesss_unit() {
+        let claude = with_omitted_limits(named(0, None, 0), &configured(), Harness::Claude);
+        assert_eq!(claude, named(7, Some(3.5), 1_800));
+
+        let codex = with_omitted_limits(named(0, None, 0), &configured(), Harness::Codex);
+        assert_eq!(codex.max_tokens, Some(500_000));
+        assert_eq!(codex.max_cost_usd, None);
+    }
+
+    #[test]
+    fn a_limit_the_agent_named_beats_the_setting_for_itself_alone() {
+        let limits = with_omitted_limits(named(2, Some(1.0), 0), &configured(), Harness::Claude);
+        assert_eq!(limits, named(2, Some(1.0), 1_800));
+    }
 }

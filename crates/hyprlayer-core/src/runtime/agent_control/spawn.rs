@@ -1178,12 +1178,17 @@ impl AgentControlService<'_> {
                 self.check_session(identity, &session_id).await?;
                 self.check_descendant(identity, &session_id, true).await?;
                 let sessions = self.runtime.sessions();
-                let _slot = match sessions.get(&session_id).await? {
+                let row = sessions.get(&session_id).await?;
+                let _slot = match &row {
                     Some(row) if !sessions.is_live(&session_id).await => {
                         self.refuse_person_stopped(&session_id).await?;
-                        self.admit_revive(identity, &row).await?
+                        self.admit_revive(identity, row).await?
                     }
                     _ => None,
+                };
+                let spec = match row {
+                    Some(row) => goals.fill_omitted_limits(spec, row.harness).await,
+                    None => spec,
                 };
                 let target = GoalTarget::Session { session_id };
                 goals.start(StartGoalRequest { target, spec }, author).await
@@ -1209,6 +1214,9 @@ impl AgentControlService<'_> {
                     .await?;
                 let model = self
                     .child_model(model, Some(check.harness.unwrap_or_default()))
+                    .await;
+                let spec = goals
+                    .fill_omitted_limits(spec, check.harness.unwrap_or_default())
                     .await;
                 let target = GoalTarget::NewSession {
                     workstream_id,

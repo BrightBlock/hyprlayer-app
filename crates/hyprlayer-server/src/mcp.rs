@@ -9,7 +9,6 @@ use hyprlayer_core::models::session::QuestionAnswers;
 use hyprlayer_core::runtime::agent_control::inject::READ_TOOLS;
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::runtime::reviews::AddReviewCommentRequest;
-use hyprlayer_core::settings::GoalSettings;
 use hyprlayer_core::{ScriptKind, Stage, WorktreeMode};
 use hyprlayer_models::{
     AgentCaller, AgentControlLevel, AgentWhoami, GoalLimits, GoalSource, GoalSpec, LeadWriteScope,
@@ -500,7 +499,7 @@ const TOOLS: [Tool; 42] = [
                 "condition": { "type": "string", "description": "What done means." },
                 "work_prompt": { "type": "string", "description": "The prompt each iteration sends." },
                 "checks": { "type": "array", "items": { "type": "object" }, "description": "At least one of {kind:'command',command,timeoutSecs} (bypass mode only), {kind:'evaluator'} or {kind:'validation',planPath}." },
-                "limits": { "type": "object", "description": "{maxIterations,maxCostUsd,maxTokens,maxActiveSecs}; the app's defaults otherwise." },
+                "limits": { "type": "object", "description": "{maxIterations,maxCostUsd,maxTokens,maxActiveSecs}; any left out come from the user's Goals settings." },
                 "session_id": { "type": "string", "description": "Defaults to this agent's own session." },
                 "new_session": { "type": "object", "description": "Start a new session instead: {workstreamId?, stage: general|research|implement, harness?, model?, effort?, permissionMode?, attachedDocs?}." },
             } })
@@ -684,15 +683,24 @@ fn positive(args: &Value, key: &str) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
-/// The user's Goals settings aren't readable from an agent connection; the app's defaults stand in.
-fn default_limits() -> GoalLimits {
-    let d = GoalSettings::default();
-    GoalLimits {
-        max_iterations: d.max_iterations,
-        max_cost_usd: Some(d.max_cost_usd),
-        max_tokens: Some(d.max_tokens),
-        max_active_secs: d.max_active_secs,
+/// The limits an agent named. The user's Goals settings aren't readable from an agent connection,
+/// so a limit it left out goes as zero (or no cap), and `start_goal` fills it from Settings › Goals.
+fn named_limits(args: &Value) -> Result<GoalLimits, WireError> {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    struct Named {
+        max_iterations: u32,
+        max_cost_usd: Option<f64>,
+        max_tokens: Option<u32>,
+        max_active_secs: u32,
     }
+    let named: Named = parsed(args, "limits")?.unwrap_or_default();
+    Ok(GoalLimits {
+        max_iterations: named.max_iterations,
+        max_cost_usd: named.max_cost_usd,
+        max_tokens: named.max_tokens,
+        max_active_secs: named.max_active_secs,
+    })
 }
 
 fn plan_session(
@@ -1142,7 +1150,7 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
                 source_ref: None,
                 source_phase: None,
                 checks: parsed(args, "checks")?.ok_or_else(|| bad_args("`checks` is required"))?,
-                limits: parsed(args, "limits")?.unwrap_or_else(default_limits),
+                limits: named_limits(args)?,
             };
             let target = match (arg(args, "session_id"), args.get("new_session")) {
                 (Some(_), Some(_)) => {
