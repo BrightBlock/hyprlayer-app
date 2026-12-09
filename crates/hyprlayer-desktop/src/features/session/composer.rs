@@ -424,6 +424,7 @@ pub struct Composer {
     harness: Option<Harness>,
     clock: Clock,
     drawer: Entity<Drawer>,
+    _file_search: Option<GpuiTask<()>>,
     _tick: Option<GpuiTask<()>>,
     _subscriptions: Vec<Subscription>,
     _session: Vec<Subscription>,
@@ -499,6 +500,7 @@ impl Composer {
             harness: None,
             clock: Clock::default(),
             drawer,
+            _file_search: None,
             _tick: None,
             _subscriptions: subscriptions,
             _session: Vec::new(),
@@ -962,6 +964,7 @@ impl Composer {
     }
 
     fn search_files(&mut self, cx: &mut Context<Self>) {
+        const FILE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
         let query = match self.trigger(cx) {
             Some(Trigger {
                 kind: TriggerKind::File,
@@ -969,6 +972,7 @@ impl Composer {
                 ..
             }) => query,
             _ => {
+                self._file_search = None;
                 self.menu.files.clear();
                 self.menu.files_for = None;
                 self.menu.loading = false;
@@ -981,20 +985,33 @@ impl Composer {
         self.menu.files_for = Some(query.clone());
         self.menu.loading = true;
         self.menu.active = 0;
-        let id = self.workstream.id.clone();
-        let asked = query.clone();
-        self.rpc(
-            cx,
-            move |c| Box::pin(async move { c.worktree_search_files(id, query, FILE_LIMIT).await }),
-            move |this, result, cx| {
-                if this.menu.files_for.as_deref() != Some(asked.as_str()) {
+        self._file_search = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FILE_SEARCH_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                this._file_search = None;
+                if this.menu.files_for.as_deref() != Some(query.as_str()) {
                     return;
                 }
-                this.menu.files = result.unwrap_or_default();
-                this.menu.loading = false;
-                cx.notify();
-            },
-        );
+                let id = this.workstream.id.clone();
+                let asked = query.clone();
+                this.rpc(
+                    cx,
+                    move |c| {
+                        Box::pin(async move {
+                            c.worktree_search_files(id, query, FILE_LIMIT).await
+                        })
+                    },
+                    move |this, result, cx| {
+                        if this.menu.files_for.as_deref() != Some(asked.as_str()) {
+                            return;
+                        }
+                        this.menu.files = result.unwrap_or_default();
+                        this.menu.loading = false;
+                        cx.notify();
+                    },
+                );
+            });
+        }));
     }
 
     fn apply(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

@@ -179,6 +179,7 @@ pub struct TextEditor {
     /// The read that should have opened the buffer failed.
     unreadable: Option<UiError>,
     preview: Option<Entity<TextViewState>>,
+    _preview_debounce: Option<gpui::Task<()>>,
     /// A tab's editor; the Library's leaves closed tabs' buffers alone, as `useDocSave` has none.
     stashes: bool,
     _notices: Subscription,
@@ -208,6 +209,7 @@ impl TextEditor {
             flashes: 0,
             unreadable: None,
             preview: None,
+            _preview_debounce: None,
             stashes: true,
             _notices: notices,
             _edits: None,
@@ -376,7 +378,7 @@ impl TextEditor {
         self.unreadable = None;
         self.editor = Some(editor);
         self.base = Some(base);
-        self.edited(cx);
+        self.edited_now(cx);
         cx.emit(Edited::Opened);
     }
 
@@ -389,7 +391,7 @@ impl TextEditor {
         self.base = Some(base);
         self.phase = Phase::Idle;
         self.beside = None;
-        self.edited(cx);
+        self.edited_now(cx);
         cx.emit(Edited::Replaced);
     }
 
@@ -397,12 +399,35 @@ impl TextEditor {
         self.base.as_ref().is_some_and(|b| lf(text) != lf(&b.text))
     }
 
-    fn edited(&mut self, cx: &mut Context<Self>) {
+    fn sync_preview(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        self.dirty = self.base.is_some() && (self.text_dirty(&text) || self.beside.is_some());
         if let Some((preview, shown)) = self.preview.clone().zip(self.source.preview(&text)) {
             let shown = shown.to_string();
             preview.update(cx, |p, cx| p.set_text(&shown, cx));
+        }
+    }
+
+    fn edited_now(&mut self, cx: &mut Context<Self>) {
+        self._preview_debounce = None;
+        let text = self.text(cx);
+        self.dirty = self.base.is_some() && (self.text_dirty(&text) || self.beside.is_some());
+        self.sync_preview(cx);
+        cx.notify();
+    }
+
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        const PREVIEW_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+        let text = self.text(cx);
+        self.dirty = self.base.is_some() && (self.text_dirty(&text) || self.beside.is_some());
+        if self.preview.is_some() {
+            self._preview_debounce = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this._preview_debounce = None;
+                    this.sync_preview(cx);
+                    cx.notify();
+                });
+            }));
         }
         cx.notify();
     }
@@ -423,6 +448,7 @@ impl TextEditor {
         if !self.markdown() {
             return;
         }
+        self._preview_debounce = None;
         self.preview = match self.preview.take() {
             Some(_) => None,
             None => {
