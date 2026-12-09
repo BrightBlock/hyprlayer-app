@@ -106,15 +106,24 @@ pub struct KnowledgeGraph {
     stale_backdrops: Vec<Arc<RenderImage>>,
     _layout: Task<()>,
     _pulse: Option<Task<()>>,
-    _activation: Option<Subscription>,
+    _activation: Subscription,
     _keys: Option<Subscription>,
     #[cfg(test)]
     wakes: usize,
+    #[cfg(test)]
+    key_installs: usize,
 }
 
 impl KnowledgeGraph {
-    pub fn new(nav: WeakEntity<Navigation>, cx: &mut Context<Self>) -> Self {
-        Self {
+    pub fn new(
+        nav: WeakEntity<Navigation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            this.activation(window.is_window_active(), cx)
+        });
+        let mut this = Self {
             nav,
             graph: Graph::default(),
             layout: None,
@@ -138,15 +147,36 @@ impl KnowledgeGraph {
             stale_backdrops: Vec::new(),
             _layout: Task::ready(()),
             _pulse: None,
-            _activation: None,
+            _activation: activation,
             _keys: None,
             #[cfg(test)]
             wakes: 0,
-        }
+            #[cfg(test)]
+            key_installs: 0,
+        };
+        this.set_active(true, cx);
+        this
     }
 
-    pub fn set_active(&mut self, active: bool) {
-        if !active {
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if active {
+            if self._keys.is_none() {
+                #[cfg(test)]
+                {
+                    self.key_installs += 1;
+                }
+                let this = cx.weak_entity();
+                let nav = self.nav.clone();
+                self._keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
+                    let on_home = nav
+                        .upgrade()
+                        .is_none_or(|n| n.read(cx).route == crate::navigation::Route::Home);
+                    if window.is_window_active() && on_home {
+                        let _ = this.update(cx, |k, cx| k.wake(cx));
+                    }
+                }));
+            }
+        } else {
             self._keys = None;
             self._pulse = None;
         }
@@ -155,6 +185,11 @@ impl KnowledgeGraph {
     #[cfg(test)]
     pub(crate) fn keys_installed(&self) -> bool {
         self._keys.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn key_install_count(&self) -> usize {
+        self.key_installs
     }
 
     #[cfg(test)]
@@ -469,23 +504,6 @@ fn ease(t: f64) -> f64 {
 
 impl Render for KnowledgeGraph {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self._activation.is_none() {
-            self._activation = Some(cx.observe_window_activation(window, |this, window, cx| {
-                this.activation(window.is_window_active(), cx)
-            }));
-        }
-        if self._keys.is_none() {
-            let this = cx.weak_entity();
-            let nav = self.nav.clone();
-            self._keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
-                let on_home = nav
-                    .upgrade()
-                    .is_none_or(|n| n.read(cx).route == crate::navigation::Route::Home);
-                if window.is_window_active() && on_home {
-                    let _ = this.update(cx, |k, cx| k.wake(cx));
-                }
-            }));
-        }
         let now = cx.background_executor().now();
         if self
             .fade

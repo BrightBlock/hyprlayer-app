@@ -544,7 +544,7 @@ impl Navigation {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
             cx.new(|cx| crate::features::statusbar::SessionControls::new(nav, services, leads, cx))
         };
-        let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, cx);
+        let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, window, cx);
         let subscriptions = vec![
             // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
             cx.observe(&ptys, |this, _, cx| {

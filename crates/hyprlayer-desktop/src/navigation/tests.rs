@@ -1013,3 +1013,57 @@ fn library_page_and_sync_run_on_route_change_not_render(cx: &mut gpui::TestAppCo
         "rendering LibraryPage must not call sync.follow on every frame"
     );
 }
+
+#[gpui::test]
+fn dashboard_and_knowledge_graph_install_observers_outside_render(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    let dashboard = h.nav.read_with(vcx, |n, _| n.dashboard.clone());
+    let kg = dashboard.read_with(vcx, |d, _| d.knowledge.clone());
+
+    // Keystroke interceptor is already installed before the first render.
+    assert!(kg.read_with(vcx, |k, _| k.keys_installed()));
+    assert_eq!(kg.read_with(vcx, |k, _| k.key_install_count()), 1);
+
+    let syncs_before = dashboard.read_with(vcx, |d, _| d.model_sync_count());
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        kg.read_with(vcx, |k, _| k.key_install_count()),
+        1,
+        "rendering KnowledgeGraph must not reinstall keystroke interceptors"
+    );
+    assert_eq!(
+        dashboard.read_with(vcx, |d, _| d.model_sync_count()),
+        syncs_before,
+        "rendering Dashboard must not re-sync session model observers"
+    );
+
+    // Leaving Home drops the interceptor immediately via Navigation observer, without rendering.
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    assert!(!kg.read_with(vcx, |k, _| k.keys_installed()));
+
+    // Returning to Home reinstalls it once before any render; renders leave counts flat.
+    h.nav.update(vcx, |n, cx| n.go(Route::Home, cx));
+    assert!(kg.read_with(vcx, |k, _| k.keys_installed()));
+    assert_eq!(kg.read_with(vcx, |k, _| k.key_install_count()), 2);
+    let syncs_after_return = dashboard.read_with(vcx, |d, _| d.model_sync_count());
+    assert!(syncs_after_return > syncs_before);
+
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(kg.read_with(vcx, |k, _| k.key_install_count()), 2);
+    assert_eq!(
+        dashboard.read_with(vcx, |d, _| d.model_sync_count()),
+        syncs_after_return
+    );
+}
