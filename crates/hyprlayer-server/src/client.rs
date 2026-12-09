@@ -39,7 +39,42 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Response, WireError
 /// why the receiver is registered before this is ever sent.
 type StreamOpened = (StreamResponse, Option<StreamReceiver>);
 type PendingStream = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<StreamOpened, WireError>>>>>;
-type StreamSenders = Arc<Mutex<HashMap<u64, Inbox>>>;
+
+/// Owned frame buffer sliced past its 8-byte stream-id header without reallocating.
+struct StreamBuf {
+    buf: Vec<u8>,
+    offset: usize,
+}
+
+impl StreamBuf {
+    #[cfg(test)]
+    fn from_vec(buf: Vec<u8>) -> Self {
+        Self { buf, offset: 0 }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.buf[self.offset..]
+    }
+
+    fn len(&self) -> usize {
+        self.buf.len() - self.offset
+    }
+
+    fn into_vec(mut self) -> Vec<u8> {
+        if self.offset > 0 {
+            self.buf.drain(..self.offset);
+        }
+        self.buf
+    }
+
+    fn into_tail(mut self, tail_len: usize) -> Vec<u8> {
+        let skip = self.buf.len() - tail_len;
+        if skip > 0 {
+            self.buf.drain(..skip);
+        }
+        self.buf
+    }
+}
 
 /// Runtime events held for a consumer that is not keeping up; past this they count as missed.
 const EVENT_QUEUE: usize = 1024;
@@ -48,7 +83,7 @@ const STREAM_QUEUE_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Where the read loop puts one stream's frames without waiting; credit keeps it near the server's window.
 struct Inbox {
-    tx: mpsc::UnboundedSender<Vec<u8>>,
+    tx: mpsc::UnboundedSender<StreamBuf>,
     queued: Arc<AtomicUsize>,
 }
 
@@ -253,7 +288,7 @@ impl RpcClient {
             Loop {
                 pending: pending.clone(),
                 pending_streams: pending_streams.clone(),
-                stream_senders: StreamSenders::default(),
+                stream_senders: HashMap::new(),
                 events: events_tx,
                 missed: missed.clone(),
                 next_seq: 0,
@@ -318,14 +353,13 @@ impl RpcClient {
 
     pub async fn call(&self, request: Request) -> Result<Response, WireError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.lock_pending().insert(id, tx);
-
         let command = request.command();
         let started = Instant::now();
-        let line = serde_json::to_string(&Control::Request { id, body: request })
+        let bytes = encode_control(&Control::Request { id, body: request })
             .map_err(|e| WireError::protocol(format!("{command}: {e}")))?;
-        if !self.outbound.push_frame(frame::encode_control(&line)) {
+        let (tx, rx) = oneshot::channel();
+        self.lock_pending().insert(id, tx);
+        if !self.outbound.push_frame(bytes) {
             self.lock_pending().remove(&id);
             return Err(WireError::disconnected());
         }
@@ -347,17 +381,16 @@ impl RpcClient {
         request: StreamRequest,
     ) -> Result<StreamOpened, WireError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let command = request.command();
+        let started = Instant::now();
+        let bytes = encode_control(&Control::StreamRequest { id, body: request })
+            .map_err(|e| WireError::protocol(e.to_string()))?;
         let (tx, rx) = oneshot::channel();
         self.pending_streams
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, tx);
-
-        let command = request.command();
-        let started = Instant::now();
-        let line = serde_json::to_string(&Control::StreamRequest { id, body: request })
-            .map_err(|e| WireError::protocol(e.to_string()))?;
-        if !self.outbound.push_frame(frame::encode_control(&line)) {
+        if !self.outbound.push_frame(bytes) {
             self.pending_streams
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -492,7 +525,7 @@ fn stray<R: AsyncRead + Unpin>(reader: &FrameReader<R>) -> String {
 struct Loop {
     pending: Pending,
     pending_streams: PendingStream,
-    stream_senders: StreamSenders,
+    stream_senders: HashMap<u64, Inbox>,
     events: mpsc::Sender<RuntimeEvent>,
     missed: Arc<watch::Sender<u64>>,
     /// The seq the next event should carry; a later one means events were lost.
@@ -537,19 +570,16 @@ impl Loop {
         }
     }
 
-    fn open_stream(&self, stream_id: u64) -> StreamReceiver {
+    fn open_stream(&mut self, stream_id: u64) -> StreamReceiver {
         let (tx, rx) = mpsc::unbounded_channel();
         let queued = Arc::new(AtomicUsize::new(0));
-        self.stream_senders
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                stream_id,
-                Inbox {
-                    tx,
-                    queued: queued.clone(),
-                },
-            );
+        self.stream_senders.insert(
+            stream_id,
+            Inbox {
+                tx,
+                queued: queued.clone(),
+            },
+        );
         StreamReceiver {
             stream_id,
             rx,
@@ -560,18 +590,15 @@ impl Loop {
         }
     }
 
-    fn data(&self, stream_id: u64, event: &[u8]) {
-        let mut senders = self
-            .stream_senders
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(inbox) = senders.get(&stream_id) else {
+    fn data(&mut self, stream_id: u64, payload: Vec<u8>, offset: usize) {
+        let len = payload.len() - offset;
+        let Some(inbox) = self.stream_senders.get(&stream_id) else {
             tracing::debug!("data frame for a closed stream {stream_id}");
             return;
         };
         let queued = inbox.queued.load(Ordering::Relaxed);
-        if queued > 0 && queued + event.len() > STREAM_QUEUE_LIMIT {
-            senders.remove(&stream_id);
+        if queued > 0 && queued + len > STREAM_QUEUE_LIMIT {
+            self.stream_senders.remove(&stream_id);
             tracing::warn!(
                 "closing stream {stream_id}: {queued} bytes unread and the server kept sending"
             );
@@ -580,9 +607,9 @@ impl Loop {
                 .push_frame(encode_control(&cancel).expect("a cancel serializes"));
             return;
         }
-        inbox.queued.fetch_add(event.len(), Ordering::Relaxed);
-        if inbox.tx.send(event.to_vec()).is_err() {
-            senders.remove(&stream_id);
+        inbox.queued.fetch_add(len, Ordering::Relaxed);
+        if inbox.tx.send(StreamBuf { buf: payload, offset }).is_err() {
+            self.stream_senders.remove(&stream_id);
             tracing::debug!("data frame for a closed stream {stream_id}");
         }
     }
@@ -595,7 +622,6 @@ async fn read_loop<R: AsyncRead + Unpin>(
 ) {
     let pending = routes.pending.clone();
     let pending_streams = routes.pending_streams.clone();
-    let stream_senders = routes.stream_senders.clone();
     let mut skipped = HashSet::new();
     let reason = loop {
         match outbound::next_frame(&mut reader, &mut routes.reports, &mut routes.heartbeat).await {
@@ -684,7 +710,10 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 },
             },
             Ok(Some(Frame::Data(payload))) => match frame::decode_stream_frame(&payload) {
-                Some((stream_id, event)) => routes.data(stream_id, event),
+                Some((stream_id, event)) => {
+                    let offset = payload.len() - event.len();
+                    routes.data(stream_id, payload, offset);
+                }
                 None => tracing::warn!("data frame too short to carry a stream id"),
             },
             Ok(None) => break "the server closed it".to_string(),
@@ -718,11 +747,8 @@ async fn read_loop<R: AsyncRead + Unpin>(
     }
     // Dropping every sender ends each open stream's `recv()` with `None`,
     // same as a local channel closing when its producer goes away.
-    let mut senders = stream_senders
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let open_streams = senders.len();
-    senders.clear();
+    let open_streams = routes.stream_senders.len();
+    routes.stream_senders.clear();
     tracing::warn!(
         "server connection ended: {reason}; failed {failed_calls} pending call(s) and \
          {failed_opens} stream open(s), closed {open_streams} stream(s)"
@@ -732,7 +758,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
 /// One stream's raw frames. Reading them returns credit to a server that waits for it.
 pub struct StreamReceiver {
     stream_id: u64,
-    rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    rx: mpsc::UnboundedReceiver<StreamBuf>,
     queued: Arc<AtomicUsize>,
     /// The writer's queue, when the server honors credit.
     credit: Option<Arc<Holder>>,
@@ -742,11 +768,12 @@ pub struct StreamReceiver {
 
 impl StreamReceiver {
     /// Cancel-safe: credit goes out without awaiting, so a timed-out read loses no frame.
-    pub async fn recv(&mut self) -> Option<Vec<u8>> {
-        let bytes = self.rx.recv().await?;
-        self.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+    async fn recv_buf(&mut self) -> Option<StreamBuf> {
+        let frame = self.rx.recv().await?;
+        let len = frame.len();
+        self.queued.fetch_sub(len, Ordering::Relaxed);
         if let Some(outbound) = &self.credit {
-            self.owed += bytes.len() as u64;
+            self.owed += len as u64;
             if self.owed >= self.batch {
                 let credit = Control::Credit {
                     stream_id: self.stream_id,
@@ -755,7 +782,12 @@ impl StreamReceiver {
                 outbound.push_frame(encode_control(&credit).expect("credit serializes"));
             }
         }
-        Some(bytes)
+        Some(frame)
+    }
+
+    /// Cancel-safe: credit goes out without awaiting, so a timed-out read loses no frame.
+    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+        self.recv_buf().await.map(StreamBuf::into_vec)
     }
 }
 
@@ -788,7 +820,7 @@ impl<E: DeserializeOwned> EventStream<E> {
     /// `None` at a clean end of stream or an undecodable frame — the latter
     /// is a protocol bug, not a condition worth retrying past.
     pub async fn recv(&mut self) -> Option<E> {
-        decode_json(&self.rx.recv().await?)
+        decode_json(self.rx.recv_buf().await?.as_slice())
     }
 }
 
@@ -838,47 +870,46 @@ impl TerminalStream {
 
     /// `None` at a clean end of stream or an undecodable frame.
     pub async fn recv(&mut self) -> Option<TerminalEvent> {
-        let bytes = self.rx.recv().await?;
-        if let Some((offset, output)) = frame::decode_terminal_output(&bytes) {
+        let frame = self.rx.recv_buf().await?;
+        let bytes = frame.as_slice();
+        if let Some((offset, output)) = frame::decode_terminal_output(bytes) {
             return Some(TerminalEvent::Output {
                 data: B64.encode(output),
                 offset: Some(offset),
                 frame: None,
             });
         }
-        if let Some((seq, history, bytes)) = frame::decode_terminal_frame(&bytes) {
+        if let Some((seq, history, bytes)) = frame::decode_terminal_frame(bytes) {
             return Some(TerminalEvent::Output {
                 data: B64.encode(bytes),
                 offset: Some(history),
                 frame: Some(seq),
             });
         }
-        decode_json(&bytes)
+        decode_json(bytes)
     }
 
     /// Reads raw bytes directly without base64 round-tripping binary PTY frames.
     /// `None` at a clean end of stream or an undecodable frame.
     pub async fn recv_raw(&mut self) -> Option<RawTerminalEvent> {
-        let mut bytes = self.rx.recv().await?;
-        if let Some((offset, output)) = frame::decode_terminal_output(&bytes) {
-            let skip = bytes.len() - output.len();
-            bytes.drain(..skip);
+        let frame = self.rx.recv_buf().await?;
+        if let Some((offset, output)) = frame::decode_terminal_output(frame.as_slice()) {
+            let len = output.len();
             return Some(RawTerminalEvent::Output {
-                data: bytes,
+                data: frame.into_tail(len),
                 offset: Some(offset),
                 frame: None,
             });
         }
-        if let Some((seq, history, payload)) = frame::decode_terminal_frame(&bytes) {
-            let skip = bytes.len() - payload.len();
-            bytes.drain(..skip);
+        if let Some((seq, history, payload)) = frame::decode_terminal_frame(frame.as_slice()) {
+            let len = payload.len();
             return Some(RawTerminalEvent::Output {
-                data: bytes,
+                data: frame.into_tail(len),
                 offset: Some(history),
                 frame: Some(seq),
             });
         }
-        Some(match decode_json::<TerminalEvent>(&bytes)? {
+        Some(match decode_json::<TerminalEvent>(frame.as_slice())? {
             TerminalEvent::Output {
                 data,
                 offset,
@@ -1126,7 +1157,7 @@ mod tests {
         let queued = Arc::new(AtomicUsize::new(0));
         let send = |bytes: Vec<u8>| {
             queued.fetch_add(bytes.len(), Ordering::Relaxed);
-            tx.send(bytes).unwrap();
+            tx.send(StreamBuf::from_vec(bytes)).unwrap();
         };
 
         let mut output_frame = vec![frame::TAG_TERMINAL_OUTPUT];
