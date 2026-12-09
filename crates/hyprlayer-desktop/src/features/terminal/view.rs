@@ -1046,6 +1046,10 @@ impl TerminalView {
         } else {
             self.resize_pty(fit.0, fit.1, cx);
         }
+        // Output fills its screen here, after this frame painted it; nothing else asks for the next.
+        if matches!(self.kind, Kind::Output { .. }) {
+            cx.notify();
+        }
     }
 
     fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<(u16, u16)> {
