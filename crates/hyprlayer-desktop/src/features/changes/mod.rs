@@ -975,7 +975,6 @@ fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui:
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
-/// `Badge`.
 /// `TreeLevel`'s order: folders first, then `localeCompare`, which ignores case first and puts
 /// lowercase before uppercase.
 type TreeKey = (bool, String, Reverse<String>);

@@ -275,7 +275,7 @@ pub fn lead_mark(size: f32, t: Tokens) -> impl IntoElement {
 
 /// `Spinner`: turned by the renderer, so a working Lead never re-renders the shell per frame.
 fn spinner(t: Tokens) -> impl IntoElement {
-    hyprlayer_ui::icon::spinner(Size::Xs, t.ink_dim)
+    hyprlayer_ui::icon::spinner_with_stroke(Size::Xs, "1.5", t.ink_dim)
 }
 
 /// "Lead: <reply> · 3m", the summary in its place once the server has one.
