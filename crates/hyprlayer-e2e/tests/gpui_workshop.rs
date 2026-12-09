@@ -410,7 +410,7 @@ fn gpui_workshop() {
         "Settings' Workshop link and the agent bundle's Manage open the Workshop on Your agents",
     );
     let size = shell.bounds().size;
-    // The bundle card sits low on General; a tall window paints it without scrolling.
+    // The bundle card sits low on About; a tall window paints it without scrolling.
     shell.resize(1280.0, 2400.0);
     let linked = quick_link(&mut shell, "workshop");
     let (popover, d) = shell.wait(SETTLE, |d| {
@@ -438,6 +438,10 @@ fn gpui_workshop() {
     shell.click("workshop-section:skills");
     shell.wait(SETTLE, |d| d["shell"]["route"]["section"] == "skills");
     quick_link(&mut shell, "all-settings");
+    shell.wait(SETTLE, |d| {
+        page(d) == "settings" && painted(d, "settings-nav:about")
+    });
+    shell.click("settings-nav:about");
     let (card, d) = shell.wait(SETTLE, |d| {
         page(d) == "settings" && painted(d, "settings:general:bundle-manage")
     });

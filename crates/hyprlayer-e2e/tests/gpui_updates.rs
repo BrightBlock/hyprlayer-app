@@ -1,4 +1,4 @@
-//! The desktop's own updates under Settings › General: a build running 0.10.0-rc.1 against a
+//! The desktop's own updates under Settings › About: a build running 0.10.0-rc.1 against a
 //! loopback site whose stable `latest.json` is 0.9.4 and whose `rc.json` is 0.10.0-rc.2. Stable
 //! offers nothing and says why, the Dev (rc) channel offers rc.2, and going back to stable keeps the rc.
 //! A deb install gets the exact command to run, and an AUR install shows its package as the
@@ -147,12 +147,14 @@ fn channel_file(shell: &Shell, want: &str) -> Value {
         .unwrap_or_else(read)
 }
 
-/// The settings chord's All settings, as a user reaches General.
+/// The settings chord's All settings, then About, as a user reaches the Updates card.
 fn open_settings(shell: &mut Shell) -> bool {
     let (_, handled) = shell.chord("nav.settings");
     let link = "quick-settings:link:all-settings";
     let (shown, _) = shell.wait(SETTLE, |d| painted(d, link));
     let clicked = handled && shown && shell.click(link);
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, "settings-nav:about"));
+    let clicked = clicked && listed && shell.click("settings-nav:about");
     let (open, _) = shell.wait(SETTLE, |d| {
         page(d) == "settings" && painted(d, "settings:updates")
     });
@@ -190,7 +192,7 @@ fn gpui_updates() {
     let opened = open_settings(&mut shell);
     let d = shell.dump();
     j.guard(
-        "General’s Updates card says it is up to date, and why stable waits",
+        "About’s Updates card says it is up to date, and why stable waits",
         opened
             && card(&d)["status"] == json!("Up to date")
             && card(&d)["ahead"] == json!(ahead)

@@ -18,6 +18,7 @@ import {
 import { Icon, type IconName } from "@/components/Icon";
 import { SettingsCard } from "@/components/SettingsCard";
 import { Button, ConfirmDialog, cx, ErrorNote, Popover, TextInput } from "@/components/ui";
+import { SettingsPageHeading } from "@/features/settings/SettingsPageHeading";
 import { HOST_KEY_CHANGED, signInAction } from "./failures";
 import { WorkStatus } from "./HostList";
 import { openHostsUi } from "./hostsUi";
@@ -158,6 +159,7 @@ export function ServersSettings() {
 
   return (
     <div className="space-y-3.5">
+      <SettingsPageHeading title="Servers" />
       <ErrorNote error={save.error} onDismiss={() => save.reset()} />
 
       <SettingsCard title="Add a Hyprlayer server" actions={<ConnectionInfo />}>

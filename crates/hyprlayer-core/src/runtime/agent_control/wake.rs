@@ -1573,7 +1573,7 @@ mod tests {
             claude(root.path(), "9.0.0");
             rt.binaries.redetect().await;
             control
-                .set_lead_harness(&project, Harness::Claude)
+                .set_lead_harness(&project, Some(Harness::Claude))
                 .await
                 .unwrap();
             rt.settings
@@ -1646,7 +1646,7 @@ mod tests {
             std::fs::write(root.path().join("busy"), "").unwrap();
             rt.binaries.redetect().await;
             control
-                .set_lead_harness(&project, Harness::Claude)
+                .set_lead_harness(&project, Some(Harness::Claude))
                 .await
                 .unwrap();
             rt.settings

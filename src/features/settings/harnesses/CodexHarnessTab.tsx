@@ -18,6 +18,7 @@ import {
   Badge,
   Button,
   Card,
+  cx,
   Dialog,
   DropdownSelect,
   ErrorNote,
@@ -30,6 +31,7 @@ import { reauthSucceeded } from "@/lib/reauth";
 import { Icon } from "@/components/Icon";
 import { BinaryCard } from "@/features/settings/BinaryCard";
 import { AuthCard, AuthDetailRows } from "./AuthCard";
+import { CommitShipCard, type CommitShipPlacement } from "./CommitShipCard";
 import { SetupTerminal } from "@/features/onboarding/SetupTerminal";
 import { codexEfforts } from "@/lib/domain/models";
 import { ModelMultiSelectDialog } from "./ModelMultiSelectDialog";
@@ -42,9 +44,11 @@ const EMPTY_CODEX: CodexSettings = { selectedModels: NO_MODELS };
 export function CodexHarnessTab({
   settings,
   status,
+  commitShip,
 }: {
   settings: AppSettings;
   status?: BinaryStatus;
+  commitShip: CommitShipPlacement;
 }) {
   const installed = status?.state.state === "ok";
   const probe = useCodexProbe(installed);
@@ -125,6 +129,58 @@ export function CodexHarnessTab({
 
       {installed && <AuthenticationCard probe={probe} />}
 
+      {installed && available.length > 0 && (
+        <Card>
+          <SettingsCardTitle className="mb-0">Defaults for new chats</SettingsCardTitle>
+          <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>Change per tab in the composer.</p>
+          <div className="mt-3 divide-y divide-edge/50">
+            <SettingRow
+              title="Default model"
+              control={
+                <ModelSelect
+                  label="Codex default model"
+                  value={codex.defaultModel}
+                  ids={effectiveIds}
+                  names={displayName}
+                  onChange={(v) => patchCodex({ defaultModel: v })}
+                />
+              }
+            />
+            <SettingRow
+              title="Default effort"
+              control={
+                <EffortSelect
+                  label="Codex default effort"
+                  value={codex.defaultEffort}
+                  choices={effortChoices}
+                  onChange={(v) => patchCodex({ defaultEffort: v })}
+                />
+              }
+            >
+              Higher is slower and uses more of your plan.
+            </SettingRow>
+          </div>
+        </Card>
+      )}
+
+      <CommitShipCard placement={commitShip}>
+        <ModelSelect
+          label="Codex Commit and Ship model"
+          value={codex.commitModel}
+          ids={effectiveIds}
+          names={displayName}
+          onChange={(v) => patchCodex({ commitModel: v })}
+          width="w-40"
+        />
+        <EffortSelect
+          label="Codex Commit and Ship effort"
+          value={codex.commitEffort}
+          choices={effortChoices}
+          onChange={(v) => patchCodex({ commitEffort: v })}
+          width="w-32"
+        />
+      </CommitShipCard>
+
       <Card>
         <div className="flex items-center justify-between">
           <SettingsCardTitle className="mb-0">
@@ -168,8 +224,7 @@ export function CodexHarnessTab({
           <>
             {usingAllDefault && (
               <p className="mt-3 text-ui text-ink-dim">
-                Every model Codex offers is available in the composer by default. Remove any you
-                don&apos;t want, or reset to restore the full list.
+                Every Codex model shows in the composer until you remove one.
               </p>
             )}
             <div className="mt-3 space-y-1.5">
@@ -194,56 +249,6 @@ export function CodexHarnessTab({
               ))}
             </div>
 
-            <div className="mt-4 divide-y divide-edge/50 border-t border-edge/50">
-              <SettingRow
-                title="Default model"
-                control={
-                  <ModelSelect
-                    label="Codex default model"
-                    value={codex.defaultModel}
-                    ids={effectiveIds}
-                    names={displayName}
-                    onChange={(v) => patchCodex({ defaultModel: v })}
-                  />
-                }
-              />
-              <SettingRow
-                title="Default reasoning effort"
-                control={
-                  <EffortSelect
-                    label="Codex default reasoning effort"
-                    value={codex.defaultEffort}
-                    choices={effortChoices}
-                    onChange={(v) => patchCodex({ defaultEffort: v })}
-                  />
-                }
-              />
-              <SettingRow
-                title="Commit &amp; Ship model"
-                control={
-                  <ModelSelect
-                    label="Codex Commit and Ship model"
-                    value={codex.commitModel}
-                    ids={effectiveIds}
-                    names={displayName}
-                    onChange={(v) => patchCodex({ commitModel: v })}
-                  />
-                }
-              />
-              <SettingRow
-                title="Commit &amp; Ship effort"
-                control={
-                  <EffortSelect
-                    label="Codex Commit and Ship reasoning effort"
-                    value={codex.commitEffort}
-                    choices={effortChoices}
-                    onChange={(v) => patchCodex({ commitEffort: v })}
-                  />
-                }
-              >
-                Git plumbing, so a low effort is enough.
-              </SettingRow>
-            </div>
           </>
         )}
       </Card>
@@ -281,14 +286,16 @@ function DefaultSelect({
   value,
   onChange,
   options,
+  width = "w-56",
 }: {
   label: string;
   value: string | null | undefined;
   onChange: (value: string | null) => void;
   options: DropdownOption[];
+  width?: string;
 }) {
   return (
-    <div className="w-56">
+    <div className={width}>
       <DropdownSelect
         aria-label={label}
         value={value ?? ""}
@@ -305,18 +312,21 @@ function ModelSelect({
   ids,
   names,
   onChange,
+  width,
 }: {
   label: string;
   value: string | null | undefined;
   ids: string[];
   names: Map<string, string>;
   onChange: (value: string | null) => void;
+  width?: string;
 }) {
   return (
     <DefaultSelect
       label={label}
       value={value}
       onChange={onChange}
+      width={width}
       options={ids.map((id) => ({ value: id, label: names.get(id) ?? id }))}
     />
   );
@@ -327,17 +337,20 @@ function EffortSelect({
   value,
   choices,
   onChange,
+  width,
 }: {
   label: string;
   value: string | null | undefined;
   choices: { key: string; label: string }[];
   onChange: (value: string | null) => void;
+  width?: string;
 }) {
   return (
     <DefaultSelect
       label={label}
       value={value}
       onChange={onChange}
+      width={width}
       options={choices.map((e) => ({ value: e.key, label: e.label }))}
     />
   );
@@ -467,8 +480,7 @@ function CodexApiKeyPanel({ probe }: { probe: ReturnType<typeof useCodexProbe> }
           </Button>
         </div>
         <p className="mt-1 text-ui text-ink-dim">
-          Handed to <code className="font-mono">codex login --with-api-key</code> and stored by
-          Codex in <code className="font-mono">~/.codex/auth.json</code>. Hyprlayer keeps no copy.
+          Codex keeps the key; Hyprlayer doesn&apos;t store a copy.
         </p>
       </div>
 
@@ -562,14 +574,6 @@ function AdvancedCard({ status }: { status?: BinaryStatus }) {
                 Open in Finder <Icon name="external" size="xs" />
               </button>
             )}
-            <a
-              className="inline-flex items-center gap-1 text-ui text-ink-dim hover:text-ink"
-              href={DOCS_URL}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Docs <Icon name="external" size="xs" />
-            </a>
             <button
               type="button"
               className="ml-auto flex items-center gap-1 text-ui text-ink-dim hover:text-ink"
@@ -581,9 +585,8 @@ function AdvancedCard({ status }: { status?: BinaryStatus }) {
 
           {!installed && (
             <p className="text-ui text-ink-dim">
-              Install with <code className="font-mono">npm i -g @openai/codex</code> or{" "}
-              <code className="font-mono">brew install codex</code>, then run{" "}
-              <code className="font-mono">codex login</code> and hit Refresh.
+              Install Codex to use it here.{" "}
+              <code className="font-mono text-ink-2">npm i -g @openai/codex</code>
             </p>
           )}
 

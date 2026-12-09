@@ -101,13 +101,13 @@ describe("ReleaseNotesCard", () => {
     expect(screen.queryByRole("button", { name: "See all changes" })).toBeNull();
   });
 
-  it("See all changes opens the Updates card in settings and settles the version", () => {
+  it("See all changes opens About in settings and settles the version", () => {
     const opened: string[] = [];
     registerAppNav({ openSettings: (section: string) => opened.push(section) } as never);
     act(() => decideReleaseNotes({ entry: { ...ENTRY, notes: ["1", "2", "3", "4"] }, storedBefore: true }));
     render(<ReleaseNotesCard />);
     fireEvent.click(screen.getByRole("button", { name: "See all changes" }));
-    expect(opened).toEqual(["general"]);
+    expect(opened).toEqual(["about"]);
     expect(useReleaseNotesStore.getState().seenVersion).toBe("0.9.3");
   });
 

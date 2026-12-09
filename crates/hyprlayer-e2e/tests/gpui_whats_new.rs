@@ -1,4 +1,4 @@
-//! What's new: the release notes card once per update, its notes under Settings › General, the
+//! What's new: the release notes card once per update, its notes under Settings › About, the
 //! tour's card from Help, with Show me starting the tour at its step, and each release candidate's
 //! notes then the release's. The releases are fixtures, so no changelog entry is needed for this
 //! crate's version. Needs `--features gpui`.
@@ -58,12 +58,14 @@ fn notes(d: &Value) -> &Value {
     &d["tour"]["releaseNotes"]
 }
 
-/// The settings chord's All settings, as a user reaches General.
+/// The settings chord's All settings, then About, as a user reaches this version's notes.
 fn open_settings(shell: &mut Shell) -> bool {
     let (_, handled) = shell.chord("nav.settings");
     let link = "quick-settings:link:all-settings";
     let (shown, _) = shell.wait(SETTLE, |d| painted(d, link));
-    handled && shown && shell.click(link)
+    let clicked = handled && shown && shell.click(link);
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, "settings-nav:about"));
+    clicked && listed && shell.click("settings-nav:about")
 }
 
 /// The highlight is the tracked control grown by 2px on every side, as far as the window shows.
@@ -225,7 +227,7 @@ fn gpui_whats_new() {
         json!({ "open": notes(&d)["open"] }),
     );
 
-    j.step("Settings › General leaves this version's notes to an open card");
+    j.step("Settings › About leaves this version's notes to an open card");
     let file = shell.release_notes_file();
     let mut shell = shell.reopen_after(&io, &sandbox, |_| {
         std::fs::write(&file, json!({ "seenVersion": "0.0.1" }).to_string())
@@ -234,10 +236,10 @@ fn gpui_whats_new() {
     let (again, _) = shell.wait(SETTLE, |d| connected(d) && painted(d, "release-notes"));
     let opened = open_settings(&mut shell);
     let (visited, d) = shell.wait(SETTLE, |d| {
-        page(d) == "settings" && painted(d, "settings:general:recaps")
+        page(d) == "settings" && painted(d, "settings:updates")
     });
     j.guard(
-        "General leaves the notes to the open card, and the visit doesn't count them as seen",
+        "About leaves the notes to the open card, and the visit doesn't count them as seen",
         again
             && opened
             && visited
@@ -259,7 +261,7 @@ fn gpui_whats_new() {
         json!({ "releaseNotes": d["shell"]["settings"]["page"]["releaseNotes"] }),
     );
 
-    j.step("See all changes lists every note in General, for that visit");
+    j.step("See all changes lists every note in About, for that visit");
     let file = shell.release_notes_file();
     let mut shell = shell.reopen_after(&io, &sandbox, |_| {
         std::fs::write(&file, json!({ "seenVersion": "0.0.1" }).to_string())
@@ -276,7 +278,7 @@ fn gpui_whats_new() {
             && (!more || (page(d) == "settings" && painted(d, "settings-release-notes")))
     });
     j.guard(
-        "the card closes, and with more notes than it shows, General lists them all",
+        "the card closes, and with more notes than it shows, About lists them all",
         home && clicked
             && closed
             && notes(&d)["open"].is_null()
@@ -291,7 +293,7 @@ fn gpui_whats_new() {
     let (left, _) = shell.wait(SETTLE, |d| page(d) != "settings");
     let reopened = open_settings(&mut shell);
     let (back, d) = shell.wait(SETTLE, |d| {
-        page(d) == "settings" && painted(d, "settings:general:recaps")
+        page(d) == "settings" && painted(d, "settings:updates")
     });
     j.guard(
         "the next visit leaves them out",

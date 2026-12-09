@@ -22,6 +22,7 @@ import {
 import {
   SETTINGS_CARD_DESCRIPTION,
   SETTINGS_CARD_TITLE,
+  SettingsCard,
   SettingsCardTitle,
 } from "@/components/SettingsCard";
 import {
@@ -41,6 +42,7 @@ import { reauthSucceeded } from "@/lib/reauth";
 import { Icon } from "@/components/Icon";
 import { BinaryCard } from "@/features/settings/BinaryCard";
 import { AuthCard, AuthDetailRows } from "./AuthCard";
+import { CommitShipCard, type CommitShipPlacement } from "./CommitShipCard";
 import { ModelMultiSelectDialog } from "./ModelMultiSelectDialog";
 import { SetupTerminal } from "@/features/onboarding/SetupTerminal";
 
@@ -50,9 +52,11 @@ const CHROME_DOCS = "https://code.claude.com/docs/en/chrome";
 export function ClaudeHarnessTab({
   settings,
   status,
+  commitShip,
 }: {
   settings: AppSettings;
   status?: BinaryStatus;
+  commitShip: CommitShipPlacement;
 }) {
   const providers = settings.providers ?? {};
   const claude: ClaudeSettings = providers.claude ?? {};
@@ -79,8 +83,8 @@ export function ClaudeHarnessTab({
         <SettingsCardTitle>Authentication</SettingsCardTitle>
         <div className="mt-2 grid grid-cols-2 gap-3">
           <AuthCard
-            label="CLI"
-            sublabel="Sign in with your Claude subscription"
+            label="Claude subscription"
+            sublabel="Sign in with your Claude plan"
             selected={authMode === "cli"}
             onSelect={() =>
               authMode !== "cli" && patchClaude({ authMode: "cli" }, () => reauthSucceeded("claude"))
@@ -103,77 +107,59 @@ export function ClaudeHarnessTab({
         </div>
       </Card>
 
-      <Card>
-        <div className="divide-y divide-edge/50">
-          <SettingRow
-            title="Use Claude Code with Chrome"
-            control={
-              <Toggle
-                aria-label="Use Claude Code with Chrome"
-                checked={claude.chromeEnabled ?? false}
-                onChange={(v) => patchClaude({ chromeEnabled: v })}
-              />
-            }
+      <SettingsCard>
+        <SettingRow
+          title="Use Claude Code with Chrome"
+          control={
+            <Toggle
+              aria-label="Use Claude Code with Chrome"
+              checked={claude.chromeEnabled ?? false}
+              onChange={(v) => patchClaude({ chromeEnabled: v })}
+            />
+          }
+        >
+          Needs the Claude in Chrome extension.{" "}
+          <a
+            className="inline-flex items-center gap-1 text-accent hover:underline"
+            href={CHROME_DOCS}
+            target="_blank"
+            rel="noreferrer"
           >
-            Let Claude Code control your Chrome browser. Requires the{" "}
-            <a className="text-accent hover:underline" href="https://code.claude.com/docs/en/chrome" target="_blank" rel="noreferrer">
-              Claude in Chrome
-            </a>{" "}
-            extension. <DocLink href={CHROME_DOCS}>Docs</DocLink>
-          </SettingRow>
-        </div>
-      </Card>
+            Docs <Icon name="external" size="xs" />
+          </a>
+        </SettingRow>
+      </SettingsCard>
 
       <Card>
-        <SettingsCardTitle>Defaults</SettingsCardTitle>
-        <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>
-          Defaults for new chats. Overridable per tab in the composer.
-        </p>
+        <SettingsCardTitle className="mb-0">Defaults for new chats</SettingsCardTitle>
+        <p className={cx("mt-1", SETTINGS_CARD_DESCRIPTION)}>Change per tab in the composer.</p>
         <div className="mt-3 divide-y divide-edge/50">
           <SettingRow
             title="Default model"
             control={
-              <div className="flex gap-2">
-                <DropdownSelect
-                  aria-label="Default model"
-                  value={claude.defaultModel ?? DEFAULT_MODEL_KEY}
-                  onChange={(v) => patchClaude({ defaultModel: v })}
-                  className="w-36"
-                  options={modelOptions(catalog)}
-                />
-                <DropdownSelect
-                  aria-label="Default effort"
-                  value={claude.defaultEffort ?? DEFAULT_EFFORT_KEY}
-                  onChange={(v) => patchClaude({ defaultEffort: v })}
-                  className="w-32"
-                  options={EFFORTS.map((eo) => ({ value: eo.key, label: eo.label }))}
-                />
-              </div>
+              <DropdownSelect
+                aria-label="Default model"
+                value={claude.defaultModel ?? DEFAULT_MODEL_KEY}
+                onChange={(v) => patchClaude({ defaultModel: v })}
+                className="w-36"
+                options={modelOptions(catalog)}
+              />
             }
           />
 
           <SettingRow
-            title="Commit & Ship model"
+            title="Default effort"
             control={
-              <div className="flex gap-2">
-                <DropdownSelect
-                  aria-label="Commit and Ship model"
-                  value={claude.commitModel ?? "sonnet"}
-                  onChange={(v) => patchClaude({ commitModel: v })}
-                  className="w-36"
-                  options={modelOptions(catalog)}
-                />
-                <DropdownSelect
-                  aria-label="Commit and Ship reasoning"
-                  value={claude.commitEffort ?? "medium"}
-                  onChange={(v) => patchClaude({ commitEffort: v })}
-                  className="w-32"
-                  options={EFFORTS.map((eo) => ({ value: eo.key, label: eo.label }))}
-                />
-              </div>
+              <DropdownSelect
+                aria-label="Default effort"
+                value={claude.defaultEffort ?? DEFAULT_EFFORT_KEY}
+                onChange={(v) => patchClaude({ defaultEffort: v })}
+                className="w-32"
+                options={EFFORTS.map((eo) => ({ value: eo.key, label: eo.label }))}
+              />
             }
           >
-            A cheaper model + reasoning for the Commit and Ship agents.
+            Higher is slower and uses more of your plan.
           </SettingRow>
 
           <SettingRow
@@ -185,9 +171,28 @@ export function ClaudeHarnessTab({
                 onChange={(v) => patchClaude({ defaultPlanMode: v })}
               />
             }
-          />
+          >
+            Propose a plan before changing files.
+          </SettingRow>
         </div>
       </Card>
+
+      <CommitShipCard placement={commitShip}>
+        <DropdownSelect
+          aria-label="Commit and Ship model"
+          value={claude.commitModel ?? "sonnet"}
+          onChange={(v) => patchClaude({ commitModel: v })}
+          className="w-36"
+          options={modelOptions(catalog)}
+        />
+        <DropdownSelect
+          aria-label="Commit and Ship effort"
+          value={claude.commitEffort ?? "medium"}
+          onChange={(v) => patchClaude({ commitEffort: v })}
+          className="w-32"
+          options={EFFORTS.map((eo) => ({ value: eo.key, label: eo.label }))}
+        />
+      </CommitShipCard>
 
       <VisibleModelsCard claude={claude} patchClaude={patchClaude} />
 
@@ -338,7 +343,7 @@ function ApiKeyAuthPanel({
           </Button>
         </div>
         <p className="mt-1 text-ui text-ink-dim">
-          Injected as <code className="font-mono">ANTHROPIC_API_KEY</code>. Stored locally.
+          Kept on this server in plain text.
         </p>
       </div>
 
@@ -367,8 +372,7 @@ function ApiKeyAuthPanel({
             />
           }
         >
-          Sets <code className="font-mono">CLAUDE_CODE_USE_BEDROCK</code>; uses your AWS
-          credentials.
+          Uses your AWS sign-in.
         </SettingRow>
         <SettingRow
           title="Route through Google Vertex"
@@ -380,8 +384,7 @@ function ApiKeyAuthPanel({
             />
           }
         >
-          Sets <code className="font-mono">CLAUDE_CODE_USE_VERTEX</code>; uses your GCP
-          credentials.
+          Uses your Google Cloud sign-in.
         </SettingRow>
       </div>
     </div>
@@ -416,18 +419,7 @@ function OpenInEditor({ relPath }: { relPath: string }) {
   );
 }
 
-function DocLink({ href, children }: { href: string; children: React.ReactNode }) {
-  return (
-    <a
-      className="inline-flex items-center gap-1 text-accent hover:underline"
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-    >
-      {children} <Icon name="external" size="xs" />
-    </a>
-  );
-}
+
 function VisibleModelsCard({
   claude,
   patchClaude,

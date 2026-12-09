@@ -1,5 +1,6 @@
-//! General's Updates card (`updates.tsx`): this device's release channel, the last check, and the
-//! offer, which installs itself on macOS and Windows and is a command to run on Linux.
+//! About's version and Updates card (`updates.tsx`): this device's release channel, the last
+//! check, and the offer, which installs itself on macOS and Windows and is a command to run on
+//! Linux.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{div, App, ClipboardItem, Entity, IntoElement, ParentElement as _, Styled as _};
@@ -148,12 +149,17 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
         )
         .w(zpx(140.0))
     };
-    // The card's own gap spaces this row, so it adds no padding.
+    // The card's own gap spaces this row and the Updates row, so they add no padding.
     let channel_row = match (u.picks_channel(), package(u)) {
         (true, _) => Some(
-            ui::row("Release channel", None, channel, cx)
-                .py_0()
-                .into_any_element(),
+            ui::row(
+                "Release channel",
+                Some("Dev gets builds before they're stable."),
+                channel,
+                cx,
+            )
+            .py_0()
+            .into_any_element(),
         ),
         (false, Some((name, switch))) => Some(
             div()
@@ -258,25 +264,12 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
         ID,
         ui::card(cx)
             .gap(zpx(12.0))
+            .child(ui::card_title(format!("Hyprlayer {}", u.cfg.current), cx))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(zpx(20.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .gap(zpx(3.0))
-                            .child(ui::card_title("Updates", cx))
-                            .child(ui::card_desc(
-                                format!("{}{}", status(u), last.unwrap_or_default()),
-                                cx,
-                            )),
-                    )
-                    .when(source.is_some(), |el| {
+                ui::row(
+                    "Updates",
+                    Some(&format!("{}{}", status(u), last.unwrap_or_default())),
+                    div().when(source.is_some(), |el| {
                         el.child(ui::button(
                             format!("{ID}:check"),
                             "Check now",
@@ -285,6 +278,9 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
                             cx,
                         ))
                     }),
+                    cx,
+                )
+                .py_0(),
             )
             .children(channel_row)
             .children(ahead(u).map(|text| tracked(format!("{ID}:ahead"), ui::copy(text, cx))))

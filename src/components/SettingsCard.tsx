@@ -9,7 +9,10 @@ export function SettingsCardTitle({ className, ...rest }: HTMLAttributes<HTMLHea
   return <h2 className={cx("mb-3", SETTINGS_CARD_TITLE, className)} {...rest} />;
 }
 
-/** `flush` hands the body to rows that bring their own padding and rules. */
+/**
+ * `flush` hands the body to rows that bring their own padding and rules. An untitled card
+ * expects `SettingRow`s, whose own padding sets the gap above the first row.
+ */
 export function SettingsCard({
   title,
   description,
@@ -43,7 +46,7 @@ export function SettingsCard({
         (flush ? (
           <div className={cx(header && "mt-3")}>{children}</div>
         ) : (
-          <div className={cx("px-4 pb-4", header ? "pt-3" : "pt-4")}>{children}</div>
+          <div className={cx("px-4", header ? "pb-4 pt-3" : "py-0.5")}>{children}</div>
         ))}
     </section>
   );

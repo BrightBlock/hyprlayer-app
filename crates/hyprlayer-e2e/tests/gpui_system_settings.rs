@@ -180,14 +180,14 @@ fn gpui_system_settings() {
     shell.resize(1280.0, 2400.0);
 
     j.step("Config's path copies on click and says Copied");
-    let general = section(&mut shell, "general");
+    let about = section(&mut shell, "about");
     let (shown, d) = shell.wait(SETTLE, |d| {
         painted(d, &format!("{CONFIG}:path")) && painted(d, &format!("{CONFIG}:reveal"))
     });
     let path = settings_page(&d)["hyprlayer"]["config"]["Ready"]["path"].clone();
     j.guard(
         "a ready config shows its path with Reveal and Edit beside it",
-        general && shown && path.is_string() && painted(&d, &format!("{CONFIG}:edit")),
+        about && shown && path.is_string() && painted(&d, &format!("{CONFIG}:edit")),
         json!({ "path": path, "config": settings_page(&d)["hyprlayer"]["config"] }),
     );
     let (copied, d) = recorded(&mut shell, |s| s.click(&format!("{CONFIG}:path")));
@@ -349,6 +349,7 @@ fn gpui_system_settings() {
     }
 
     j.step("the Browser card lists System default and each detected browser");
+    section(&mut shell, "general");
     let (listed, d) = shell.wait(PAINT, |d| painted(d, BROWSER));
     j.guard(
         "System default is chosen, and Firefox is offered",

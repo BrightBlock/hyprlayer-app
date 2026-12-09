@@ -10,9 +10,6 @@ import { RouteError } from "./components/RouteError";
 import { RouteNotFound } from "./components/RouteNotFound";
 import { registerAppNav, type ReviewTab } from "./lib/appNav";
 import { useLastRoute } from "./lib/lastRoute";
-import { queryClient } from "./lib/queryClient";
-import type { Bootstrap } from "./lib/bindings";
-import { settingsSearch } from "./features/settings/sections";
 import type { LaunchStage } from "./lib/domain/stages";
 
 const Onboarding = lazy(() =>
@@ -54,7 +51,6 @@ const onboardingRoute = createRoute({
 
 type SettingsSearch = {
   section?: string;
-  project?: string;
 };
 
 const settingsRoute = createRoute({
@@ -63,7 +59,6 @@ const settingsRoute = createRoute({
   component: Settings,
   validateSearch: (search: Record<string, unknown>): SettingsSearch => ({
     section: optionalString(search.section),
-    project: optionalString(search.project),
   }),
 });
 
@@ -246,13 +241,7 @@ registerAppNav({
     void router.navigate({ to: "/workshop", search: { section: "prompts", prompt } });
   },
   openSettings: (section) => {
-    const params = Object.assign({}, ...router.state.matches.map((match) => match.params));
-    const search = settingsSearch(
-      section,
-      { params, search: router.state.location.search },
-      queryClient.getQueryData<Bootstrap>(["bootstrap"])?.projects ?? [],
-    );
-    void router.navigate({ to: "/settings", search });
+    void router.navigate({ to: "/settings", search: { section } });
   },
   goToHref: (href) => {
     void router.navigate({ href });

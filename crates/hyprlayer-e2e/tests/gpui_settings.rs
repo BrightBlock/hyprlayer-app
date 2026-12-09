@@ -742,6 +742,30 @@ fn server_settings_through_the_ui(
         json!({ "prefix": read.git.branch_prefix }),
     );
 
+    j.step("Storage: a typed worktree location reaches the server and asks for a restart");
+    let running = io
+        .handle()
+        .block_on(client.worktree_root())
+        .expect("worktree_root");
+    let moved = format!("{running}-moved");
+    let shown = open(shell, "storage", "settings:storage:worktree-root");
+    replace_text(shell, "settings:storage:worktree-root", &moved);
+    shell.key("enter");
+    let (settled, d) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && settings_page(d)["worktreeRoot"] == json!(moved)
+            && painted(d, "settings:storage:restart")
+    });
+    let read = io.handle().block_on(server_settings(j, client));
+    j.guard(
+        "the server stores the new location, and the page offers a restart",
+        shown && settled && read.worktree_root.as_deref() == Some(moved.as_str()),
+        json!({
+            "stored": read.worktree_root.as_deref() == Some(moved.as_str()),
+            "restartNeeded": settings_page(&d)["restartNeeded"],
+        }),
+    );
+
     j.step("Goals: a valid number commits, an invalid one reverts without a write");
     let shown = open(shell, "goals", "settings:goals:iterations");
     let field = |d: &Value| d["shell"]["settings"]["page"]["fields"]["iterations"].clone();
@@ -764,19 +788,24 @@ fn server_settings_through_the_ui(
     );
 
     j.step("Number fields: arrows and Up/Down step, save, and stop at the bounds");
-    let shown = open(shell, "agentControl", "settings:agent-control:access");
     type Stored = fn(&AppSettings) -> f64;
-    let limits: [(&str, Stored); 4] = [
-        ("max-depth", |s| s.agent_control.max_depth.into()),
-        ("max-live-children", |s| {
+    let limits: [(&str, &str, Stored); 4] = [
+        ("agentControl", "max-depth", |s| {
+            s.agent_control.max_depth.into()
+        }),
+        ("agentControl", "max-live-children", |s| {
             s.agent_control.max_live_children.into()
         }),
-        ("max-agent-hops", |s| s.agent_control.max_agent_hops.into()),
-        ("lead:max-live-children", |s| {
+        ("agentControl", "max-agent-hops", |s| {
+            s.agent_control.max_agent_hops.into()
+        }),
+        ("lead", "lead:max-live-children", |s| {
             s.agent_control.lead().max_live_children.into()
         }),
     ];
-    for (name, stored) in limits {
+    for (nav, name, stored) in limits {
+        let id = format!("settings:agent-control:{name}");
+        let shown = open(shell, nav, &id);
         let start = stored(&io.handle().block_on(server_settings(j, client)));
         let acts = [
             (Act::Arrow("up"), start + 1.0),
@@ -793,7 +822,6 @@ fn server_settings_through_the_ui(
             (Act::Draft("7.5", "up"), 8.0),
             (Act::Draft("7.5", "down"), 7.0),
         ];
-        let id = format!("settings:agent-control:{name}");
         let (ok, seen) = drive_number(io, j, shell, client, (&id, name), stored, &acts);
         j.guard(
             &format!("{name}: arrows and keys step by one, stop at 1 and 50, and save"),
@@ -851,12 +879,8 @@ fn server_settings_through_the_ui(
     io.handle()
         .block_on(client.set_app_settings(configured))
         .expect("configure Codex catalog");
-    j.step("Agent control: Lead engine picker defaults to Claude and saves Codex");
-    let shown = open(
-        shell,
-        "agentControl",
-        "settings:agent-control:lead:harness:claude",
-    );
+    j.step("Lead Engineer: the harness picker defaults to Claude and saves Codex");
+    let shown = open(shell, "lead", "settings:agent-control:lead:harness:claude");
     let d_before = shell.dump();
     let default_claude = settings_page(&d_before)["lead"]["harness"] == json!("claude")
         && painted(&d_before, "settings:agent-control:lead:harness:codex");
@@ -891,7 +915,7 @@ fn server_settings_through_the_ui(
         .lead()
         .harness;
     j.guard(
-        "Lead engine defaults to claude and persists switches through set_app_settings",
+        "Lead harness defaults to claude and persists switches through set_app_settings",
         shown
             && default_claude
             && to_codex
@@ -905,18 +929,18 @@ fn server_settings_through_the_ui(
         }),
     );
 
-    j.step("Agent control and Notifications");
+    j.step("Agent access and Notifications");
     open(shell, "agentControl", "settings:agent-control:access");
     shell.click("settings:agent-control:access");
-    shell.click("settings:agent-control:access:full");
+    shell.click("settings:agent-control:access:read");
     open(shell, "notifications", "settings:notifications:sound");
     shell.click("settings:notifications:sound");
     let (settled, _) = shell.wait(SETTLE, idle);
     let read = io.handle().block_on(server_settings(j, client));
     j.guard(
-        "Full access and sound off reach the server",
+        "Read access and sound off reach the server",
         settled
-            && read.agent_control.level.as_str() == "full"
+            && read.agent_control.level.as_str() == "read"
             && read.notifications.sound != before.notifications.sound,
         json!({ "level": read.agent_control.level.as_str() }),
     );
@@ -972,6 +996,35 @@ fn server_settings_through_the_ui(
             && read.providers.claude.default_plan_mode != before.providers.claude.default_plan_mode,
         json!({}),
     );
+
+    j.step("Harnesses: Commit & Ship is edited on the default harness's tab and linked elsewhere");
+    shell.click("settings:harness:codex");
+    let (row, d) = shell.wait(SETTLE, |d| {
+        settings_page(d)["codex"]["commitShip"] == json!("row")
+            && painted(d, "settings:harness:codex:commit-model")
+    });
+    let codex = settings_page(&d)["codex"]["commitShip"].clone();
+    shell.click("settings:harness:claude");
+    let link = "settings:harness:claude:commit-ship:general";
+    let (pointer, d) = shell.wait(SETTLE, |d| {
+        settings_page(d)["claude"]["commitShip"] == json!("pointer") && painted(d, link)
+    });
+    let claude = settings_page(&d)["claude"]["commitShip"].clone();
+    shell.click(link);
+    let (general, _) = shell.wait(SETTLE, |d| section(d) == "general");
+    j.guard(
+        "Codex, the default harness, shows the row; Claude's Change in General opens General",
+        row && pointer && general,
+        json!({ "codex": codex, "claude": claude, "general": general }),
+    );
+    shell.nav(|n, _, cx| {
+        n.open_settings(
+            hyprlayer_desktop::features::settings::Section::Harnesses,
+            Some(hyprlayer_desktop::features::settings::HarnessTab::Claude),
+            cx,
+        )
+    });
+    shell.wait(SETTLE, |d| painted(d, "settings:harness:claude:login"));
 
     j.step("Harnesses: Run claude login opens a sign-in terminal, and Escape closes it");
     shell.click("settings:harness:claude:login");

@@ -167,7 +167,7 @@ export const commands = {
 	listLeads: () => typedError<LeadView[], AppError>(__TAURI_INVOKE("list_leads")),
 	messageLead: (projectPath: string, text: string) => typedError<string, AppError>(__TAURI_INVOKE("message_lead", { projectPath, text })),
 	/**  The engine of this project's Lead, from its next message on. */
-	setLeadHarness: (projectPath: string, harness: Harness) => typedError<LeadView, AppError>(__TAURI_INVOKE("set_lead_harness", { projectPath, harness })),
+	setLeadHarness: (projectPath: string, harness: "claude" | "opencode" | "codex" | null) => typedError<LeadView, AppError>(__TAURI_INVOKE("set_lead_harness", { projectPath, harness })),
 	setLeadRemoteControl: (projectPath: string, enabled: boolean) => typedError<LeadView, AppError>(__TAURI_INVOKE("set_lead_remote_control", { projectPath, enabled })),
 	listLeadQueue: (projectPath: string) => typedError<LeadQueueItem[], AppError>(__TAURI_INVOKE("list_lead_queue", { projectPath })),
 	removeLeadQueueItem: (projectPath: string, id: string) => typedError<null, AppError>(__TAURI_INVOKE("remove_lead_queue_item", { projectPath, id })),

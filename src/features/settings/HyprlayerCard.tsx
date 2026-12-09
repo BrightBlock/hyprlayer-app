@@ -354,7 +354,7 @@ export function HyprlayerCard({ data }: { data: Bootstrap }) {
     <Card className="divide-y divide-edge-2 p-0">
       <header className="flex items-center gap-2.5 px-4 py-3.5">
         <span className="h-2 w-2 shrink-0 bg-ink" aria-hidden="true" />
-        <span className="text-body font-semibold text-ink">Hyprlayer</span>
+        <h2 className="text-body font-semibold text-ink">Hyprlayer CLI and agent bundle</h2>
         {config.state === "ready" && (
           <span className="flex min-w-0 items-center gap-2 text-meta text-ink-dim">
             <span>{config.backendKind}</span>

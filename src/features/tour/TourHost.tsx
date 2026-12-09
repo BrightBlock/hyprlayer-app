@@ -78,7 +78,7 @@ export function firstUnmet(
   const NOTICE: Record<Need, string> = {
     server: "The server isn’t answering. The tour waits here and picks up when it’s back.",
     project: "This step needs a project, and none is open yet.",
-    lead: "This project has no Lead Engineer yet. Turn it on under Settings → Agent control.",
+    lead: "This project has no Lead Engineer yet. Turn it on under Settings → Lead Engineer.",
     engine: "The Lead spawns agents on your default engine, and none is installed on this server yet.",
     leadPanel: "This step points at the Lead panel, which you’ve hidden.",
   };
@@ -332,13 +332,13 @@ function fixFor(unmet: Unmet | null, actions: { retry: () => void; showPanel: ()
     case "engine":
       return (
         <Button size="sm" onClick={() => openSettings("binaries")}>
-          Open Settings → Binaries
+          Open Settings → Tools
         </Button>
       );
     case "lead":
       return (
-        <Button size="sm" onClick={() => openSettings("agentControl")}>
-          Open Settings → Agent control
+        <Button size="sm" onClick={() => openSettings("lead")}>
+          Open Settings → Lead Engineer
         </Button>
       );
     case "leadPanel":

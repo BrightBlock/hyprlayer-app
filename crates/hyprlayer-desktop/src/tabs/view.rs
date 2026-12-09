@@ -423,7 +423,7 @@ impl Navigation {
             .workstream(workstream, cx)
             .map_or_else(|| "workstream".to_string(), |w| w.item.title);
         let m = (self.settings.read(cx).last())
-            .map(|s| settings::advanced::resolved(&s.multiplexer))
+            .map(|s| settings::cli_agents::resolved(&s.multiplexer))
             .unwrap_or_default();
         let enabled: Vec<Engine> = m.engines.iter().filter(|e| e.enabled).cloned().collect();
         let default = (m.engines.iter())
@@ -516,7 +516,7 @@ impl Navigation {
                         menu_item("menu:new-agent:configure", "Configure engines…").on_click(
                             move |_, _, cx| {
                                 configure.update(cx, |n, cx| {
-                                    n.open_settings(settings::Section::Advanced, None, cx)
+                                    n.open_settings(settings::Section::CliAgents, None, cx)
                                 })
                             },
                         ),

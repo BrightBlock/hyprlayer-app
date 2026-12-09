@@ -3,7 +3,7 @@ use hyprlayer_models::Harness;
 pub const LEAD_HARNESSES: [(Harness, &str); 2] =
     [(Harness::Claude, "Claude"), (Harness::Codex, "Codex")];
 
-pub const SWITCH_NOTE: &str = "Starts a fresh Lead with context carried over on the next message.";
+pub const SWITCH_NOTE: &str = "Switching keeps the conversation.";
 
 pub fn effective_harness(stored: Option<Harness>) -> Harness {
     match stored {

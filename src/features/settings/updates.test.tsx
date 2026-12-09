@@ -110,6 +110,14 @@ describe("this version's notes, beside the What's new card", () => {
     expect(block()).toBeNull();
   });
 
+  it("open from the version card's link once they have been seen", () => {
+    useReleaseNotesStore.setState({ seenVersion: "0.9.4", open: null });
+    render(<UpdatesCard />);
+    expect(block()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "What’s new in this version" }));
+    expect(block()).not.toBeNull();
+  });
+
   it("show when the card sends the reader here", () => {
     render(<UpdatesCard />);
     act(() => seeAllReleaseNotes());

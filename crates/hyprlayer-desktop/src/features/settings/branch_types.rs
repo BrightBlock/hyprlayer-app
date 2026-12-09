@@ -26,22 +26,16 @@ use super::ui;
 const LABEL_W: f32 = 128.0;
 const PREFIX_W: f32 = 112.0;
 const DUPLICATE: &str = "Another branch type already uses this prefix.";
-const PLACEHOLDERS: [&str; 3] = [
-    "Bug fix",
-    "fix/",
-    "fix, bug, crash — single words; empty uses the label, \"-\" never suggests",
-];
+const PLACEHOLDERS: [&str; 3] = ["Bug fix", "fix/", "fix, bug, crash"];
 
 /// The valid rows, sent when they differ from the stored list.
 pub struct Commit(pub Vec<BranchPrefix>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Look {
-    /// The Settings page's own: a row title, Edit and Done buttons, a blur only commits, and core's
-    /// wording for a bad prefix.
+    /// The Settings page's own: a row title and core's wording for a bad prefix.
     Settings,
-    /// `BranchPrefixEditor` as Project settings shows it: a section heading, a pencil, and Enter or
-    /// focus leaving the row closes it.
+    /// `BranchPrefixEditor` as Project settings shows it: a section heading.
     Dialog,
 }
 
@@ -368,18 +362,16 @@ impl BranchTypes {
                     InputEvent::PressEnter { .. } => this.done(cx),
                     InputEvent::Blur => {
                         this.commit(cx);
-                        if this.scope.look == Look::Dialog {
-                            // Focus lands on its next field after the blur.
-                            cx.defer_in(window, move |this, window, cx| {
-                                let moved_within =
-                                    this.editing.as_ref().is_some_and(|(at, inputs)| {
-                                        *at == i && inputs.focused(window, cx)
-                                    });
-                                if !moved_within {
-                                    this.close(i, cx);
-                                }
-                            });
-                        }
+                        // Focus lands on its next field after the blur.
+                        cx.defer_in(window, move |this, window, cx| {
+                            let moved_within = this
+                                .editing
+                                .as_ref()
+                                .is_some_and(|(at, inputs)| *at == i && inputs.focused(window, cx));
+                            if !moved_within {
+                                this.close(i, cx);
+                            }
+                        });
                     }
                     InputEvent::Focus => {}
                 }
@@ -560,25 +552,15 @@ impl BranchTypes {
                     None => el.flex_1().min_w_0(),
                 })
         };
-        let open = if settings {
-            ui::button(
-                self.key(format!("{i}:edit")),
-                "Edit",
-                disabled,
-                self.act(move |this, window, cx| this.edit(i, window, cx)),
-                cx,
-            )
-        } else {
-            row_button(
-                self.key(format!("{i}:edit")),
-                Key::Edit,
-                Size::Xs,
-                disabled,
-                false,
-                self.act(move |this, window, cx| this.edit(i, window, cx)),
-                cx,
-            )
-        };
+        let open = row_button(
+            self.key(format!("{i}:edit")),
+            Key::Edit,
+            Size::Xs,
+            disabled,
+            false,
+            self.act(move |this, window, cx| this.edit(i, window, cx)),
+            cx,
+        );
         let fields: Vec<gpui::AnyElement> = match editing {
             Some((_, inputs)) => [
                 self.field(
@@ -610,16 +592,6 @@ impl BranchTypes {
                 .into_any_element(),
             ]
             .into_iter()
-            .chain(settings.then(|| {
-                ui::button(
-                    self.key(format!("{i}:done")),
-                    "Done",
-                    disabled,
-                    self.act(|this, _, cx| this.done(cx)),
-                    cx,
-                )
-                .into_any_element()
-            }))
             .collect(),
             None => vec![
                 cell(Some(LABEL_W))

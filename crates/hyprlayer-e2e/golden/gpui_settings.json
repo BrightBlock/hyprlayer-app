@@ -480,6 +480,19 @@
       "guards": [
         {
           "evidence": {
+            "restartNeeded": true,
+            "stored": true
+          },
+          "guard": "the server stores the new location, and the page offers a restart",
+          "ok": true
+        }
+      ],
+      "step": "Storage: a typed worktree location reaches the server and asks for a restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "field": {
               "saved": "25",
               "text": "25"
@@ -614,23 +627,23 @@
             "codex": "codex",
             "default": "claude"
           },
-          "guard": "Lead engine defaults to claude and persists switches through set_app_settings",
+          "guard": "Lead harness defaults to claude and persists switches through set_app_settings",
           "ok": true
         }
       ],
-      "step": "Agent control: Lead engine picker defaults to Claude and saves Codex"
+      "step": "Lead Engineer: the harness picker defaults to Claude and saves Codex"
     },
     {
       "guards": [
         {
           "evidence": {
-            "level": "full"
+            "level": "read"
           },
-          "guard": "Full access, sound off and developer tools on reach the server",
+          "guard": "Read access and sound off reach the server",
           "ok": true
         }
       ],
-      "step": "Agent control, Notifications and Advanced"
+      "step": "Agent access and Notifications"
     },
     {
       "guards": [
@@ -668,6 +681,20 @@
         }
       ],
       "step": "Harnesses: open_settings lands on a harness tab, and its switch writes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "claude": "pointer",
+            "codex": "row",
+            "general": true
+          },
+          "guard": "Codex, the default harness, shows the row; Claude's Change in General opens General",
+          "ok": true
+        }
+      ],
+      "step": "Harnesses: Commit & Ship is edited on the default harness's tab and linked elsewhere"
     },
     {
       "guards": [

@@ -212,6 +212,7 @@ async fn agent_control_read() {
     );
 
     j.step("initialize and tools/list");
+    set_level(&mut j, &c, AgentControlLevel::Read).await;
     let mut mcp = McpDriver::start(&s_env, false);
     let mut versions = Vec::new();
     let mut server_name = Value::Null;
@@ -794,7 +795,7 @@ async fn agent_control_read() {
             e.code == "agent_control_off"
                 && e.remedy
                     .as_deref()
-                    .is_some_and(|r| r.contains("Agent control"))
+                    .is_some_and(|r| r.contains("Agent access"))
         })
     };
     j.guard(
