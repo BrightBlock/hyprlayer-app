@@ -452,12 +452,7 @@ impl Sidebar {
     }
 
     fn lead_for(&self, project: &str, cx: &App) -> Option<LeadView> {
-        self.leads
-            .read(cx)
-            .last()?
-            .iter()
-            .find(|l| l.project_path == project)
-            .cloned()
+        crate::features::lead::lead_for(&self.leads, project, cx)
     }
 
     /// A project's owner avatar, read once per owner however many rows show it.

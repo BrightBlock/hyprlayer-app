@@ -388,12 +388,7 @@ impl BoardView {
     }
 
     fn lead_for(&self, project: &str, cx: &App) -> Option<LeadView> {
-        self.leads
-            .read(cx)
-            .last()?
-            .iter()
-            .find(|l| l.project_path == project)
-            .cloned()
+        crate::features::lead::lead_for(&self.leads, project, cx)
     }
 
     pub(super) fn carried_plan(&self, id: &str, cx: &App) -> Option<String> {
@@ -403,22 +398,7 @@ impl BoardView {
     }
 
     fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
-        let mut list: Vec<WorkstreamView> = self
-            .services
-            .workstreams
-            .read(cx)
-            .last()
-            .map(|l| {
-                l.iter()
-                    .filter(|w| {
-                        w.item.project_path == project && w.item.status == WorkstreamStatus::Active
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        list.sort_by(|a, b| b.item.updated_at.total_cmp(&a.item.updated_at));
-        list
+        self.services.project_workstreams(project, cx)
     }
 
     fn board_frame(&self, project: &str, nav: Option<&Navigation>, cx: &App) -> BoardFrame {
@@ -1083,21 +1063,7 @@ impl Render for BoardView {
 
 impl Navigation {
     pub(crate) fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
-        let mut list: Vec<WorkstreamView> = self
-            .workstreams
-            .read(cx)
-            .last()
-            .map(|l| {
-                l.iter()
-                    .filter(|w| {
-                        w.item.project_path == project && w.item.status == WorkstreamStatus::Active
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        list.sort_by(|a, b| b.item.updated_at.total_cmp(&a.item.updated_at));
-        list
+        self.services.project_workstreams(project, cx)
     }
 
     fn has_project_workstreams(&self, project: &str, cx: &App) -> bool {

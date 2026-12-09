@@ -162,7 +162,7 @@ impl Onboarding {
             error: None,
         };
         let me = cx.entity().downgrade();
-        let mut subscriptions = vec![
+        let subscriptions: Vec<Subscription> = [
             cx.observe(&bootstrap, |this, _, cx| {
                 this.sync(cx);
                 cx.notify();
@@ -196,19 +196,25 @@ impl Onboarding {
                     _ => {}
                 }
             }),
-        ];
-        for field in [
-            &thoughts.create,
-            &thoughts.disk,
-            &thoughts.url,
-            &thoughts.location,
-        ] {
-            subscriptions.push(cx.subscribe(field, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
-        }
+        ]
+        .into_iter()
+        .chain(
+            [
+                &thoughts.create,
+                &thoughts.disk,
+                &thoughts.url,
+                &thoughts.location,
+            ]
+            .into_iter()
+            .map(|field| {
+                cx.subscribe(field, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+            }),
+        )
+        .collect();
         let mut this = Self {
             services,
             bootstrap,

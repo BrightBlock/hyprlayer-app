@@ -14,7 +14,7 @@ use gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
     Window,
 };
-use hyprlayer_models::{LeadQueueItem, LeadQueueState};
+use hyprlayer_models::{LeadQueueItem, LeadQueueState, LeadView};
 use hyprlayer_ui::button::{web_button_state, Look, Scale};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
@@ -271,6 +271,20 @@ impl LeadDockView {
             "harness": lead.harness.as_str(),
         })
     }
+}
+
+/// The Lead for `project`, from the shared `leads` query.
+pub(crate) fn lead_for(
+    leads: &Entity<crate::query::Query<(), Vec<LeadView>>>,
+    project: &str,
+    cx: &App,
+) -> Option<LeadView> {
+    leads
+        .read(cx)
+        .last()?
+        .iter()
+        .find(|l| l.project_path == project)
+        .cloned()
 }
 
 /// "Lead" or "Lead · driving N of M", M counting every workstream but the Lead's own.

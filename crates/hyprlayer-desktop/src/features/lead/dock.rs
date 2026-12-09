@@ -20,7 +20,7 @@ use gpui_component::{IconName, IconNamed as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_core::models::{RuntimeEvent, UiRequest};
-use hyprlayer_models::{HostStats, LeadView, WorkstreamStatus};
+use hyprlayer_models::{HostStats, LeadView};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -434,31 +434,11 @@ impl LeadDockView {
     }
 
     pub(super) fn lead_for(&self, project: &str, cx: &App) -> Option<LeadView> {
-        self.leads
-            .read(cx)
-            .last()?
-            .iter()
-            .find(|l| l.project_path == project)
-            .cloned()
+        super::lead_for(&self.leads, project, cx)
     }
 
     pub(super) fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
-        let mut list: Vec<WorkstreamView> = self
-            .services
-            .workstreams
-            .read(cx)
-            .last()
-            .map(|l| {
-                l.iter()
-                    .filter(|w| {
-                        w.item.project_path == project && w.item.status == WorkstreamStatus::Active
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        list.sort_by(|a, b| b.item.updated_at.total_cmp(&a.item.updated_at));
-        list
+        self.services.project_workstreams(project, cx)
     }
 
     pub(crate) fn lead_main_view(&self, ws: &str) -> Option<AnyView> {

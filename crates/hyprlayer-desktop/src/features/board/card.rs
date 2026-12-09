@@ -41,7 +41,7 @@ use crate::format::{compact_count, now_ms};
 use crate::navigation::Navigation;
 use crate::query::{fetch, Query};
 
-type PlanProgress = (u64, Option<(usize, usize)>);
+type PlanProgress = (u64, usize, Option<(usize, usize)>);
 
 /// What the cards read beyond the lists the shell holds, and which folds are open.
 #[derive(Default)]
@@ -75,9 +75,9 @@ impl Cards {
     }
 
     fn cached_progress(&self, path: &str, mtime_ms: f64, content: &str) -> Option<(usize, usize)> {
-        let mtime = mtime_ms.to_bits();
-        if let Some(&(cached_mtime, cached)) = self.plan_progress.borrow().get(path) {
-            if cached_mtime == mtime {
+        let key = (mtime_ms.to_bits(), content.len());
+        if let Some(&(cached_mtime, cached_len, cached)) = self.plan_progress.borrow().get(path) {
+            if (cached_mtime, cached_len) == key {
                 return cached;
             }
         }
@@ -86,7 +86,7 @@ impl Cards {
         let parsed = progress(content, path);
         self.plan_progress
             .borrow_mut()
-            .insert(path.to_string(), (mtime, parsed));
+            .insert(path.to_string(), (key.0, key.1, parsed));
         parsed
     }
 
@@ -244,6 +244,15 @@ pub struct Ask {
     pub since: Option<f64>,
 }
 
+struct CardState<'a> {
+    workstream: &'a WorkstreamView,
+    column: Column,
+    live: Option<&'a Live>,
+    ask: Option<&'a Ask>,
+    waiting: bool,
+    driven: bool,
+}
+
 impl BoardView {
     /// `useLeadAsk` against an already-computed project board slice.
     pub(super) fn lead_ask_in(
@@ -356,6 +365,14 @@ impl BoardView {
         } else {
             t.ink_dim.opacity(0.5)
         };
+        let state = CardState {
+            workstream: w,
+            column,
+            live,
+            ask,
+            waiting,
+            driven: frame.driving.contains(&id),
+        };
         let progress = self.card_progress(w, column, cx);
         let session_info = self.sessions_of(&id, cx);
         let body = div()
@@ -368,15 +385,7 @@ impl BoardView {
             .tab_index(0)
             .focus_visible(|s| s.bg(t.panel_2))
             .on_click(self.on_open_card(id.clone(), cx))
-            .child(self.card_title(
-                w,
-                column,
-                live,
-                waiting,
-                frame.driving.contains(&id),
-                &t,
-                cx,
-            ))
+            .child(self.card_title(&state, &t, cx))
             .child(card_place(placed, session_info.clone(), cx))
             .children(Self::card_line(live, ask, waiting).map(|line| {
                 div()
@@ -399,7 +408,7 @@ impl BoardView {
                             .bg(t.accent),
                     )
             }))
-            .child(self.card_foot(w, column, live, ask, waiting, progress, session_info, cx));
+            .child(self.card_foot(&state, progress, session_info, cx));
         let card = tracked(
             key.clone(),
             div()
@@ -462,19 +471,10 @@ impl BoardView {
             .map(|g| format!("goal {}/{}", g.iteration, g.max_iterations))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn card_title(
-        &self,
-        w: &WorkstreamView,
-        column: Column,
-        live: Option<&Live>,
-        waiting: bool,
-        driven: bool,
-        t: &Tokens,
-        cx: &App,
-    ) -> AnyElement {
+    fn card_title(&self, state: &CardState<'_>, t: &Tokens, cx: &App) -> AnyElement {
+        let w = state.workstream;
         let id = &w.item.id;
-        let live = live.filter(|_| !waiting);
+        let live = state.live.filter(|_| !state.waiting);
         let mark = if self.props.archiving.contains(id) {
             Some(Navigation::archiving_mark(
                 format!("card-archiving:{id}"),
@@ -488,12 +488,12 @@ impl BoardView {
                 live.activity.running(),
             ))
         } else {
-            (column != Column::Planning).then(|| {
+            (state.column != Column::Planning).then(|| {
                 div()
                     .flex_none()
                     .size(zpx(7.0))
                     .rounded_full()
-                    .bg(column.dot(*t))
+                    .bg(state.column.dot(*t))
                     .into_any_element()
             })
         };
@@ -502,7 +502,7 @@ impl BoardView {
             .items_center()
             .gap(zpx(8.0))
             .children(mark)
-            .when(driven, |el| {
+            .when(state.driven, |el| {
                 el.child(
                     div()
                         .flex_none()
@@ -551,18 +551,20 @@ impl BoardView {
             .cached_progress(&path, doc.mtime_ms, &doc.content)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn card_foot(
         &self,
-        w: &WorkstreamView,
-        column: Column,
-        live: Option<&Live>,
-        ask: Option<&Ask>,
-        waiting: bool,
+        state: &CardState<'_>,
         progress: Option<(usize, usize)>,
         session_info: Option<(Harness, Option<String>)>,
         cx: &App,
     ) -> AnyElement {
+        let (w, column, live, ask, waiting) = (
+            state.workstream,
+            state.column,
+            state.live,
+            state.ask,
+            state.waiting,
+        );
         let t = tokens(cx);
         let id = &w.item.id;
         let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
@@ -887,5 +889,10 @@ mod tests {
         assert_eq!(cards.cached_progress("p.md", 2000.0, plan2), Some((2, 2)));
         assert_eq!(cards.cached_progress("p.md", 2000.0, plan2), Some((2, 2)));
         assert_eq!(cards.plan_parses.get(), 2);
+
+        // Same mtime with a different file length must invalidate the cache.
+        let plan3 = "# P\n\n## Phase 1: a\n\n- [x] one\n- [x] two\n- [ ] three\n";
+        assert_eq!(cards.cached_progress("p.md", 2000.0, plan3), Some((2, 3)));
+        assert_eq!(cards.plan_parses.get(), 3);
     }
 }

@@ -841,10 +841,7 @@ impl Navigation {
     }
 
     pub fn lead_for(&self, project: &str, cx: &App) -> Option<LeadView> {
-        self.leads
-            .read(cx)
-            .last()
-            .and_then(|l| l.iter().find(|l| l.project_path == project).cloned())
+        crate::features::lead::lead_for(&self.leads, project, cx)
     }
 
     pub fn lead_for_session(&self, session_id: &str, cx: &App) -> Option<LeadView> {
