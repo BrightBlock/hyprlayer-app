@@ -704,14 +704,14 @@ impl SessionModel {
         (store::is_working(&entry.view) || recent).then(|| entry.workstream_id.clone())
     }
 
-    fn step(
+    fn apply_step(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
-    ) {
+    ) -> bool {
         let effects = {
             let Some(entry) = self.entry.as_mut() else {
-                return;
+                return false;
             };
             let ctx = Ctx {
                 now: now_ms(),
@@ -721,6 +721,10 @@ impl SessionModel {
             f(entry, &ctx)
         };
         self.run(effects, cx);
+        true
+    }
+
+    fn finish_step(&mut self, cx: &mut Context<Self>) {
         if self
             .entry
             .as_ref()
@@ -732,6 +736,16 @@ impl SessionModel {
         self.keep_unsent(cx);
         self.watch_auth(cx);
         cx.notify();
+    }
+
+    fn step(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
+    ) {
+        if self.apply_step(cx, f) {
+            self.finish_step(cx);
+        }
     }
 
     fn sent(
@@ -998,32 +1012,51 @@ impl SessionModel {
     }
 
     /// Handles `first`, then drains consecutive queued `Frame`s up to `FRAME_BATCH` while the
-    /// lifecycle edge holds. A peeked non-frame message is returned for the next update.
+    /// lifecycle edge holds, settling acks, unsent persistence and notifications once for the
+    /// batch. A peeked non-frame message is returned for the next update.
     fn drain_batch(
         &mut self,
         first: Msg,
         rx: &mut UnboundedReceiver<Msg>,
         cx: &mut Context<Self>,
     ) -> Option<Msg> {
-        let is_frame = matches!(first, Msg::Frame(..));
-        let before = self.phase_key();
-        self.handle(first, cx);
-        if !is_frame || self.phase_key() != before {
+        let Msg::Frame(epoch, frame) = first else {
+            self.handle(first, cx);
             return None;
-        }
-        for _ in 1..FRAME_BATCH {
-            let Ok(next) = rx.try_recv() else {
-                return None;
-            };
-            if !matches!(next, Msg::Frame(..)) {
-                return Some(next);
+        };
+        let before = self.phase_key();
+        let mut applied = self.apply_frame(epoch, frame, cx);
+        let mut next_non_frame = None;
+        if self.phase_key() == before {
+            for _ in 1..FRAME_BATCH {
+                let Ok(next) = rx.try_recv() else {
+                    break;
+                };
+                match next {
+                    Msg::Frame(epoch, frame) => {
+                        applied |= self.apply_frame(epoch, frame, cx);
+                        if self.phase_key() != before {
+                            break;
+                        }
+                    }
+                    other => {
+                        next_non_frame = Some(other);
+                        break;
+                    }
+                }
             }
-            self.handle(next, cx);
-            if self.phase_key() != before {
-                return None;
-            }
         }
-        None
+        if applied {
+            self.finish_step(cx);
+        }
+        next_non_frame
+    }
+
+    fn apply_frame(&mut self, epoch: u64, frame: SessionFrame, cx: &mut Context<Self>) -> bool {
+        if epoch != self.epoch {
+            return false;
+        }
+        self.apply_step(cx, |e, ctx| store::dispatch(e, frame, ctx))
     }
 
     fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
