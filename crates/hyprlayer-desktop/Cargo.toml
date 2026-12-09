@@ -2,7 +2,7 @@
 name = "hyprlayer-desktop"
 description = "The Hyprlayer GPUI desktop client"
 # Its own line while Tauri still ships: an RC never moves the Tauri app's version.
-version = "0.10.0-rc.1"
+version = "0.10.0-rc.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

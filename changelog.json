@@ -1,6 +1,19 @@
 {
   "versions": [
     {
+      "version": "0.10.0-rc.2",
+      "date": "2026-12-09",
+      "summary": "Reorganized settings, Project settings and Lead Engineer options, plus archive-on-merge and sidebar fixes.",
+      "notes": [
+        "Settings are regrouped with shorter help text and clearer names. There are new pages for Lead Engineer, CLI agents, About and Storage. Settings that did nothing were removed, including Developer tools.",
+        "Project settings now shows one section at a time, opens on Scripts, and has a Lead Engineer section. Open file reports a missing rules file.",
+        "Agent access now defaults to Full.",
+        "Goals an agent starts use your limits from Settings > Goals for any limit the agent leaves out. Limits the agent names still win.",
+        "Archive on merge now works: a workstream is archived when its PR merges. A failed archive is tried again on the next PR read.",
+        "Fixed project headers disappearing from the sidebar when a project has many workstreams, and script output staying blank until something redrew the window."
+      ]
+    },
+    {
       "version": "0.10.0-rc.1",
       "date": "2026-12-08",
       "summary": "Hyprlayer rebuilt as a native app.",
