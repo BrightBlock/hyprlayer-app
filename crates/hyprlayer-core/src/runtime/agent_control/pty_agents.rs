@@ -24,6 +24,7 @@ use crate::terminal::{PtySession, RingReader};
 
 pub(crate) const CLAUDE_ENGINE: &str = "claude-code";
 pub(crate) const ANTIGRAVITY_ENGINE: &str = "antigravity";
+pub const LAST_REPLY_BYTES: usize = 4 * 1024;
 const ACTIVITY_THROTTLE: Duration = Duration::from_millis(500);
 const SETTLE_QUIET: Duration = Duration::from_secs(2);
 const SETTLE_GIVE_UP: Duration = Duration::from_secs(30);
@@ -1149,8 +1150,8 @@ fn fold(
         },
         "Stop" => {
             agent.state = PtyAgentState::Idle;
-            if signal.last_assistant_message.is_some() {
-                agent.last_reply = signal.last_assistant_message.clone();
+            if let Some(reply) = &signal.last_assistant_message {
+                agent.last_reply = Some(truncate_last_reply(reply, LAST_REPLY_BYTES));
             }
         }
         "Interrupt" => agent.state = PtyAgentState::Idle,
@@ -1247,6 +1248,51 @@ fn reply_len(b: &[u8]) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+/// Truncates a reply to at most `max_bytes`, cutting at a line boundary (or a word boundary
+/// when no newline lies in the trailing half) and appending `\n…(truncated, N bytes total)`.
+pub fn truncate_last_reply(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let total = text.len();
+    let marker = format!("\n…(truncated, {total} bytes total)");
+    let Some(budget) = max_bytes.checked_sub(marker.len()).filter(|&b| b > 0) else {
+        let cut = floor_char_boundary(text, max_bytes);
+        return text[..cut].to_string();
+    };
+    let limit = floor_char_boundary(text, budget);
+    let prefix = &text[..limit];
+    let min_boundary = budget / 2;
+    let next_byte = text.as_bytes().get(limit).copied();
+    let next_char = text[limit..].chars().next();
+
+    let cut = if next_byte == Some(b'\n') {
+        prefix.trim_end_matches('\r')
+    } else if let Some(nl) = prefix
+        .rfind('\n')
+        .filter(|&i| i >= min_boundary && !prefix[..i].trim().is_empty())
+    {
+        prefix[..nl].trim_end_matches('\r')
+    } else if next_char.is_some_and(char::is_whitespace) {
+        prefix.trim_end()
+    } else if let Some(ws) = prefix
+        .rfind(char::is_whitespace)
+        .filter(|&i| i >= min_boundary && !prefix[..i].trim().is_empty())
+    {
+        prefix[..ws].trim_end()
+    } else {
+        prefix
+    };
+    format!("{cut}{marker}")
+}
+
+fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
+    (0..=max_bytes.min(s.len()))
+        .rev()
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(0)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1423,5 +1469,60 @@ mod tests {
         );
         assert_eq!(agy.state, PtyAgentState::AwaitingPermission);
         assert!(asks.is_empty(), "stale AskUserQuestion must be cleared");
+    }
+
+    #[test]
+    fn truncate_last_reply_cuts_cleanly_at_line_or_word_boundary_and_stays_bounded() {
+        assert_eq!(truncate_last_reply("short reply", 64), "short reply");
+
+        // Multi-line text cuts at a line boundary and appends the byte-count marker.
+        let lines = (0..120)
+            .map(|i| format!("line {i:03}: the quick brown fox jumps over the lazy dog"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cut = truncate_last_reply(&lines, LAST_REPLY_BYTES);
+        assert!(cut.len() <= LAST_REPLY_BYTES, "len={}", cut.len());
+        let expected_marker = format!("\n…(truncated, {} bytes total)", lines.len());
+        let body = cut
+            .strip_suffix(&expected_marker)
+            .expect("truncation marker");
+        assert!(lines.starts_with(body));
+        assert_eq!(
+            lines.as_bytes()[body.len()],
+            b'\n',
+            "must cut at a line boundary"
+        );
+        // Idempotent when passed through again.
+        assert_eq!(truncate_last_reply(&cut, LAST_REPLY_BYTES), cut);
+
+        // Single long line with no newline falls back to a word boundary.
+        let prose = "unblock the signal mask with sigprocmask ".repeat(200);
+        let cut = truncate_last_reply(&prose, LAST_REPLY_BYTES);
+        assert!(cut.len() <= LAST_REPLY_BYTES);
+        let expected_marker = format!("\n…(truncated, {} bytes total)", prose.len());
+        let body = cut.strip_suffix(&expected_marker).expect("marker");
+        assert!(prose.starts_with(body));
+        assert!(
+            prose[body.len()..].starts_with(char::is_whitespace),
+            "must cut at a word boundary, ended at: {:?}",
+            &body[body.len().saturating_sub(20)..]
+        );
+
+        // Short header followed by one huge paragraph falls back to a word boundary rather than
+        // throwing away the entire paragraph.
+        let headed = format!("# Summary\n{}", "word ".repeat(1500));
+        let cut = truncate_last_reply(&headed, LAST_REPLY_BYTES);
+        assert!(cut.len() <= LAST_REPLY_BYTES);
+        assert!(
+            cut.len() > LAST_REPLY_BYTES / 2,
+            "kept paragraph body: {}",
+            cut.len()
+        );
+
+        // Solid multi-byte UTF-8 blob with no whitespace cuts cleanly on a char boundary.
+        let blob = "é".repeat(3000);
+        let cut = truncate_last_reply(&blob, LAST_REPLY_BYTES);
+        assert!(cut.len() <= LAST_REPLY_BYTES);
+        assert!(cut.ends_with(&format!("\n…(truncated, {} bytes total)", blob.len())));
     }
 }

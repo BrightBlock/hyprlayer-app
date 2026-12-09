@@ -10,7 +10,7 @@ use std::time::Duration;
 use hyprlayer_models::{AgentSignal, PtyAgentState};
 use regex::Regex;
 
-use super::pty_agents::ANTIGRAVITY_ENGINE;
+use super::pty_agents::{truncate_last_reply, ANTIGRAVITY_ENGINE, LAST_REPLY_BYTES};
 use super::pty_controls::NumberedPrompt;
 use crate::runtime::terminals::capture_antigravity;
 use crate::runtime::HyprlayerRuntime;
@@ -238,12 +238,94 @@ pub fn brain_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
         .join("transcript.jsonl")
 }
 
-/// Reads the latest assistant reply after the last user input from an Antigravity `transcript.jsonl`.
-/// Falls back to the matching line in `transcript_full.jsonl` when `content` was truncated.
+struct ChunkedReader {
+    paths: std::vec::IntoIter<PathBuf>,
+    current: Option<std::fs::File>,
+}
+
+impl ChunkedReader {
+    fn open_dir(dir: &Path) -> Option<Self> {
+        let mut chunks: Vec<PathBuf> = std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            })
+            .collect();
+        if chunks.is_empty() {
+            return None;
+        }
+        chunks.sort_by(|a, b| chunk_sort_key(a).cmp(&chunk_sort_key(b)));
+        Some(Self {
+            paths: chunks.into_iter(),
+            current: None,
+        })
+    }
+}
+
+fn chunk_sort_key(path: &Path) -> (bool, Option<u64>, String) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let num = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.parse::<u64>().ok());
+    (num.is_none(), num, name)
+}
+
+impl std::io::Read for ChunkedReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if let Some(file) = self.current.as_mut() {
+                let n = file.read(buf)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                self.current = None;
+            }
+            let Some(next) = self.paths.next() else {
+                return Ok(0);
+            };
+            self.current = Some(std::fs::File::open(next)?);
+        }
+    }
+}
+
+fn open_jsonl_reader(path: &Path) -> Option<Box<dyn std::io::Read>> {
+    if path.is_dir() {
+        return ChunkedReader::open_dir(path).map(|r| Box::new(r) as Box<dyn std::io::Read>);
+    }
+    if let Ok(file) = std::fs::File::open(path) {
+        return Some(Box::new(file));
+    }
+    if path.file_name().and_then(|n| n.to_str()) == Some("transcript.jsonl") {
+        let chunks = path.parent()?.join("chunks").join("transcript");
+        return ChunkedReader::open_dir(&chunks).map(|r| Box::new(r) as Box<dyn std::io::Read>);
+    }
+    None
+}
+
+fn open_full_transcript_reader(compact_path: &Path) -> Option<Box<dyn std::io::Read>> {
+    let dir = compact_path.parent()?;
+    [
+        dir.join("chunks").join("transcript_full"),
+        dir.join("transcript_full"),
+        dir.join("transcript_full.jsonl"),
+    ]
+    .iter()
+    .find_map(|p| open_jsonl_reader(p))
+}
+
+/// Reads the latest assistant reply after the last user input from an Antigravity `transcript.jsonl`
+/// (or a directory of ordered `.jsonl` chunks). Falls back to the matching line in `transcript_full`
+/// (joined across chunk files if chunked) when `content` was truncated.
 pub fn last_reply_from_transcript(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+    let reader = open_jsonl_reader(path)?;
     let mut last: Option<(usize, String, bool)> = None;
-    for (idx, line) in std::io::BufReader::new(file)
+    for (idx, line) in std::io::BufReader::new(reader)
         .lines()
         .map_while(Result::ok)
         .enumerate()
@@ -275,17 +357,16 @@ pub fn last_reply_from_transcript(path: &Path) -> Option<String> {
     }
     let (idx, content, truncated) = last?;
     if truncated {
-        let full_path = path.with_file_name("transcript_full.jsonl");
-        if let Some(full) = full_transcript_content(&full_path, idx) {
+        if let Some(full) = full_transcript_content(path, idx) {
             return Some(full);
         }
     }
     Some(content)
 }
 
-fn full_transcript_content(path: &Path, line_index: usize) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let line = std::io::BufReader::new(file)
+fn full_transcript_content(compact_path: &Path, line_index: usize) -> Option<String> {
+    let reader = open_full_transcript_reader(compact_path)?;
+    let line = std::io::BufReader::new(reader)
         .lines()
         .nth(line_index)?
         .ok()?;
@@ -376,10 +457,13 @@ pub(crate) fn watch(
                     {
                         Some(sid) => {
                             let path = brain_transcript_path(&rt.environment.home_dir, sid);
-                            tokio::task::spawn_blocking(move || last_reply_from_transcript(&path))
-                                .await
-                                .ok()
-                                .flatten()
+                            tokio::task::spawn_blocking(move || {
+                                last_reply_from_transcript(&path)
+                                    .map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES))
+                            })
+                            .await
+                            .ok()
+                            .flatten()
                         }
                         None => None,
                     }
@@ -790,6 +874,49 @@ mod tests {
         assert_eq!(
             last_reply_from_transcript(&compact).as_deref(),
             Some("complete untruncated answer")
+        );
+    }
+
+    #[test]
+    fn last_reply_joins_transcript_full_chunks_even_when_a_line_splits_across_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let compact = dir.path().join("transcript.jsonl");
+        let compact_lines = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"write essay"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"start...","truncated_fields":["content"]}"#,
+        ];
+        std::fs::write(&compact, compact_lines.join("\n") + "\n").unwrap();
+
+        let full_text = format!("Opening — {} — Closing", "paragraph café ".repeat(40));
+        let full_line = serde_json::json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "content": full_text,
+        })
+        .to_string();
+        let raw_full = format!("{}\n{full_line}\n", compact_lines[0]);
+        let bytes = raw_full.as_bytes();
+
+        // Split right inside the second line — including mid-UTF-8 codepoint — across three chunks.
+        let split1 = compact_lines[0].len() + 45;
+        let split2 = bytes.iter().rposition(|&b| b == 0xc3).unwrap() + 1;
+        assert!(split2 > split1 && split2 < bytes.len());
+        let chunks_dir = dir.path().join("chunks").join("transcript_full");
+        std::fs::create_dir_all(&chunks_dir).unwrap();
+        std::fs::write(chunks_dir.join("00000000.jsonl"), &bytes[..split1]).unwrap();
+        std::fs::write(chunks_dir.join("00000001.jsonl"), &bytes[split1..split2]).unwrap();
+        std::fs::write(chunks_dir.join("00000002.jsonl"), &bytes[split2..]).unwrap();
+
+        // Compact transcript falls back to the ordered chunks and reconstructs the split line.
+        assert_eq!(
+            last_reply_from_transcript(&compact).as_deref(),
+            Some(full_text.as_str())
+        );
+        // Passing the chunk directory directly also works.
+        assert_eq!(
+            last_reply_from_transcript(&chunks_dir).as_deref(),
+            Some(full_text.as_str())
         );
     }
 

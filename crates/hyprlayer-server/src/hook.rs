@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
+use hyprlayer_core::runtime::agent_control::{truncate_last_reply, LAST_REPLY_BYTES};
 use hyprlayer_models::{AgentSignal, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope};
 use serde_json::Value;
 
@@ -17,7 +18,6 @@ const REPORT_BUDGET: Duration = Duration::from_millis(500);
 /// Leaves 30 s of claude's 120 s `WorktreeCreate` timeout for the local fallback.
 const CREATE_BUDGET: Duration = Duration::from_secs(90);
 const TOOL_TARGET_CHARS: usize = 80;
-const LAST_REPLY_BYTES: usize = 4 * 1024;
 const PROMPT_BYTES: usize = 2 * 1024;
 /// claude's answer that skips its "Switch model?" dialog.
 const ALLOW_SWITCH: &str =
@@ -274,7 +274,7 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
         tool_target,
         notification_type: text("notification_type"),
         last_assistant_message: text("last_assistant_message")
-            .map(|m| truncate(m, LAST_REPLY_BYTES)),
+            .map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES)),
         turn_id: text("turn_id"),
         prompt: text("prompt").map(|p| truncate(p, PROMPT_BYTES)),
         permission_mode: text("permission_mode"),
@@ -382,7 +382,7 @@ fn trim_antigravity(raw: &[u8], event: Option<String>) -> Option<AgentSignal> {
                         text("transcriptPath").as_deref(),
                         session_id.as_deref(),
                     )
-                    .map(|m| truncate(m, LAST_REPLY_BYTES));
+                    .map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES));
                     ("Stop".into(), None, reply)
                 }
             };
@@ -2240,5 +2240,53 @@ mod tests {
         .unwrap();
         assert_eq!(sig.event, "StopFailure");
         assert_eq!(sig.reason.as_deref(), Some("rate limit"));
+    }
+
+    #[test]
+    fn long_last_reply_truncates_at_clean_boundary_for_every_engine() {
+        let long_reply = (0..120)
+            .map(|i| format!("paragraph {i:03}: ringing a bell (clean line boundary)"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let expected_marker = format!("\n…(truncated, {} bytes total)", long_reply.len());
+
+        for engine in [HookEngine::Claude, HookEngine::Codex] {
+            let payload = serde_json::json!({
+                "hook_event_name": "Stop",
+                "session_id": "s1",
+                "last_assistant_message": long_reply,
+            });
+            let sig = trim(payload.to_string().as_bytes(), engine, Some("Stop".into())).unwrap();
+            let reply = sig.last_assistant_message.unwrap();
+            assert!(reply.len() <= LAST_REPLY_BYTES);
+            let body = reply.strip_suffix(&expected_marker).expect("marker");
+            assert_eq!(long_reply.as_bytes()[body.len()], b'\n');
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("transcript.jsonl");
+        let line = serde_json::json!({
+            "step_index": 0,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "content": long_reply,
+        })
+        .to_string();
+        std::fs::write(&transcript, format!("{line}\n")).unwrap();
+        let agy = serde_json::json!({
+            "conversationId": "c1",
+            "terminationReason": "NO_TOOL_CALL",
+            "transcriptPath": transcript,
+        });
+        let sig = trim(
+            agy.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("Stop".into()),
+        )
+        .unwrap();
+        let reply = sig.last_assistant_message.unwrap();
+        assert!(reply.len() <= LAST_REPLY_BYTES);
+        let body = reply.strip_suffix(&expected_marker).expect("marker");
+        assert_eq!(long_reply.as_bytes()[body.len()], b'\n');
     }
 }
