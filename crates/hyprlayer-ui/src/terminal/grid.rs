@@ -9,7 +9,9 @@ use gpui::{
 };
 
 use super::boxdraw;
-use super::snapshot::{line_text, Colors, CursorShape, Row, Run, Snapshot};
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+use super::snapshot::line_text;
+use super::snapshot::{Colors, CursorShape, Row, Run, Snapshot};
 use crate::fonts;
 
 /// Installed monospace families in preference order, should the embedded ones not register.
@@ -359,7 +361,6 @@ fn paint(
         }
     }
 
-    let painted: Vec<String> = s.lines.iter().map(|row| line_text(&row.runs)).collect();
     if let Some(link) = s.link {
         let cells = link.end.saturating_sub(link.start) + 1;
         let cell = cell_bounds(m, origin, link.start, link.row, cells);
@@ -469,7 +470,12 @@ fn paint(
             );
         }
     }
-    *log.borrow_mut() = painted;
+    #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+    {
+        *log.borrow_mut() = s.lines.iter().map(|row| line_text(&row.runs)).collect();
+    }
+    #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+    let _ = log;
 }
 
 #[cfg(test)]
