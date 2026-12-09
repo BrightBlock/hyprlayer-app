@@ -3269,7 +3269,7 @@ fn strip_text(it: &GoalIteration) -> String {
 /// `showGoalChecks`, on the shell.
 fn show_goal_checks(goal: &str, n: u32, cx: &mut App) {
     if let Some(nav) = cx
-        .try_global::<crate::navigation::Services>()
+        .try_global::<crate::navigation::ShellServices>()
         .map(|s| s.nav.clone())
     {
         let _ = nav.update(cx, |nav, cx| nav.show_goal_checks(goal, n, cx));

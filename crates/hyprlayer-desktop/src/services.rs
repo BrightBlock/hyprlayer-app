@@ -253,12 +253,7 @@ impl Services {
     ) where
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
-        let landed = self.land(call, cx);
-        cx.spawn(async move |this, cx| {
-            let result = landed.await;
-            let _ = this.update(cx, |this, cx| done(this, result, cx));
-        })
-        .detach();
+        call_on(&self.connection, &self.io, call, done, cx);
     }
 
     /// `call` for a `done` that must run even after the view that asked is gone.
@@ -270,7 +265,7 @@ impl Services {
     ) where
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
-        let landed = self.land(call, cx);
+        let landed = land_on(&self.connection, &self.io, call, cx);
         cx.spawn(async move |cx| {
             let result = landed.await;
             cx.update(|cx| done(result, cx));
@@ -288,31 +283,67 @@ impl Services {
     ) where
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
-        let landed = self.land(call, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let result = landed.await;
-            let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
-        })
-        .detach();
+        call_in_on(&self.connection, &self.io, call, done, window, cx);
     }
+}
 
-    fn land<T: Send + 'static, Fut>(
-        &self,
-        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
-        cx: &App,
-    ) -> impl Future<Output = Result<T, UiError>> + 'static
-    where
-        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
-    {
-        let client = self.connection.read(cx).client();
-        let landed = self.io.spawn(async move {
-            match client {
-                Some(client) => call(client).await.map_err(UiError::from),
-                None => Err(UiError::disconnected()),
-            }
-        });
-        async move { landed.await.unwrap_or_else(|_| Err(UiError::cancelled())) }
-    }
+/// Runs `call` on `io` with `connection`'s live client, then `done` on `V`, never inline.
+pub fn call_on<V: 'static, T: Send + 'static, Err, Fut>(
+    connection: &Entity<Connection>,
+    io: &Io,
+    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+    done: impl FnOnce(&mut V, Result<T, UiError>, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) where
+    Err: Into<UiError> + Send + 'static,
+    Fut: Future<Output = Result<T, Err>> + Send + 'static,
+{
+    let landed = land_on(connection, io, call, cx);
+    cx.spawn(async move |this, cx| {
+        let result = landed.await;
+        let _ = this.update(cx, |this, cx| done(this, result, cx));
+    })
+    .detach();
+}
+
+/// Window-aware counterpart to [`call_on`].
+pub fn call_in_on<V: 'static, T: Send + 'static, Err, Fut>(
+    connection: &Entity<Connection>,
+    io: &Io,
+    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+    done: impl FnOnce(&mut V, Result<T, UiError>, &mut Window, &mut Context<V>) + 'static,
+    window: &Window,
+    cx: &mut Context<V>,
+) where
+    Err: Into<UiError> + Send + 'static,
+    Fut: Future<Output = Result<T, Err>> + Send + 'static,
+{
+    let landed = land_on(connection, io, call, cx);
+    cx.spawn_in(window, async move |this, cx| {
+        let result = landed.await;
+        let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
+    })
+    .detach();
+}
+
+fn land_on<T: Send + 'static, Err, Fut>(
+    connection: &Entity<Connection>,
+    io: &Io,
+    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+    cx: &App,
+) -> impl Future<Output = Result<T, UiError>> + 'static
+where
+    Err: Into<UiError> + Send + 'static,
+    Fut: Future<Output = Result<T, Err>> + Send + 'static,
+{
+    let client = connection.read(cx).client();
+    let landed = io.spawn(async move {
+        match client {
+            Some(client) => call(client).await.map_err(Into::into),
+            None => Err(UiError::disconnected()),
+        }
+    });
+    async move { landed.await.unwrap_or_else(|_| Err(UiError::cancelled())) }
 }
 
 #[cfg(test)]

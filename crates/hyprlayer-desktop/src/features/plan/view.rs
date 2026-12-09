@@ -582,7 +582,11 @@ impl PlanView {
                         .find(|w| w.item.id == self.place.workstream)
                         .map(|w| w.item.project_path.clone())
                 });
-                if let Some(nav) = cx.global::<crate::navigation::Services>().nav.upgrade() {
+                if let Some(nav) = cx
+                    .global::<crate::navigation::ShellServices>()
+                    .nav
+                    .upgrade()
+                {
                     nav.update(cx, |n, cx| n.show_doc(id, from, window, cx));
                 }
             }

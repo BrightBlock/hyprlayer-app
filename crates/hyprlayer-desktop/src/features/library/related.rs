@@ -390,8 +390,7 @@ impl DocDetail {
         let (id, want) = (self.id.clone(), meta.id.clone());
         let candidates = vec![stem(&meta), meta.rel_path.clone(), meta.id.clone()];
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.resolve_related_docs(id, candidates).await },
             move |this, result, _, cx| {
                 match result {

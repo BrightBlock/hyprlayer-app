@@ -282,13 +282,13 @@ type Pill = (
 /// What a tab kind's view reaches the server and the shell through: `TabKind::open` runs while
 /// `Navigation` renders, so it can't read it.
 #[derive(Clone)]
-pub struct Services {
+pub struct ShellServices {
     pub nav: WeakEntity<Navigation>,
     pub connection: Entity<Connection>,
     pub io: Io,
 }
 
-impl Global for Services {}
+impl Global for ShellServices {}
 
 pub struct Navigation {
     pub connection: Entity<Connection>,
@@ -641,7 +641,7 @@ impl Navigation {
             ptys: ptys.clone(),
         });
         let nav = cx.weak_entity();
-        cx.set_global(Services {
+        cx.set_global(ShellServices {
             nav,
             connection: connection.clone(),
             io: io.clone(),
@@ -1535,18 +1535,7 @@ impl Navigation {
         T: Send + 'static,
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
-        let Some(client) = self.connection.read(cx).client() else {
-            done(self, Err(UiError::disconnected()), window, cx);
-            return;
-        };
-        let landed = self
-            .io
-            .spawn(async move { call(client).await.map_err(UiError::from) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = landed.await.unwrap_or_else(|_| Err(UiError::cancelled()));
-            let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
-        })
-        .detach();
+        self.services.call_in(call, done, window, cx);
     }
 
     /// What a feature's own entity reads and calls the server through.

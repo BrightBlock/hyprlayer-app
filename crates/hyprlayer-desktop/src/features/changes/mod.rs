@@ -74,7 +74,7 @@ use crate::format::doc_title;
 use crate::format::harness_label;
 use crate::list::changed_span;
 use crate::navigation::drawer::css;
-use crate::navigation::{Drawer, Navigation, Services};
+use crate::navigation::{Drawer, Navigation, ShellServices};
 use crate::query::{fetch, Fetch, Query};
 use crate::settings_store::Settings;
 use crate::state::{AsideView, AsideWidth};
@@ -242,7 +242,7 @@ fn release_commits(sessions: &Read<(), Vec<ActiveSession>>, cx: &mut App) {
 }
 
 pub struct ChangesPanel {
-    services: Services,
+    services: ShellServices,
     pub workstream: String,
     folder: bool,
     pane: Pane,
@@ -319,7 +319,7 @@ pub fn aside(
         .as_ref()
         .is_none_or(|c| c.read(cx).workstream != workstream)
     {
-        let services = cx.global::<Services>().clone();
+        let services = cx.global::<ShellServices>().clone();
         let folder = view.item.worktree_mode == WorktreeMode::Folder;
         let (ws, workstreams, sessions) = (
             workstream.to_string(),
@@ -787,7 +787,7 @@ pub fn ship(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigati
 
 /// The ready card's and the review header's Ship: `workstream`'s gate and its check.
 pub fn ship_for(workstream: &str, cx: &App) -> Option<(Entity<ChangesPanel>, ship::Gate)> {
-    let nav = cx.try_global::<Services>()?.nav.upgrade()?;
+    let nav = cx.try_global::<ShellServices>()?.nav.upgrade()?;
     let panel = nav.read(cx).changes.clone()?;
     let gate = panel
         .read(cx)
@@ -1078,7 +1078,7 @@ fn entry_key(e: &GitFileEntry) -> String {
 
 /// One read the panel re-renders on; its own notices decide when it is stale.
 fn read<K: Clone + Send + 'static, T: Send + 'static>(
-    services: &Services,
+    services: &ShellServices,
     key: K,
     fetch: Fetch<K, T>,
     subscriptions: &mut Vec<Subscription>,
@@ -1089,7 +1089,7 @@ fn read<K: Clone + Send + 'static, T: Send + 'static>(
 
 /// `read`, re-read on `topics`.
 fn read_on<K: Clone + Send + 'static, T: Send + 'static>(
-    services: &Services,
+    services: &ShellServices,
     key: K,
     topics: &'static [Topic],
     fetch: Fetch<K, T>,
@@ -1158,7 +1158,7 @@ fn git_button(
 impl ChangesPanel {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        services: Services,
+        services: ShellServices,
         workstream: String,
         folder: bool,
         workstreams: Read<(), Vec<WorkstreamView>>,
@@ -1440,8 +1440,7 @@ impl ChangesPanel {
         cx.notify();
         let ws = self.workstream.clone();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| call(c, ws),
             move |this, result, _, cx| {
                 let ok = result.is_ok();
@@ -1983,8 +1982,7 @@ impl ChangesPanel {
         }
         let ws = self.workstream.clone();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move {
                 if stage {
                     c.worktree_stage(ws, paths).await
@@ -2083,8 +2081,7 @@ impl ChangesPanel {
         cx.notify();
         let ws = self.workstream.clone();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.worktree_discard(ws, vec![path]).await },
             |this, result, window, cx| {
                 this.discarding = false;
@@ -4495,7 +4492,7 @@ mod tests {
         let (_, vcx) = cx.add_window_view(|_, _| EmptyRoot);
         let panel = vcx.update(|_, cx| {
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let services = Services {
+            let services = ShellServices {
                 nav: WeakEntity::new_invalid(),
                 connection: connection.clone(),
                 io: io.clone(),

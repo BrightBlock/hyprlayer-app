@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use super::list::field;
 use crate::error::UiError;
 use crate::features::files::rpc;
-use crate::navigation::{Navigation, Services};
+use crate::navigation::{Navigation, ShellServices};
 
 /// What the form holds once its inputs are read.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,7 +104,7 @@ enum Phase {
 
 pub struct CreateDoc {
     nav: WeakEntity<Navigation>,
-    services: Services,
+    services: ShellServices,
     title: Entity<InputState>,
     ticket: Entity<InputState>,
     tags: Entity<InputState>,
@@ -162,7 +162,7 @@ impl CreateDoc {
         let projects = git.into_iter().map(|p| (p.path, p.mapped_name)).collect();
         Self {
             nav,
-            services: cx.global::<Services>().clone(),
+            services: cx.global::<ShellServices>().clone(),
             title,
             ticket,
             tags,
@@ -203,8 +203,7 @@ impl CreateDoc {
         self.phase = Phase::Creating;
         cx.notify();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.create_doc(req).await },
             |this, result, window, cx| {
                 match result {

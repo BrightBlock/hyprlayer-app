@@ -198,3 +198,41 @@ pub fn paste(t: &Terminal, text: &str) -> Vec<u8> {
         text.into_bytes()
     }
 }
+
+/// Whether `Keyboard.ts`'s `evaluateKeyboardEvent` turns the key into input, so the app's
+/// keymap never sees it.
+pub fn xterm_takes(k: &Keystroke) -> bool {
+    let (m, key) = (&k.modifiers, k.key.as_str());
+    if m.platform {
+        return false;
+    }
+    let named = matches!(
+        key,
+        "escape"
+            | "tab"
+            | "enter"
+            | "backspace"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "insert"
+            | "delete"
+    ) || key
+        .strip_prefix('f')
+        .is_some_and(|n| n.parse::<u8>().is_ok());
+    let control = m.control
+        && !m.shift
+        && !m.alt
+        && (matches!(
+            key,
+            "space" | "3" | "4" | "5" | "6" | "7" | "8" | "[" | "\\" | "]"
+        ) || (key.len() == 1 && key.as_bytes()[0].is_ascii_lowercase()));
+    // Option composes text on macOS; elsewhere Alt sends ESC and the key.
+    let alt = m.alt && !cfg!(target_os = "macos");
+    named || control || alt
+}

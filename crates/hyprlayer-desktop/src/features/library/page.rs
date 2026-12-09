@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use crate::events::Topic;
 use crate::features::files::editor::TextEditor;
 use crate::features::files::Save;
-use crate::navigation::{Drawer, Navigation, Services};
+use crate::navigation::{Drawer, Navigation, ShellServices};
 use crate::query::{fetch, Query};
 
 use super::detail::{DetailEvent, DocDetail};
@@ -183,7 +183,7 @@ pub(super) fn query<K: Clone + Send + 'static, T: Send + 'static, V: 'static>(
     read: crate::query::Fetch<K, T>,
     cx: &mut Context<V>,
 ) -> Entity<Query<K, T>> {
-    let services = cx.global::<Services>().clone();
+    let services = cx.global::<ShellServices>().clone();
     let entity = cx.new(|cx| Query::new(key, topics, read, services.connection, services.io, cx));
     cx.observe(&entity, |_, _, cx| cx.notify()).detach();
     entity

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::editor::{self, Base, Source, TextEditor};
 use crate::error::UiError;
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 use crate::query::Fetched;
 use crate::tabs::kinds::{TabKind, TabPlace};
 
@@ -95,7 +95,7 @@ pub struct Kind;
 
 impl TabKind for Kind {
     fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
-        let services = cx.global::<Services>().clone();
+        let services = cx.global::<ShellServices>().clone();
         let source = Rc::new(WorktreeFile {
             workstream: place.workstream.clone(),
             path: place.spec.key.clone().unwrap_or_default(),

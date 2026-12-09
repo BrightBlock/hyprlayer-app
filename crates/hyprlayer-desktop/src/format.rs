@@ -191,6 +191,16 @@ pub fn harness_label(harness: Option<Harness>) -> &'static str {
     }
 }
 
+/// Maps a harness/provider key (`"codex"`, `"opencode"`, `"ollama"`, default Claude) to its brand mark.
+pub fn harness_brand(key: &str) -> hyprlayer_ui::brand::Brand {
+    match key {
+        "codex" => hyprlayer_ui::brand::Brand::OpenAi,
+        "opencode" => hyprlayer_ui::brand::Brand::OpenCode,
+        "ollama" => hyprlayer_ui::brand::Brand::Ollama,
+        _ => hyprlayer_ui::brand::Brand::Claude,
+    }
+}
+
 pub fn stage_label(stage: hyprlayer_core::Stage) -> &'static str {
     match stage {
         hyprlayer_core::Stage::Research => "Research",
