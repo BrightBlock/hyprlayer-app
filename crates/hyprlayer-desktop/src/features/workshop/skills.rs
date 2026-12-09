@@ -1705,41 +1705,65 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| EmptyRoot);
         let (lib, host) = cx.update(|window, cx| {
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let services = Services {
-                connection: connection.clone(),
-                io: io.clone(),
-                workstreams: cx.new(|cx| {
-                    Query::new(
-                        (),
-                        &[],
-                        fetch(|c: Arc<RpcClient>, ()| async move {
-                            c.list_workstreams(String::new(), false).await
-                        }),
-                        connection.clone(),
-                        io.clone(),
-                        cx,
-                    )
-                }),
-                sessions: cx.new(|cx| {
-                    Query::new(
-                        (),
-                        &[],
-                        fetch(
-                            |c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await },
-                        ),
-                        connection.clone(),
-                        io.clone(),
-                        cx,
-                    )
-                }),
-                settings: cx.new(|cx| {
-                    crate::features::settings::store::Settings::new(
-                        connection.clone(),
-                        io.clone(),
-                        cx,
-                    )
-                }),
-            };
+            let bootstrap = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let workstreams = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move {
+                        c.list_workstreams(String::new(), false).await
+                    }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let sessions = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let ptys = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let settings = cx.new(|cx| {
+                crate::features::settings::store::Settings::new(
+                    bootstrap.clone(),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let services = Services::new(
+                connection.clone(),
+                io.clone(),
+                bootstrap,
+                workstreams,
+                sessions,
+                ptys,
+                settings,
+            );
             let toast = cx.new(|_| Toast::default());
             let scope = Scope {
                 project: None,

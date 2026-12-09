@@ -312,7 +312,7 @@ impl Navigation {
             self.route == Route::Library,
             self.route.project_path().is_some(),
         );
-        let multiplexed = (self.settings.read(cx).last()).is_some_and(|s| s.multiplexer.enabled);
+        let multiplexed = self.app_settings(cx).is_some_and(|s| s.multiplexer.enabled);
         let (home, home_title) = match multiplexed {
             true => (
                 Key::Multiplexer,
@@ -367,8 +367,7 @@ impl Navigation {
                             } else {
                                 n.state.sidebar_collapsed = false;
                                 n.save();
-                                let first =
-                                    n.projects.read(cx).last().and_then(|p| p.first().cloned());
+                                let first = n.projects(cx).and_then(|p| p.first().cloned());
                                 if let Some(p) = first {
                                     n.go(Route::project(&p.path), cx);
                                     // Compact, the panel is a drawer, so the button opens that.
@@ -415,7 +414,7 @@ impl Navigation {
     pub(crate) fn render_panel(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let nav = cx.entity();
-        let projects = self.projects.read(cx).last().cloned();
+        let projects = self.projects(cx).map(<[_]>::to_vec);
         let all = self
             .workstreams
             .read(cx)
@@ -1418,18 +1417,30 @@ mod tests {
                 cx.new(|cx| crate::update::Updates::new(cfg, &paths, memory, io, cx))
             };
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let projects = cx.new(|cx| {
+            let bootstrap = cx.new(|cx| {
                 let mut q = Query::new(
                     (),
                     &[Topic::Bootstrap],
-                    fetch(|c: Arc<RpcClient>, ()| async move {
-                        c.get_bootstrap().await.map(|b| b.projects)
-                    }),
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
                     connection.clone(),
                     io.clone(),
                     cx,
                 );
-                q.seed(projects_data, cx);
+                q.seed(
+                    hyprlayer_core::runtime::projects::BootstrapResult {
+                        config: hyprlayer_core::runtime::projects::ConfigSummary::Ready {
+                            path: "/tmp/config.json".into(),
+                            user: "tester".into(),
+                            backend_kind: "git".into(),
+                            configured: true,
+                        },
+                        projects: projects_data,
+                        binaries: Vec::new(),
+                        settings: hyprlayer_core::settings::AppSettings::default(),
+                        default_repos_root: "/tmp".into(),
+                    },
+                    cx,
+                );
                 q
             });
             let workstreams = cx.new(|cx| {
@@ -1456,27 +1467,37 @@ mod tests {
                 q.seed(Vec::new(), cx);
                 q
             });
-            let settings = cx.new(|cx| {
-                crate::features::settings::store::Settings::new(connection.clone(), io.clone(), cx)
+            let ptys = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::PtyAgents],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(Vec::new(), cx);
+                q
             });
-            let services = Services {
-                connection: connection.clone(),
-                io: io.clone(),
-                workstreams: workstreams.clone(),
-                sessions: sessions.clone(),
-                settings,
-            };
-            let nav = cx.new(|cx| {
-                Navigation::new(
-                    services,
-                    projects,
-                    workstreams,
-                    sessions,
-                    store,
-                    updates,
+            let settings = cx.new(|cx| {
+                crate::features::settings::store::Settings::new(
+                    bootstrap.clone(),
+                    connection.clone(),
+                    io.clone(),
                     cx,
                 )
             });
+            let services = Services::new(
+                connection.clone(),
+                io.clone(),
+                bootstrap,
+                workstreams.clone(),
+                sessions.clone(),
+                ptys,
+                settings,
+            );
+            let nav =
+                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
             let host = cx.new(|_| ProjectsHost(nav.clone()));
             (nav, host)
         });

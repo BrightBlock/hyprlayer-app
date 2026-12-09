@@ -401,7 +401,6 @@ impl Navigation {
         }
         self.tabs(id);
         self.follow_written(id, cx);
-        self.follow_pty_agents(id, cx);
         self.follow_merge(id, window, cx);
         crate::features::changes::follow_plan(self, cx);
         let body = match crate::features::review::workspace(self, id, window, cx) {

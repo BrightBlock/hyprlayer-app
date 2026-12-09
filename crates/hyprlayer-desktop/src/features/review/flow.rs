@@ -255,12 +255,7 @@ pub fn sessions_query<V: 'static>(
     workstream: &str,
     cx: &mut Context<V>,
 ) -> SessionsQuery {
-    services.query(
-        workstream.to_string(),
-        &[Topic::ActiveSessions],
-        fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await }),
-        cx,
-    )
+    services.workstream_sessions(workstream, cx)
 }
 
 /// `useWorkstreamPr`: re-read on any PR status change for the workstream (`invalidateWorkstreamPr`)
@@ -391,21 +386,6 @@ pub fn open_session(place: &TabPlace, session: &str, title: &str, cx: &mut App) 
 pub fn open_plan_session(place: &TabPlace, session: &str, title: &str, plan: &str, cx: &mut App) {
     let spec = TabSpec::keyed(SESSION, session, title).with_doc(plan, "plan");
     kinds::request(place, Change::Open(spec), cx);
-}
-
-/// `None` until the implement tab's model has its entry.
-fn try_send(implement: &str, text: &str, prompt: &str, cx: &mut App) -> Option<u64> {
-    let model = live::get(implement, cx).filter(|m| m.read(cx).entry().is_some())?;
-    model.update(cx, |m, cx| {
-        m.send_tracked(text.to_string(), Some(prompt.to_string()), cx)
-    })
-}
-
-/// A closed tab dropped the send.
-fn ack(implement: &str, ticket: u64, cx: &mut App) -> Ack {
-    live::get(implement, cx).map_or(Ack::Dropped, |model| {
-        model.update(cx, |m, _| m.take_ack(ticket))
-    })
 }
 
 fn sent_step(busy: Busy) -> ValidateStep {
@@ -1009,37 +989,45 @@ impl ValidateFlow {
             Busy::Agent | Busy::Inline => "Validation didn't start",
         };
         let landing = self.landing(cx);
+        let timeout = SEND_TICK * SEND_TICKS;
         // On the app, not the flow, so a plan tab closed meanwhile still lands the send.
         cx.spawn(async move |_, cx| {
             // Only the wait for the model counts down: a resume and a send always settle.
-            let (mut ticket, mut ticks) = (None, 0);
-            let failed = loop {
-                let ack = cx.update(|cx| match ticket {
-                    None => try_send(&landing.implement, &text, prompt, cx).map(|t| {
-                        ticket = Some(t);
-                        Ack::Pending
-                    }),
-                    Some(t) => Some(ack(&landing.implement, t, cx)),
-                });
-                match ack {
-                    Some(Ack::Sent | Ack::Queued) => {
-                        let step = sent_step(busy);
-                        return cx.update(|cx| landing.end(Some(step), None, cx));
-                    }
-                    Some(Ack::Failed(e)) => break e,
-                    Some(Ack::Pending) => {}
-                    None if ticks < SEND_TICKS => ticks += 1,
-                    Some(Ack::Dropped) | None => {
-                        break UiError {
-                            code: "dropped".into(),
-                            message: DROPPED.into(),
-                            remedy: None,
-                        }
-                    }
-                }
-                cx.background_executor().timer(SEND_TICK).await;
+            let Some(model) = live::wait_ready(&landing.implement, timeout, cx).await else {
+                let dropped = UiError {
+                    code: "dropped".into(),
+                    message: DROPPED.into(),
+                    remedy: None,
+                };
+                return cx.update(|cx| landing.end(None, Some((title, dropped)), cx));
             };
-            cx.update(|cx| landing.end(None, Some((title, failed)), cx));
+            let Some(ticket) = cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.send_tracked(text, Some(prompt.to_string()), cx)
+                })
+            }) else {
+                let dropped = UiError {
+                    code: "dropped".into(),
+                    message: DROPPED.into(),
+                    remedy: None,
+                };
+                return cx.update(|cx| landing.end(None, Some((title, dropped)), cx));
+            };
+            match live::wait_ack(model, ticket, cx).await {
+                Ack::Sent | Ack::Queued => {
+                    let step = sent_step(busy);
+                    cx.update(|cx| landing.end(Some(step), None, cx));
+                }
+                Ack::Failed(e) => cx.update(|cx| landing.end(None, Some((title, e)), cx)),
+                Ack::Dropped | Ack::Pending => {
+                    let dropped = UiError {
+                        code: "dropped".into(),
+                        message: DROPPED.into(),
+                        remedy: None,
+                    };
+                    cx.update(|cx| landing.end(None, Some((title, dropped)), cx));
+                }
+            }
         })
         .detach();
     }

@@ -46,7 +46,7 @@ impl Navigation {
         let t = tokens(cx);
         let open = self.project_picker;
         let rem = window.rem_size();
-        let projects = self.projects.read(cx).last().cloned().unwrap_or_default();
+        let projects = self.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
         let rows = projects.into_iter().map(|p| {
             let current = p.path == project;
             let key: SharedString = format!("project-picker:{}", p.path).into();

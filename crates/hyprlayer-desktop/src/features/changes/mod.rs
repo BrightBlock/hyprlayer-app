@@ -1199,16 +1199,30 @@ impl ChangesPanel {
         });
         // `useWorkstreamSessions`: the gate's newest implement session may have ended.
         let history = (!folder).then(|| {
-            let list =
-                fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await });
-            read_on(
-                &services,
-                workstream.clone(),
-                &[Topic::ActiveSessions],
-                list,
-                &mut subscriptions,
-                cx,
-            )
+            let query = cx
+                .try_global::<crate::services::Services>()
+                .cloned()
+                .map(|s| s.workstream_sessions(&workstream, cx))
+                .unwrap_or_else(|| {
+                    let list = fetch(|c: Arc<RpcClient>, ws: String| async move {
+                        c.list_sessions(ws).await
+                    });
+                    let (connection, io) = (services.connection.clone(), services.io.clone());
+                    let scope_ws = workstream.clone();
+                    cx.new(|cx| {
+                        Query::new(
+                            workstream.clone(),
+                            &[Topic::Sessions, Topic::ActiveSessions],
+                            list,
+                            connection,
+                            io,
+                            cx,
+                        )
+                        .with_scope(crate::events::for_workstream(scope_ws))
+                    })
+                });
+            subscriptions.push(cx.observe(&query, |_, _, cx| cx.notify()));
+            query
         });
         let (status, docs) =
             if folder {
@@ -1552,20 +1566,13 @@ impl ChangesPanel {
             .map(|s| s.id.clone());
         if let Some(session) = live {
             let _ = nav.update(cx, |n, cx| n.select_agent_tab(&ws, &session, "Ship", cx));
+            let timeout = SEND_TICK * SEND_TICKS;
             cx.spawn(async move |_, cx| {
-                for _ in 0..SEND_TICKS {
-                    let sent = cx.update(|cx| {
-                        let model =
-                            live::get(&session, cx).filter(|m| m.read(cx).entry().is_some())?;
-                        model.update(cx, |m, cx| {
-                            m.send_message(text.clone(), vec![], None, false, cx)
-                        });
-                        Some(())
+                if let Some(model) = live::wait_ready(&session, timeout, cx).await {
+                    cx.update(|cx| {
+                        model.update(cx, |m, cx| m.send_message(text, vec![], None, false, cx));
                     });
-                    if sent.is_some() {
-                        return;
-                    }
-                    cx.background_executor().timer(SEND_TICK).await;
+                    return;
                 }
                 let unread = UiError {
                     code: "dropped".into(),
@@ -4514,7 +4521,17 @@ mod tests {
                     cx,
                 )
             });
-            let settings = cx.new(|cx| Settings::new(connection, io, cx));
+            let bootstrap = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let settings = cx.new(|cx| Settings::new(bootstrap, connection, io, cx));
             cx.new(|cx| {
                 ChangesPanel::new(services, "ws-test".into(), false, sessions, settings, cx)
             })

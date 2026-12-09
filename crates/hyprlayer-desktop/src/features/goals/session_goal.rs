@@ -31,9 +31,10 @@ impl SessionGoal {
         session: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let goals = services.query(
+        let goals = services.scoped_query(
             workstream.clone(),
             &[Topic::Goals],
+            crate::events::for_workstream(workstream.clone()),
             fetch(
                 |c: Arc<RpcClient>, ws: String| async move { c.list_goals(Some(ws), false).await },
             ),
@@ -75,9 +76,10 @@ impl SessionGoal {
         let id = self.goal(cx).map(|g| g.id.clone());
         if self.detail.as_ref().map(|(d, _, _)| d) != id.as_ref() {
             self.detail = id.map(|id| {
-                let query = self.services.query(
+                let query = self.services.scoped_query(
                     id.clone(),
                     &[Topic::Goals],
+                    crate::events::for_goal(id.clone()),
                     fetch(|c: Arc<RpcClient>, id: String| async move { c.get_goal(id).await }),
                     cx,
                 );

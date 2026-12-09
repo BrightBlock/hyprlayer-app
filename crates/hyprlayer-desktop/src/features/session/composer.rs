@@ -226,8 +226,11 @@ pub enum ComposerEvent {
     Goal(Box<StartRequest>),
     /// An unstarted tab's mode pick, which its tab keeps.
     Mode(Stage),
-    /// The first send started this session; the tab opens it from this row.
-    Started(Box<ActiveSession>),
+    /// The first send started this session; the tab opens it directly on its pre-opened stream.
+    Started(
+        Box<ActiveSession>,
+        std::rc::Rc<std::cell::RefCell<Option<super::model::PreOpenedStream>>>,
+    ),
     /// `handleClear`: end this session and start over in the same tab.
     Clear,
     /// `onBrowseDocs`: the tab opens "Attach context from library" for this composer.
@@ -421,6 +424,7 @@ pub struct Composer {
     harness: Option<Harness>,
     clock: Clock,
     drawer: Entity<Drawer>,
+    _file_search: Option<GpuiTask<()>>,
     _tick: Option<GpuiTask<()>>,
     _subscriptions: Vec<Subscription>,
     _session: Vec<Subscription>,
@@ -496,6 +500,7 @@ impl Composer {
             harness: None,
             clock: Clock::default(),
             drawer,
+            _file_search: None,
             _tick: None,
             _subscriptions: subscriptions,
             _session: Vec::new(),
@@ -966,6 +971,7 @@ impl Composer {
     }
 
     fn search_files(&mut self, cx: &mut Context<Self>) {
+        const FILE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
         let query = match self.trigger(cx) {
             Some(Trigger {
                 kind: TriggerKind::File,
@@ -973,6 +979,7 @@ impl Composer {
                 ..
             }) => query,
             _ => {
+                self._file_search = None;
                 self.menu.files.clear();
                 self.menu.files_for = None;
                 self.menu.loading = false;
@@ -985,20 +992,33 @@ impl Composer {
         self.menu.files_for = Some(query.clone());
         self.menu.loading = true;
         self.menu.active = 0;
-        let id = self.workstream.id.clone();
-        let asked = query.clone();
-        self.rpc(
-            cx,
-            move |c| Box::pin(async move { c.worktree_search_files(id, query, FILE_LIMIT).await }),
-            move |this, result, cx| {
-                if this.menu.files_for.as_deref() != Some(asked.as_str()) {
+        self._file_search = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FILE_SEARCH_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                this._file_search = None;
+                if this.menu.files_for.as_deref() != Some(query.as_str()) {
                     return;
                 }
-                this.menu.files = result.unwrap_or_default();
-                this.menu.loading = false;
-                cx.notify();
-            },
-        );
+                let id = this.workstream.id.clone();
+                let asked = query.clone();
+                this.rpc(
+                    cx,
+                    move |c| {
+                        Box::pin(
+                            async move { c.worktree_search_files(id, query, FILE_LIMIT).await },
+                        )
+                    },
+                    move |this, result, cx| {
+                        if this.menu.files_for.as_deref() != Some(asked.as_str()) {
+                            return;
+                        }
+                        this.menu.files = result.unwrap_or_default();
+                        this.menu.loading = false;
+                        cx.notify();
+                    },
+                );
+            });
+        }));
     }
 
     fn apply(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1248,6 +1268,7 @@ impl Composer {
         let docs = (self.chips(cx).into_iter().map(|c| c.path))
             .chain(self.attachments.iter().map(|a| a.path.clone()))
             .collect();
+        let with_meta = self.connection.read(cx).transcript_sync();
         let reply = (self.io).spawn(start(
             client,
             workstream,
@@ -1256,6 +1277,7 @@ impl Composer {
             text,
             docs,
             prompt_name,
+            with_meta,
         ));
         cx.spawn_in(window, async move |this, cx| {
             let result = reply
@@ -1264,10 +1286,13 @@ impl Composer {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.starting = false;
                 match result {
-                    Ok(session) => {
+                    Ok((session, stream)) => {
                         this.attachments.clear();
                         this.set_text("", 0, window, cx);
-                        cx.emit(ComposerEvent::Started(Box::new(session)));
+                        cx.emit(ComposerEvent::Started(
+                            Box::new(session),
+                            std::rc::Rc::new(std::cell::RefCell::new(Some(stream))),
+                        ));
                     }
                     Err(e) => this.error = Some(e.message),
                 }
@@ -2599,9 +2624,10 @@ fn stage_label(stage: Stage) -> &'static str {
     }
 }
 
-/// `startSession`: opens the session, launches its harness, and hands back its id; the tab's own
-/// model attaches once the row is listed.
+/// `startSession`: opens the session, launches its harness, and hands back both its row and the
+/// live stream so `SessionModel` consumes it directly without cancelling and re-opening.
 /// A launch that fails still binds the tab, as `startSession` does: the session records the exit.
+#[allow(clippy::too_many_arguments)]
 async fn start(
     client: Arc<RpcClient>,
     workstream: Workstream,
@@ -2610,7 +2636,8 @@ async fn start(
     input: String,
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
-) -> Result<ActiveSession, WireError> {
+    with_meta: bool,
+) -> Result<(ActiveSession, super::model::PreOpenedStream), WireError> {
     let launch = match launch {
         Some(launch) => launch,
         None => Launch::from_settings(client.get_app_settings().await.ok().as_ref()),
@@ -2628,8 +2655,8 @@ async fn start(
             prompt_name,
             ..StreamStartOpts::default()
         },
-        echo_user_messages: false,
-        with_meta: false,
+        echo_user_messages: true,
+        with_meta,
         all_partials: false,
     };
     let (response, stream_id, events) = client.open_session_stream(request).await?;
@@ -2642,11 +2669,19 @@ async fn start(
     if let Err(e) = client.launch_and_converse(session.id.clone()).await {
         log::warn!("session {} failed to launch: {}", session.id, e.message);
     }
-    let _ = client.cancel_stream(stream_id).await;
-    drop(events);
-    Ok(ActiveSession {
-        session,
-        workstream,
-        background_pending: false,
-    })
+    let stream = super::model::PreOpenedStream {
+        client,
+        stream_id,
+        events,
+        harness: session.harness,
+        permission_mode: session.requested_permission_mode.or(launch.permission),
+    };
+    Ok((
+        ActiveSession {
+            session,
+            workstream,
+            background_pending: false,
+        },
+        stream,
+    ))
 }

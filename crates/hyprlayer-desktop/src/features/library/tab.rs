@@ -121,6 +121,7 @@ impl DocPreviewTab {
         let doc = cx.new(|cx| {
             let read = fetch(|c: Arc<RpcClient>, id: String| async move { c.get_doc(id).await });
             Query::new(id.clone(), &[Topic::Docs], read, connection, io, cx)
+                .with_scope(crate::events::for_doc(id.clone()))
         });
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let memory = cx.new(|cx| {

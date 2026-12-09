@@ -192,6 +192,14 @@ impl Scripts {
         self.views.retain(|ws, _| live.contains(ws));
     }
 
+    /// Pauses queries for workstream script docks that aren't currently visible.
+    pub fn sync_visibility(&mut self, active_ws: Option<&str>, cx: &mut Context<Self>) {
+        for (ws, view) in &self.views {
+            let visible = active_ws == Some(ws.as_str()) && self.dock.ws(ws).open();
+            view.update(cx, |v, cx| v.set_visible(visible, cx));
+        }
+    }
+
     /// The dock shows on the right of `ws`'s aside.
     pub fn right_dock(&self, ws: &str) -> bool {
         self.dock.position == Position::Right && self.dock.ws(ws).open()
@@ -210,12 +218,19 @@ impl Scripts {
             .ws(ws)
             .open()
             .then(|| (ws.to_string(), self.dock.position));
-        let fresh = key.is_some() && key != self.mounted;
+        let changed = key != self.mounted;
+        let fresh = key.is_some() && changed;
         self.mounted = key.clone();
+        if changed {
+            self.sync_visibility(key.as_ref().map(|(w, _)| w.as_str()), cx);
+        }
         key.map(|_| {
             let view = self.view(ws, project, window, cx);
             if fresh {
-                view.update(cx, |v, _| v.restart_strip());
+                view.update(cx, |v, cx| {
+                    v.set_visible(true, cx);
+                    v.restart_strip();
+                });
             }
             view.into_any_element()
         })
@@ -254,7 +269,10 @@ impl Scripts {
         }
         self.dock.ws_mut(ws).select(DockTab::Run);
         let view = self.view(ws, project, window, cx);
-        view.update(cx, |v, cx| v.request_run(window, cx));
+        view.update(cx, |v, cx| {
+            v.set_visible(true, cx);
+            v.request_run(window, cx);
+        });
         cx.notify();
     }
 

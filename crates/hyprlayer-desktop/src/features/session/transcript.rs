@@ -3338,29 +3338,24 @@ fn card_title(key: Key, title: &str, cx: &App) -> impl IntoElement {
         )
 }
 
-/// A remote server's attachment isn't on this disk; asked once per path, not per frame.
-fn on_disk(path: &str) -> bool {
-    thread_local! {
-        static SEEN: std::cell::RefCell<std::collections::HashMap<String, bool>> = Default::default();
-    }
-    SEEN.with(|seen| {
-        *seen
-            .borrow_mut()
-            .entry(path.to_string())
-            .or_insert_with(|| std::path::Path::new(path).exists())
-    })
-}
-
-/// `AttachmentCards`: inline chips; a local file opens on click.
+/// `AttachmentCards`: inline chips; a local target's attachments open on click without
+/// synchronously stating the disk in render.
 pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
     let t = tokens(cx);
+    let local = cx
+        .try_global::<crate::services::Services>()
+        .is_none_or(|s| {
+            !matches!(
+                s.connection.read(cx).target(),
+                hyprlayer_client::hosts::Target::Remote(_)
+            )
+        });
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(zpx(6.))
         .children(list.iter().enumerate().map(move |(i, a)| {
-            let local = on_disk(&a.path);
             let thumb = if a.kind == AttachmentKind::Image && local {
                 img(std::path::PathBuf::from(&a.path))
                     .size(zpx(22.))

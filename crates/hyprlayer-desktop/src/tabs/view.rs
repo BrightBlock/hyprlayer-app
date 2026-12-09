@@ -345,7 +345,8 @@ impl Navigation {
                 match terminal::glyph_engine(spec, self.tab_pty_agent(workstream, tab, cx).as_ref())
                 {
                     Some(id) => {
-                        let engine = terminal::engine(&id, self.settings.read(cx).last());
+                        let settings = self.app_settings(cx);
+                        let engine = terminal::engine(&id, settings.as_ref());
                         engine_glyph(&engine, tab.id, &t)
                     }
                     None => plain(Key::Terminal),
@@ -422,7 +423,9 @@ impl Navigation {
         let title = self
             .workstream(workstream, cx)
             .map_or_else(|| "workstream".to_string(), |w| w.item.title);
-        let m = (self.settings.read(cx).last())
+        let settings = self.app_settings(cx);
+        let m = settings
+            .as_ref()
             .map(|s| settings::cli_agents::resolved(&s.multiplexer))
             .unwrap_or_default();
         let enabled: Vec<Engine> = m.engines.iter().filter(|e| e.enabled).cloned().collect();
@@ -942,7 +945,7 @@ impl Navigation {
             })
             .collect();
         let add_ws = workstream.to_string();
-        let multiplexed = (self.settings.read(cx).last()).is_some_and(|s| s.multiplexer.enabled);
+        let multiplexed = self.app_settings(cx).is_some_and(|s| s.multiplexer.enabled);
         let new_tab = match multiplexed {
             true => self.new_agent_menu(workstream, pane, cx),
             false => tracked(

@@ -155,7 +155,7 @@ impl RemoveProject {
                     move |c| async move { c.remove_project(path, delete).await }
                 },
                 move |n, result, window, cx| {
-                    n.projects.update(cx, |q, cx| q.invalidate(cx));
+                    n.services.bootstrap.update(cx, |q, cx| q.invalidate(cx));
                     n.workstreams.update(cx, |q, cx| q.invalidate(cx));
                     n.archived.update(cx, |q, cx| q.invalidate(cx));
                     match result {

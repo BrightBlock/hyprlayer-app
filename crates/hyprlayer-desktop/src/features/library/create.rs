@@ -427,7 +427,7 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let projects = self.projects.read(cx).last().cloned().unwrap_or_default();
+        let projects = self.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
         let nav = cx.weak_entity();
         let form = cx.new(|cx| CreateDoc::new(nav, projects, initial, window, cx));
         self.library.create = Some(form.downgrade());

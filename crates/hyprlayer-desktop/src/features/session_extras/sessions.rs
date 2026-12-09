@@ -186,7 +186,7 @@ pub(crate) fn session_title(s: &Session) -> String {
 }
 
 type Sessions = Entity<Query<String, Vec<Session>>>;
-type Ptys = Entity<Query<String, Vec<PtyAgent>>>;
+type Ptys = Entity<Query<(), Vec<PtyAgent>>>;
 
 pub struct AgentSessions {
     connection: Entity<Connection>,
@@ -275,32 +275,45 @@ impl AgentSessions {
         (self.sessions, self.ptys) = match workstream {
             None => (None, None),
             Some(ws) => {
-                let (connection, io) = (self.connection.clone(), self.io.clone());
-                let sessions: Sessions =
-                    cx.new(|cx| {
-                        Query::new(
-                            ws.to_string(),
-                            &[Topic::Sessions],
-                            fetch(|c: Arc<RpcClient>, ws: String| async move {
-                                c.list_sessions(ws).await
-                            }),
-                            connection.clone(),
-                            io.clone(),
-                            cx,
-                        )
-                    });
-                let ptys: Ptys = cx.new(|cx| {
-                    Query::new(
-                        ws.to_string(),
-                        &[Topic::PtyAgents],
-                        fetch(|c: Arc<RpcClient>, ws: String| async move {
-                            c.list_pty_agents(Some(ws)).await
-                        }),
-                        connection,
-                        io,
-                        cx,
-                    )
-                });
+                let shared = cx.try_global::<crate::services::Services>().cloned();
+                let sessions: Sessions = match &shared {
+                    Some(s) => s.workstream_sessions(ws, cx),
+                    None => {
+                        let (connection, io) = (self.connection.clone(), self.io.clone());
+                        let scope_ws = ws.to_string();
+                        cx.new(|cx| {
+                            Query::new(
+                                ws.to_string(),
+                                &[Topic::Sessions],
+                                fetch(|c: Arc<RpcClient>, ws: String| async move {
+                                    c.list_sessions(ws).await
+                                }),
+                                connection,
+                                io,
+                                cx,
+                            )
+                            .with_scope(crate::events::for_workstream(scope_ws))
+                        })
+                    }
+                };
+                let ptys: Ptys = match &shared {
+                    Some(s) => s.ptys.clone(),
+                    None => {
+                        let (connection, io) = (self.connection.clone(), self.io.clone());
+                        cx.new(|cx| {
+                            Query::new(
+                                (),
+                                &[Topic::PtyAgents],
+                                fetch(|c: Arc<RpcClient>, ()| async move {
+                                    c.list_pty_agents(None).await
+                                }),
+                                connection,
+                                io,
+                                cx,
+                            )
+                        })
+                    }
+                };
                 self._follow
                     .push(cx.observe(&sessions, |_, _, cx| cx.notify()));
                 self._follow.push(cx.observe(&ptys, |_, _, cx| cx.notify()));
@@ -403,15 +416,12 @@ impl AgentSessions {
             .last()
             .map(|rows| rows.iter().map(|a| a.session.id.clone()).collect())
             .unwrap_or_default();
-        let multiplexer = nav
-            .settings
-            .read(cx)
-            .last()
-            .is_some_and(|s| s.multiplexer.enabled);
+        let multiplexer = nav.app_settings(cx).is_some_and(|s| s.multiplexer.enabled);
         let bound = |terminal: &str| {
             keys.iter()
                 .any(|k| k.rsplit_once('@').is_some_and(|(_, id)| id == terminal))
         };
+        let ws = self.workstream.as_deref();
         // PTY agents lead: they are running and have no start time to sort by.
         let ptys = self
             .ptys
@@ -419,7 +429,12 @@ impl AgentSessions {
             .and_then(|q| q.read(cx).last())
             .into_iter()
             .flatten()
-            .filter(|a| multiplexer && a.state != PtyAgentState::Exited && !bound(&a.terminal_id))
+            .filter(|a| {
+                multiplexer
+                    && ws == Some(a.workstream_id.as_str())
+                    && a.state != PtyAgentState::Exited
+                    && !bound(&a.terminal_id)
+            })
             .map(|a| Current::Pty {
                 title: a.title.clone().unwrap_or_else(|| a.engine_id.clone()),
                 agent: a.clone(),
@@ -731,7 +746,7 @@ pub(super) fn pty_agent(workstream: &str, terminal: &str, cx: &App) -> Option<Pt
                 .read(cx)
                 .last()?
                 .iter()
-                .find(|a| a.terminal_id == terminal)
+                .find(|a| a.workstream_id == workstream && a.terminal_id == terminal)
                 .cloned()
         })
         .flatten()

@@ -127,18 +127,22 @@ fn busy(session: &Session) -> bool {
 pub type History = Query<String, Vec<Session>>;
 
 pub fn history(workstream: String, cx: &mut App) -> Option<Entity<History>> {
+    if let Some(services) = cx.try_global::<crate::services::Services>().cloned() {
+        return Some(services.workstream_sessions(&workstream, cx));
+    }
     let (connection, io) = cx
         .try_global::<Sources>()
         .map(|s| (s.connection.clone(), s.io.clone()))?;
     Some(cx.new(|cx| {
         Query::new(
-            workstream,
+            workstream.clone(),
             &[Topic::Sessions, Topic::ActiveSessions],
             fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await }),
             connection,
             io,
             cx,
         )
+        .with_scope(crate::events::for_workstream(workstream))
     }))
 }
 

@@ -83,6 +83,25 @@ pub struct DiffView {
     painted: Rc<RefCell<BTreeSet<usize>>>,
 }
 
+/// Precomputed diff plus tree-sitter syntax parses built off the UI thread via [`prepare`].
+pub struct PreparedDiff {
+    pub diff: Diff,
+    language: Option<&'static str>,
+    syntax: [Option<Syntax>; 2],
+    commentable: [u32; 2],
+}
+
+/// Computes the diff and both sides' tree-sitter syntax parses; call on a background executor.
+pub fn prepare(original: &str, modified: &str, path: Option<&str>) -> PreparedDiff {
+    let language = path.and_then(language_for_path);
+    PreparedDiff {
+        diff: model::diff(original, modified),
+        language,
+        syntax: [syntax(language, original), syntax(language, modified)],
+        commentable: commentable(original, modified),
+    }
+}
+
 impl DiffView {
     pub fn new(
         original: &str,
@@ -101,26 +120,19 @@ impl DiffView {
         )
     }
 
-    /// `new` over a `diff(original, modified)` built off the UI thread.
-    pub fn with_diff(
-        diff: Diff,
-        original: &str,
-        modified: &str,
-        path: Option<&str>,
-        mode: Mode,
-        _: &mut Context<Self>,
-    ) -> Self {
-        let language = path.and_then(language_for_path);
+    /// Builds a `DiffView` from a [`PreparedDiff`] computed off the UI thread (zero tree-sitter
+    /// parsing on the UI thread).
+    pub fn from_prepared(prepared: PreparedDiff, mode: Mode, _: &mut Context<Self>) -> Self {
         let mut this = Self {
-            diff,
-            language,
-            syntax: [syntax(language, original), syntax(language, modified)],
+            diff: prepared.diff,
+            language: prepared.language,
+            syntax: prepared.syntax,
             mode,
             expanded: BTreeSet::new(),
             rows: Rows::Unified(Vec::new()),
             list: ListState::new(0, ListAlignment::Top, gpui::px(200.)),
             on_add: None,
-            commentable: commentable(original, modified),
+            commentable: prepared.commentable,
             blocks: Vec::new(),
             placed: BTreeMap::new(),
             #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
@@ -128,6 +140,25 @@ impl DiffView {
         };
         this.rebuild(true);
         this
+    }
+
+    /// `new` over a `diff(original, modified)` built off the UI thread.
+    pub fn with_diff(
+        diff: Diff,
+        original: &str,
+        modified: &str,
+        path: Option<&str>,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let language = path.and_then(language_for_path);
+        let prepared = PreparedDiff {
+            diff,
+            language,
+            syntax: [syntax(language, original), syntax(language, modified)],
+            commentable: commentable(original, modified),
+        };
+        Self::from_prepared(prepared, mode, cx)
     }
 
     pub fn diff(&self) -> &Diff {
@@ -152,17 +183,29 @@ impl DiffView {
         }
     }
 
-    /// New text for the same file, with its `diff(original, modified)`; collapsed ids restart.
-    pub fn set_diff(&mut self, diff: Diff, original: &str, modified: &str, cx: &mut Context<Self>) {
-        self.diff = diff;
-        self.commentable = commentable(original, modified);
-        self.syntax = [
-            syntax(self.language, original),
-            syntax(self.language, modified),
-        ];
+    /// Replaces the diff and syntax parses with a [`PreparedDiff`] built off the UI thread.
+    pub fn set_prepared(&mut self, prepared: PreparedDiff, cx: &mut Context<Self>) {
+        self.diff = prepared.diff;
+        self.language = prepared.language;
+        self.syntax = prepared.syntax;
+        self.commentable = prepared.commentable;
         self.expanded.clear();
         self.rebuild(false);
         cx.notify();
+    }
+
+    /// New text for the same file, with its `diff(original, modified)`; collapsed ids restart.
+    pub fn set_diff(&mut self, diff: Diff, original: &str, modified: &str, cx: &mut Context<Self>) {
+        let prepared = PreparedDiff {
+            diff,
+            language: self.language,
+            syntax: [
+                syntax(self.language, original),
+                syntax(self.language, modified),
+            ],
+            commentable: commentable(original, modified),
+        };
+        self.set_prepared(prepared, cx);
     }
 
     pub fn set_on_add(&mut self, on_add: Option<OnAdd>, cx: &mut Context<Self>) {

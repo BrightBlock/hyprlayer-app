@@ -125,7 +125,11 @@ fn output_query(
     );
     let (connection, io) = (connection.clone(), io.clone());
     let key = (ws.to_string(), kind);
-    cx.new(|cx| Query::new(key, &[Topic::Scripts], read, connection, io, cx))
+    let scope_ws = ws.to_string();
+    cx.new(|cx| {
+        Query::new(key, &[Topic::Scripts], read, connection, io, cx)
+            .with_scope(crate::events::for_script(scope_ws, kind))
+    })
 }
 
 impl DockView {
@@ -162,7 +166,11 @@ impl DockView {
                 fetch(
                     |c: Arc<RpcClient>, ws: String| async move { c.get_script_runtime(ws).await },
                 );
-            cx.new(|cx| Query::new(ws.clone(), &[Topic::Scripts], read, connection, io, cx))
+            let scope_ws = ws.clone();
+            cx.new(|cx| {
+                Query::new(ws.clone(), &[Topic::Scripts], read, connection, io, cx)
+                    .with_scope(crate::events::for_workstream(scope_ws))
+            })
         };
         let setup_output = output_query(&ws, ScriptKind::Setup, &connection, &io, cx);
         let run_output = output_query(&ws, ScriptKind::Run, &connection, &io, cx);
@@ -297,8 +305,19 @@ impl DockView {
         }
     }
 
+    /// Pauses or resumes background refetches when this workstream's scripts dock isn't showing.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.settings.update(cx, |q, cx| q.set_active(visible, cx));
+        self.runtime.update(cx, |q, cx| q.set_active(visible, cx));
+        self.setup_output
+            .update(cx, |q, cx| q.set_active(visible, cx));
+        self.run_output
+            .update(cx, |q, cx| q.set_active(visible, cx));
+    }
+
     /// The dock was shown or hidden; an exited run doesn't outlive it (`ScriptDock` unmounts).
     pub fn shown(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_visible(open, cx);
         if open {
             self.focus_next = true;
         } else {

@@ -239,13 +239,7 @@ impl Tour {
         if !self.decided || self.suspended || !self.store.state.first_run_owed {
             return;
         }
-        let listed = self
-            .nav
-            .read(cx)
-            .projects
-            .read(cx)
-            .last()
-            .map(|p| !p.is_empty());
+        let listed = self.nav.read(cx).projects(cx).map(|p| !p.is_empty());
         let has_projects = listed.unwrap_or_else(|| {
             self.bootstrap
                 .read(cx)
@@ -704,7 +698,7 @@ fn status_name(status: Status) -> &'static str {
 
 /// The project on screen, else the one the tour remembers, else the first.
 fn tour_project(nav: &Navigation, store: &TourStore, cx: &App) -> Option<String> {
-    let projects = nav.projects.read(cx).last()?;
+    let projects = nav.projects(cx)?;
     let known = |p: Option<&str>| {
         p.filter(|p| projects.iter().any(|x| x.path == *p))
             .map(str::to_string)

@@ -142,7 +142,6 @@ pub struct LibraryPage {
     counts: Option<(Option<String>, Filters, CountQuery)>,
     /// Unscoped and unfiltered: whether the library is empty at all.
     totals: CountQuery,
-    config: Entity<Query<(), ConfigSummary>>,
     pub(super) search_input: Entity<InputState>,
     pub(super) picker_input: Entity<InputState>,
     pub(super) tag_input: Entity<InputState>,
@@ -174,6 +173,7 @@ pub struct LibraryPage {
     pub sync: Entity<ThoughtsSync>,
     /// An arrival's auto-sync check, run once the sync follows this visit's project, not the last.
     pub(super) revisit: bool,
+    search_debounce: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -204,7 +204,7 @@ impl LibraryPage {
             cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let q = input.read(cx).value().to_string();
-                    this.update(cx, |s| s.q = q);
+                    this.update_debounced(cx, |s| s.q = q);
                 }
             }),
             cx.subscribe(&picker_input, |this, _, event: &InputEvent, cx| {
@@ -216,7 +216,7 @@ impl LibraryPage {
             cx.subscribe(&tag_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let tag = input.read(cx).value().to_string();
-                    this.update(cx, |s| s.filters.tag = (!tag.is_empty()).then_some(tag));
+                    this.update_debounced(cx, |s| s.filters.tag = (!tag.is_empty()).then_some(tag));
                 }
             }),
         ];
@@ -232,12 +232,10 @@ impl LibraryPage {
             fetch(|c: Arc<RpcClient>, (p, f): CountKey| async move { c.count_docs(p, f).await }),
             cx,
         );
-        let config = query(
-            (),
-            &[Topic::Bootstrap],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await.map(|b| b.config) }),
-            cx,
-        );
+        let bootstrap_sub = cx
+            .try_global::<crate::services::Services>()
+            .map(|s| s.bootstrap.clone())
+            .map(|b| cx.observe(&b, |_, _, cx| cx.notify()));
         let list_state = ListState::new(0, ListAlignment::Top, gpui::px(200.0))
             .with_uniform_item_height(gpui::px(88.0));
         {
@@ -284,7 +282,6 @@ impl LibraryPage {
             stale: None,
             counts: None,
             totals,
-            config,
             search_input,
             picker_input,
             tag_input,
@@ -310,7 +307,12 @@ impl LibraryPage {
             memory,
             sync: cx.new(|_| ThoughtsSync::new()),
             revisit: false,
-            _subscriptions: subscriptions.into_iter().chain([refocus]).collect(),
+            search_debounce: None,
+            _subscriptions: subscriptions
+                .into_iter()
+                .chain([refocus])
+                .chain(bootstrap_sub)
+                .collect(),
         }
     }
 
@@ -336,6 +338,7 @@ impl LibraryPage {
             .update(cx, |s, cx| s.set_value(q, window, cx));
         self.tag_input
             .update(cx, |s, cx| s.set_value(tag, window, cx));
+        self.search_debounce = None;
         self.pages = 1;
         self.sync(cx);
         // Arriving runs inside the shell's render, so it neither prompts nor saves the memory it read.
@@ -626,6 +629,19 @@ impl LibraryPage {
 
     /// Changes the search, re-keys the reads, and remembers it as `useLibraryScope` does.
     pub fn update(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Search)) {
+        self.apply_search(false, cx, change);
+    }
+
+    fn update_debounced(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Search)) {
+        self.apply_search(true, cx, change);
+    }
+
+    fn apply_search(
+        &mut self,
+        debounce: bool,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Search),
+    ) {
         let before = self.search.clone();
         change(&mut self.search);
         if self.search == before {
@@ -656,8 +672,22 @@ impl LibraryPage {
                 .insert(project.clone(), search.clone());
         }
         self.memory.last_search = Some(search);
-        self.persist(cx);
-        self.sync(cx);
+        if debounce {
+            const SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+            self.search_debounce = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.search_debounce = None;
+                    this.persist(cx);
+                    this.sync(cx);
+                });
+            }));
+            cx.notify();
+        } else {
+            self.search_debounce = None;
+            self.persist(cx);
+            self.sync(cx);
+        }
     }
 
     /// The shell sets `last_project` on a project visit too, so only a scope here moves it.
@@ -774,7 +804,7 @@ impl LibraryPage {
     pub(super) fn projects(&self, cx: &App) -> Vec<ProjectView> {
         self.nav
             .upgrade()
-            .and_then(|n| n.read(cx).projects.read(cx).last().cloned())
+            .and_then(|n| n.read(cx).projects(cx).map(<[_]>::to_vec))
             .unwrap_or_default()
     }
 
@@ -806,7 +836,10 @@ impl LibraryPage {
 
     /// Assumed configured until the bootstrap lands, so "Set up thoughts" never flashes.
     pub(super) fn configured(&self, cx: &App) -> bool {
-        match self.config.read(cx).last() {
+        let config = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.bootstrap.read(cx).last().map(|b| &b.config));
+        match config {
             None => true,
             Some(ConfigSummary::Ready { configured, .. }) => *configured,
             Some(_) => false,

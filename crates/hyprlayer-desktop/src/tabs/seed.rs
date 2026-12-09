@@ -22,6 +22,10 @@ pub struct Seeds {
     reading: HashSet<String>,
     /// Spawned into while its read was out, so the read may predate them.
     missed: HashSet<String>,
+    /// Wait for a settled read strictly newer than this `value_read()`, so reconciliation does not
+    /// depend on whether `Query` or `Navigation` received `Connected`/`EventsMissed` first.
+    reconcile_sessions_after: Option<u64>,
+    reconcile_ptys_after: Option<u64>,
 }
 
 struct Running {
@@ -76,8 +80,8 @@ pub(crate) fn pty_tab(p: PtyAgent) -> TabSpec {
 async fn spawned(
     client: &hyprlayer_client::client::RpcClient,
 ) -> Result<(Vec<ActiveSession>, Vec<PtyAgent>), WireError> {
-    let sessions = client.list_active_sessions().await?;
-    let ptys = client.list_pty_agents(None).await?;
+    let (sessions, ptys) =
+        tokio::try_join!(client.list_active_sessions(), client.list_pty_agents(None))?;
     Ok((
         (sessions.into_iter())
             .filter(|a| a.session.origin == SessionOrigin::Agent && a.session.archived_at.is_none())
@@ -154,16 +158,22 @@ async fn read(
     client: &hyprlayer_client::client::RpcClient,
     workstream: String,
 ) -> Result<Running, WireError> {
+    let (settings, sessions, ptys) = tokio::try_join!(
+        client.get_app_settings(),
+        client.list_active_sessions(),
+        client.list_pty_agents(Some(workstream)),
+    )?;
     Ok(Running {
-        settings: client.get_app_settings().await?,
-        sessions: client.list_active_sessions().await?,
-        ptys: client.list_pty_agents(Some(workstream)).await?,
+        settings,
+        sessions,
+        ptys,
     })
 }
 
 impl Navigation {
     pub fn new_tab_engine(&self, cx: &App) -> Option<String> {
-        new_tab_engine(self.settings.read(cx).last())
+        let settings = self.app_settings(cx);
+        new_tab_engine(settings.as_ref())
     }
 
     /// Whether `workstream`'s first tabs are decided. Opening a tab starts its agent, so nothing
@@ -317,8 +327,83 @@ impl Navigation {
         }
     }
 
-    /// `reconcileAgentTabs` and `reconcilePtyAgents`: on a (re)connect, what was spawned while
-    /// this desktop wasn't listening.
+    /// Arms spawned-agent reconciliation to run once the shared `sessions` and `ptys` queries
+    /// settle on a read strictly newer than what they currently hold (avoiding duplicate RPCs at
+    /// boot/reconnect regardless of subscription order).
+    pub fn arm_spawned_reconcile(&mut self, cx: &mut Context<Self>) {
+        self.seeds.reconcile_sessions_after = Some(self.sessions.read(cx).value_read());
+        self.seeds.reconcile_ptys_after = Some(self.services.ptys.read(cx).value_read());
+    }
+
+    pub fn reconcile_spawned_sessions(&mut self, cx: &mut Context<Self>) {
+        let Some(after) = self.seeds.reconcile_sessions_after else {
+            return;
+        };
+        let query = self.sessions.read(cx);
+        if !query.settled() || query.value_read() <= after {
+            return;
+        }
+        let Some(rows) = query.current(cx) else {
+            return;
+        };
+        let specs: Vec<_> = rows
+            .iter()
+            .filter(|a| a.session.origin == SessionOrigin::Agent && a.session.archived_at.is_none())
+            .map(|a| {
+                let s = &a.session;
+                (s.workstream_id.clone(), spawned_session(&s.id, Some(s)))
+            })
+            .collect();
+        self.seeds.reconcile_sessions_after = None;
+        let adopted = specs
+            .into_iter()
+            .fold(false, |any, (ws, spec)| self.adopt(&ws, spec, false) || any);
+        if adopted {
+            self.save();
+            cx.notify();
+        }
+    }
+
+    pub fn reconcile_spawned_ptys(&mut self, cx: &mut Context<Self>) {
+        let Some(after) = self.seeds.reconcile_ptys_after else {
+            return;
+        };
+        let query = self.services.ptys.read(cx);
+        if !query.settled() || query.value_read() <= after {
+            return;
+        }
+        let Some(ptys) = query.current(cx) else {
+            return;
+        };
+        let titles: Vec<_> = ptys
+            .iter()
+            .filter_map(|p| {
+                Some((
+                    p.workstream_id.clone(),
+                    p.terminal_id.clone(),
+                    p.title.clone()?,
+                ))
+            })
+            .collect();
+        let spawned: Vec<_> = ptys
+            .iter()
+            .filter(|p| p.spawned_by.is_some())
+            .map(|p| (p.workstream_id.clone(), pty_tab(p.clone())))
+            .collect();
+        self.seeds.reconcile_ptys_after = None;
+        let adopted = spawned
+            .into_iter()
+            .fold(false, |any, (ws, spec)| self.adopt(&ws, spec, false) || any);
+        let titled = titles.into_iter().fold(false, |any, (ws, t, title)| {
+            self.adopt_pty_title(&ws, &t, &title) || any
+        });
+        if adopted || titled {
+            self.save();
+            cx.notify();
+        }
+    }
+
+    /// `reconcileAgentTabs` and `reconcilePtyAgents`: fallback after a missed spawn mid-seed.
     pub fn reconcile_spawned(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.connection.read(cx).client() else {
             return;

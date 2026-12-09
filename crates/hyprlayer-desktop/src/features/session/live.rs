@@ -3,13 +3,15 @@
 //! of a newly opened one.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use gpui::{App, AppContext as _, Entity, Global, WeakEntity};
+use gpui::{App, AppContext as _, AsyncApp, Entity, EntityId, Global, Subscription, WeakEntity};
 use hyprlayer_core::models::Session;
+use tokio::sync::mpsc::unbounded_channel;
 
 use super::drafts;
 use super::kept::Kept;
-use super::model::{SessionModel, Watch};
+use super::model::{Ack, PreOpenedStream, SessionModel, Watch};
 use crate::connection::Connection;
 use crate::io::Io;
 
@@ -47,6 +49,15 @@ pub fn all(cx: &App) -> Vec<Entity<SessionModel>> {
 /// `restoreSessionIfNeeded`: the open model, else one read from the log with the sends saved
 /// for it (`unsentFromLastLoad`). Each session has one model; it lives while a holder keeps it.
 pub fn restore(session: &Session, cx: &mut App) -> Option<Entity<SessionModel>> {
+    restore_with_stream(session, None, cx)
+}
+
+/// Like `restore`, adopting a freshly opened `StartStageSession` stream when one is handed in.
+pub fn restore_with_stream(
+    session: &Session,
+    stream: Option<PreOpenedStream>,
+    cx: &mut App,
+) -> Option<Entity<SessionModel>> {
     // A model whose open failed is replaced, so the next want retries it.
     if let Some(model) = get(&session.id, cx)
         .filter(|m| m.read(cx).entry().is_some() || m.read(cx).error().is_none())
@@ -62,8 +73,18 @@ pub fn restore(session: &Session, cx: &mut App) -> Option<Entity<SessionModel>> 
     );
     let key = drafts::key(&connection.read(cx).target().name(), &session.id);
     let unsent = kept.read(cx).get(&key);
-    let model =
-        cx.new(|cx| SessionModel::open(session, unsent, connection, io, watch.clone(), kept, cx));
+    let model = cx.new(|cx| {
+        SessionModel::open_with_stream(
+            session,
+            unsent,
+            stream,
+            connection,
+            io,
+            watch.clone(),
+            kept,
+            cx,
+        )
+    });
     watch.update(cx, |w, _| w.track(&model));
     register(&session.id, &model, cx);
     Some(model)
@@ -89,4 +110,90 @@ pub fn ids(cx: &App) -> Vec<String> {
         .unwrap_or_default();
     ids.sort();
     ids
+}
+
+/// Waits for `session_id` to register in `Live` and load its initial entry by observing `Live`
+/// and the `SessionModel` instead of polling. Returns `None` if `timeout` elapses first.
+pub async fn wait_ready(
+    session_id: &str,
+    timeout: Duration,
+    cx: &mut AsyncApp,
+) -> Option<Entity<SessionModel>> {
+    enum Wake {
+        Changed,
+        Timeout,
+    }
+
+    let (tx, mut rx) = unbounded_channel::<Wake>();
+    let live_tx = tx.clone();
+    let _live_sub = cx.update(|cx| {
+        cx.observe_global::<Live>(move |_| {
+            let _ = live_tx.send(Wake::Changed);
+        })
+    });
+    let timeout_tx = tx.clone();
+    let timer = cx.background_executor().timer(timeout);
+    let _timeout = cx.background_executor().spawn(async move {
+        timer.await;
+        let _ = timeout_tx.send(Wake::Timeout);
+    });
+    let mut watched: Option<(EntityId, Subscription, Subscription)> = None;
+
+    loop {
+        let ready = cx.update(|cx| {
+            let model = get(session_id, cx)?;
+            if model.read(cx).entry().is_some() {
+                return Some(model);
+            }
+            let id = model.entity_id();
+            if watched.as_ref().is_none_or(|(wid, ..)| *wid != id) {
+                let notify_tx = tx.clone();
+                let obs = cx.observe(&model, move |_, _| {
+                    let _ = notify_tx.send(Wake::Changed);
+                });
+                let release_tx = tx.clone();
+                let rel = cx.observe_release(&model, move |_, _| {
+                    let _ = release_tx.send(Wake::Changed);
+                });
+                watched = Some((id, obs, rel));
+            }
+            None
+        });
+        if ready.is_some() {
+            return ready;
+        }
+        match rx.recv().await {
+            Some(Wake::Changed) => continue,
+            Some(Wake::Timeout) | None => return None,
+        }
+    }
+}
+
+/// Waits for a tracked send's `Ack` to settle by observing `SessionModel` instead of polling.
+pub async fn wait_ack(model: Entity<SessionModel>, ticket: u64, cx: &mut AsyncApp) -> Ack {
+    let (tx, mut rx) = unbounded_channel::<()>();
+    let (obs_tx, rel_tx) = (tx.clone(), tx);
+    let (_obs, _rel) = cx.update(|cx| {
+        let obs = cx.observe(&model, move |_, _| {
+            let _ = obs_tx.send(());
+        });
+        let rel = cx.observe_release(&model, move |_, _| {
+            let _ = rel_tx.send(());
+        });
+        (obs, rel)
+    });
+    let weak = model.downgrade();
+    drop(model);
+    loop {
+        let ack = cx.update(|cx| match weak.upgrade() {
+            Some(model) => model.update(cx, |m, _| m.take_ack(ticket)),
+            None => Ack::Dropped,
+        });
+        if !matches!(ack, Ack::Pending) {
+            return ack;
+        }
+        if rx.recv().await.is_none() {
+            return Ack::Dropped;
+        }
+    }
 }

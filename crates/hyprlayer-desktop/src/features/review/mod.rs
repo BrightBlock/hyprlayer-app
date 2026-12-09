@@ -45,7 +45,7 @@ use hyprlayer_core::runtime::reviews::{
 use hyprlayer_models::review::ReviewSide;
 use hyprlayer_models::{Session, Stage, Workstream, WorktreeMode};
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::diff::{diff, Diff, DiffView, Side};
+use hyprlayer_ui::diff::{DiffView, Side};
 use serde_json::{json, Value};
 
 use crate::connection::Notice;
@@ -362,11 +362,27 @@ impl ReviewTab {
             let read = fetch(|c: Arc<RpcClient>, ws: String| async move { c.get_review(ws).await });
             Query::new(ws.clone(), &[], read, connection.clone(), io.clone(), cx)
         });
-        let sessions = cx.new(|cx| {
-            let read =
-                fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await });
-            Query::new(ws.clone(), &[], read, connection.clone(), io.clone(), cx)
-        });
+        let sessions = cx
+            .try_global::<crate::services::Services>()
+            .cloned()
+            .map(|s| s.workstream_sessions(&ws, cx))
+            .unwrap_or_else(|| {
+                let scope_ws = ws.clone();
+                cx.new(|cx| {
+                    let read = fetch(|c: Arc<RpcClient>, ws: String| async move {
+                        c.list_sessions(ws).await
+                    });
+                    Query::new(
+                        ws.clone(),
+                        &[Topic::Sessions, Topic::ActiveSessions],
+                        read,
+                        connection.clone(),
+                        io.clone(),
+                        cx,
+                    )
+                    .with_scope(crate::events::for_workstream(scope_ws))
+                })
+            });
         let pr = cx.new(|cx| {
             let read =
                 fetch(
@@ -386,11 +402,6 @@ impl ReviewTab {
                         if *workstream_id == this.ws =>
                     {
                         this.review.update(cx, |q, cx| q.invalidate(cx));
-                    }
-                    RuntimeEvent::SessionLifecycle { workstream_id, .. }
-                        if *workstream_id == this.ws =>
-                    {
-                        this.sessions.update(cx, |q, cx| q.invalidate(cx));
                     }
                     RuntimeEvent::PrStatusChanged { workstream_id, .. }
                         if *workstream_id == this.ws =>
@@ -930,9 +941,14 @@ impl ReviewTab {
                 match result.as_ref().ok().filter(|s| !s.binary && !s.too_large) {
                     Some(sides) => {
                         let asked = sides.clone();
-                        let built = cx
-                            .background_executor()
-                            .spawn(async move { diff(&asked.original, &asked.modified) });
+                        let diff_path = pane.path.clone();
+                        let built = cx.background_executor().spawn(async move {
+                            hyprlayer_ui::diff::prepare(
+                                &asked.original,
+                                &asked.modified,
+                                Some(&diff_path),
+                            )
+                        });
                         let sides = sides.clone();
                         cx.spawn(async move |this, cx| {
                             let built = built.await;
@@ -952,7 +968,12 @@ impl ReviewTab {
     }
 
     /// Shows a diff built off the UI thread, if its sides are still the latest read.
-    fn adopt(&mut self, sides: &Arc<ReviewFileSides>, built: Diff, cx: &mut Context<Self>) {
+    fn adopt(
+        &mut self,
+        sides: &Arc<ReviewFileSides>,
+        built: hyprlayer_ui::diff::PreparedDiff,
+        cx: &mut Context<Self>,
+    ) {
         // A tab opened inside the shell's render can't read its choice until now.
         if let Some(nav) = self.services.nav.upgrade() {
             self.mode = nav.read(cx).state.diff_mode;
@@ -966,14 +987,10 @@ impl ReviewTab {
         }) else {
             return;
         };
-        let (original, modified) = (&sides.original, &sides.modified);
         match &pane.diff {
-            Some(diff) => diff.update(cx, |d, cx| d.set_diff(built, original, modified, cx)),
+            Some(diff) => diff.update(cx, |d, cx| d.set_prepared(built, cx)),
             None => {
-                let path = pane.path.clone();
-                let diff = cx.new(|cx| {
-                    DiffView::with_diff(built, original, modified, Some(&path), mode, cx)
-                });
+                let diff = cx.new(|cx| DiffView::from_prepared(built, mode, cx));
                 let on_add: hyprlayer_ui::diff::OnAdd = Rc::new(move |side, line, window, cx| {
                     let _ = tab.update(cx, |t, cx| t.compose_line(side, line, window, cx));
                 });
@@ -1148,12 +1165,28 @@ impl ReviewTab {
                 viewed: true,
             })
             .collect();
+        if reqs.is_empty() {
+            return;
+        }
         self.marking_all = true;
         cx.notify();
         self.call(
             move |c| async move {
+                let limit = Arc::new(tokio::sync::Semaphore::new(8));
+                let mut tasks = tokio::task::JoinSet::new();
                 for req in reqs {
-                    c.set_review_file_viewed(req).await?;
+                    let (c, limit) = (c.clone(), limit.clone());
+                    tasks.spawn(async move {
+                        let _permit = limit.acquire().await;
+                        c.set_review_file_viewed(req).await
+                    });
+                }
+                while let Some(res) = tasks.join_next().await {
+                    match res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => return Err(e),
+                        Err(e) => return Err(WireError::internal(e.to_string())),
+                    }
                 }
                 Ok(())
             },

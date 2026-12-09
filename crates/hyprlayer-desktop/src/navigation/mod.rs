@@ -205,13 +205,10 @@ pub struct Navigation {
     pub io: Io,
     pub services: crate::services::Services,
     pub workshop: Option<Entity<crate::features::workshop::WorkshopPage>>,
-    pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
-    /// For a new tab's engine.
-    pub settings: Entity<Query<(), AppSettings>>,
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
@@ -219,8 +216,6 @@ pub struct Navigation {
     pub written: Option<crate::features::workstreams::Written>,
     pub lead: crate::features::lead::LeadDock,
     pub scripts: Entity<Scripts>,
-    /// The shown workstream's PTY agents, for its terminal tabs' dots and glyphs.
-    pub pty_agents: Option<(String, PtyAgents, Subscription)>,
     /// The shown workstream's PR, which archives it once merged when Archive on merge is on.
     pub merge_watch: Option<crate::features::workstreams::MergeWatch>,
     /// The shown workstream's changes sidebar.
@@ -385,7 +380,6 @@ fn list<T: Send + 'static>(
 impl Navigation {
     pub fn new(
         services: crate::services::Services,
-        projects: Entity<Query<(), Vec<ProjectView>>>,
         workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
         store: ClientState,
@@ -440,24 +434,20 @@ impl Navigation {
             &io,
             cx,
         );
-        let settings = list(
-            &[Topic::Bootstrap, Topic::Settings],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
-            &connection,
-            &io,
-            cx,
-        );
         let focus = cx.focus_handle();
         let scripts = {
             let (dock, nav, focus) = (state.scripts.clone(), cx.weak_entity(), focus.clone());
             let (connection, io) = (connection.clone(), io.clone());
             cx.new(|cx| Scripts::new(dock, nav, focus, connection, io, cx))
         };
-        let dashboard = dashboard::new(&connection, &io, &settings_store, cx);
-        let ptys = dashboard::ptys_query(&dashboard, cx);
+        let ptys = services.ptys.clone();
+        let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, cx);
         let subscriptions = vec![
-            // The board's cards fold them.
-            cx.observe(&ptys, |_, _, cx| cx.notify()),
+            // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
+            cx.observe(&ptys, |this, _, cx| {
+                this.reconcile_spawned_ptys(cx);
+                cx.notify();
+            }),
             // A title-bar popover joins the Escape order, as its registry entry does.
             cx.observe(&quick_settings, |this, _, cx| this.follow_popovers(cx)),
             cx.observe(&account, |this, _, cx| this.follow_popovers(cx)),
@@ -469,10 +459,11 @@ impl Navigation {
                 cx.notify();
             }),
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
-            cx.observe(&projects, |_, _, cx| cx.notify()),
+            cx.observe(&services.bootstrap, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |this, _, cx| this.drop_gone_item(cx)),
             cx.observe(&sessions, |this, _, cx| {
                 this.adopt_session_titles(cx);
+                this.reconcile_spawned_sessions(cx);
                 cx.notify();
             }),
             cx.observe(&archived, |_, _, cx| cx.notify()),
@@ -501,13 +492,14 @@ impl Navigation {
                 if let Some(s) = store.read(cx).view() {
                     rebind(&s.keybindings.overrides, cx);
                 }
+                cx.notify();
             }),
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| match notice {
                 Notice::Connected => {
                     this.lost_at = None;
                     this._tick = None;
                     this.archiving.clear();
-                    this.reconcile_spawned(cx);
+                    this.arm_spawned_reconcile(cx);
                     cx.notify();
                 }
                 Notice::Runtime(event) => {
@@ -520,7 +512,7 @@ impl Navigation {
                 }
                 Notice::EventsMissed => {
                     this.archiving.clear();
-                    this.reconcile_spawned(cx);
+                    this.arm_spawned_reconcile(cx);
                     cx.notify();
                 }
                 Notice::Lost => {}
@@ -581,19 +573,16 @@ impl Navigation {
             io,
             services,
             workshop: None,
-            projects,
             workstreams,
             sessions,
             archived,
             leads,
-            settings,
             seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
             written: None,
             lead: Default::default(),
             scripts,
-            pty_agents: None,
             merge_watch: None,
             changes: None,
             aside_resize_from: None,
@@ -825,10 +814,16 @@ impl Navigation {
             .and_then(|list| list.iter().find(|w| w.item.id == id).cloned())
     }
 
+    pub fn projects<'a>(&self, cx: &'a App) -> Option<&'a [ProjectView]> {
+        self.services.projects(cx)
+    }
+
+    pub fn app_settings(&self, cx: &App) -> Option<AppSettings> {
+        self.services.app_settings(cx)
+    }
+
     pub fn project(&self, path: &str, cx: &App) -> Option<ProjectView> {
-        self.projects
-            .read(cx)
-            .last()
+        self.projects(cx)
             .and_then(|list| list.iter().find(|p| p.path == path).cloned())
     }
 
@@ -841,10 +836,8 @@ impl Navigation {
 
     pub fn lead_for_session(&self, session_id: &str, cx: &App) -> Option<LeadView> {
         let enabled = self
-            .settings
-            .read(cx)
-            .last()
-            .and_then(|s| s.agent_control.lead.as_ref())
+            .app_settings(cx)
+            .and_then(|s| s.agent_control.lead)
             .is_some_and(|l| l.enabled);
         enabled
             .then(|| {
@@ -957,6 +950,9 @@ impl Navigation {
     fn follow_project(&mut self, cx: &mut Context<Self>) {
         self.remember_project(cx);
         self.pause_library_sync(cx);
+        let active_scripts = self.scripts_workstream(cx);
+        self.scripts
+            .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));
         self.lead.stop_host();
         let Some(path) = self.route.project_path().map(str::to_string) else {
             self.lead_queue = None;
@@ -968,30 +964,14 @@ impl Navigation {
         let (connection, io) = (self.connection.clone(), self.io.clone());
         let read =
             fetch(|c: Arc<RpcClient>, path: String| async move { c.list_lead_queue(path).await });
-        let queue =
-            cx.new(|cx| Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx));
+        let scope_path = path.clone();
+        let queue = cx.new(|cx| {
+            Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx)
+                .with_scope(crate::events::for_project(scope_path))
+        });
         let observed = cx.observe(&queue, |_, _, cx| cx.notify());
         self._subscriptions.push(observed);
         self.lead_queue = Some((path, queue));
-    }
-
-    /// The shown workstream's PTY agents, for its terminal tabs' state dots and engine glyphs.
-    pub fn follow_pty_agents(&mut self, workstream: &str, cx: &mut Context<Self>) {
-        if self
-            .pty_agents
-            .as_ref()
-            .is_some_and(|(id, ..)| id == workstream)
-        {
-            return;
-        }
-        let (connection, io) = (self.connection.clone(), self.io.clone());
-        let read =
-            fetch(|c: Arc<RpcClient>, id: String| async move { c.list_pty_agents(Some(id)).await });
-        let topics = &[Topic::PtyAgents, Topic::Workstreams];
-        let agents =
-            cx.new(|cx| Query::new(workstream.to_string(), topics, read, connection, io, cx));
-        let observed = cx.observe(&agents, |_, _, cx| cx.notify());
-        self.pty_agents = Some((workstream.to_string(), agents, observed));
     }
 
     /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.
@@ -1004,14 +984,13 @@ impl Navigation {
         self.pty_agent(workstream, seed::running(&tab.spec)?, cx)
     }
 
-    /// A PTY agent of the shown workstream, as last listed.
+    /// A PTY agent of the shown workstream, from the shared `Services::ptys` read.
     pub(crate) fn pty_agent(&self, workstream: &str, terminal: &str, cx: &App) -> Option<PtyAgent> {
-        let (_, agents, _) = self
-            .pty_agents
-            .as_ref()
-            .filter(|(id, ..)| id == workstream)?;
-        let listed = agents.read(cx).last()?;
-        listed.iter().find(|a| a.terminal_id == terminal).cloned()
+        let listed = self.services.ptys.read(cx).last()?;
+        listed
+            .iter()
+            .find(|a| a.workstream_id == workstream && a.terminal_id == terminal)
+            .cloned()
     }
 
     // Tabs

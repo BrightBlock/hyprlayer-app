@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Entity, Subscription};
+use gpui::{App, Context, Entity, Subscription};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_core::branch_prefix;
@@ -20,9 +20,8 @@ use serde_json::{json, Value};
 
 use crate::connection::Connection;
 use crate::error::UiError;
-use crate::events::Topic;
 use crate::io::Io;
-use crate::query::{fetch, Query};
+use crate::query::Query;
 
 type Patch = Rc<dyn Fn(&mut AppSettings)>;
 type Saved = Box<dyn FnOnce(&mut App)>;
@@ -51,20 +50,12 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn new(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
-        let bootstrap = {
-            let (connection, io) = (connection.clone(), io.clone());
-            cx.new(|cx| {
-                Query::new(
-                    (),
-                    &[Topic::Bootstrap, Topic::Settings],
-                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
-                    connection,
-                    io,
-                    cx,
-                )
-            })
-        };
+    pub fn new(
+        bootstrap: Entity<Query<(), BootstrapResult>>,
+        connection: Entity<Connection>,
+        io: Io,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscriptions = [
             cx.observe(&bootstrap, |this, _, cx| {
                 this.adopt(cx);
@@ -341,4 +332,264 @@ pub fn call<E, T, Fut>(
         let _ = this.update(cx, |this, cx| done(this, result, cx));
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use gpui::{AppContext as _, TestAppContext};
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::models::RuntimeEvent;
+    use hyprlayer_core::runtime::projects::ConfigSummary;
+    use hyprlayer_proto::frame::Frame;
+    use hyprlayer_proto::{Features, Outcome, PROTOCOL_VERSION};
+    use hyprlayer_server::rpc::{AnnouncedClient, Request, Response};
+    use hyprlayer_server::socket::Listener;
+    use hyprlayer_server::transport::{parse_control, Control, FrameReader, FrameWriter};
+    use hyprlayer_ui::theme::Mode;
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::appearance::{self, ThemeMode};
+    use crate::config::Config;
+    use crate::events::Topic;
+    use crate::query::fetch;
+
+    fn wait_until(cx: &mut TestAppContext, mut pred: impl FnMut(&mut TestAppContext) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pred(cx) {
+            assert!(Instant::now() < deadline, "timed out waiting for condition");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn settings_changed_refreshes_bootstrap_and_stale_bootstrap_cannot_overwrite_write() {
+        let dir = std::env::temp_dir().join(format!(
+            "hyprlayer-settings-store-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let server_dir = dir.join("server");
+        std::fs::create_dir_all(&server_dir).unwrap();
+
+        let io = Io::start();
+        let release_stale_bootstrap = Arc::new(Notify::new());
+        let stale_bootstrap_started = Arc::new(Notify::new());
+        let send_settings_changed = Arc::new(Notify::new());
+        let state = Arc::new(Mutex::new((
+            AppSettings::default(),
+            "/initial/repos".to_string(),
+            0usize,
+        )));
+
+        let srv_dir = server_dir.clone();
+        let srv_release = release_stale_bootstrap.clone();
+        let srv_started = stale_bootstrap_started.clone();
+        let srv_changed = send_settings_changed.clone();
+        let srv_state = state.clone();
+        let _server = io.handle().spawn(async move {
+            let mut listener = Listener::bind(&srv_dir).expect("bind mock socket");
+            let Ok(stream) = listener.accept().await else {
+                return;
+            };
+            let (rd, wr) = tokio::io::split(stream);
+            let mut reader = FrameReader::new(rd);
+            let writer = Arc::new(tokio::sync::Mutex::new(FrameWriter::new(wr)));
+            let _ = reader.next_control().await;
+            let _ = writer
+                .lock()
+                .await
+                .write_control(&Control::Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    build: Some("test".into()),
+                    version: Some(hyprlayer_client::server_version::SERVER_VERSION.into()),
+                    features: Features::ALL.names(),
+                    stream_window: None,
+                })
+                .await;
+
+            let event_writer = writer.clone();
+            let event_state = srv_state.clone();
+            tokio::spawn(async move {
+                srv_changed.notified().await;
+                {
+                    let mut guard = event_state.lock().unwrap();
+                    guard.1 = "/updated/repos".to_string();
+                    guard.0.repos_root = Some("/updated/repos".to_string());
+                }
+                let _ = event_writer
+                    .lock()
+                    .await
+                    .write_control(&Control::Event {
+                        seq: Some(1),
+                        event: RuntimeEvent::SettingsChanged,
+                    })
+                    .await;
+            });
+
+            while let Ok(Some(frame)) = reader.next_frame().await {
+                if let Frame::Control(payload) = frame {
+                    let Ok(Control::Request { id, body }) = parse_control(&payload) else {
+                        continue;
+                    };
+                    let writer = writer.clone();
+                    let srv_release = srv_release.clone();
+                    let srv_started = srv_started.clone();
+                    let srv_state = srv_state.clone();
+                    tokio::spawn(async move {
+                        let outcome = match body {
+                            Request::WorktreeRoot {} => {
+                                Outcome::Ok(Response::WorktreeRoot("/tmp".into()))
+                            }
+                            Request::SetEnvOverlay { .. } => {
+                                Outcome::Ok(Response::SetEnvOverlay(()))
+                            }
+                            Request::TerminalTheme { .. } => {
+                                Outcome::Ok(Response::TerminalTheme(()))
+                            }
+                            Request::AnnounceClient { .. } => {
+                                Outcome::Ok(Response::AnnounceClient(AnnouncedClient {
+                                    features: Vec::new(),
+                                }))
+                            }
+                            Request::GetBootstrap {} => {
+                                let (settings, default_root, call_num) = {
+                                    let mut guard = srv_state.lock().unwrap();
+                                    guard.2 += 1;
+                                    (guard.0.clone(), guard.1.clone(), guard.2)
+                                };
+                                if call_num == 2 {
+                                    // Hold the second bootstrap (started before the write) so it
+                                    // settles with stale settings after set_app_settings returns.
+                                    srv_started.notify_one();
+                                    srv_release.notified().await;
+                                }
+                                Outcome::Ok(Response::GetBootstrap(BootstrapResult {
+                                    config: ConfigSummary::Ready {
+                                        path: "/tmp/config.json".into(),
+                                        user: "tester".into(),
+                                        backend_kind: "git".into(),
+                                        configured: true,
+                                    },
+                                    projects: Vec::new(),
+                                    binaries: Vec::new(),
+                                    settings,
+                                    default_repos_root: default_root,
+                                }))
+                            }
+                            Request::SetAppSettings { settings } => {
+                                let mut guard = srv_state.lock().unwrap();
+                                guard.0 = settings.clone();
+                                Outcome::Ok(Response::SetAppSettings(settings))
+                            }
+                            _ => Outcome::Err(WireError::protocol("unhandled in mock")),
+                        };
+                        let _ = writer
+                            .lock()
+                            .await
+                            .write_control(&Control::Response { id, outcome })
+                            .await;
+                    });
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new(
+            "ai.brightblock.hyprlayer.unit".into(),
+            paths,
+            Some(Target::LocalProfile(server_dir)),
+        )
+        .expect("prepare config");
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        let terminal = appearance::look(ThemeMode::Dark, Mode::Dark, None).terminal;
+        let conn = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
+        let bootstrap = {
+            let (conn, io) = (conn.clone(), io.clone());
+            cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[Topic::Bootstrap, Topic::Settings],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    conn,
+                    io,
+                    cx,
+                )
+            })
+        };
+        let settings = {
+            let (bootstrap, conn, io) = (bootstrap.clone(), conn.clone(), io.clone());
+            cx.new(|cx| Settings::new(bootstrap, conn, io, cx))
+        };
+
+        conn.update(&mut cx, |c, cx| c.connect(cx));
+
+        // 1. Initial bootstrap settles.
+        wait_until(&mut cx, |cx| {
+            cx.read(|cx| {
+                settings
+                    .read(cx)
+                    .last(cx)
+                    .is_some_and(|b| b.default_repos_root == "/initial/repos")
+            })
+        });
+
+        // 2. Start a slow bootstrap read (call #2) that captures the old settings, then write newer
+        //    settings while it is still in flight. When call #2 lands, adopt() must NOT overwrite.
+        bootstrap.update(&mut cx, |q, cx| q.invalidate(cx));
+        io.handle().block_on(stale_bootstrap_started.notified());
+
+        settings.update(&mut cx, |s, cx| {
+            s.save(
+                |app| {
+                    app.repos_root = Some("/written/by/user".to_string());
+                },
+                cx,
+            );
+        });
+        wait_until(&mut cx, |cx| cx.read(|cx| settings.read(cx).writes == 1));
+        assert_eq!(
+            cx.read(|cx| settings.read(cx).view().and_then(|s| s.repos_root)),
+            Some("/written/by/user".to_string())
+        );
+
+        // Release the stale bootstrap read (call #2) and let it settle.
+        release_stale_bootstrap.notify_one();
+        wait_until(&mut cx, |cx| {
+            cx.read(|cx| bootstrap.read(cx).value_read() == 2 && bootstrap.read(cx).settled())
+        });
+        assert_eq!(
+            cx.read(|cx| settings.read(cx).view().and_then(|s| s.repos_root)),
+            Some("/written/by/user".to_string()),
+            "stale bootstrap read must not overwrite newer confirmed settings"
+        );
+
+        // 3. RuntimeEvent::SettingsChanged invalidates the shared bootstrap query, updating
+        //    both bootstrap-derived fields (`default_repos_root`) and `settings.view()`.
+        send_settings_changed.notify_one();
+        wait_until(&mut cx, |cx| {
+            cx.read(|cx| {
+                settings
+                    .read(cx)
+                    .last(cx)
+                    .is_some_and(|b| b.default_repos_root == "/updated/repos")
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| settings.read(cx).view().and_then(|s| s.repos_root)),
+            Some("/updated/repos".to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

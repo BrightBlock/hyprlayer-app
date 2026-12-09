@@ -215,9 +215,10 @@ impl LifecycleSteps {
         let review = cx.global::<Review>().clone();
         let ws = place.workstream.clone();
         let sessions = sessions_query(&services, &ws, cx);
-        let goals = services.query(
+        let goals = services.scoped_query(
             ws.clone(),
             &[Topic::Goals],
+            crate::events::for_workstream(ws.clone()),
             fetch(
                 |c: Arc<RpcClient>, ws: String| async move { c.list_goals(Some(ws), true).await },
             ),
