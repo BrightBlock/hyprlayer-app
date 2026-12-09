@@ -163,6 +163,7 @@ pub struct Tour {
     resume_open: bool,
     card_focus: FocusHandle,
     shown: Option<view::Shown>,
+    nav_observe: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -177,18 +178,21 @@ impl Tour {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.observe(&nav, |this, _, cx| {
-                this.start_owed_first_run(cx);
-                cx.notify();
+            cx.observe(&connection, |this, _, cx| {
+                if this.active_step() {
+                    cx.notify();
+                }
             }),
-            cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&bootstrap, |this, _, cx| {
                 this.launch(cx);
-                cx.notify();
+                this.start_owed_first_run(cx);
+                if this.active_step() {
+                    cx.notify();
+                }
             }),
             cx.subscribe(&nav, |this, _, event: &NavEvent, cx| this.on_nav(event, cx)),
         ];
-        Self {
+        let mut this = Self {
             store: TourStore::load(config_dir, &release.version, io),
             release,
             notes: ReleaseNotesStore::load(config_dir, io),
@@ -201,13 +205,28 @@ impl Tour {
             resume_open: false,
             card_focus: cx.focus_handle(),
             shown: None,
+            nav_observe: None,
             _subscriptions: subscriptions,
+        };
+        this.sync_nav_observe(cx);
+        this
+    }
+
+    fn sync_nav_observe(&mut self, cx: &mut Context<Self>) {
+        match (self.active_step(), self.nav_observe.is_some()) {
+            (true, false) => {
+                let nav = self.nav.clone();
+                self.nav_observe = Some(cx.observe(&nav, |_, _, cx| cx.notify()));
+            }
+            (false, true) => self.nav_observe = None,
+            _ => {}
         }
     }
 
     pub fn set_suspended(&mut self, suspended: bool, cx: &mut Context<Self>) {
         if self.suspended != suspended {
             self.suspended = suspended;
+            self.sync_nav_observe(cx);
             self.launch(cx);
             cx.notify();
         }
@@ -321,6 +340,7 @@ impl Tour {
     fn update_store(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TourStore)) {
         f(&mut self.store);
         self.resume_open = false;
+        self.sync_nav_observe(cx);
         cx.notify();
     }
 

@@ -544,6 +544,7 @@ impl Navigation {
             connection: connection.clone(),
             io: io.clone(),
         });
+        kinds::set_host(cx.entity_id(), cx);
         crate::features::files::register(cx);
         crate::features::library::register(cx);
         crate::features::review::register(cx);
