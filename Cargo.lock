@@ -4166,7 +4166,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-desktop"
-version = "0.10.0-rc.1"
+version = "0.10.0-rc.2"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4251,7 +4251,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-server"
-version = "0.9.7"
+version = "0.9.8"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",

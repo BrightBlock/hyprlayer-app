@@ -1,14 +1,14 @@
 //! The diff as a gpui `list`: line numbers, a sign, `codeView.ts`'s changed-line (11%) and
 //! changed-word (26%) tints over each side's syntax colours, and caller views under lines.
 
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
 use crate::scale::zpx;
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 use gpui::canvas;
 use gpui::{
     combine_highlights, div, list, prelude::FluentBuilder as _, transparent_black, AnyElement,
@@ -79,7 +79,7 @@ pub struct DiffView {
     /// Row index to the blocks under it, each at its clamped line.
     placed: BTreeMap<usize, Vec<(Side, u32, AnyView)>>,
     /// Row indices the last frame painted, recorded in prepaint.
-    #[cfg(any(debug_assertions, feature = "track", test))]
+    #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
     painted: Rc<RefCell<BTreeSet<usize>>>,
 }
 
@@ -123,7 +123,7 @@ impl DiffView {
             commentable: commentable(original, modified),
             blocks: Vec::new(),
             placed: BTreeMap::new(),
-            #[cfg(any(debug_assertions, feature = "track", test))]
+            #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
             painted: Rc::default(),
         };
         this.rebuild(true);
@@ -196,7 +196,7 @@ impl DiffView {
 
     /// Mode, row count, opened regions, placed blocks and the rows the last frame painted.
     pub fn dump(&self) -> Value {
-        #[cfg(any(debug_assertions, feature = "track", test))]
+        #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
         let rows: Vec<Value> = {
             let painted = self.painted.borrow();
             match &self.rows {
@@ -210,7 +210,7 @@ impl DiffView {
                     .collect(),
             }
         };
-        #[cfg(not(any(debug_assertions, feature = "track", test)))]
+        #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
         let rows: Vec<Value> = Vec::new();
         let blocks: Vec<Value> = self
             .placed
@@ -266,7 +266,7 @@ impl DiffView {
             None => self.list.reset(rows.len()),
         }
         self.rows = rows;
-        #[cfg(any(debug_assertions, feature = "track", test))]
+        #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
         self.painted.borrow_mut().clear();
         self.place();
     }
@@ -419,7 +419,7 @@ impl DiffView {
                 None => div(),
             },
         };
-        #[cfg(any(debug_assertions, feature = "track", test))]
+        #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
         let body = {
             let painted = self.painted.clone();
             body.relative().w_full().child(
@@ -435,7 +435,7 @@ impl DiffView {
                 .inset_0(),
             )
         };
-        #[cfg(not(any(debug_assertions, feature = "track", test)))]
+        #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
         let body = body.relative().w_full();
         body.into_any_element()
     }
@@ -609,7 +609,7 @@ impl DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(any(debug_assertions, feature = "track", test))]
+        #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
         self.painted.borrow_mut().clear();
         let view = cx.weak_entity();
         div()

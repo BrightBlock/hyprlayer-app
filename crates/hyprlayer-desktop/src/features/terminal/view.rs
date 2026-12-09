@@ -20,14 +20,13 @@ use gpui::{
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::terminal::{drop, FrameScreen};
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_core::models::TerminalEvent;
 use hyprlayer_models::{PtyAgentState, PtyLaunchSession, ScriptKind, TerminalTheme};
 use hyprlayer_proto::WireError;
-use hyprlayer_server::client::{RpcClient, TerminalStream};
+use hyprlayer_server::client::{RawTerminalEvent, RpcClient, TerminalStream};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::terminal::{
-    grid, keys, select, Colors, Highlight, Metrics, PaintLog, Point, Snapshot,
+    grid, keys, select, Colors, Highlight, Metrics, PaintLog, Point, ShapeCache, SnapshotCache,
 };
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -170,7 +169,7 @@ enum Msg {
         session: Option<String>,
         hooked: bool,
     },
-    Event(u64, TerminalEvent),
+    Event(u64, RawTerminalEvent),
     Ended(u64),
     Failed(u64, String),
 }
@@ -239,6 +238,8 @@ pub struct TerminalView {
     io: Io,
     terminal: Option<String>,
     screen: FrameScreen,
+    snapshot: SnapshotCache,
+    shapes: ShapeCache,
     link: Link,
     tx: UnboundedSender<Msg>,
     closed: watch::Sender<bool>,
@@ -314,6 +315,13 @@ fn url_range(token: &str, at: usize) -> Option<Range<usize>> {
     (start..end).contains(&at).then_some(start..end)
 }
 
+/// Deferred per-batch work coalesced across one `drain()` wake.
+#[derive(Default)]
+struct Batch {
+    ack: Option<(u64, u64)>,
+    tail_dirty: bool,
+}
+
 impl TerminalView {
     pub fn new(
         kind: Kind,
@@ -372,6 +380,8 @@ impl TerminalView {
             io,
             terminal,
             screen: FrameScreen::new(80, 24).expect("a frame screen"),
+            snapshot: SnapshotCache::new(),
+            shapes: ShapeCache::new(),
             link: Link::default(),
             tx,
             closed: watch::Sender::new(false),
@@ -575,7 +585,10 @@ impl TerminalView {
                     .await;
                 }
                 Ok(None) => {
-                    let _ = tx.send(Msg::Event(generation, TerminalEvent::Exited { code: None }));
+                    let _ = tx.send(Msg::Event(
+                        generation,
+                        RawTerminalEvent::Exited { code: None },
+                    ));
                 }
                 Err(e) => {
                     let _ = tx.send(Msg::Failed(generation, e.message));
@@ -584,7 +597,7 @@ impl TerminalView {
         });
     }
 
-    fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
+    fn handle(&mut self, msg: Msg, pending: &mut Batch, cx: &mut Context<Self>) {
         match msg {
             Msg::Opened {
                 generation,
@@ -597,6 +610,7 @@ impl TerminalView {
                 if hooked {
                     self.tail = None;
                     self.quiet = None;
+                    pending.tail_dirty = false;
                 }
                 self.link.stream = Some(stream);
                 self.session = session.or(self.session.take());
@@ -632,7 +646,7 @@ impl TerminalView {
                 }
             }
             Msg::Event(generation, event) if generation == self.link.generation => {
-                self.apply(event, cx)
+                self.apply(event, pending, cx)
             }
             Msg::Failed(generation, error) if generation == self.link.generation => {
                 log::warn!("terminal: {error}");
@@ -652,15 +666,15 @@ impl TerminalView {
         }
     }
 
-    fn apply(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
+    fn apply(&mut self, event: RawTerminalEvent, pending: &mut Batch, cx: &mut Context<Self>) {
         match event {
-            TerminalEvent::Resized { cols, rows, owner } => {
+            RawTerminalEvent::Resized { cols, rows, owner } => {
                 if owner.is_some() {
                     self.owner = owner;
                 }
                 let _ = self.screen.resize(cols, rows);
             }
-            TerminalEvent::Output {
+            RawTerminalEvent::Output {
                 data,
                 offset,
                 frame,
@@ -670,25 +684,22 @@ impl TerminalView {
                     crate::perf::EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     crate::perf::handled();
                 }
-                let bytes = probe!(NS_DECODE, B64.decode(data).unwrap_or_default());
-                probe!(NS_WRITE, self.screen.write(&bytes));
+                probe!(NS_WRITE, self.screen.write(&data));
                 self.frames += 1;
                 #[cfg(feature = "perf-probe")]
-                crate::perf::terminal_frame(&bytes);
-                probe!(NS_STATE, self.read_state(&bytes, cx));
+                crate::perf::terminal_frame(&data);
+                if let Some(tail) = self.tail.as_mut() {
+                    tail.push_bytes(&data);
+                    pending.tail_dirty = true;
+                }
                 if let Some(seq) = frame {
                     self.link.history = offset;
-                    if let (Some(stream), Some(client)) = (self.link.stream, self.client(cx)) {
-                        self.acked = seq;
-                        probe!(NS_ACK, {
-                            self.io.handle().spawn(async move {
-                                let _ = client.terminal_frame_ack(stream, seq).await;
-                            })
-                        });
+                    if let Some(stream) = self.link.stream {
+                        pending.ack = Some((stream, seq));
                     }
                 }
             }
-            TerminalEvent::Clipboard { data } => {
+            RawTerminalEvent::Clipboard { data } => {
                 let text = B64
                     .decode(data)
                     .ok()
@@ -699,10 +710,12 @@ impl TerminalView {
                     self.copies.push(text);
                 }
             }
-            TerminalEvent::Exited { code } => {
+            RawTerminalEvent::Exited { code } => {
                 self.exited = Some(code);
                 self.quiet = None;
+                pending.tail_dirty = false;
                 if let Some(tail) = self.tail.as_mut() {
+                    tail.discard_pending();
                     if std::mem::replace(&mut tail.state, AgentState::Idle) != AgentState::Idle {
                         cx.emit(Detected);
                     }
@@ -713,6 +726,22 @@ impl TerminalView {
                     self.screen.write(exit_notice(&self.kind));
                 }
                 cx.emit(Lifecycle::Exited);
+            }
+        }
+    }
+
+    fn finish_batch(&mut self, pending: Batch, cx: &mut Context<Self>) {
+        if pending.tail_dirty {
+            probe!(NS_STATE, self.flush_state(cx));
+        }
+        if let Some((stream, seq)) = pending.ack {
+            if let Some(client) = self.client(cx) {
+                self.acked = seq;
+                probe!(NS_ACK, {
+                    self.io.handle().spawn(async move {
+                        let _ = client.terminal_frame_ack(stream, seq).await;
+                    })
+                });
             }
         }
     }
@@ -738,12 +767,12 @@ impl TerminalView {
         }
     }
 
-    /// `onDetectEvent`: each chunk reads as working, and output stopped for `QUIET` reads again.
-    fn read_state(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+    /// `onDetectEvent`: strips ANSI, updates state, and resets the quiet timer once per batch.
+    fn flush_state(&mut self, cx: &mut Context<Self>) {
         let Some(tail) = self.tail.as_mut() else {
             return;
         };
-        tail.push(bytes);
+        tail.flush();
         self.settle(false, cx);
         self.quiet = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(detect::QUIET).await;
@@ -1639,9 +1668,9 @@ async fn open(
 }
 
 async fn relay(tx: &UnboundedSender<Msg>, generation: u64, mut events: TerminalStream) {
-    while let Some(event) = events.recv().await {
+    while let Some(event) = events.recv_raw().await {
         #[cfg(feature = "perf-probe")]
-        if matches!(event, TerminalEvent::Output { .. }) {
+        if matches!(event, RawTerminalEvent::Output { .. }) {
             crate::perf::arrived();
         }
         if tx.send(Msg::Event(generation, event)).is_err() {
@@ -1704,9 +1733,11 @@ async fn drain(
             batch.push(more);
         }
         let updated = this.update(cx, |this, cx| {
+            let mut pending = Batch::default();
             for msg in batch {
-                this.handle(msg, cx);
+                this.handle(msg, &mut pending, cx);
             }
+            this.finish_batch(pending, cx);
             cx.notify();
         });
         if updated.is_err() {
@@ -1817,15 +1848,20 @@ impl Render for TerminalView {
         let colors = colors(&theme);
         let focused = self.focus.is_focused(window);
         let t = self.screen.terminal();
-        let mut snapshot = Snapshot::read(t, &colors, self.selection.map(|s| s.span(t)), focused);
-        snapshot.link = self.link_hover;
-        snapshot.preedit = self.preedit.clone();
+        let snapshot = self.snapshot.read(
+            t,
+            &colors,
+            self.selection.map(|s| s.span(t)),
+            self.link_hover,
+            self.preedit.clone(),
+            focused,
+        );
         let entity = cx.entity();
         let focus = self.focus.clone();
         let laid_out = {
             let (entity, cells) = (entity.clone(), metrics.clone());
             move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-                let placed = cells.place(bounds);
+                let (placed, fit) = (cells.place(bounds), cells.fit(bounds.size));
                 hyprlayer_ui::track::record("terminal-grid", placed, window, cx);
                 if focus.is_focused(window) {
                     window.handle_input(
@@ -1834,8 +1870,14 @@ impl Render for TerminalView {
                         cx,
                     );
                 }
-                let entity = entity.clone();
-                cx.defer(move |cx| entity.update(cx, |this, cx| this.laid_out(bounds, cx)));
+                let unchanged = {
+                    let view = entity.read(cx);
+                    view.bounds == Some(placed) && view.fit == Some(fit)
+                };
+                if !unchanged {
+                    let entity = entity.clone();
+                    cx.defer(move |cx| entity.update(cx, |this, cx| this.laid_out(bounds, cx)));
+                }
             }
         };
         let t = tokens(cx);
@@ -1907,6 +1949,7 @@ impl Render for TerminalView {
                             Rc::new(snapshot),
                             colors,
                             metrics,
+                            self.shapes.clone(),
                             self.painted.clone(),
                             laid_out,
                         )),

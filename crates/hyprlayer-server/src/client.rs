@@ -805,6 +805,27 @@ fn decode_json<E: DeserializeOwned>(bytes: &[u8]) -> Option<E> {
     }
 }
 
+/// A terminal stream's events with raw output bytes rather than base64 strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawTerminalEvent {
+    Output {
+        data: Vec<u8>,
+        offset: Option<u64>,
+        frame: Option<u64>,
+    },
+    Clipboard {
+        data: String,
+    },
+    Resized {
+        cols: u16,
+        rows: u16,
+        owner: Option<bool>,
+    },
+    Exited {
+        code: Option<i32>,
+    },
+}
+
 /// A terminal stream's events, whether the server sent raw output or base64 in JSON.
 pub struct TerminalStream {
     rx: StreamReceiver,
@@ -833,6 +854,46 @@ impl TerminalStream {
             });
         }
         decode_json(&bytes)
+    }
+
+    /// Reads raw bytes directly without base64 round-tripping binary PTY frames.
+    /// `None` at a clean end of stream or an undecodable frame.
+    pub async fn recv_raw(&mut self) -> Option<RawTerminalEvent> {
+        let mut bytes = self.rx.recv().await?;
+        if let Some((offset, output)) = frame::decode_terminal_output(&bytes) {
+            let skip = bytes.len() - output.len();
+            bytes.drain(..skip);
+            return Some(RawTerminalEvent::Output {
+                data: bytes,
+                offset: Some(offset),
+                frame: None,
+            });
+        }
+        if let Some((seq, history, payload)) = frame::decode_terminal_frame(&bytes) {
+            let skip = bytes.len() - payload.len();
+            bytes.drain(..skip);
+            return Some(RawTerminalEvent::Output {
+                data: bytes,
+                offset: Some(history),
+                frame: Some(seq),
+            });
+        }
+        Some(match decode_json::<TerminalEvent>(&bytes)? {
+            TerminalEvent::Output {
+                data,
+                offset,
+                frame,
+            } => RawTerminalEvent::Output {
+                data: B64.decode(data).unwrap_or_default(),
+                offset,
+                frame,
+            },
+            TerminalEvent::Clipboard { data } => RawTerminalEvent::Clipboard { data },
+            TerminalEvent::Resized { cols, rows, owner } => {
+                RawTerminalEvent::Resized { cols, rows, owner }
+            }
+            TerminalEvent::Exited { code } => RawTerminalEvent::Exited { code },
+        })
     }
 }
 
@@ -1057,5 +1118,104 @@ mod tests {
             .call(any_call())
             .await
             .expect("the real answer still arrives after the unreadable lines");
+    }
+
+    #[tokio::test]
+    async fn terminal_stream_recv_raw_preserves_binary_and_json_events() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let send = |bytes: Vec<u8>| {
+            queued.fetch_add(bytes.len(), Ordering::Relaxed);
+            tx.send(bytes).unwrap();
+        };
+
+        let mut output_frame = vec![frame::TAG_TERMINAL_OUTPUT];
+        output_frame.extend_from_slice(&42u64.to_le_bytes());
+        output_frame.extend_from_slice(b"\x1b[31mhi\xff");
+        send(output_frame);
+
+        let mut screen_frame = vec![frame::TAG_TERMINAL_FRAME];
+        screen_frame.extend_from_slice(&7u64.to_le_bytes());
+        screen_frame.extend_from_slice(&128u64.to_le_bytes());
+        screen_frame.extend_from_slice(b"\x1b[2Jhello");
+        send(screen_frame);
+
+        send(
+            serde_json::to_vec(&TerminalEvent::Output {
+                data: B64.encode(b"legacy"),
+                offset: Some(9),
+                frame: None,
+            })
+            .unwrap(),
+        );
+        send(
+            serde_json::to_vec(&TerminalEvent::Resized {
+                cols: 120,
+                rows: 40,
+                owner: Some(true),
+            })
+            .unwrap(),
+        );
+        send(
+            serde_json::to_vec(&TerminalEvent::Clipboard {
+                data: B64.encode(b"clip"),
+            })
+            .unwrap(),
+        );
+        send(serde_json::to_vec(&TerminalEvent::Exited { code: Some(0) }).unwrap());
+        drop(tx);
+
+        let mut stream = TerminalStream::new(StreamReceiver {
+            stream_id: 1,
+            rx,
+            queued,
+            credit: None,
+            batch: 0,
+            owed: 0,
+        });
+
+        assert_eq!(
+            stream.recv_raw().await,
+            Some(RawTerminalEvent::Output {
+                data: b"\x1b[31mhi\xff".to_vec(),
+                offset: Some(42),
+                frame: None,
+            })
+        );
+        assert_eq!(
+            stream.recv_raw().await,
+            Some(RawTerminalEvent::Output {
+                data: b"\x1b[2Jhello".to_vec(),
+                offset: Some(128),
+                frame: Some(7),
+            })
+        );
+        assert_eq!(
+            stream.recv_raw().await,
+            Some(RawTerminalEvent::Output {
+                data: b"legacy".to_vec(),
+                offset: Some(9),
+                frame: None,
+            })
+        );
+        assert_eq!(
+            stream.recv_raw().await,
+            Some(RawTerminalEvent::Resized {
+                cols: 120,
+                rows: 40,
+                owner: Some(true),
+            })
+        );
+        assert_eq!(
+            stream.recv_raw().await,
+            Some(RawTerminalEvent::Clipboard {
+                data: B64.encode(b"clip"),
+            })
+        );
+        assert_eq!(
+            stream.recv_raw().await,
+            Some(RawTerminalEvent::Exited { code: Some(0) })
+        );
+        assert_eq!(stream.recv_raw().await, None);
     }
 }

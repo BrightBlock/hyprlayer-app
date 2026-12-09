@@ -1,10 +1,10 @@
 //! Each tracked element's visible window bounds by id, re-recorded every frame, so the drive
 //! bridge and tests can find, click and list what is painted.
 
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 use std::rc::Rc;
 
 use gpui::{
@@ -19,7 +19,7 @@ use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
 
 /// Whether drive-bridge/test tracking is compiled into this build.
-pub const ENABLED: bool = cfg!(any(debug_assertions, feature = "track", test));
+pub const ENABLED: bool = cfg!(any(debug_assertions, feature = "drive-bridge", test));
 
 /// Runtime bounds for the few production targets a tour step can point at. Inactive frames attach
 /// no canvases and leave the map empty.
@@ -77,14 +77,14 @@ pub fn anchor<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E, cx:
 }
 
 /// Bounds by id, and the ids in the order this frame recorded them.
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 #[derive(Default)]
 pub struct Tracker(BTreeMap<SharedString, Bounds<Pixels>>, Vec<SharedString>);
 
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 impl Global for Tracker {}
 
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 impl Tracker {
     /// Called by the root view at the top of its render, before this frame's elements record.
     pub fn clear(cx: &mut App) {
@@ -105,11 +105,11 @@ impl Tracker {
 }
 
 /// Zero-cost placeholder when tracking is compiled out of release builds.
-#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
 #[derive(Default)]
 pub struct Tracker(());
 
-#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
 impl Tracker {
     #[inline(always)]
     pub fn clear(_: &mut App) {}
@@ -126,7 +126,7 @@ impl Tracker {
 }
 
 /// Records what a canvas paints without an element of its own; clipped-out parts are not recorded.
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
     let visible = bounds.intersect(&window.content_mask().bounds);
     if !visible.is_empty() {
@@ -136,17 +136,17 @@ pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Wind
     }
 }
 
-#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
 #[inline(always)]
 pub fn record(_: impl Into<SharedString>, _: Bounds<Pixels>, _: &Window, _: &mut App) {}
 
 /// A cached view's ids: a frame that reuses the view runs none of its probes, so the ones it
 /// last drew carry over.
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 #[derive(Clone, Default)]
 pub struct Carry(Rc<RefCell<Carried>>);
 
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 #[derive(Default)]
 struct Carried {
     from: usize,
@@ -154,7 +154,7 @@ struct Carried {
     ids: Vec<(SharedString, Bounds<Pixels>)>,
 }
 
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 impl Carry {
     /// `view` between two probes; `renders` counts the view's renders, which stand still on reuse.
     pub fn around(
@@ -191,11 +191,11 @@ impl Carry {
     }
 }
 
-#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
 #[derive(Clone, Default)]
 pub struct Carry(());
 
-#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
 impl Carry {
     #[inline(always)]
     pub fn around(
@@ -209,7 +209,7 @@ impl Carry {
 
 /// `el` must be positioned (`relative` or `absolute`): the probe fills its padding box. Clipped-out parts
 /// are not recorded, so a row scrolled out of its list is absent.
-#[cfg(any(debug_assertions, feature = "track", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) -> E {
     let id = id.into();
     el.child(
@@ -222,7 +222,7 @@ pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) ->
     )
 }
 
-#[cfg(not(any(debug_assertions, feature = "track", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
 #[inline(always)]
 pub fn tracked<E: ParentElement + Styled>(_: impl Into<SharedString>, el: E) -> E {
     el
@@ -234,11 +234,11 @@ pub fn tracked_with<S: Into<SharedString>, E: ParentElement + Styled>(
     id: impl FnOnce() -> S,
     el: E,
 ) -> E {
-    #[cfg(any(debug_assertions, feature = "track", test))]
+    #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
     {
         tracked(id(), el)
     }
-    #[cfg(not(any(debug_assertions, feature = "track", test)))]
+    #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
     {
         let _ = id;
         el
@@ -297,7 +297,7 @@ fn row(
     danger: bool,
     content: impl Fn(&App) -> AnyElement + 'static,
 ) -> PopupMenuItem {
-    #[cfg(not(any(debug_assertions, feature = "track", test)))]
+    #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
     let _ = id;
     PopupMenuItem::element(move |_, cx| {
         let t = tokens(cx);
@@ -319,7 +319,7 @@ fn row(
                 })
             })
             .child(content(cx));
-        #[cfg(any(debug_assertions, feature = "track", test))]
+        #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
         let el = tracked(id.clone(), el);
         el
     })

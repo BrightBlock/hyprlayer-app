@@ -2,7 +2,7 @@
 name = "hyprlayer-desktop"
 description = "The Hyprlayer GPUI desktop client"
 # Its own line while Tauri still ships: an RC never moves the Tauri app's version.
-version = "0.10.0-rc.1"
+version = "0.10.0-rc.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -19,12 +19,12 @@ path = "src/main.rs"
 # A build packaging ships: the release identifier, the self-updater and the idle server update.
 packaged = []
 # The drive bridge in a release build, for a live check on a release exe (ADR-0013).
-drive-bridge = ["hyprlayer-ui/track"]
+drive-bridge = ["hyprlayer-ui/drive-bridge"]
 # The perf harness's probe ops (scripts/perf); a release build with the drive bridge.
 perf-probe = ["drive-bridge"]
 # Lets an E2E test hold Stop's escalation check (`HOLD_STOP_CHECKS`) and the OSC 52 gesture window
 # (`HOLD_USER_GESTURE`).
-test-support = ["hyprlayer-ui/track"]
+test-support = ["hyprlayer-ui/drive-bridge"]
 # The drive bridge's `capture {render: true}`: the scene drawn offscreen, for captures while the screen is locked.
 render-capture = ["gpui/test-support", "gpui_platform/test-support"]
 
@@ -59,7 +59,7 @@ uuid = { version = "1.23.3", features = ["v4"] }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
-hyprlayer-ui = { workspace = true, features = ["track"] }
+hyprlayer-ui = { workspace = true, features = ["drive-bridge"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

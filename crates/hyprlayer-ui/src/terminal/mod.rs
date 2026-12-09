@@ -7,5 +7,5 @@ pub mod keys;
 pub mod select;
 mod snapshot;
 
-pub use grid::{grid, Metrics, PaintLog};
-pub use snapshot::{viewport_top, Colors, Highlight, Point, Snapshot, Span};
+pub use grid::{grid, Metrics, PaintLog, ShapeCache};
+pub use snapshot::{viewport_top, Colors, Highlight, Point, Row, Snapshot, SnapshotCache, Span};
