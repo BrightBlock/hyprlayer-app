@@ -11,7 +11,7 @@ use gpui::{
 };
 use hyprlayer_core::gitops::FileSides;
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_ui::diff::{diff, DiffView, Mode};
+use hyprlayer_ui::diff::{DiffView, Mode};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -228,9 +228,10 @@ impl DiffTab {
             return;
         }
         let asked = sides.clone();
-        let built = cx
-            .background_executor()
-            .spawn(async move { diff(&asked.original, &asked.modified) });
+        let path = self.key.as_ref().map(|k| k.path.clone());
+        let built = cx.background_executor().spawn(async move {
+            hyprlayer_ui::diff::prepare(&asked.original, &asked.modified, path.as_deref())
+        });
         cx.spawn(async move |this, cx| {
             let built = built.await;
             let _ = this.update(cx, |this, cx| this.adopt(&sides, built, cx));
@@ -241,22 +242,18 @@ impl DiffTab {
     fn adopt(
         &mut self,
         sides: &Arc<FileSides>,
-        built: hyprlayer_ui::diff::Diff,
+        built: hyprlayer_ui::diff::PreparedDiff,
         cx: &mut Context<Self>,
     ) {
         if !self.sides.as_ref().is_some_and(|s| Arc::ptr_eq(s, sides)) {
             return;
         }
-        let (original, modified) = (&sides.original, &sides.modified);
         match &self.view {
             // A watcher tick with new text keeps the file's view; only its opened regions reset.
-            Some(view) => view.update(cx, |v, cx| v.set_diff(built, original, modified, cx)),
+            Some(view) => view.update(cx, |v, cx| v.set_prepared(built, cx)),
             None => {
                 let mode = self.wanted(cx).into();
-                let path = self.key.as_ref().map(|k| k.path.clone());
-                self.view = Some(cx.new(|cx| {
-                    DiffView::with_diff(built, original, modified, path.as_deref(), mode, cx)
-                }));
+                self.view = Some(cx.new(|cx| DiffView::from_prepared(built, mode, cx)));
             }
         }
         cx.notify();
