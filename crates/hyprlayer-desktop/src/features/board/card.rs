@@ -1,5 +1,6 @@
 //! `PipelineCard`: a workstream on the board, its sub-workstreams folded under it.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::Column;
+use super::{BoardFrame, Column, Live};
 use crate::events::Topic;
 use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::{self, fleet, model::compact_age};
@@ -46,7 +47,10 @@ pub struct Cards {
     project: Option<String>,
     prs: HashMap<String, (PrQuery, Subscription, Subscription)>,
     plans: HashMap<String, (Entity<Query<String, Document>>, Subscription)>,
+    plan_progress: RefCell<HashMap<String, (u64, Option<(usize, usize)>)>>,
     open_folds: HashSet<String>,
+    #[cfg(test)]
+    plan_parses: std::cell::Cell<usize>,
 }
 
 impl Cards {
@@ -54,6 +58,7 @@ impl Cards {
         if self.project.as_deref() != project {
             self.prs.clear();
             self.plans.clear();
+            self.plan_progress.borrow_mut().clear();
             self.project = project.map(str::to_string);
         }
     }
@@ -61,7 +66,26 @@ impl Cards {
     pub fn retain_workstreams(&mut self, live: &HashSet<String>, live_plans: &HashSet<String>) {
         self.prs.retain(|id, _| live.contains(id));
         self.plans.retain(|path, _| live_plans.contains(path));
+        self.plan_progress
+            .borrow_mut()
+            .retain(|path, _| live_plans.contains(path));
         self.open_folds.retain(|id| live.contains(id));
+    }
+
+    fn cached_progress(&self, path: &str, mtime_ms: f64, content: &str) -> Option<(usize, usize)> {
+        let mtime = mtime_ms.to_bits();
+        if let Some(&(cached_mtime, cached)) = self.plan_progress.borrow().get(path) {
+            if cached_mtime == mtime {
+                return cached;
+            }
+        }
+        #[cfg(test)]
+        self.plan_parses.set(self.plan_parses.get() + 1);
+        let parsed = progress(content, path);
+        self.plan_progress
+            .borrow_mut()
+            .insert(path.to_string(), (mtime, parsed));
+        parsed
     }
 
     #[cfg(test)]
@@ -219,10 +243,15 @@ pub struct Ask {
 }
 
 impl Navigation {
-    /// `useLeadAsk`.
-    pub(super) fn lead_ask(&self, project: &str, cx: &App) -> Option<Ask> {
-        let lead = self.lead_for(project, cx)?;
-        let model = live::get(&lead.session_id?, cx)?;
+    /// `useLeadAsk` against an already-computed project board slice.
+    pub(super) fn lead_ask_in(
+        &self,
+        lead: Option<&hyprlayer_models::LeadView>,
+        shown: &[WorkstreamView],
+        cx: &App,
+    ) -> Option<Ask> {
+        let lead = lead?;
+        let model = live::get(lead.session_id.as_deref()?, cx)?;
         let entry = model.read(cx).entry()?;
         let waiting = (self.sessions.read(cx).last()?.iter()).any(|a| {
             a.session.id == entry.id
@@ -233,7 +262,6 @@ impl Navigation {
         });
         let pending = entry.view.pending_question.as_ref()?;
         let subject = pending.subject.as_ref()?.workstream_id.clone();
-        let shown = self.board_workstreams(project, cx);
         (waiting && shown.iter().any(|w| w.item.id == subject)).then(|| Ask {
             subject,
             question: pending.questions.first().map(|q| q.question.clone()),
@@ -242,13 +270,18 @@ impl Navigation {
     }
 
     /// Reads each Review card's PR and each Implementing card's plan, once per board.
-    pub(super) fn want_card_reads(&mut self, project: &str, cx: &mut Context<Self>) {
+    pub(super) fn want_card_reads(
+        &mut self,
+        project: &str,
+        frame: &BoardFrame,
+        cx: &mut Context<Self>,
+    ) {
         self.cards.set_project(Some(project));
-        let wanted: Vec<(String, Column, bool, Option<String>)> = self
-            .board_workstreams(project, cx)
+        let wanted: Vec<(String, Column, bool, Option<String>)> = frame
+            .shown
             .iter()
             .map(|w| {
-                let column = self.column(w, cx);
+                let column = frame.column(w);
                 let id = w.item.id.clone();
                 let plan = self.carried_plan(&id);
                 (id, column, w.item.pr_number.is_some(), plan)
@@ -267,6 +300,10 @@ impl Navigation {
         self.cards.prs.retain(|id, _| wanted_prs.contains(id.as_str()));
         self.cards
             .plans
+            .retain(|path, _| wanted_plans.contains(path.as_str()));
+        self.cards
+            .plan_progress
+            .borrow_mut()
             .retain(|path, _| wanted_plans.contains(path.as_str()));
         for (id, column, attached, plan) in wanted {
             if column == Column::Review && attached && !self.cards.prs.contains_key(&id) {
@@ -298,6 +335,7 @@ impl Navigation {
         &self,
         placed: &Placed,
         column: Column,
+        frame: &BoardFrame,
         ask: Option<&Ask>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -306,12 +344,16 @@ impl Navigation {
         let id = w.item.id.clone();
         let key = format!("card:{id}");
         let archiving = self.archiving.contains(&id);
-        let waiting = ask.is_some() || self.needs_you(w, cx);
+        let live = frame.live_of(&id);
+        let waiting = ask.is_some()
+            || live.is_some_and(|l| l.activity == fleet::Activity::NeedsYou);
         let hover = if waiting {
             t.warn.opacity(0.7)
         } else {
             t.ink_dim.opacity(0.5)
         };
+        let progress = self.card_progress(w, column, cx);
+        let session_info = self.sessions_of(&id, cx);
         let body = div()
             .id(SharedString::from(format!("{key}:body")))
             .px(zpx(12.0))
@@ -325,16 +367,16 @@ impl Navigation {
                 let id = id.clone();
                 move |this, _, _, cx| this.open_card(&id, cx)
             }))
-            .child(self.card_title(w, column, waiting, &t, cx))
-            .child(card_place(placed, self.sessions_of(&id, cx), cx))
-            .children(self.card_line(w, ask, waiting, cx).map(|line| {
+            .child(self.card_title(w, column, live, waiting, frame.driving.contains(&id), &t, cx))
+            .child(card_place(placed, session_info.clone(), cx))
+            .children(Self::card_line(live, ask, waiting).map(|line| {
                 div()
                     .mt(zpx(6.0))
                     .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(line)
             }))
-            .children(self.card_progress(w, column, cx).map(|(done, total)| {
+            .children(progress.map(|(done, total)| {
                 div()
                     .mt(zpx(10.0))
                     .h(zpx(4.0))
@@ -348,7 +390,7 @@ impl Navigation {
                             .bg(t.accent),
                     )
             }))
-            .child(self.card_foot(w, column, ask, waiting, cx));
+            .child(self.card_foot(w, column, live, ask, waiting, progress, session_info, cx));
         let card = tracked(
             key.clone(),
             div()
@@ -369,7 +411,7 @@ impl Navigation {
                 .children(self.fold(placed, cx)),
         );
         // `ProjectPage`'s `onCardContextMenu`: a folder project's cards have no menu.
-        if self.folder_project(&w.item.project_path, cx) {
+        if frame.folder {
             card.into_any_element()
         } else {
             let id = w.item.id.clone();
@@ -410,16 +452,19 @@ impl Navigation {
             .map(|g| format!("goal {}/{}", g.iteration, g.max_iterations))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn card_title(
         &self,
         w: &WorkstreamView,
         column: Column,
+        live: Option<&Live>,
         waiting: bool,
+        driven: bool,
         t: &Tokens,
         cx: &App,
     ) -> AnyElement {
         let id = &w.item.id;
-        let live = self.card_live(w, cx).filter(|_| !waiting);
+        let live = live.filter(|_| !waiting);
         let mark = if self.archiving.contains(id) {
             Some(Navigation::archiving_mark(
                 format!("card-archiving:{id}"),
@@ -442,9 +487,6 @@ impl Navigation {
                     .into_any_element()
             })
         };
-        let driven = self
-            .lead_for(&w.item.project_path, cx)
-            .is_some_and(|l| l.driving.contains(id));
         div()
             .flex()
             .items_center()
@@ -478,16 +520,10 @@ impl Navigation {
     }
 
     /// The ask's question, else what a waiting card's agent waits on.
-    fn card_line(
-        &self,
-        w: &WorkstreamView,
-        ask: Option<&Ask>,
-        waiting: bool,
-        cx: &App,
-    ) -> Option<String> {
+    fn card_line(live: Option<&Live>, ask: Option<&Ask>, waiting: bool) -> Option<String> {
         match ask {
             Some(ask) => ask.question.clone(),
-            None => self.card_live(w, cx).filter(|_| waiting)?.line,
+            None => live.filter(|_| waiting)?.line.clone(),
         }
     }
 
@@ -501,26 +537,28 @@ impl Navigation {
             .carried_plan(&w.item.id)
             .filter(|_| column == Column::Implementing)?;
         let doc = self.cards.plans.get(&path)?.0.read(cx).last()?;
-        progress(&doc.content, &path)
+        self.cards.cached_progress(&path, doc.mtime_ms, &doc.content)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn card_foot(
         &self,
         w: &WorkstreamView,
         column: Column,
+        live: Option<&Live>,
         ask: Option<&Ask>,
         waiting: bool,
+        progress: Option<(usize, usize)>,
+        session_info: Option<(Harness, Option<String>)>,
         cx: &App,
     ) -> AnyElement {
         let t = tokens(cx);
         let id = &w.item.id;
-        let live = self.card_live(w, cx);
         let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
         let left: Vec<AnyElement> = if waiting {
             let since = match ask {
                 Some(ask) => ask.since,
                 None => live
-                    .as_ref()
                     .and_then(|l| l.session.as_deref())
                     .and_then(|s| live::get(s, cx))
                     .and_then(|m| m.read(cx).entry().and_then(|e| e.awaiting_since)),
@@ -542,7 +580,7 @@ impl Navigation {
                     )
                 });
             let summary = pr
-                .or_else(|| live.as_ref().and_then(|l| l.line.clone()))
+                .or_else(|| live.and_then(|l| l.line.clone()))
                 .or_else(|| {
                     (column == Column::Planning).then(|| stage_label(w.item.stage).to_string())
                 });
@@ -581,10 +619,9 @@ impl Navigation {
         let right = match (ask, waiting) {
             (Some(_), _) => Some(mono().text_color(t.ink_dim).child("answer below ↓")),
             (None, true) => Some(sans("Answer", t.accent)),
-            (None, false) => self
-                .card_progress(w, column, cx)
+            (None, false) => progress
                 .map(|(done, total)| format!("{}%", (done * 100 + total / 2) / total))
-                .or_else(|| self.sessions_of(id, cx).and_then(|(_, model)| model))
+                .or_else(|| session_info.and_then(|(_, model)| model))
                 .map(|text| mono().text_color(t.ink_4).child(text)),
         };
         div()
@@ -820,5 +857,20 @@ mod tests {
         let plan = "# P\n\n## Phase 1: a\n\n- [x] one\n- [ ] two\n";
         assert_eq!(progress(plan, "p.md"), Some((1, 2)));
         assert_eq!(progress("# P\n", "p.md"), None);
+    }
+
+    #[test]
+    fn cached_progress_memoizes_by_mtime() {
+        let cards = Cards::default();
+        let plan1 = "# P\n\n## Phase 1: a\n\n- [x] one\n- [ ] two\n";
+        assert_eq!(cards.cached_progress("p.md", 1000.0, plan1), Some((1, 2)));
+        assert_eq!(cards.cached_progress("p.md", 1000.0, plan1), Some((1, 2)));
+        assert_eq!(cards.cached_progress("p.md", 1000.0, plan1), Some((1, 2)));
+        assert_eq!(cards.plan_parses.get(), 1);
+
+        let plan2 = "# P\n\n## Phase 1: a\n\n- [x] one\n- [x] two\n";
+        assert_eq!(cards.cached_progress("p.md", 2000.0, plan2), Some((2, 2)));
+        assert_eq!(cards.cached_progress("p.md", 2000.0, plan2), Some((2, 2)));
+        assert_eq!(cards.plan_parses.get(), 2);
     }
 }

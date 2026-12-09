@@ -1,6 +1,6 @@
 //! The project page's board (`ProjectPipeline`): the pipeline columns, triage and table views.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::{
     canvas, div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -121,10 +121,63 @@ impl Column {
 }
 
 /// `PipelineLive`: a card's most urgent agent.
-struct Live {
-    activity: fleet::Activity,
-    session: Option<String>,
-    line: Option<String>,
+#[derive(Clone)]
+pub(super) struct Live {
+    pub(super) activity: fleet::Activity,
+    pub(super) session: Option<String>,
+    pub(super) line: Option<String>,
+}
+
+/// Per-frame snapshot of a project's board: workstreams, folded live status, and lead ask,
+/// each computed once per render instead of per card.
+pub(super) struct BoardFrame {
+    pub(super) all: Vec<WorkstreamView>,
+    pub(super) shown: Vec<WorkstreamView>,
+    pub(super) live: HashMap<String, Live>,
+    pub(super) ask: Option<card::Ask>,
+    pub(super) folder: bool,
+    pub(super) driving: HashSet<String>,
+}
+
+impl BoardFrame {
+    pub(super) fn live_of(&self, id: &str) -> Option<&Live> {
+        self.live.get(id)
+    }
+
+    pub(super) fn needs_you(&self, id: &str) -> bool {
+        self.live_of(id)
+            .is_some_and(|live| live.activity == fleet::Activity::NeedsYou)
+    }
+
+    pub(super) fn column(&self, w: &WorkstreamView) -> Column {
+        let asked = self
+            .ask
+            .as_ref()
+            .is_some_and(|ask| ask.subject == w.item.id);
+        column_of(w, asked || self.needs_you(&w.item.id))
+    }
+
+    pub(super) fn columns(&self) -> BTreeMap<Column, Vec<Placed>> {
+        board_columns(
+            &self.shown,
+            |w| self.column(w),
+            |w| {
+                self.ask
+                    .as_ref()
+                    .is_some_and(|ask| ask.subject == w.item.id)
+            },
+        )
+    }
+
+    fn branches_line(&self) -> Option<String> {
+        let branches = self
+            .all
+            .iter()
+            .filter(|w| w.item.worktree_mode != WorktreeMode::Folder)
+            .count();
+        let noun = if branches == 1 { "branch" } else { "branches" };
+        (!self.folder).then(|| format!("{branches} {noun} active"))
+    }
 }
 
 /// `LeadCard`'s facts.
@@ -236,16 +289,48 @@ fn merged_today(archived: &[ArchivedWorkstreamView], project: &str) -> Vec<Archi
 }
 
 impl Navigation {
-    /// `ProjectPipeline`'s footer: worktree branches only, and none for a folder project.
-    fn branches_line(&self, project: &str, cx: &App) -> Option<String> {
-        let folder = self.folder_project(project, cx);
-        let branches = self
-            .project_workstreams(project, cx)
+    fn board_frame(&self, project: &str, cx: &App) -> BoardFrame {
+        let all = self.project_workstreams(project, cx);
+        let lead = self.lead_for(project, cx);
+        let main = lead
+            .as_ref()
+            .and_then(|l| l.session_id.as_ref().and(l.workstream_id.as_ref()));
+        let shown: Vec<WorkstreamView> = all
             .iter()
-            .filter(|w| w.item.worktree_mode != WorktreeMode::Folder)
-            .count();
-        let noun = if branches == 1 { "branch" } else { "branches" };
-        (!folder).then(|| format!("{branches} {noun} active"))
+            .filter(|w| Some(&w.item.id) != main)
+            .cloned()
+            .collect();
+        let open = crate::features::dashboard::picks(self, cx);
+        let ptys = crate::features::dashboard::ptys(self, cx);
+        let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
+        let folded = fleet::fold(&shown, &open, ptys, registry);
+        let live: HashMap<String, Live> = folded
+            .live
+            .into_iter()
+            .map(|item| {
+                (
+                    item.view.item.id.clone(),
+                    Live {
+                        activity: item.activity,
+                        session: item.session_id,
+                        line: item.line,
+                    },
+                )
+            })
+            .collect();
+        let ask = self.lead_ask_in(lead.as_ref(), &shown, cx);
+        let driving = lead
+            .map(|l| l.driving.into_iter().collect())
+            .unwrap_or_default();
+        let folder = self.folder_project(project, cx);
+        BoardFrame {
+            all,
+            shown,
+            live,
+            ask,
+            folder,
+            driving,
+        }
     }
 
     pub(crate) fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
@@ -266,26 +351,11 @@ impl Navigation {
         list
     }
 
-    /// `ProjectPipeline`'s `mainId`: the Lead's own workstream, once the Lead has a session.
-    fn lead_main(&self, project: &str, cx: &App) -> Option<String> {
-        let lead = self.lead_for(project, cx)?;
-        lead.session_id.and(lead.workstream_id)
-    }
-
-    /// `ProjectPipeline`'s `shown`: the board's workstreams, without the Lead's own.
-    fn board_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
-        let main = self.lead_main(project, cx);
-        (self.project_workstreams(project, cx).into_iter())
-            .filter(|w| Some(&w.item.id) != main.as_ref())
-            .collect()
-    }
-
     /// `leadCard`: the Lead waits on you, about nothing the board shows.
-    fn lead_wait(&self, project: &str, cx: &App) -> Option<LeadWait> {
+    fn lead_wait(&self, project: &str, frame: &BoardFrame, cx: &App) -> Option<LeadWait> {
         let lead = self.lead_for(project, cx)?;
         let (workstream, session) = (lead.workstream_id?, lead.session_id?);
-        let listed =
-            (self.project_workstreams(project, cx).iter()).any(|w| w.item.id == workstream);
+        let listed = frame.all.iter().any(|w| w.item.id == workstream);
         let waiting = (self.sessions.read(cx).last()?.iter()).any(|a| {
             a.session.id == session
                 && matches!(
@@ -296,7 +366,7 @@ impl Navigation {
         let model = live::get(&session, cx);
         let entry = model.as_ref().and_then(|m| m.read(cx).entry());
         let pending = entry.and_then(|e| e.view.pending_question.as_ref());
-        let subject = self.lead_ask(project, cx).is_some();
+        let subject = frame.ask.is_some();
         (listed && waiting && !subject).then(|| LeadWait {
             workstream,
             question: pending
@@ -380,25 +450,7 @@ impl Navigation {
         .into_any_element()
     }
 
-    /// `pipelineColumnOf` for a card, a question the Lead asks about it counting as waiting.
-    fn column(&self, w: &WorkstreamView, cx: &App) -> Column {
-        let asked = self
-            .lead_ask(&w.item.project_path, cx)
-            .is_some_and(|ask| ask.subject == w.item.id);
-        column_of(w, asked || self.needs_you(w, cx))
-    }
-
-    fn columns(&self, project: &str, cx: &App) -> BTreeMap<Column, Vec<Placed>> {
-        let ask = self.lead_ask(project, cx);
-        board_columns(
-            &self.board_workstreams(project, cx),
-            |w| self.column(w, cx),
-            |w| ask.as_ref().is_some_and(|ask| ask.subject == w.item.id),
-        )
-    }
-
-    /// `ProjectPipeline`'s `live` for one card: its most urgent agent, PTY agents included, and
-    /// the session to open, which a PTY's activity leaves unset.
+    /// `ProjectPipeline`'s `live` for one card on click: its most urgent agent.
     fn card_live(&self, view: &WorkstreamView, cx: &App) -> Option<Live> {
         let open = crate::features::dashboard::picks(self, cx);
         let ptys = crate::features::dashboard::ptys(self, cx);
@@ -410,12 +462,6 @@ impl Navigation {
             session: item.session_id,
             line: item.line,
         })
-    }
-
-    /// `PipelineBoard`'s Waiting: the card's most urgent agent waits on the user.
-    fn needs_you(&self, view: &WorkstreamView, cx: &App) -> bool {
-        self.card_live(view, cx)
-            .is_some_and(|live| live.activity == fleet::Activity::NeedsYou)
     }
 
     /// `openSession`: a tab only for the fleet's live session, so an idle card opens none.
@@ -526,11 +572,12 @@ impl Navigation {
                         .child(label),
                 )
             };
-        if self.project_workstreams(project, cx).is_empty() {
+        let frame = self.board_frame(project, cx);
+        if frame.all.is_empty() {
             return self.render_blank(project, window, cx);
         }
-        self.want_card_reads(project, cx);
-        let new_label = match self.folder_project(project, cx) {
+        self.want_card_reads(project, &frame, cx);
+        let new_label = match frame.folder {
             true => button("board-new", "New session", Variant::Primary, cx),
             false => with_icon(
                 "board-new",
@@ -579,9 +626,9 @@ impl Navigation {
                     .on_click(cx.listener(|this, _, window, cx| this.new_workstream(window, cx))),
             ));
         let body = match view {
-            BoardView::Board => self.render_columns(project, cx),
-            BoardView::Triage => self.render_triage(project, cx),
-            BoardView::Table => self.render_table(project, cx),
+            BoardView::Board => self.render_columns(project, &frame, cx),
+            BoardView::Triage => self.render_triage(&frame, cx),
+            BoardView::Table => self.render_table(&frame, cx),
         };
         let dock = self.render_lead_dock(project, window, cx);
         let overlay = self.render_lead_overlay(project, window, cx);
@@ -617,7 +664,7 @@ impl Navigation {
                         .flex()
                         .child(div().flex_1().min_w_0().flex().flex_col().child(body)),
                 )
-                .children(self.branches_line(project, cx).map(|line| {
+                .children(frame.branches_line().map(|line| {
                     div()
                         .flex()
                         .flex_none()
@@ -638,17 +685,22 @@ impl Navigation {
     }
 
     /// `PipelineBoard`: columns share the width, 200 at least, and the row scrolls past that.
-    fn render_columns(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_columns(
+        &mut self,
+        project: &str,
+        frame: &BoardFrame,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = tokens(cx);
-        let columns = self.columns(project, cx);
+        let columns = frame.columns();
         let merged = self
             .archived
             .read(cx)
             .last()
             .map(|a| merged_today(a, project))
             .unwrap_or_default();
-        let lead = self.lead_wait(project, cx);
-        let ask = self.lead_ask(project, cx);
+        let lead = self.lead_wait(project, frame, cx);
+        let ask = frame.ask.as_ref();
         let mut row = div()
             .id("board")
             .flex_1()
@@ -701,8 +753,8 @@ impl Navigation {
                 list = list.children(lead.as_ref().map(|w| self.render_lead_card(w, cx)));
             }
             list = list.children(cards.iter().map(|placed| {
-                let ask = ask.as_ref().filter(|a| a.subject == placed.view.item.id);
-                self.card(placed, column, ask, cx)
+                let ask = ask.filter(|a| a.subject == placed.view.item.id);
+                self.card(placed, column, frame, ask, cx)
             }));
             if column == Column::Merged {
                 list = list.children(merged.iter().take(MERGED_VISIBLE).map(|a| {
@@ -752,9 +804,8 @@ impl Navigation {
         row.into_any_element()
     }
 
-    fn render_triage(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_triage(&mut self, frame: &BoardFrame, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let list = self.board_workstreams(project, cx);
         let mut body = div()
             .id("triage")
             .flex_1()
@@ -764,9 +815,10 @@ impl Navigation {
             .flex_col()
             .gap(zpx(12.0));
         for group in Triage::ALL {
-            let members: Vec<&WorkstreamView> = list
+            let members: Vec<&WorkstreamView> = frame
+                .shown
                 .iter()
-                .filter(|w| Triage::of(self.card_live(w, cx).map(|live| live.activity)) == group)
+                .filter(|w| Triage::of(frame.live_of(&w.item.id).map(|live| live.activity)) == group)
                 .collect();
             if members.is_empty() {
                 continue;
@@ -784,15 +836,14 @@ impl Navigation {
                     parent_title: None,
                     children: Vec::new(),
                 };
-                self.card(&placed, self.column(w, cx), None, cx)
+                self.card(&placed, frame.column(w), frame, None, cx)
             }));
         }
         body.into_any_element()
     }
 
-    fn render_table(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_table(&mut self, frame: &BoardFrame, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let list = self.board_workstreams(project, cx);
         let cell = |w: f32, text: String| div().w(zpx(w)).flex_none().truncate().child(text);
         let mut body = div()
             .id("table")
@@ -816,9 +867,9 @@ impl Navigation {
                 .child(cell(90.0, "DIFF".into()))
                 .child(cell(60.0, "PR".into())),
         );
-        for w in list {
+        for w in &frame.shown {
             let id = w.item.id.clone();
-            let column = column_of(&w, self.needs_you(&w, cx));
+            let column = column_of(w, frame.needs_you(&id));
             let key = format!("card:{id}");
             body = body.child(tracked(
                 key.clone(),
@@ -838,7 +889,7 @@ impl Navigation {
                 .child(cell(180.0, w.item.branch.clone()).typed(Type::Meta))
                 .child(cell(110.0, column.label().into()))
                 .child(cell(90.0, w.item.stage.as_str().into()))
-                .child(cell(90.0, git_chip(&w).unwrap_or_default()).typed(Type::Meta))
+                .child(cell(90.0, git_chip(w).unwrap_or_default()).typed(Type::Meta))
                 .child(
                     cell(
                         60.0,
@@ -861,8 +912,9 @@ impl Navigation {
         if self.route.item().is_some() {
             return Value::Null;
         }
-        let columns: serde_json::Map<String, Value> = self
-            .columns(project, cx)
+        let frame = self.board_frame(project, cx);
+        let columns: serde_json::Map<String, Value> = frame
+            .columns()
             .into_iter()
             .map(|(c, ws)| {
                 (
@@ -874,12 +926,12 @@ impl Navigation {
                 )
             })
             .collect();
-        let blank = self.project_workstreams(project, cx).is_empty();
+        let blank = frame.all.is_empty();
         json!({
             "view": self.state.board_view,
-            "branches": (!blank).then(|| self.branches_line(project, cx)).flatten(),
+            "branches": (!blank).then(|| frame.branches_line()).flatten(),
             "columns": columns,
-            "leadCard": self.lead_wait(project, cx).map(|w| json!({ "line": w.line(), "answer": w.answer() })),
+            "leadCard": self.lead_wait(project, &frame, cx).map(|w| json!({ "line": w.line(), "answer": w.answer() })),
             "blank": blank.then(|| self.blank_dump(project, cx)),
             "picker": self.picker_dump(project),
         })
