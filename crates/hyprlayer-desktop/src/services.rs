@@ -85,8 +85,15 @@ impl Services {
     }
 
     /// One shared `claude_probe` across status bar, Settings, and Agents; created lazily on first read.
+    /// Re-reads when another view opens after it settled, while deduplicating concurrent opens onto
+    /// the single in-flight request.
     pub fn claude_probe(&self, cx: &mut App) -> Entity<Query<(), ClaudeProbe>> {
         if let Some(existing) = self.cache.borrow().claude_probe.clone() {
+            existing.update(cx, |q, cx| {
+                if q.settled() {
+                    q.invalidate(cx);
+                }
+            });
             return existing;
         }
         let (connection, io) = (self.connection.clone(), self.io.clone());
@@ -101,8 +108,14 @@ impl Services {
     }
 
     /// One shared `codex_probe` across status bar and Settings; created lazily on first read.
+    /// Re-reads on view open when already settled, deduplicating concurrent opens.
     pub fn codex_probe(&self, cx: &mut App) -> Entity<Query<(), CodexProbe>> {
         if let Some(existing) = self.cache.borrow().codex_probe.clone() {
+            existing.update(cx, |q, cx| {
+                if q.settled() {
+                    q.invalidate(cx);
+                }
+            });
             return existing;
         }
         let (connection, io) = (self.connection.clone(), self.io.clone());
@@ -117,8 +130,14 @@ impl Services {
     }
 
     /// One shared `opencode_catalog(false)` across status bar and Settings; created lazily on first read.
+    /// Re-reads on view open when already settled, deduplicating concurrent opens.
     pub fn opencode_catalog(&self, cx: &mut App) -> Entity<Query<(), OpencodeCatalog>> {
         if let Some(existing) = self.cache.borrow().opencode_catalog.clone() {
+            existing.update(cx, |q, cx| {
+                if q.settled() {
+                    q.invalidate(cx);
+                }
+            });
             return existing;
         }
         let (connection, io) = (self.connection.clone(), self.io.clone());
@@ -258,5 +277,260 @@ impl Services {
             }
         });
         async move { landed.await.unwrap_or_else(|_| Err(UiError::cancelled())) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use gpui::TestAppContext;
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::claude::ClaudeModel;
+    use hyprlayer_core::runtime::projects::ConfigSummary;
+    use hyprlayer_proto::frame::Frame;
+    use hyprlayer_proto::{Features, Outcome, PROTOCOL_VERSION};
+    use hyprlayer_server::rpc::{AnnouncedClient, Request, Response};
+    use hyprlayer_server::socket::Listener;
+    use hyprlayer_server::transport::{parse_control, Control, FrameReader, FrameWriter};
+    use hyprlayer_ui::theme::Mode;
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::appearance::{self, ThemeMode};
+    use crate::config::Config;
+
+    fn wait_until(cx: &mut TestAppContext, mut pred: impl FnMut(&mut TestAppContext) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pred(cx) {
+            assert!(Instant::now() < deadline, "timed out waiting for condition");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn shared_probe_dedups_in_flight_and_refetches_on_later_view_open() {
+        let dir = std::env::temp_dir().join(format!(
+            "hyprlayer-services-probe-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let server_dir = dir.join("server");
+        std::fs::create_dir_all(&server_dir).unwrap();
+
+        let io = Io::start();
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let first_started = Arc::new(Notify::new());
+        let release_first = Arc::new(Notify::new());
+
+        let srv_dir = server_dir.clone();
+        let srv_calls = probe_calls.clone();
+        let srv_started = first_started.clone();
+        let srv_release = release_first.clone();
+        let _server = io.handle().spawn(async move {
+            let mut listener = Listener::bind(&srv_dir).expect("bind mock socket");
+            let Ok(stream) = listener.accept().await else {
+                return;
+            };
+            let (rd, wr) = tokio::io::split(stream);
+            let mut reader = FrameReader::new(rd);
+            let writer = Arc::new(tokio::sync::Mutex::new(FrameWriter::new(wr)));
+            let _ = reader.next_control().await;
+            let _ = writer
+                .lock()
+                .await
+                .write_control(&Control::Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    build: Some("test".into()),
+                    version: Some(hyprlayer_client::server_version::SERVER_VERSION.into()),
+                    features: Features::ALL.names(),
+                    stream_window: None,
+                })
+                .await;
+
+            while let Ok(Some(frame)) = reader.next_frame().await {
+                if let Frame::Control(payload) = frame {
+                    let Ok(Control::Request { id, body }) = parse_control(&payload) else {
+                        continue;
+                    };
+                    let writer = writer.clone();
+                    let srv_calls = srv_calls.clone();
+                    let srv_started = srv_started.clone();
+                    let srv_release = srv_release.clone();
+                    tokio::spawn(async move {
+                        let outcome = match body {
+                            Request::WorktreeRoot {} => {
+                                Outcome::Ok(Response::WorktreeRoot("/tmp".into()))
+                            }
+                            Request::SetEnvOverlay { .. } => {
+                                Outcome::Ok(Response::SetEnvOverlay(()))
+                            }
+                            Request::TerminalTheme { .. } => {
+                                Outcome::Ok(Response::TerminalTheme(()))
+                            }
+                            Request::AnnounceClient { .. } => {
+                                Outcome::Ok(Response::AnnounceClient(AnnouncedClient {
+                                    features: Vec::new(),
+                                }))
+                            }
+                            Request::GetBootstrap {} => {
+                                Outcome::Ok(Response::GetBootstrap(BootstrapResult {
+                                    config: ConfigSummary::Ready {
+                                        path: "/tmp/config.json".into(),
+                                        user: "tester".into(),
+                                        backend_kind: "git".into(),
+                                        configured: true,
+                                    },
+                                    projects: vec![],
+                                    binaries: vec![],
+                                    settings: AppSettings::default(),
+                                    default_repos_root: "/tmp".into(),
+                                }))
+                            }
+                            Request::ListAllWorkstreams {} => {
+                                Outcome::Ok(Response::ListAllWorkstreams(vec![]))
+                            }
+                            Request::ListActiveSessions {} => {
+                                Outcome::Ok(Response::ListActiveSessions(vec![]))
+                            }
+                            Request::ListPtyAgents { .. } => {
+                                Outcome::Ok(Response::ListPtyAgents(vec![]))
+                            }
+                            Request::ClaudeProbe {} => {
+                                let call = srv_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                                if call == 1 {
+                                    srv_started.notify_one();
+                                    srv_release.notified().await;
+                                    // Initially not signed in (empty models).
+                                    Outcome::Ok(Response::ClaudeProbe(ClaudeProbe {
+                                        models: vec![],
+                                    }))
+                                } else {
+                                    // Signed in after `claude login` in terminal.
+                                    Outcome::Ok(Response::ClaudeProbe(ClaudeProbe {
+                                        models: vec![ClaudeModel {
+                                            flag: Some("sonnet".into()),
+                                            resolved_model: Some("claude-sonnet".into()),
+                                            display_name: "Sonnet".into(),
+                                            description: None,
+                                            supported_effort_levels: vec![],
+                                            supports_fast_mode: false,
+                                            disabled: false,
+                                        }],
+                                    }))
+                                }
+                            }
+                            _ => Outcome::Err(WireError::protocol("unhandled in mock")),
+                        };
+                        let _ = writer
+                            .lock()
+                            .await
+                            .write_control(&Control::Response { id, outcome })
+                            .await;
+                    });
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new(
+            "ai.brightblock.hyprlayer.unit".into(),
+            paths,
+            Some(Target::LocalProfile(server_dir)),
+        )
+        .expect("prepare config");
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        let terminal = appearance::look(ThemeMode::Dark, Mode::Dark, None).terminal;
+        let conn = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
+        let services = cx.update(|cx| {
+            let bootstrap = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[Topic::Bootstrap, Topic::Settings],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    conn.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let workstreams = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[Topic::Workstreams],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_all_workstreams().await }),
+                    conn.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let sessions = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[Topic::ActiveSessions],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await }),
+                    conn.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let ptys = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[Topic::PtyAgents, Topic::Workstreams],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await }),
+                    conn.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let settings = cx.new(|cx| Settings::new(bootstrap.clone(), conn.clone(), io.clone(), cx));
+            Services::new(
+                conn.clone(),
+                io.clone(),
+                bootstrap,
+                workstreams,
+                sessions,
+                ptys,
+                settings,
+            )
+        });
+
+        conn.update(&mut cx, |c, cx| c.connect(cx));
+        wait_until(&mut cx, |cx| cx.read(|cx| conn.read(cx).client().is_some()));
+
+        // First view opens -> starts call #1.
+        let p1 = cx.update(|cx| services.claude_probe(cx));
+        io.handle().block_on(first_started.notified());
+
+        // Second view opens while call #1 is in flight -> shares the single in-flight RPC.
+        let p2 = cx.update(|cx| services.claude_probe(cx));
+        assert_eq!(p1, p2);
+
+        release_first.notify_one();
+        wait_until(&mut cx, |cx| {
+            cx.read(|cx| p1.read(cx).settled() && p1.read(cx).value_read() == 1)
+        });
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 1);
+        assert!(cx.read(|cx| p1.read(cx).last().unwrap().models.is_empty()));
+
+        // Later, Settings > Claude opens after `claude login` -> refetches and sees the signed-in model.
+        let p3 = cx.update(|cx| services.claude_probe(cx));
+        assert_eq!(p1, p3);
+        wait_until(&mut cx, |cx| {
+            cx.read(|cx| p3.read(cx).settled() && p3.read(cx).value_read() == 2)
+        });
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(cx.read(|cx| p3.read(cx).last().unwrap().models.len()), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
