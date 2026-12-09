@@ -7,7 +7,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -101,6 +102,8 @@ pub struct KnowledgeGraph {
     strokes: Rc<RefCell<Option<Strokes>>>,
     opened: Option<String>,
     backdrop: Option<([Hsla; 3], Arc<RenderImage>)>,
+    backdrop_pending: Option<([Hsla; 3], Task<()>)>,
+    stale_backdrops: Vec<Arc<RenderImage>>,
     _layout: Task<()>,
     _pulse: Option<Task<()>>,
     _activation: Option<Subscription>,
@@ -129,11 +132,26 @@ impl KnowledgeGraph {
             pulse_state: "paused",
             opened: None,
             backdrop: None,
+            backdrop_pending: None,
+            stale_backdrops: Vec::new(),
             _layout: Task::ready(()),
             _pulse: None,
             _activation: None,
             _keys: None,
         }
+    }
+
+    fn ensure_grain(&self, cx: &mut Context<Self>) {
+        if GRAIN_IMAGE.get().is_some() || GRAIN_STARTED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let built = cx.background_executor().spawn(async move { grain_image() });
+        cx.spawn(async move |this, cx| {
+            let image = built.await;
+            let _ = GRAIN_IMAGE.set(image);
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     /// A new graph lays out afresh and resets drags, pan and zoom; the same graph changes nothing.
@@ -345,19 +363,39 @@ impl KnowledgeGraph {
         Some(Ring::Phase(self.phase(now)))
     }
 
-    /// `kgf-bg` for this theme, drawn once per theme.
-    fn backdrop(&mut self, t: &Tokens, window: &mut Window) -> Arc<RenderImage> {
+    /// `kgf-bg` for this theme, generated off the UI thread and cached per theme palette.
+    fn backdrop(
+        &mut self,
+        t: &Tokens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        for old in self.stale_backdrops.drain(..) {
+            let _ = window.drop_image(old);
+        }
         let key = [t.nebula.bg_0, t.nebula.bg_1, t.surface];
-        match &self.backdrop {
-            Some((k, image)) if *k == key => image.clone(),
-            _ => {
-                let image = Arc::new(backdrop_image(key));
-                if let Some((_, old)) = self.backdrop.replace((key, image.clone())) {
-                    let _ = window.drop_image(old);
-                }
-                image
+        if let Some((k, image)) = &self.backdrop {
+            if *k == key {
+                return Some(image.clone());
             }
         }
+        if self.backdrop_pending.as_ref().is_none_or(|(k, _)| *k != key) {
+            let built = cx
+                .background_executor()
+                .spawn(async move { Arc::new(backdrop_image(key)) });
+            let task = cx.spawn(async move |this, cx| {
+                let image = built.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.backdrop_pending = None;
+                    if let Some((_, old)) = this.backdrop.replace((key, image)) {
+                        this.stale_backdrops.push(old);
+                    }
+                    cx.notify();
+                });
+            });
+            self.backdrop_pending = Some((key, task));
+        }
+        self.backdrop.as_ref().map(|(_, image)| image.clone())
     }
 
     pub fn dump(&self) -> Value {
@@ -428,8 +466,9 @@ impl Render for KnowledgeGraph {
             window.request_animation_frame();
         }
         let t = tokens(cx);
+        self.ensure_grain(cx);
         let ring = self.ring(window, now, cx);
-        let backdrop = self.backdrop(&t, window);
+        let backdrop = self.backdrop(&t, window, cx);
         let frame = Frame {
             at: self
                 .layout
@@ -525,7 +564,7 @@ struct Frame {
     pointing: bool,
     alpha: Vec<f64>,
     ring: Option<Ring>,
-    backdrop: Arc<RenderImage>,
+    backdrop: Option<Arc<RenderImage>>,
     t: Tokens,
     this: WeakEntity<KnowledgeGraph>,
     edge_peak: Rc<Cell<f32>>,
@@ -599,14 +638,16 @@ impl Frame {
             (y1 - y0) / f64::from(BACKDROP_PX.1) * f64::from(BACKDROP_MARGIN),
         );
         // The margin's texels are surface too; clipping them off hides the sampler's edge bleed.
-        let _ = window.paint_image(
-            corners(BACKDROP),
-            corners([x0 - mx, y0 - my, x1 + mx, y1 + my]),
-            Corners::default(),
-            self.backdrop.clone(),
-            0,
-            false,
-        );
+        if let Some(backdrop) = &self.backdrop {
+            let _ = window.paint_image(
+                corners(BACKDROP),
+                corners([x0 - mx, y0 - my, x1 + mx, y1 + my]),
+                Corners::default(),
+                backdrop.clone(),
+                0,
+                false,
+            );
+        }
         let targets = self.layout.as_ref().map_or_else(Vec::new, |layout| {
             self.paint_edges(layout, bounds, window);
             self.paint_nodes(layout, g, window, cx)
@@ -1018,6 +1059,9 @@ fn paint_glow(
 
 /// The grain rect: `kgf-grain`'s noise tiled over its filter region, inside the canvas.
 fn paint_grain(region: Bounds<Pixels>, clip: Bounds<Pixels>, window: &mut Window) {
+    let Some(grain) = GRAIN_IMAGE.get() else {
+        return;
+    };
     let area = region.intersect(&clip);
     if area.is_empty() {
         return;
@@ -1035,14 +1079,7 @@ fn paint_grain(region: Bounds<Pixels>, clip: Bounds<Pixels>, window: &mut Window
                 point(x0 + tile * col as f32, y0 + tile * row as f32),
                 size(tile, tile),
             );
-            let _ = window.paint_image(
-                area,
-                cell,
-                Corners::default(),
-                GRAIN_IMAGE.clone(),
-                0,
-                false,
-            );
+            let _ = window.paint_image(area, cell, Corners::default(), grain.clone(), 0, false);
         }
     }
 }
@@ -1090,9 +1127,11 @@ fn bgra(w: u32, h: u32, pixels: Vec<u8>) -> RenderImage {
 }
 
 /// `kgf-grain`: `feTurbulence type="fractalNoise" baseFrequency="0.9"`, desaturated in linearRGB,
-/// at the rect's 0.028 opacity. One stitched tile at the stage's usual device scale (about 2.6 px a
-/// unit), since only the grain's tone and texture show at that opacity.
-static GRAIN_IMAGE: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
+/// at the rect's 0.028 opacity. Computed once off the UI thread and cached here.
+static GRAIN_IMAGE: OnceLock<Arc<RenderImage>> = OnceLock::new();
+static GRAIN_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn grain_image() -> Arc<RenderImage> {
     let n = GRAIN_TILE;
     let noise = Turbulence::new(0);
     let pixels: Vec<u8> = (0..n)
@@ -1106,7 +1145,7 @@ static GRAIN_IMAGE: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
         })
         .collect();
     Arc::new(bgra(n, n, pixels))
-});
+}
 
 fn srgb(linear: f64) -> f64 {
     if linear <= 0.003_130_8 {

@@ -401,28 +401,56 @@ impl ProjectSettings {
     /// `openRules`: the project's rules file in its default app, or a toast saying why not. The app
     /// never creates the file.
     fn open_rules_file(&self, cx: &mut App) {
-        let path = std::path::Path::new(&self.path).join(RULES_FILE);
-        let failed = if path.is_file() {
-            crate::effects::try_run(crate::effects::Effect::OpenPath { path, app: None }, cx).err()
-        } else {
-            Some(format!("This project has no {RULES_FILE} yet."))
-        };
-        let Some(why) = failed else { return };
-        if let Some(nav) = cx
-            .try_global::<crate::navigation::Services>()
-            .map(|s| s.nav.clone())
-        {
-            let _ = nav.update(cx, |n, cx| {
-                n.show_toast(
-                    crate::navigation::Toast::new(
-                        "Couldn't open the file",
-                        crate::navigation::Tone::Bad,
+        let toast = |why: String, cx: &mut App| {
+            if let Some(nav) = cx
+                .try_global::<crate::navigation::Services>()
+                .map(|s| s.nav.clone())
+            {
+                let _ = nav.update(cx, |n, cx| {
+                    n.show_toast(
+                        crate::navigation::Toast::new(
+                            "Couldn't open the file",
+                            crate::navigation::Tone::Bad,
+                        )
+                        .body(why),
+                        cx,
                     )
-                    .body(why),
-                    cx,
-                )
-            });
+                });
+            }
+        };
+        if matches!(
+            self.connection.read(cx).target(),
+            hyprlayer_client::hosts::Target::Remote(_)
+        ) {
+            toast(
+                format!("{RULES_FILE} lives on the remote host and can't be opened locally."),
+                cx,
+            );
+            return;
         }
+        let path = std::path::Path::new(&self.path).join(RULES_FILE);
+        let check_path = path.clone();
+        let exists = cx
+            .background_executor()
+            .spawn(async move { check_path.is_file() });
+        cx.spawn(async move |cx| {
+            let found = exists.await;
+            cx.update(|cx| {
+                let failed = if found {
+                    crate::effects::try_run(
+                        crate::effects::Effect::OpenPath { path, app: None },
+                        cx,
+                    )
+                    .err()
+                } else {
+                    Some(format!("This project has no {RULES_FILE} yet."))
+                };
+                if let Some(why) = failed {
+                    toast(why, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn set_follows_rules_file(&mut self, on: bool, cx: &mut Context<Self>) {

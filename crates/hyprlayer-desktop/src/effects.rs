@@ -241,15 +241,15 @@ fn perform(effect: Effect, identifier: &str, cx: &mut App) -> Result<(), String>
             app: Some(app),
         } => {
             let what = format!("opening {} in {app}", path.display());
-            return spawn(&what, open_with(&path, &app));
+            spawn_off_thread(what, open_with(&path, &app), cx);
         }
         Effect::Reveal { path } => cx.reveal_path(&path),
         Effect::OpenUrl { url, browser: None } => cx.open_url(&url),
         Effect::OpenUrl {
             url,
             browser: Some(browser),
-        } => return in_browser(&url, &browser),
-        Effect::Sound => return sound(),
+        } => in_browser(&url, &browser, cx),
+        Effect::Sound => sound(cx),
         Effect::Notify {
             title,
             body,
@@ -288,44 +288,47 @@ fn open_with(path: &Path, app: &str) -> Command {
 }
 
 /// `open -a` starts even for a missing app and then fails, so macOS falls back from its exit.
-fn in_browser(url: &str, browser: &str) -> Result<(), String> {
+fn in_browser(url: &str, browser: &str, cx: &App) {
     let what = format!("opening {url} in {browser}");
-    let mut child = open_with(Path::new(url), browser)
-        .spawn()
-        .map_err(|e| format!("{what} failed: {e}"))?;
+    let mut command = open_with(Path::new(url), browser);
     let url = url.to_string();
-    drop(std::thread::spawn(move || match child.wait() {
-        Ok(status) if status.success() => {}
-        failed => {
-            log::warn!("{what} failed ({failed:?}), using the system default");
-            if cfg!(target_os = "macos") {
-                let _ = Command::new("/usr/bin/open").arg(&url).status();
+    cx.background_executor()
+        .spawn(async move {
+            let outcome = command.spawn().and_then(|mut child| child.wait());
+            match outcome {
+                Ok(status) if status.success() => {}
+                failed => {
+                    log::warn!("{what} failed ({failed:?}), using the system default");
+                    if cfg!(target_os = "macos") {
+                        let _ = Command::new("/usr/bin/open").arg(&url).status();
+                    }
+                }
             }
-        }
-    }));
-    Ok(())
+        })
+        .detach();
 }
 
-fn sound() -> Result<(), String> {
+fn sound(cx: &App) {
     #[cfg(target_os = "macos")]
     {
         let mut afplay = Command::new("/usr/bin/afplay");
         afplay.arg("/System/Library/Sounds/Funk.aiff");
-        spawn("afplay", afplay)
+        spawn_off_thread("afplay".into(), afplay, cx);
     }
     #[cfg(not(target_os = "macos"))]
-    Ok(())
+    let _ = cx;
 }
 
-/// Reaped on its own thread, so a finished child leaves no zombie. `open -a` with a missing app
-/// starts and then exits non-zero, so the exit is logged too.
-fn spawn(what: &str, mut command: Command) -> Result<(), String> {
-    let mut child = command.spawn().map_err(|e| format!("{what} failed: {e}"))?;
-    let what = what.to_string();
-    drop(std::thread::spawn(move || match child.wait() {
-        Ok(status) if !status.success() => log::warn!("{what} failed: {status}"),
-        Ok(_) => {}
-        Err(e) => log::warn!("{what} failed: {e}"),
-    }));
-    Ok(())
+/// Spawns and reaps a subprocess off the UI thread so neither fork/exec nor exit waiting stalls
+/// rendering, and finished children leave no zombie.
+fn spawn_off_thread(what: String, mut command: Command, cx: &App) {
+    cx.background_executor()
+        .spawn(async move {
+            match command.spawn().and_then(|mut child| child.wait()) {
+                Ok(status) if !status.success() => log::warn!("{what} failed: {status}"),
+                Ok(_) => {}
+                Err(e) => log::warn!("{what} failed: {e}"),
+            }
+        })
+        .detach();
 }
