@@ -1,0 +1,495 @@
+use std::sync::Arc;
+
+use gpui::{App, Context, Focusable as _, Window};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::settings::CustomPrompt;
+use hyprlayer_models::{GoalSource, Stage, Workstream};
+use hyprlayer_proto::WireError;
+use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
+
+use super::super::complete;
+use super::super::drafts;
+use super::super::history::{self, Nav, Recall, Shown};
+use super::super::store;
+use super::{Composer, ComposerEvent};
+use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
+
+impl Composer {
+    pub(super) fn end_walk(&mut self) {
+        self.walk = Nav::default();
+        self.recalled = None;
+    }
+
+    pub(super) fn prompts(&self, cx: &App) -> Vec<String> {
+        self.entry(cx)
+            .map(|e| history::user_prompts(&e.view.items))
+            .unwrap_or_default()
+    }
+
+    /// What the history stack shows; `None` with no prompts, an ended session or a question.
+    pub fn history(&self, cx: &App) -> Option<Shown> {
+        let entry = self.entry(cx)?;
+        let gone = entry.sync.as_ref().is_some_and(|s| s.gone);
+        if gone || is_terminal(entry.view.state) || self.question.is_some() {
+            return None;
+        }
+        let prompts = history::user_prompts(&entry.view.items);
+        (!prompts.is_empty()).then_some(Shown {
+            prompts,
+            active: self.walk.index,
+            hovered: self.hovered,
+        })
+    }
+
+    /// `applyRecall`: the text in, focus back, the caret at its end.
+    fn recall(&mut self, recall: Option<Recall>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Recall { nav, draft }) = recall else {
+            return;
+        };
+        self.walk = nav;
+        self.recalled = Some(draft.clone());
+        self.set_text(&draft, draft.len(), window, cx);
+        self.focus(window, cx);
+    }
+
+    /// `session.historyPrev`: only from a focused composer, with no question open.
+    pub fn history_prev(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = (self.input.read(cx).focus_handle(cx)).contains_focused(window, cx);
+        if !focused || self.question.is_some() {
+            return;
+        }
+        let recall = history::prev(&self.prompts(cx), &self.walk, &self.text(cx));
+        self.recall(recall, window, cx);
+    }
+
+    pub fn walking(&self) -> bool {
+        self.walk.index.is_some()
+    }
+
+    /// `session.historyNext`: only while walking.
+    pub fn history_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let recall = history::next(&self.prompts(cx), &self.walk);
+        self.recall(recall, window, cx);
+    }
+
+    /// A stack bar's click.
+    pub fn recall_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let recall = history::at(&self.prompts(cx), &self.walk, &self.text(cx), index);
+        self.recall(recall, window, cx);
+    }
+
+    pub fn hover_prompt(&mut self, index: usize, over: bool, cx: &mut Context<Self>) {
+        let hovered = match over {
+            true => Some(index),
+            false => self.hovered.filter(|&i| i != index),
+        };
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            cx.notify();
+        }
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        // Any other text ends the walk; a recall's own change events carry the recalled text.
+        if self.walk.index.is_some() && self.recalled.as_deref() != Some(text.as_str()) {
+            self.end_walk();
+        }
+        let key = self.draft_key.clone();
+        self.drafts.update(cx, |d, _| d.set(&key, &text));
+        self.update_session(cx, |m, cx| m.note_composer_input(&text, cx));
+        self.search_files(cx);
+        cx.notify();
+    }
+
+    pub(super) fn set_text(
+        &mut self,
+        text: &str,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |s, cx| {
+            s.set_value(text.to_string(), window, cx);
+            s.set_selected_range(caret..caret, cx);
+        });
+        self.changed(cx);
+    }
+
+    /// Replaces the draft, caret at its end.
+    pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_text(text, text.len(), window, cx);
+    }
+
+    pub fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.insert(text.to_string(), window, cx);
+        });
+        self.changed(cx);
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    pub fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cursor_offset(&self, cx: &App) -> usize {
+        self.input.read(cx).cursor()
+    }
+
+    pub(super) fn take_returned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let returned = self
+            .update_session(cx, |m, _| m.take_returned())
+            .unwrap_or_default();
+        if returned.is_empty() {
+            return;
+        }
+        let current = self.text(cx);
+        let text = drafts::ahead_of(returned.iter().map(|m| m.text.as_str()), &current);
+        for message in returned {
+            self.attachments.extend(message.attachments);
+        }
+        let caret = text.len();
+        self.set_text(&text, caret, window, cx);
+    }
+
+    fn sync_blocks(&self, cx: &App) -> bool {
+        self.entry(cx)
+            .and_then(|e| e.sync.as_ref())
+            .is_some_and(|s| !s.can_send())
+    }
+
+    pub(super) fn submit(&mut self, steer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(steer, true, window, cx);
+    }
+
+    /// `handleSend`; `guarded` is false for "Send anyway", which the store defers behind a pull.
+    pub(super) fn send(
+        &mut self,
+        steer: bool,
+        guarded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.text(cx).trim().to_string();
+        if steer && text.is_empty() && self.attachments.is_empty() {
+            self.update_session(cx, |m, cx| m.steer_queued(cx));
+            return;
+        }
+        if text.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        if self.question.is_some() || (guarded && self.sync_blocks(cx)) {
+            return;
+        }
+        let project = self.project().to_string();
+        let matched = complete::match_prompt(&text, &self.offered())
+            .map(|(prompt, typed)| (prompt.clone(), typed));
+        let Some((prompt, typed)) = matched else {
+            self.deliver(text, None, steer, window, cx);
+            return;
+        };
+        if complete::pending_arg(&prompt, &typed, &project).is_some() {
+            return;
+        }
+        self.run_prompt(
+            prompt,
+            typed,
+            window,
+            cx,
+            move |this, resolved, window, cx| this.deliver_prompt(resolved, steer, window, cx),
+        );
+    }
+
+    /// `pickPrompt`'s `runCustomPrompt`: a chip whose `/command` isn't its own sends its prompt
+    /// straight to the session, leaving the draft as it was.
+    pub fn run_pinned(
+        &mut self,
+        prompt: CustomPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(arg) = complete::pending_arg(&prompt, "", self.project()) {
+            self.error = Some(format!(
+                "{} takes an argument ({arg}), which this composer can't ask for yet.",
+                prompt.name
+            ));
+            cx.notify();
+            return;
+        }
+        self.run_prompt(
+            prompt,
+            String::new(),
+            window,
+            cx,
+            |this, resolved, window, cx| {
+                if resolved.text.trim().is_empty() {
+                    return;
+                }
+                this.error = None;
+                match this.session.clone() {
+                    Some(model) => model.update(cx, |m, cx| {
+                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx);
+                    }),
+                    None => this.start(resolved.text, Some(resolved.title), window, cx),
+                }
+            },
+        );
+    }
+
+    /// `resolveCustomPrompt`, reading the workstream's context only when the body names it.
+    fn run_prompt(
+        &mut self,
+        prompt: CustomPrompt,
+        typed: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, complete::Resolved, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let project = self.project().to_string();
+        let body = complete::effective_body(&prompt, &project).to_string();
+        if complete::prompt_inputs(&body).len() > 1 {
+            self.error = Some(format!(
+                "{} takes more than one argument, which this composer can't ask for yet.",
+                prompt.name
+            ));
+            cx.notify();
+            return;
+        }
+        if !complete::has_vars(&body) {
+            let resolved = complete::resolve(&prompt, &typed, &project, None);
+            done(self, resolved, window, cx);
+            return;
+        }
+        let Some(client) = self.client(cx) else {
+            return;
+        };
+        let id = self.workstream.id.clone();
+        let context = self
+            .io
+            .spawn(async move { client.workstream_prompt_context(id).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let context = context
+                .await
+                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
+            let _ = this.update_in(cx, |this, window, cx| match context {
+                Ok(ctx) => {
+                    let resolved = complete::resolve(&prompt, &typed, &project, Some(&ctx));
+                    done(this, resolved, window, cx);
+                }
+                Err(e) => {
+                    this.error = Some(e.message);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn deliver_prompt(
+        &mut self,
+        resolved: complete::Resolved,
+        steer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if resolved.text.trim().is_empty() {
+            self.error = Some(format!(
+                "{} needs an argument, so nothing to send.",
+                resolved.title
+            ));
+            cx.notify();
+            return;
+        }
+        self.deliver(resolved.text, Some(resolved.title), steer, window, cx);
+    }
+
+    fn deliver(
+        &mut self,
+        text: String,
+        prompt_name: Option<String>,
+        steer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
+        let Some(model) = self.session.clone() else {
+            return self.start(text, prompt_name, window, cx);
+        };
+        let attachments = std::mem::take(&mut self.attachments);
+        // While behind, `send_message` defers this send behind a pull, which sets the line again.
+        self.unmark_after_pull = self.sync_blocks(cx);
+        model.update(cx, |m, cx| {
+            m.clear_divider(cx);
+            m.send_armed(text, attachments, prompt_name, steer, cx);
+        });
+        self.set_text("", 0, window, cx);
+        cx.emit(ComposerEvent::Sent);
+    }
+
+    /// `handleStart`: the text and attachments stay until the start succeeds.
+    fn start(
+        &mut self,
+        text: String,
+        prompt_name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client(cx).filter(|_| !self.starting) else {
+            return;
+        };
+        self.starting = true;
+        self.sync_activity(cx);
+        let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
+        let (workstream, stage) = (self.workstream.clone(), self.stage);
+        // The tab's chips go ahead of the user's own attachments, as `handleStart` orders them.
+        let docs = (self.chips(cx).into_iter().map(|c| c.path))
+            .chain(self.attachments.iter().map(|a| a.path.clone()))
+            .collect();
+        let with_meta = self.connection.read(cx).transcript_sync();
+        let reply = (self.io).spawn(start(
+            client,
+            workstream,
+            stage,
+            launch,
+            text,
+            docs,
+            prompt_name,
+            with_meta,
+        ));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = reply
+                .await
+                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.starting = false;
+                this.sync_activity(cx);
+                match result {
+                    Ok((session, stream)) => {
+                        this.attachments.clear();
+                        this.set_text("", 0, window, cx);
+                        cx.emit(ComposerEvent::Started(
+                            Box::new(session),
+                            std::rc::Rc::new(std::cell::RefCell::new(Some(stream))),
+                        ));
+                    }
+                    Err(e) => this.error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Whether there was a turn to interrupt.
+    pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) -> bool {
+        let busy = self.entry(cx).is_some_and(|e| store::is_busy(&e.view));
+        if busy {
+            self.update_session(cx, |m, cx| m.interrupt(cx));
+        }
+        busy
+    }
+
+    /// `openGoalFromDraft`: a running session's goal targets it; an unstarted tab's starts one.
+    pub(super) fn goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx).trim().to_string();
+        let target = match &self.session {
+            Some(model) => GoalTarget::Session {
+                id: model.read(cx).id().to_string(),
+            },
+            None => GoalTarget::NewSession {
+                stage: self.stage,
+                attached: Vec::new(),
+            },
+        };
+        cx.emit(ComposerEvent::Goal(Box::new(StartRequest {
+            source: GoalSource::Composer,
+            text: (!text.is_empty()).then_some(text),
+            plan: None,
+            phases: Vec::new(),
+            manual: None,
+            spec: None,
+            target,
+            findings: Vec::new(),
+            with_validation: false,
+        })));
+        self.set_text("", 0, window, cx);
+    }
+}
+
+/// `startSession`: opens the session, launches its harness, and hands back both its row and the
+/// live stream so `SessionModel` consumes it directly without cancelling and re-opening.
+/// A launch that fails still binds the tab, as `startSession` does: the session records the exit.
+#[allow(clippy::too_many_arguments)]
+async fn start(
+    client: Arc<RpcClient>,
+    workstream: Workstream,
+    stage: Stage,
+    launch: Option<Launch>,
+    input: String,
+    attached_docs: Vec<String>,
+    prompt_name: Option<String>,
+    with_meta: bool,
+) -> Result<(ActiveSession, super::super::model::PreOpenedStream), WireError> {
+    let launch = match launch {
+        Some(launch) => launch,
+        None => Launch::from_settings(client.get_app_settings().await.ok().as_ref()),
+    };
+    let request = StreamRequest::StartStageSession {
+        workstream_id: workstream.id.clone(),
+        stage,
+        input,
+        attached_docs,
+        opts: StreamStartOpts {
+            harness: Some(launch.harness),
+            model: launch.model,
+            effort: launch.effort,
+            permission_mode: launch.permission,
+            prompt_name,
+            ..StreamStartOpts::default()
+        },
+        echo_user_messages: true,
+        with_meta,
+        all_partials: false,
+    };
+    let (response, stream_id, events) = client.open_session_stream(request).await?;
+    let StreamResponse::StartStageSession { session, .. } = response else {
+        let _ = client.cancel_stream(stream_id).await;
+        return Err(WireError::protocol(
+            "start_stage_session was answered with another command's response",
+        ));
+    };
+    if let Err(e) = client.launch_and_converse(session.id.clone()).await {
+        log::warn!("session {} failed to launch: {}", session.id, e.message);
+    }
+    let stream = super::super::model::PreOpenedStream {
+        client,
+        stream_id,
+        events,
+        harness: session.harness,
+        permission_mode: session.requested_permission_mode.or(launch.permission),
+    };
+    Ok((
+        ActiveSession {
+            session,
+            workstream,
+            background_pending: false,
+        },
+        stream,
+    ))
+}

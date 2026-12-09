@@ -1,0 +1,202 @@
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use gpui::{ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions};
+use hyprlayer_client::hosts::Target;
+use hyprlayer_client::session::transcript::{Attachment, AttachmentKind};
+use hyprlayer_proto::WireError;
+
+use super::super::tools::base_name;
+use super::menus::Popup;
+use super::Composer;
+
+const CLIPBOARD_IMAGE: &str = "pasted-image.png";
+const IMAGE_EXTENSIONS: [&str; 12] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "tiff", "tif", "avif",
+];
+
+impl Composer {
+    /// The paste hook: images and copied files attach; text falls through to the input.
+    pub fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let images: Vec<Image> = (item.entries().iter())
+            .filter_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some(image.clone()),
+                _ => None,
+            })
+            .collect();
+        let paths: Vec<PathBuf> = (item.entries().iter())
+            .filter_map(|entry| match entry {
+                ClipboardEntry::ExternalPaths(p) => Some(p.paths()),
+                _ => None,
+            })
+            .flatten()
+            .cloned()
+            .collect();
+        if !images.is_empty() {
+            for image in images {
+                self.save_image(image, cx);
+            }
+            return true;
+        }
+        if !paths.is_empty() {
+            self.import(paths, cx);
+            return true;
+        }
+        false
+    }
+
+    /// PNG bytes go as they are; any other format is decoded and re-encoded as PNG.
+    fn save_image(&mut self, image: Image, cx: &mut Context<Self>) {
+        let svg = cx.svg_renderer();
+        let png = cx
+            .background_executor()
+            .spawn(async move { png_bytes(&image, svg) });
+        let id = self.workstream.id.clone();
+        let (io, connection) = (self.io.clone(), self.connection.clone());
+        cx.spawn(async move |this, cx| {
+            let Some(png) = png.await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some("The clipboard image couldn't be read.".into());
+                    cx.notify();
+                });
+                return;
+            };
+            let Some(client) = cx.update(|cx| connection.read(cx).client()) else {
+                return;
+            };
+            let data = base64::engine::general_purpose::STANDARD.encode(png);
+            let saved = io
+                .spawn(async move {
+                    client
+                        .save_attachment(id, CLIPBOARD_IMAGE.into(), data)
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match saved {
+                    Ok(Ok(path)) => this.attachments.push(Attachment {
+                        path,
+                        name: CLIPBOARD_IMAGE.into(),
+                        kind: AttachmentKind::Image,
+                    }),
+                    Ok(Err(e)) => this.error = Some(e.message),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `importDroppedPaths`: an image is copied into the session's attachments, a file is attached by path.
+    pub(crate) fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let remote = matches!(self.connection.read(cx).target(), Target::Remote(_));
+        for path in paths {
+            let shown = path.display().to_string();
+            let name = base_name(&shown).to_string();
+            if !is_image(&path) {
+                self.attachments.push(Attachment {
+                    path: shown,
+                    name,
+                    kind: AttachmentKind::File,
+                });
+                continue;
+            }
+            let id = self.workstream.id.clone();
+            let file_name = name.clone();
+            self.rpc(
+                cx,
+                move |c| {
+                    Box::pin(async move {
+                        // A remote server can't read this machine's path, so the bytes go instead.
+                        if remote {
+                            let bytes = tokio::fs::read(&path)
+                                .await
+                                .map_err(|e| WireError::internal(e.to_string()))?;
+                            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                            c.save_attachment(id, file_name, data).await
+                        } else {
+                            c.import_attachment(id, shown).await
+                        }
+                    })
+                },
+                move |this, result, cx| {
+                    match result {
+                        Ok(stored) => this.attachments.push(Attachment {
+                            path: stored,
+                            name,
+                            kind: AttachmentKind::Image,
+                        }),
+                        Err(e) => this.error = Some(e.message),
+                    }
+                    cx.notify();
+                },
+            );
+        }
+        cx.notify();
+    }
+
+    pub fn attached(&self) -> impl Iterator<Item = &str> {
+        self.attachments.iter().map(|a| a.path.as_str())
+    }
+
+    /// `attachDocToShell` and `detachDocFromShell`: a doc rides as a file chip.
+    pub fn toggle_doc(&mut self, path: &str, name: String, cx: &mut Context<Self>) {
+        match self.attachments.iter().position(|a| a.path == path) {
+            Some(at) => drop(self.attachments.remove(at)),
+            None => self.attachments.push(Attachment {
+                path: path.to_string(),
+                name,
+                kind: AttachmentKind::File,
+            }),
+        }
+        cx.notify();
+    }
+
+    /// "Add files…" or "Add screenshots…"; the prompt has no type filter, so screenshots keep images.
+    pub(super) fn pick_files(&mut self, images: bool, cx: &mut Context<Self>) {
+        self.open = Popup::None;
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let paths = paths
+                .into_iter()
+                .filter(|p| !images || is_image(p))
+                .collect();
+            let _ = this.update(cx, |this, cx| this.import(paths, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+fn png_bytes(image: &Image, svg: gpui::SvgRenderer) -> Option<Vec<u8>> {
+    if image.format == ImageFormat::Png {
+        return Some(image.bytes.clone());
+    }
+    let decoded = image.to_image_data(svg).ok()?;
+    let size = decoded.size(0);
+    let mut rgba = decoded.as_bytes(0)?.to_vec();
+    // GPUI decodes to BGRA.
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let (w, h) = (
+        u32::try_from(size.width.0).ok()?,
+        u32::try_from(size.height.0).ok()?,
+    );
+    hyprlayer_client::attachments::encode_png(w, h, &rgba)
+}
