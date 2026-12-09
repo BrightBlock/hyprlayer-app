@@ -15,17 +15,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    bounce, div, ease_in_out, linear_color_stop, linear_gradient, point, relative, rems, Animation,
-    AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, Div, ElementId,
-    Entity, EntityId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
+    div, linear_color_stop, linear_gradient, point, relative, rems, AnyElement, App,
+    AppContext as _, BoxShadow, Context, Div, Entity, EntityId, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
+    Window,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::index::indexer::{QueryResult, SortKey, ThoughtQuery};
 use hyprlayer_core::runtime::projects::BootstrapResult;
 use hyprlayer_models::{PtyAgent, Stage};
+use hyprlayer_ui::dot::pulsing as dot;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -350,22 +351,6 @@ fn color(tone: Tone, t: &Tokens) -> Hsla {
         Tone::Bad => t.bad,
         Tone::Stage(stage) => stage_color(stage, t),
     }
-}
-
-/// A dot; `animate-pulse` while `pulse`, so a quiet page requests no frames.
-pub(crate) fn dot(id: impl Into<SharedString>, size: f32, fill: Hsla, pulse: bool) -> AnyElement {
-    let el = div().flex_none().size(zpx(size)).rounded_full().bg(fill);
-    if !pulse {
-        return el.into_any_element();
-    }
-    let pulse = Animation::new(Duration::from_secs(2))
-        .repeat_synced()
-        .with_easing(bounce(ease_in_out))
-        .with_max_fps(30.0);
-    el.with_animation(ElementId::Name(id.into()), pulse, |el, v| {
-        el.opacity(1.0 - 0.5 * v)
-    })
-    .into_any_element()
 }
 
 fn bold(text: String, at: std::ops::Range<usize>, ink: Hsla) -> StyledText {
@@ -1268,30 +1253,7 @@ fn stat_pills(p: &Pills, t: Tokens) -> Stateful<Div> {
 
 /// `Kbd`'s chip around a formatted chord.
 fn kbd(chord: String, t: Tokens) -> Div {
-    // `ChordHint`'s 0.14em tracking on macOS: a gap after each key, as letter-spacing leaves one.
-    let keys: Vec<AnyElement> = if MAC {
-        let track = zpx(Type::Meta.size().0 * 16.0 * 0.14);
-        (chord.chars())
-            .map(|key| div().pr(track).child(key.to_string()).into_any_element())
-            .collect()
-    } else {
-        vec![chord.into_any_element()]
-    };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(zpx(3.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel.opacity(0.7))
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .typed(Type::Meta)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.ink_dim)
-        .whitespace_nowrap()
-        .children(keys)
+    hyprlayer_ui::kbd::chord(&chord, &t)
 }
 
 /// `HeroSearch`: opens the search palette, showing `search.open`'s effective chord.

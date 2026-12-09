@@ -49,6 +49,7 @@ use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::note::{dismissible, error_note};
+use hyprlayer_ui::popover::menu_item;
 use hyprlayer_ui::popover::{popover, trigger};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
@@ -72,7 +73,6 @@ use crate::features::session::transcript::{harness_label, Transcript};
 use crate::features::session::{ready, rows};
 use crate::features::settings::store::Settings;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
-use crate::features::workshop::chrome::menu_item;
 use crate::list::changed_span;
 use crate::navigation::drawer::css;
 use crate::navigation::{Drawer, Navigation, Services};
@@ -972,21 +972,6 @@ fn fast_forward_label(upstream: &str, behind: u32) -> String {
 fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
     let text = text.into();
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
-}
-
-/// `Badge`.
-fn badge(text: impl Into<SharedString>, bg: Hsla, ink: Hsla) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .rounded(zpx(3.0))
-        .bg(bg)
-        .typed(Type::Ui)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(ink)
-        .child(text.into())
 }
 
 /// `TreeLevel`'s order: folders first, then `localeCompare`, which ignores case first and puts
@@ -3254,7 +3239,7 @@ impl ChangesPanel {
                     .child(pane.label()),
             )
         });
-        let dim = |n: String| badge(n, t.edge.opacity(0.6), t.ink_dim);
+        let dim = |n: String| hyprlayer_ui::badge::badge(n, hyprlayer_ui::badge::Tone::Dim, cx);
         let count = match self.pane {
             Pane::Changes => Some(dim(self.changed(cx).to_string())),
             Pane::Memory => self
@@ -3262,7 +3247,9 @@ impl ChangesPanel {
                 .as_ref()
                 .and_then(|q| q.read(cx).last())
                 .map(|m| match m.key_check {
-                    MemoryKeyCheck::Mismatch => badge("!", t.warn.opacity(0.15), t.warn_ink),
+                    MemoryKeyCheck::Mismatch => {
+                        hyprlayer_ui::badge::badge("!", hyprlayer_ui::badge::Tone::Warn, cx)
+                    }
                     _ => dim(m.files.len().to_string()),
                 }),
             Pane::Commits | Pane::Files => None,

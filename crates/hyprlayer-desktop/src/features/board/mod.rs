@@ -26,7 +26,7 @@ use hyprlayer_ui::track::{menu_item, sized_menu, tracked, Anchors};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use crate::error::UiError;
+use crate::error::{self, UiError};
 use crate::features::dashboard::fleet;
 use crate::features::dashboard::model::compact_age;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
@@ -34,7 +34,6 @@ use crate::features::projects::{git_chip, pr_items};
 use crate::features::review::Review;
 use crate::features::session::live;
 use crate::features::session::model::SessionModel;
-use crate::features::settings::ui;
 use crate::format::now_ms;
 use crate::navigation::Navigation;
 use crate::query::Query;
@@ -1258,7 +1257,7 @@ fn not_found(project: &str, cx: &App) -> AnyElement {
     }));
     div()
         .p(zpx(32.0))
-        .child(ui::error_note("page-error", &error, None, cx))
+        .child(error::error_note("page-error", &error, None, cx))
         .into_any_element()
 }
 

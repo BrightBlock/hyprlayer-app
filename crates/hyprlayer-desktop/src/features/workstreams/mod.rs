@@ -13,15 +13,15 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use gpui::{
-    div, AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, Window,
 };
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::WindowExt as _;
 use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_models::{RuntimeEvent, Stage};
-use hyprlayer_ui::button::{button, Variant};
-use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::button::Variant;
+use hyprlayer_ui::dialog::{confirm_footer as footer, sized, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -67,34 +67,6 @@ const STAGES: [Stage; 5] = [
     Stage::Implement,
     Stage::Validate,
 ];
-
-pub(crate) fn footer(
-    cancel: impl Fn(&mut Window, &mut gpui::App) + 'static,
-    confirm_id: &'static str,
-    confirm: &'static str,
-    variant: Variant,
-    on_confirm: impl Fn(&mut Window, &mut gpui::App) + 'static,
-    cx: &gpui::App,
-) -> impl IntoElement {
-    div()
-        .w_full()
-        .flex()
-        .justify_end()
-        .gap(zpx(8.0))
-        .child(
-            button("dialog-cancel", "Cancel", Variant::Subtle, cx)
-                .typed(Type::Body)
-                .font_weight(FontWeight::MEDIUM)
-                .on_click(move |_, w, cx| cancel(w, cx)),
-        )
-        .child(tracked(
-            confirm_id,
-            button(confirm_id, confirm, variant, cx)
-                .typed(Type::Body)
-                .font_weight(FontWeight::MEDIUM)
-                .on_click(move |_, w, cx| on_confirm(w, cx)),
-        ))
-}
 
 impl Navigation {
     pub fn rename_workstream(

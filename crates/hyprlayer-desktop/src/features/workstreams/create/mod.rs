@@ -31,10 +31,11 @@ use serde_json::{json, Value};
 
 use crate::connection::Connection;
 use crate::error::UiError;
-use crate::features::settings::ui::{self, Click, Menus};
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::query::{fetch, Query};
+use hyprlayer_ui::button::Click;
+use hyprlayer_ui::select::Menus;
 
 mod view;
 
@@ -440,7 +441,7 @@ fn on(
     f: impl Fn(&mut CreateWorkstream, &mut Window, &mut Context<CreateWorkstream>) + 'static,
 ) -> Click {
     let this = this.clone();
-    ui::click(move |window, cx| {
+    hyprlayer_ui::button::click(move |window, cx| {
         let _ = this.update(cx, |t, cx| f(t, window, cx));
     })
 }

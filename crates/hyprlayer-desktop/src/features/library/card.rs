@@ -2,6 +2,8 @@
 
 use gpui::{div, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
 use hyprlayer_core::index::DocMeta;
+use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::card::card;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -10,7 +12,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::list::status_pill;
-use crate::features::settings::ui::{badge, card, Tone};
 
 /// The `<dl>`'s label and value pairs, in Tauri's order.
 pub(super) fn rows(meta: &DocMeta) -> Vec<(String, String)> {

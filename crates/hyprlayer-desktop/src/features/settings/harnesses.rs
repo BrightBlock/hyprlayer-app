@@ -25,7 +25,9 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::settings::ProviderSettings;
 use hyprlayer_proto::WireError;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::note::callout;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -35,12 +37,11 @@ use serde_json::{json, Value};
 use super::binaries::BinaryCard;
 use super::reauth;
 use super::store::disconnected;
-use super::ui::{self, Click, Pick, Tone};
+use super::ui::{self, Click, Pick};
 use super::{Ctx, HarnessTab, Section, Tab};
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::features::workshop::chrome::{callout, Tone as CalloutTone};
 use crate::query::{fetch, Query};
 
 const TABS: [(HarnessTab, &str, &str); 4] = [
@@ -100,7 +101,7 @@ impl Harnesses {
                 back,
                 cx,
             )));
-        Some(callout(CalloutTone::Warn, Key::Warning, body, cx))
+        Some(callout(Tone::Warn, Key::Warning, body, cx))
     }
 
     fn body(&mut self, tab: HarnessTab, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
@@ -784,9 +785,9 @@ fn install_badge(status: Option<&BinaryStatus>, cx: &App) -> Div {
             .and_then(|s| s.version.as_deref())
             .map(|v| format!(" v{v}"))
             .unwrap_or_default();
-        ui::badge(format!("Installed{version}"), Tone::Ok, cx)
+        badge(format!("Installed{version}"), Tone::Ok, cx)
     } else {
-        ui::badge("Not installed", Tone::Warn, cx)
+        badge("Not installed", Tone::Warn, cx)
     }
 }
 

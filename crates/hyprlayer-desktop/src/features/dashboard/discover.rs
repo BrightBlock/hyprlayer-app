@@ -6,16 +6,15 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use chrono::DateTime;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, percentage, uniform_list, Animation, AnimationExt as _, AnyElement, App, AppContext as _,
-    Context, CursorStyle, Div, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    TextRun, Transformation, UniformListScrollHandle, WeakEntity, Window,
+    div, uniform_list, AnyElement, App, AppContext as _, Context, CursorStyle, Div, Entity,
+    FocusHandle, Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, TextRun,
+    UniformListScrollHandle, WeakEntity, Window,
 };
 use gpui_component::{FocusableExt as _, WindowExt as _};
 use hyprlayer_core::repos::GithubRepo;
@@ -926,21 +925,13 @@ fn avatar(name: &str, size: f32, t: Tokens) -> impl IntoElement {
 
 /// `Spinner size="sm"`: `animate-spin`, a turn a second, still under reduced motion.
 fn spinner(t: Tokens, cx: &App) -> impl IntoElement {
-    let glyph = icon(Key::Loading, IconSize::Sm);
-    div()
-        .flex()
-        .text_color(t.ink_dim)
-        .child(if cx.reduce_motion() {
-            glyph.into_any_element()
-        } else {
-            glyph
-                .with_animation(
-                    "spin",
-                    Animation::new(Duration::from_secs(1)).repeat(),
-                    |icon, turn| icon.transform(Transformation::rotate(percentage(turn))),
-                )
-                .into_any_element()
-        })
+    div().flex().child(if cx.reduce_motion() {
+        icon(Key::Loading, IconSize::Sm)
+            .text_color(t.ink_dim)
+            .into_any_element()
+    } else {
+        hyprlayer_ui::icon::spinner(IconSize::Sm, t.ink_dim).into_any_element()
+    })
 }
 
 /// One centred paragraph with `gh auth login` in mono.

@@ -30,6 +30,7 @@ use hyprlayer_core::skill_sources::{
 use hyprlayer_core::skills::SkillFile;
 use hyprlayer_models::{SkillScope, SkillTarget, StepStatus};
 use hyprlayer_proto::WireError;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -42,8 +43,8 @@ use self::detail::{DetailEvent, SkillDetail};
 use self::install::{AddEvent, AddSkill, FlowEvent, InstallFlow, Mode};
 use self::widgets::{empty_note, spinner, step_list, step_row};
 use super::chrome::{
-    badge, empty_state, error_note, frame, list_card_row, list_header, nav_filter_row,
-    nav_group_label, text_input, Btn, Card, Tone,
+    empty_state, error_note, frame, list_card_row, list_header, nav_filter_row, nav_group_label,
+    text_input, Btn, Card,
 };
 use super::toast::Toast;
 use super::{AgentSkills, Scope, SkillFiles, WorkshopRequest};

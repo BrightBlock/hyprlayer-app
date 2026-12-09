@@ -13,6 +13,7 @@ use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{OpencodeAuthEntry, OpencodeSignInMethod};
 use hyprlayer_core::opencode::support::opencode_provider_is_supported as is_supported_provider;
 use hyprlayer_core::process::binaries::BinaryKind;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -397,10 +398,10 @@ impl OpenCodeTab {
             let remedy = e.remedy.clone().filter(|_| supported);
             let can_sign_in = remedy.is_some() && !self.methods_for(&e.provider, cx).is_empty();
             let badge = match (supported, remedy.is_some(), e.kind.as_str()) {
-                (false, _, _) => ui::badge("unsupported", ui::Tone::Warn, cx),
-                (true, true, _) => ui::badge("not usable", ui::Tone::Warn, cx),
-                (true, false, "signIn") => ui::badge("signed in", ui::Tone::Dim, cx),
-                (true, false, _) => ui::badge("key set", ui::Tone::Dim, cx),
+                (false, _, _) => badge("unsupported", Tone::Warn, cx),
+                (true, true, _) => badge("not usable", Tone::Warn, cx),
+                (true, false, "signIn") => badge("signed in", Tone::Dim, cx),
+                (true, false, _) => badge("key set", Tone::Dim, cx),
             };
             let removing = self.removing.as_deref() == Some(e.provider.as_str());
             let (sign_in, remove) = (e.provider.clone(), e.provider.clone());

@@ -22,7 +22,7 @@ use hyprlayer_core::{PermissionMode, Stage};
 use hyprlayer_models::LeadView;
 use hyprlayer_ui::brand::{mark, Brand};
 use hyprlayer_ui::button::Variant;
-use hyprlayer_ui::dialog::{sized, Size as DialogSize};
+use hyprlayer_ui::dialog::{confirm_footer as footer, sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
@@ -44,7 +44,6 @@ use crate::features::session::composer::{Composer, LaunchFor};
 use crate::features::session::tab::SessionTab;
 use crate::features::session_extras::pty;
 use crate::features::settings::Section;
-use crate::features::workstreams::footer;
 use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::services::Services;
@@ -228,7 +227,7 @@ fn separator(t: Tokens) -> Div {
 }
 
 fn dot(color: gpui::Hsla) -> Div {
-    div().size(zpx(6.)).flex_none().rounded_full().bg(color)
+    hyprlayer_ui::dot::dot(color, 6.)
 }
 
 fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {

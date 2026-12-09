@@ -666,18 +666,7 @@ fn icon_button(id: &'static str, key: Key, t: Tokens) -> Stateful<Div> {
 }
 
 fn kbd(chord: String, t: Tokens) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .rounded(zpx(3.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel.opacity(0.7))
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .typed(Type::Meta)
-        .text_color(t.ink_dim)
-        .child(chord)
+    hyprlayer_ui::kbd::kbd(chord, &t)
 }
 
 /// `Dot pulse`: the working tone with a ring of itself.

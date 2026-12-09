@@ -758,7 +758,7 @@ fn dot(row: &Row, t: &Tokens) -> gpui::Div {
         Some(_) => t.warn,
         None => t.info,
     };
-    div().size(zpx(7.)).flex_shrink_0().rounded_full().bg(tone)
+    hyprlayer_ui::dot::dot(tone, 7.)
 }
 
 impl Render for Drawer {

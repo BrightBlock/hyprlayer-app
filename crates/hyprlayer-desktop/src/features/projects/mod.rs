@@ -24,6 +24,7 @@ use hyprlayer_core::worktree::thoughts_links::LinkStatus;
 use hyprlayer_models::{LeadView, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::dot;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::rows::Tier;
@@ -503,7 +504,7 @@ impl Sidebar {
             .borrow_mut()
             .insert(workstream.to_string(), activity);
         let fill = activity_fill(activity, t);
-        dashboard::dot(key, 6.0, fill, activity.is_some_and(Activity::running))
+        dot::pulsing(key, 6.0, fill, activity.is_some_and(Activity::running))
     }
 
     pub(crate) fn render_panel(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {

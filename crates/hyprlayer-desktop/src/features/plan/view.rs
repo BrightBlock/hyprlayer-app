@@ -20,10 +20,12 @@ use hyprlayer_models::{
 };
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
+use hyprlayer_ui::badge::chip;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::segmented::{compact as segmented, compact_segment as segment};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -35,7 +37,7 @@ use super::tracker::{
     self, approval, phase_line, phases_line, progress_label, Approval, Mode, PhaseState, Signal,
     TaskState, Tracked, TrackedPhase,
 };
-use super::widgets::{chip, error_note, segment, segmented, task_box};
+use super::widgets::{error_note, task_box};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::goals::checks::{command_outcomes, criterion_outcome, CommandOutcome};

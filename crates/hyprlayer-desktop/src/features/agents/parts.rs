@@ -15,7 +15,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::folder_suggestions;
-use crate::features::workshop::chrome::{editor_at_least, text_input};
+use hyprlayer_ui::field::text_input;
+use hyprlayer_ui::list_frame::editor_at_least;
 
 /// `PHASE_COLOR`'s stage colours per mode; any other folder gets the muted dot.
 pub fn folder_color(folder: &str, cx: &App) -> Hsla {

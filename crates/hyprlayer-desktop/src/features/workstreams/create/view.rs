@@ -20,7 +20,8 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::error::UiError;
 use crate::features::plan::doc::basename;
-use crate::features::settings::ui::{self, Choice, Click};
+use hyprlayer_ui::button::Click;
+use hyprlayer_ui::select::Choice;
 
 use super::{change_count, non_empty, on, CreateWorkstream, Form, Pick, Place, TypePick};
 
@@ -62,14 +63,14 @@ impl CreateWorkstream {
                         .flex()
                         .justify_end()
                         .gap(zpx(8.0))
-                        .child(ui::button(
+                        .child(hyprlayer_ui::button::ghost_button(
                             "discard-cancel",
                             "Cancel",
                             false,
-                            ui::click(|window, cx| window.close_dialog(cx)),
+                            hyprlayer_ui::button::click(|window, cx| window.close_dialog(cx)),
                             cx,
                         ))
-                        .child(danger("discard-confirm", "Discard", false, ui::click(discard), cx)),
+                        .child(danger("discard-confirm", "Discard", false, hyprlayer_ui::button::click(discard), cx)),
                 )
         });
     }
@@ -280,7 +281,7 @@ impl CreateWorkstream {
                 .border_color(t.edge.opacity(0.6))
                 .child(
                     <Input as gpui::Styled>::h(
-                        ui::input(&self.query, window, cx)
+                        hyprlayer_ui::field::input(&self.query, window, cx)
                             .bordered(false)
                             .rounded(zpx(0.0)),
                         zpx(30.0),
@@ -288,7 +289,7 @@ impl CreateWorkstream {
                     .disabled(pending || loading),
                 ),
         );
-        ui::labeled(
+        hyprlayer_ui::card::labeled(
             "Branch",
             div()
                 .w_full()
@@ -321,7 +322,7 @@ impl CreateWorkstream {
                     .map(|p| Choice::new(p.prefix, p.label)),
             )
             .collect();
-        let pick = ui::pick(move |v, _, cx| {
+        let pick = hyprlayer_ui::segmented::pick(move |v, _, cx| {
             let chosen = TypePick::Chosen(non_empty(v));
             let _ = this.update(cx, |t, cx| {
                 t.kind = chosen;
@@ -332,7 +333,7 @@ impl CreateWorkstream {
         let control = div()
             .w_full()
             .child(
-                ui::select(
+                hyprlayer_ui::select::select(
                     "create-prefix",
                     &form.type_prefix().unwrap_or_default(),
                     choices,
@@ -356,7 +357,7 @@ impl CreateWorkstream {
                         (tail, Some(MONO), t.ink.opacity(0.6)),
                     ])),
             ));
-        ui::labeled("Type of work", control, cx)
+        hyprlayer_ui::card::labeled("Type of work", control, cx)
     }
 
     fn render_base(&self, form: &Form, cx: &mut Context<Self>) -> Div {
@@ -370,7 +371,7 @@ impl CreateWorkstream {
                 .map(|b| Choice::new(b.clone(), b))
                 .collect(),
         };
-        let pick = ui::pick(move |v, _, cx| {
+        let pick = hyprlayer_ui::segmented::pick(move |v, _, cx| {
             let base = v.to_string();
             let _ = this.update(cx, |t, cx| {
                 t.base = Some(base);
@@ -382,9 +383,9 @@ impl CreateWorkstream {
         } else {
             form.base_value()
         };
-        ui::labeled(
+        hyprlayer_ui::card::labeled(
             "Branched from",
-            ui::select(
+            hyprlayer_ui::select::select(
                 "create-base",
                 &value,
                 choices,
@@ -402,7 +403,7 @@ impl CreateWorkstream {
         let this = cx.weak_entity();
         let current = form.current_selected();
         let picked = form.picked().unwrap_or_default().to_string();
-        let pick = ui::pick(move |v, _, cx| {
+        let pick = hyprlayer_ui::segmented::pick(move |v, _, cx| {
             let place = if v == "here" {
                 Place::Here
             } else {
@@ -413,7 +414,7 @@ impl CreateWorkstream {
                 cx.notify();
             });
         });
-        let control = ui::segmented_with(
+        let control = hyprlayer_ui::segmented::segmented_with(
             "create-where",
             &[
                 ("worktree", "New worktree", current),
@@ -436,7 +437,7 @@ impl CreateWorkstream {
                 .into_any_element(),
             false => control.into_any_element(),
         });
-        ui::labeled("Where", control, cx)
+        hyprlayer_ui::card::labeled("Where", control, cx)
     }
 
     fn render_card(title: &str, detail: &str, cx: &App) -> Stateful<Div> {
@@ -534,7 +535,7 @@ impl CreateWorkstream {
                                 .child(format!("left it here · archived {archived}")),
                         ),
                 )
-                .child(ui::button(
+                .child(hyprlayer_ui::button::ghost_button(
                     "create-unarchive",
                     "Unarchive",
                     self.recovering(),
@@ -627,14 +628,14 @@ impl CreateWorkstream {
             .justify_end()
             .gap(zpx(8.0))
             .children(discard)
-            .child(ui::button(
+            .child(hyprlayer_ui::button::ghost_button(
                 "create-cancel",
                 "Cancel",
                 self.create.busy || recovering,
                 on(&this, |w, window, cx| w.close(window, cx)),
                 cx,
             ))
-            .child(ui::primary(
+            .child(hyprlayer_ui::button::primary_button(
                 id,
                 label,
                 !enabled,
@@ -653,7 +654,7 @@ impl Render for CreateWorkstream {
         let git = !form.folder;
         let pending = self.create.busy;
         let note = |id: &'static str, e: &UiError, dismiss: Option<Click>, cx: &App| {
-            ui::error_note(id, e, dismiss, cx).into_any_element()
+            crate::error::error_note(id, e, dismiss, cx).into_any_element()
         };
         let dismiss = |f: fn(&mut CreateWorkstream)| {
             on(&this, move |w, _, cx| {
@@ -665,8 +666,10 @@ impl Render for CreateWorkstream {
             (false, ..) => None,
             (true, Some((title, detail)), _) => Some(match form.owner() {
                 Some(_) => Self::render_card(&title, &detail, cx).into_any_element(),
-                None => ui::labeled("Where", Self::render_card(&title, &detail, cx), cx)
-                    .into_any_element(),
+                None => {
+                    hyprlayer_ui::card::labeled("Where", Self::render_card(&title, &detail, cx), cx)
+                        .into_any_element()
+                }
             }),
             (true, None, true) => Some(self.render_base(&form, cx).into_any_element()),
             (true, None, false) => Some(self.render_where(&form, cx).into_any_element()),
@@ -734,10 +737,9 @@ impl Render for CreateWorkstream {
                 .gap(zpx(12.0))
                 .child(tracked(
                     "create-title",
-                    div()
-                        .relative()
-                        .w_full()
-                        .child(ui::input(&self.title, window, cx).disabled(pending)),
+                    div().relative().w_full().child(
+                        hyprlayer_ui::field::input(&self.title, window, cx).disabled(pending),
+                    ),
                 ))
                 .when(git, |el| el.child(self.render_branches(&form, window, cx)))
                 .when(git && form.is_new(), |el| {

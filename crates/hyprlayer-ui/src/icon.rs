@@ -209,9 +209,12 @@ impl Size {
 /// SVG bytes for `key` at `size`, with stroke width matching `Icon.tsx` (`1.8` at `xs`, `1.5` above).
 /// Memoised because icons rebuild every frame; the set is bounded by keys × two widths.
 pub fn svg_data(key: Key, size: Size) -> &'static [u8] {
+    svg_data_with_stroke(key, size.stroke_width())
+}
+
+fn svg_data_with_stroke(key: Key, width: &'static str) -> &'static [u8] {
     type Glyphs = HashMap<(Key, &'static str), &'static [u8]>;
     static CACHE: LazyLock<Mutex<Glyphs>> = LazyLock::new(Default::default);
-    let width = size.stroke_width();
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     cache.entry((key, width)).or_insert_with(|| {
         let raw = match key.source() {
@@ -586,8 +589,13 @@ fn hinted(data: &'static [u8], side: u32) -> &'static [u8] {
 /// `<Spinner>`: the loading glyph turning once a second (`animate-spin`). The window turns it, so
 /// a spinning row never re-renders its view.
 pub fn spinner(size: Size, color: Hsla) -> impl IntoElement {
-    Key::Loading
-        .svg(size)
+    spinner_with_stroke(size, size.stroke_width(), color)
+}
+
+/// Like [`spinner`], with an explicit SVG stroke width.
+pub fn spinner_with_stroke(size: Size, stroke: &'static str, color: Hsla) -> impl IntoElement {
+    svg()
+        .data(svg_data_with_stroke(Key::Loading, stroke))
         .flex_shrink_0()
         .size(size.px())
         .text_color(color)

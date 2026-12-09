@@ -1,6 +1,5 @@
 //! `NoWorktreeBlank` on `BlankState` and `BlankArt`: the board of a project with no workstream.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
@@ -89,31 +88,7 @@ fn cta(id: &'static str, label: &'static str, lead: Option<Key>) -> Stateful<Div
 fn kbd(chord: String, t: Tokens) -> Div {
     tracked(
         "board-blank-kbd",
-        div()
-            .relative()
-            .flex()
-            .items_center()
-            .px(zpx(6.0))
-            .py(zpx(2.0))
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel.opacity(0.7))
-            .typed(Type::Meta)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.ink_dim)
-            // `ChordHint`'s 0.14em tracking on macOS; GPUI has no letter spacing, so each glyph keeps its own.
-            .map(|el| {
-                if MAC {
-                    el.children(chord.chars().map(|c| {
-                        div()
-                            .mr(zpx(Type::Meta.spec().size * 0.14))
-                            .child(c.to_string())
-                    }))
-                } else {
-                    el.child(chord)
-                }
-            }),
+        hyprlayer_ui::kbd::chord(&chord, &t).relative(),
     )
 }
 

@@ -18,6 +18,8 @@ use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::workstream::PrState;
 use hyprlayer_models::{Harness, ProjectSource, SessionState, WorktreeMode};
 use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::dot;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -30,13 +32,12 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::{BoardFrame, BoardView, Column, Live};
 use crate::events::Topic;
 use crate::features::agents::model::model_display_name;
-use crate::features::dashboard::{self, fleet, model::compact_age};
+use crate::features::dashboard::{fleet, model::compact_age};
 use crate::features::plan::doc as plan_doc;
 use crate::features::projects::activity_fill;
 use crate::features::review::flow::{known_pr, pr_query, PrQuery};
 use crate::features::session::live;
 use crate::features::session_extras::sessions::stage_label;
-use crate::features::settings::ui::{badge, Tone};
 use crate::format::{compact_count, now_ms};
 use crate::navigation::Navigation;
 use crate::query::{fetch, Query};
@@ -481,7 +482,7 @@ impl BoardView {
                 t,
             ))
         } else if let Some(live) = live {
-            Some(dashboard::dot(
+            Some(dot::pulsing(
                 format!("card-dot:{id}"),
                 6.0,
                 activity_fill(Some(live.activity), t),
@@ -742,7 +743,7 @@ impl BoardView {
         let mark = if self.props.archiving.contains(&id) {
             Navigation::archiving_mark(format!("card-child-archiving:{id}"), &t)
         } else {
-            dashboard::dot(
+            dot::pulsing(
                 format!("card-child-dot:{id}"),
                 6.0,
                 activity_fill(activity, &t),

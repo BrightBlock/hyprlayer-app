@@ -39,10 +39,11 @@ use crate::connection::{Connection, Notice};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::plan::doc::basename;
-use crate::features::settings::ui::{self, Click, Menus};
 use crate::io::Io;
 use crate::navigation::{Navigation, Route};
 use crate::query::{fetch, Fetch, Query};
+use hyprlayer_ui::button::Click;
+use hyprlayer_ui::select::Menus;
 
 mod view;
 
@@ -657,7 +658,7 @@ fn on(
     f: impl Fn(&mut AddProject, &mut Window, &mut Context<AddProject>) + 'static,
 ) -> Click {
     let this = this.clone();
-    ui::click(move |window, cx| {
+    hyprlayer_ui::button::click(move |window, cx| {
         let _ = this.update(cx, |t, cx| f(t, window, cx));
     })
 }

@@ -9,6 +9,7 @@ use gpui::{
 use hyprlayer_core::pr::{
     CheckBucket, ChecksState, MergeState, PrChecks, PrState, PrStatus, ReviewDecision,
 };
+use hyprlayer_ui::dot::pulsing as dot;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
@@ -19,7 +20,6 @@ use serde_json::{json, Value};
 
 use super::{spinner, tip, ChangesPanel};
 use crate::effects;
-use crate::features::dashboard::dot;
 
 const ROW: &str = "checks-row";
 

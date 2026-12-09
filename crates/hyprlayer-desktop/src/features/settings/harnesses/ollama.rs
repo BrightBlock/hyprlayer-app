@@ -11,6 +11,7 @@ use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::providers::OllamaStatus;
 use hyprlayer_core::settings::DEFAULT_OLLAMA_ENDPOINT;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -196,13 +197,13 @@ impl OllamaTab {
         let status = q.last().cloned();
         let reachable = status.as_ref().is_some_and(|s| s.reachable);
         let badge = match (fetching, status.filter(|s| s.reachable)) {
-            (true, _) => ui::badge("Checking…", ui::Tone::Dim, cx),
-            (false, Some(s)) => ui::badge(
+            (true, _) => badge("Checking…", Tone::Dim, cx),
+            (false, Some(s)) => badge(
                 format!("Connected · {} models", s.models.len()),
-                ui::Tone::Ok,
+                Tone::Ok,
                 cx,
             ),
-            (false, None) => ui::badge("Not reachable", ui::Tone::Warn, cx),
+            (false, None) => badge("Not reachable", Tone::Warn, cx),
         };
         let local = installed(binary(&self.ctx, BinaryKind::Ollama, cx).as_ref());
         ui::card(cx)
@@ -244,7 +245,11 @@ impl OllamaTab {
                     .gap(zpx(12.0))
                     .child(badge)
                     .when(local, |el| {
-                        el.child(ui::badge("Ollama CLI detected locally", ui::Tone::Dim, cx))
+                        el.child(hyprlayer_ui::badge::badge(
+                            "Ollama CLI detected locally",
+                            Tone::Dim,
+                            cx,
+                        ))
                     })
                     .child(div().flex_1())
                     .child(link(
@@ -448,11 +453,11 @@ impl Render for OllamaTab {
             .when(!opencode, |el| {
                 el.child(
                     ui::card(cx)
-                        .child(div().flex().child(ui::badge(
-                            "OpenCode required",
-                            ui::Tone::Warn,
-                            cx,
-                        )))
+                        .child(
+                            div()
+                                .flex()
+                                .child(badge("OpenCode required", Tone::Warn, cx)),
+                        )
                         .child(
                             ui::copy(
                                 "Ollama models require OpenCode. Install it from the OpenCode tab.",

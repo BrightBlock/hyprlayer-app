@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -23,10 +24,16 @@ use super::chord;
 use super::library::{Menu, PromptLibrary, Recording, Selected};
 use super::model::{is_builtin_modified, slug, BuiltinId, PROMPT_INPUT_TOKEN, PROMPT_VARS};
 use super::parts::{chord_pill, code_chip, label, mac};
-use crate::features::workshop::chrome::{
-    badge, card, error_note, menu, menu_above, menu_item, text_area, text_input, toggle, with_code,
-    Btn, Tone,
-};
+use crate::error::error_note_raw as error_note;
+use hyprlayer_ui::button::Btn;
+use hyprlayer_ui::card::panel as card;
+use hyprlayer_ui::card::with_code;
+use hyprlayer_ui::field::text_area;
+use hyprlayer_ui::field::text_input;
+use hyprlayer_ui::popover::menu;
+use hyprlayer_ui::popover::menu_above;
+use hyprlayer_ui::popover::menu_item;
+use hyprlayer_ui::switch::toggle;
 
 impl PromptLibrary {
     /// The shortcut the selection has now: a built-in's command chord or the prompt's own.

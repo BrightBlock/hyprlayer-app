@@ -21,6 +21,8 @@ use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::segmented::pick;
+use hyprlayer_ui::select::{select, Choice};
 use hyprlayer_ui::theme::{mode, tokens, Mode, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -31,7 +33,6 @@ use super::model::{
 };
 use super::page::{LibraryPage, Popup, RowMenu};
 use super::{anchor_point, list_scroll_area, probe, spine};
-use crate::features::settings::ui::{pick, select, Choice};
 use crate::list::{changed_span, reveal};
 use crate::navigation::Services;
 

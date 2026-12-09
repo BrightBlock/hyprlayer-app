@@ -12,6 +12,7 @@ use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::HostsFile;
 use hyprlayer_client::provision::HostServerState;
 use hyprlayer_client::ssh::{SshPrompt, SshPromptKind};
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::dialog::Size;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
@@ -23,8 +24,7 @@ use serde_json::{json, Value};
 use super::domain::{self, host_name, sign_in_action, LinkState, NO_SERVER, SERVER_OUTDATED};
 use super::list::{local_servers, HostList};
 use super::widgets::{
-    badge, error_note, field, modal, remedy, rich, spinner, text, work_status, Button, Modal, Tone,
-    Variant,
+    error_note, field, modal, remedy, rich, spinner, text, work_status, Button, Modal, Variant,
 };
 use super::{Confirm, Hosts};
 
@@ -144,7 +144,7 @@ impl HostsLayer {
                     .gap(zpx(8.0))
                     .child(tracked(
                         "hosts-badge",
-                        badge(badge_tone, badge_label, cx).relative(),
+                        badge(badge_label, badge_tone, cx).relative(),
                     ))
                     .child(
                         div()
