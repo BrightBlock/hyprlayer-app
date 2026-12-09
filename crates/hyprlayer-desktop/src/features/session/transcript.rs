@@ -47,7 +47,7 @@ use super::rows::{
 use super::store::{self, Link, QueuedMessage};
 use super::subagents::{self, Left, Spawned};
 use super::sync::SyncPhase;
-use super::tools::{base_name, DiffKind, DiffLine, EditDiff, Naming};
+use super::tools::{base_name, DiffCache, DiffKind, DiffLine, EditDiff, Naming};
 use crate::connection::Connection;
 use crate::effects;
 use crate::features::goals::aside::check_ticks;
@@ -112,6 +112,8 @@ pub struct Transcript {
     /// `useFreshFromSeq`: rows from the divider on glide in until then.
     fresh_until: Option<Instant>,
     open: HashSet<String>,
+    /// Lazily computed `Edit`/`MultiEdit` diffs, keyed by `tool_use_id`.
+    diffs: Rc<RefCell<DiffCache>>,
     /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
     sent_at: HashMap<String, f64>,
     /// The row that should keep its place on screen: after "Show earlier", or after a jump.
@@ -213,6 +215,7 @@ impl Transcript {
             divider_seen: Rc::default(),
             fresh_until: None,
             open: HashSet::new(),
+            diffs: Rc::default(),
             sent_at: HashMap::new(),
             anchor: None,
             anchor_end: None,
@@ -308,6 +311,10 @@ impl Transcript {
             let owner = key.split('#').next().unwrap_or(key);
             owner == "queued" || mounted.contains(owner)
         });
+        let mounted_tools = rows::mounted_tool_use_ids(&built.rows);
+        self.diffs
+            .borrow_mut()
+            .retain(|id, _| mounted_tools.contains(id));
         self.built = built;
         self.built_at += 1;
         self.read_plans(cx);
@@ -1728,7 +1735,15 @@ impl Transcript {
                             .child(tool.label.clone()),
                     )
                     .when_some(file, |el, file| {
-                        el.child(file_card(id, &file, tool.diff.clone(), cx))
+                        el.child(file_card(
+                            id,
+                            &tool.tool_use_id,
+                            &file,
+                            tool.has_diff,
+                            &self.diffs,
+                            &self.model,
+                            cx,
+                        ))
                     })
                     .when(!tool.args.is_empty(), |el| {
                         el.child(
@@ -1753,6 +1768,22 @@ impl Transcript {
                 el.child(div().flex_shrink_0().text_color(t.ink_dim).child(extra))
             })
             .child(chevron(open, hover_chevron.then_some(key.as_str()), cx))
+    }
+
+    fn tool_pretty_input(&self, tool: &Tool, cx: &App) -> String {
+        let model = self.model.read(cx);
+        let naming = match model.entry() {
+            Some(entry) => Naming {
+                harness: entry.harness,
+                mcp_servers: &entry.view.mcp_servers,
+                cwd: Some(&self.cwd),
+            },
+            None => Naming {
+                cwd: Some(&self.cwd),
+                ..Naming::default()
+            },
+        };
+        tool.pretty_input(naming)
     }
 
     fn tool(&mut self, id: &str, tool: &Tool, cx: &mut Context<Self>) -> AnyElement {
@@ -1800,7 +1831,8 @@ impl Transcript {
             .border_color(t.edge)
             .pl(zpx(12.));
         if !tool.input.is_empty() {
-            body = body.child(self.pre(&format!("{id}#input"), &tool.input, 192., false, cx));
+            let pretty = self.tool_pretty_input(tool, cx);
+            body = body.child(self.pre(&format!("{id}#input"), &pretty, 192., false, cx));
         }
         if let Some(skill) = &tool.skill_body {
             body = body.child(
@@ -2728,10 +2760,18 @@ fn file_chip(path: &str, cx: &App) -> impl IntoElement {
         .child(base_name(path).to_string())
 }
 
-/// `FileCard`: a file tool's path; an edit's diff opens on hover.
-fn file_card(id: &str, path: &str, diff: Option<EditDiff>, cx: &App) -> AnyElement {
+/// `FileCard`: a file tool's path; an edit's diff opens on hover and computes lazily.
+fn file_card(
+    id: &str,
+    tool_use_id: &str,
+    path: &str,
+    has_diff: bool,
+    diffs: &Rc<RefCell<DiffCache>>,
+    model: &Entity<SessionModel>,
+    cx: &App,
+) -> AnyElement {
     let t = tokens(cx);
-    let glyph = if diff.is_some() { Key::Edit } else { Key::Doc };
+    let glyph = if has_diff { Key::Edit } else { Key::Doc };
     let card = div()
         .max_w(zpx(224.))
         .flex()
@@ -2764,18 +2804,51 @@ fn file_card(id: &str, path: &str, diff: Option<EditDiff>, cx: &App) -> AnyEleme
                 .child(base_name(path).to_string()),
         );
     let tracker = format!("file:{id}");
-    let Some(diff) = diff else {
+    if !has_diff {
         return tracked(tracker, card.relative()).into_any_element();
-    };
+    }
     let path = path.to_string();
+    let tool_use_id = tool_use_id.to_string();
     let popover_id = format!("diff:{id}");
+    let diffs = diffs.clone();
+    let model = model.downgrade();
     HoverCard::new(SharedString::from(tracker.clone()))
         .open_delay(Duration::ZERO)
         .close_delay(Duration::from_millis(120))
         .appearance(false)
         .anchor(gpui::Anchor::TopLeft)
         .trigger(tracked(tracker, card.relative()))
-        .content(move |_, _, cx| tracked(popover_id.clone(), diff_popover(&path, &diff, cx)))
+        .content(move |_, _, cx| {
+            let diff = diffs
+                .borrow()
+                .get(&tool_use_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let found = model.upgrade().and_then(|m| {
+                        let entry = m.read(cx).entry()?;
+                        entry.view.items.iter().find_map(|it| match &it.kind {
+                            ItemKind::Tool {
+                                tool_use_id: id,
+                                name,
+                                input,
+                                ..
+                            } if id == &tool_use_id => Some((name.clone(), input.clone())),
+                            _ => None,
+                        })
+                    });
+                    found.and_then(|(name, input)| {
+                        diffs
+                            .borrow_mut()
+                            .get_or_compute(&tool_use_id, &name, &input)
+                    })
+                });
+            match diff {
+                Some(diff) => {
+                    tracked(popover_id.clone(), diff_popover(&path, &diff, cx)).into_any_element()
+                }
+                None => div().into_any_element(),
+            }
+        })
         .into_any_element()
 }
 

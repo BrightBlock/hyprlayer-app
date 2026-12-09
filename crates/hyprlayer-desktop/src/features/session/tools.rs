@@ -1,7 +1,7 @@
 //! Port of `toolDisplay.ts`'s naming and summaries: how a tool call reads collapsed, as Claude
 //! Code's own transcript writes it. GPUI-free.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
@@ -785,13 +785,16 @@ fn diff_strings(old: &str, new: &str) -> Vec<DiffLine> {
             .chain(b.iter().map(|t| line(DiffKind::Add, '+', t)))
             .collect();
     }
-    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    let stride = m + 1;
+    let mut dp = vec![0u32; (n + 1) * stride];
     for i in (0..n).rev() {
+        let row = i * stride;
+        let next = (i + 1) * stride;
         for j in (0..m).rev() {
-            dp[i][j] = if a[i] == b[j] {
-                dp[i + 1][j + 1] + 1
+            dp[row + j] = if a[i] == b[j] {
+                dp[next + j + 1] + 1
             } else {
-                dp[i + 1][j].max(dp[i][j + 1])
+                dp[next + j].max(dp[row + j + 1])
             };
         }
     }
@@ -800,7 +803,7 @@ fn diff_strings(old: &str, new: &str) -> Vec<DiffLine> {
         if a[i] == b[j] {
             out.push(line(DiffKind::Context, ' ', a[i]));
             (i, j) = (i + 1, j + 1);
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
+        } else if dp[(i + 1) * stride + j] >= dp[i * stride + j + 1] {
             out.push(line(DiffKind::Del, '-', a[i]));
             i += 1;
         } else {
@@ -813,11 +816,71 @@ fn diff_strings(old: &str, new: &str) -> Vec<DiffLine> {
     out
 }
 
+/// Whether `edit_diff(name, input)` would produce a diff, without running the LCS.
+pub fn has_edit_diff(name: &str, input: &str) -> bool {
+    match name {
+        "Edit" => parse_input(input).is_some(),
+        "MultiEdit" => parse_input(input)
+            .and_then(|o| o.get("edits").and_then(Value::as_array).cloned())
+            .is_some_and(|edits| edits.iter().any(Value::is_object)),
+        _ => false,
+    }
+}
+
+/// Lazy, per-`tool_use_id` cache for `Edit`/`MultiEdit` diffs.
+#[derive(Default)]
+pub struct DiffCache {
+    entries: HashMap<String, Option<EditDiff>>,
+    computations: usize,
+}
+
+impl DiffCache {
+    pub fn get(&self, tool_use_id: &str) -> Option<&Option<EditDiff>> {
+        self.entries.get(tool_use_id)
+    }
+
+    pub fn get_or_compute(
+        &mut self,
+        tool_use_id: &str,
+        name: &str,
+        input: &str,
+    ) -> Option<EditDiff> {
+        if let Some(cached) = self.entries.get(tool_use_id) {
+            return cached.clone();
+        }
+        self.computations += 1;
+        let diff = edit_diff(name, input);
+        self.entries.insert(tool_use_id.to_string(), diff.clone());
+        diff
+    }
+
+    pub fn retain(&mut self, keep: impl FnMut(&String, &mut Option<EditDiff>) -> bool) {
+        self.entries.retain(keep);
+    }
+
+    #[cfg(test)]
+    pub fn computations(&self) -> usize {
+        self.computations
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static EDIT_DIFF_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn edit_diff_calls() -> usize {
+    EDIT_DIFF_CALLS.with(std::cell::Cell::get)
+}
+
 /// `editDiffFromTool`: an Edit's or a MultiEdit's pairs, hunks between pairs.
 pub fn edit_diff(name: &str, input: &str) -> Option<EditDiff> {
     if !matches!(name, "Edit" | "MultiEdit") {
         return None;
     }
+    #[cfg(test)]
+    EDIT_DIFF_CALLS.with(|c| c.set(c.get() + 1));
     let obj = parse_input(input)?;
     let pair = |o: &Map<String, Value>| (field(o, "old_string"), field(o, "new_string"));
     let pairs: Vec<(String, String)> = match name {
@@ -1048,5 +1111,63 @@ mod tests {
         ));
         assert!(!is_plan_path(r"C:\t\shared\plans\assets\live\README.md"));
         assert!(!is_plan_path("/t/shared/plans/x.txt"));
+    }
+
+    #[test]
+    fn edit_diff_flat_dp_and_cache_compute_only_on_demand() {
+        use super::{has_edit_diff, DiffCache, DiffKind};
+
+        let edit_input = serde_json::json!({
+            "file_path": "/repo/src/lib.rs",
+            "old_string": "fn a() {}\nfn b() {}\nfn c() {}",
+            "new_string": "fn a() {}\nfn b_new() {}\nfn c() {}\nfn d() {}"
+        })
+        .to_string();
+        assert!(has_edit_diff("Edit", &edit_input));
+        assert!(!has_edit_diff("Read", &edit_input));
+
+        let mut cache = DiffCache::default();
+        assert_eq!(cache.computations(), 0);
+
+        let diff = cache
+            .get_or_compute("tu-1", "Edit", &edit_input)
+            .expect("an edit diff");
+        assert_eq!(cache.computations(), 1);
+        assert_eq!(diff.additions, 2);
+        assert_eq!(diff.deletions, 1);
+        assert!(diff
+            .lines
+            .iter()
+            .any(|l| l.kind == DiffKind::Context && l.text == " fn a() {}"));
+        assert!(diff
+            .lines
+            .iter()
+            .any(|l| l.kind == DiffKind::Del && l.text == "-fn b() {}"));
+        assert!(diff
+            .lines
+            .iter()
+            .any(|l| l.kind == DiffKind::Add && l.text == "+fn b_new() {}"));
+
+        // Second lookup hits the cache without recomputing.
+        let again = cache.get_or_compute("tu-1", "Edit", &edit_input);
+        assert_eq!(again, Some(diff));
+        assert_eq!(cache.computations(), 1);
+
+        let multi_input = serde_json::json!({
+            "file_path": "/repo/src/lib.rs",
+            "edits": [
+                { "old_string": "one", "new_string": "ONE" },
+                { "old_string": "two", "new_string": "TWO" }
+            ]
+        })
+        .to_string();
+        assert!(has_edit_diff("MultiEdit", &multi_input));
+        let multi = cache
+            .get_or_compute("tu-2", "MultiEdit", &multi_input)
+            .expect("a multi-edit diff");
+        assert_eq!(cache.computations(), 2);
+        assert_eq!(multi.additions, 2);
+        assert_eq!(multi.deletions, 2);
+        assert!(multi.lines.iter().any(|l| l.kind == DiffKind::Hunk));
     }
 }
