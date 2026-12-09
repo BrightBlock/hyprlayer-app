@@ -292,6 +292,12 @@ pub struct ReviewTab {
     /// transcript attributes the files. Held while this review is the shell's.
     implement_model: Option<(Entity<SessionModel>, Subscription)>,
     memo: RefCell<Memo>,
+    tree_list: gpui::ListState,
+    tree_keys: RefCell<Vec<String>>,
+    #[cfg(test)]
+    built_tree_rows: Rc<std::cell::Cell<usize>>,
+    #[cfg(test)]
+    test_review: Option<Entity<ReviewView>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -442,6 +448,12 @@ impl ReviewTab {
             plan_doc: None,
             implement_model: None,
             memo: RefCell::default(),
+            tree_list: gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(200.)),
+            tree_keys: RefCell::new(Vec::new()),
+            #[cfg(test)]
+            built_tree_rows: Rc::default(),
+            #[cfg(test)]
+            test_review: None,
             _subscriptions: subscriptions,
         }
         .with_goto(cx)
@@ -541,6 +553,10 @@ impl ReviewTab {
     }
 
     fn data<'a>(&self, cx: &'a App) -> Option<&'a ReviewView> {
+        #[cfg(test)]
+        if let Some(review) = &self.test_review {
+            return Some(review.read(cx));
+        }
         self.review.read(cx).last()
     }
 
@@ -1474,8 +1490,8 @@ impl ReviewTab {
     }
 
     pub fn dump(&self, cx: &App) -> Value {
-        let query = self.review.read(cx);
-        let Some(review) = query.last() else {
+        let Some(review) = self.data(cx) else {
+            let query = self.review.read(cx);
             return json!({
                 "workstream": self.ws,
                 "loaded": false,
