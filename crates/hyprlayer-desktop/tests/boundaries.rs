@@ -77,20 +77,27 @@ fn strip_comments_and_strings(src: &str) -> String {
             out.push(' ');
             continue;
         }
-        // Raw string literal r#"..."#
-        if bytes[i] == b'r'
-            && (bytes.get(i + 1) == Some(&b'"') || bytes.get(i + 1) == Some(&b'#'))
-            && !out
-                .as_bytes()
-                .last()
-                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        {
-            let mut j = i + 1;
+        // Raw string literal r#"..."# or br#"..."#
+        let raw_start = if bytes[i] == b'b' && bytes.get(i + 1) == Some(&b'r') {
+            Some(i + 1)
+        } else if bytes[i] == b'r' {
+            Some(i)
+        } else {
+            None
+        };
+        if let Some(r_idx) = raw_start.filter(|&r_idx| {
+            (bytes.get(r_idx + 1) == Some(&b'"') || bytes.get(r_idx + 1) == Some(&b'#'))
+                && !out
+                    .as_bytes()
+                    .last()
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        }) {
+            let mut j = r_idx + 1;
             while bytes.get(j) == Some(&b'#') {
                 j += 1;
             }
             if bytes.get(j) == Some(&b'"') {
-                let hashes = j - (i + 1);
+                let hashes = j - (r_idx + 1);
                 i = j + 1;
                 while i < bytes.len() {
                     if bytes[i] == b'"'
@@ -104,6 +111,12 @@ fn strip_comments_and_strings(src: &str) -> String {
                 out.push(' ');
                 continue;
             }
+        }
+        // Char / byte-char literal ('"', '\'', '\u{...}', etc.) — must not swallow lifetimes ('a).
+        if let Some(end) = char_literal_end(src, i) {
+            i = end;
+            out.push(' ');
+            continue;
         }
         // Standard string literal "..."
         if bytes[i] == b'"' {
@@ -127,6 +140,34 @@ fn strip_comments_and_strings(src: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// If `src[start..]` begins a Rust char literal (`'"'`, `'\''`, `'\n'`, `'\x7f'`, `'\u{1F600}'`),
+/// returns the byte index just past its closing `'`. Lifetimes like `'a` return `None`.
+fn char_literal_end(src: &str, start: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if bytes.get(start) != Some(&b'\'') {
+        return None;
+    }
+    let next = *bytes.get(start + 1)?;
+    if next == b'\\' {
+        let esc = *bytes.get(start + 2)?;
+        let close = match esc {
+            b'x' => start + 5,
+            b'u' if bytes.get(start + 3) == Some(&b'{') => {
+                let rel = src[start + 4..].find('}')?;
+                start + 4 + rel + 1
+            }
+            _ => start + 3,
+        };
+        (bytes.get(close) == Some(&b'\'')).then_some(close + 1)
+    } else if next != b'\'' && next != b'\n' && next != b'\r' {
+        let ch = src[start + 1..].chars().next()?;
+        let close = start + 1 + ch.len_utf8();
+        (bytes.get(close) == Some(&b'\'')).then_some(close + 1)
+    } else {
+        None
+    }
 }
 
 fn is_ident_char(b: u8) -> bool {
@@ -410,4 +451,27 @@ fn detector_catches_cycles_and_ignores_comments() {
         find_cycle_sccs(&edges),
         vec![vec!["a".to_string(), "b".to_string(), "c".to_string()]]
     );
+}
+
+#[test]
+fn detector_handles_char_literals_and_lifetimes() {
+    let sample = r#"
+        fn quote<'a>(x: &'a str) -> (char, u8, char) {
+            let open = '"';
+            let _ = crate::features::between_quotes::Item;
+            let close = '"';
+            let escaped = '\'';
+            let byte = b'"';
+            let _ = crate::features::after_byte_quote::Thing;
+            let _ = (x, open, close, escaped, byte);
+            ('\u{22}', b'\'', '\\')
+        }
+    "#;
+    let stripped = strip_comments_and_strings(sample);
+    let refs = referenced_features(&stripped);
+    let expected: BTreeSet<String> = ["between_quotes", "after_byte_quote"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(refs, expected);
 }

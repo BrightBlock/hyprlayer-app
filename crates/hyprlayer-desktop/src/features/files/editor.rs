@@ -315,7 +315,6 @@ impl TextEditor {
         self.reading = true;
         let source = self.source.clone();
         rpc(
-            self,
             &self.services.clone(),
             move |client| source.read(client),
             move |this, result, window, cx| {
@@ -492,7 +491,6 @@ impl TextEditor {
         let (source, sent) = (self.source.clone(), self.beside.clone());
         let frontmatter = sent.clone();
         rpc(
-            self,
             &self.services.clone(),
             move |client| source.write(client, text, frontmatter, base),
             move |this, result, window, cx| {

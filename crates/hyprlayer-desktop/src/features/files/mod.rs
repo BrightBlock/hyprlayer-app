@@ -47,7 +47,6 @@ pub fn toggle_preview(nav: &mut Navigation, cx: &mut Context<Navigation>) {
 
 /// Runs `call`'s future on the io thread with the live client, then `done` on the foreground.
 pub fn rpc<E: 'static, T, Err, Fut>(
-    _this: &mut E,
     services: &ShellServices,
     call: impl FnOnce(Arc<RpcClient>) -> Fut,
     done: impl FnOnce(&mut E, Result<T, UiError>, &mut Window, &mut Context<E>) + 'static,
@@ -58,7 +57,20 @@ pub fn rpc<E: 'static, T, Err, Fut>(
     Err: Into<UiError> + Send + 'static,
     Fut: Future<Output = Result<T, Err>> + Send + 'static,
 {
-    crate::services::call_in_on(&services.connection, &services.io, call, done, window, cx);
+    let fut = services.connection.read(cx).client().map(call);
+    crate::services::call_in_on(
+        &services.connection,
+        &services.io,
+        move |_| async move {
+            match fut {
+                Some(fut) => fut.await.map_err(Into::into),
+                None => Err(UiError::disconnected()),
+            }
+        },
+        done,
+        window,
+        cx,
+    );
 }
 
 pub fn basename(path: &str) -> &str {

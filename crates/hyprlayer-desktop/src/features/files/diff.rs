@@ -191,7 +191,6 @@ impl DiffTab {
         self.reading = true;
         let ws = self.workstream.clone();
         rpc(
-            self,
             &self.services.clone(),
             move |c| async move {
                 match key.at {

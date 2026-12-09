@@ -247,7 +247,7 @@ impl Services {
     /// Runs `call` on the io thread with the live client, then `done` on the view, never inline.
     pub fn call<V: 'static, T: Send + 'static, Fut>(
         &self,
-        call: impl FnOnce(Arc<RpcClient>) -> Fut,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
         done: impl FnOnce(&mut V, Result<T, UiError>, &mut Context<V>) + 'static,
         cx: &mut Context<V>,
     ) where
@@ -259,7 +259,7 @@ impl Services {
     /// `call` for a `done` that must run even after the view that asked is gone.
     pub fn call_app<T: Send + 'static, Fut>(
         &self,
-        call: impl FnOnce(Arc<RpcClient>) -> Fut,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
         done: impl FnOnce(Result<T, UiError>, &mut App) + 'static,
         cx: &App,
     ) where
@@ -276,7 +276,7 @@ impl Services {
     /// `call` for a `done` that needs the window, to close a dialog or move focus.
     pub fn call_in<V: 'static, T: Send + 'static, Fut>(
         &self,
-        call: impl FnOnce(Arc<RpcClient>) -> Fut,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
         done: impl FnOnce(&mut V, Result<T, UiError>, &mut Window, &mut Context<V>) + 'static,
         window: &Window,
         cx: &mut Context<V>,
@@ -291,7 +291,7 @@ impl Services {
 pub fn call_on<V: 'static, T: Send + 'static, Err, Fut>(
     connection: &Entity<Connection>,
     io: &Io,
-    call: impl FnOnce(Arc<RpcClient>) -> Fut,
+    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
     done: impl FnOnce(&mut V, Result<T, UiError>, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) where
@@ -310,7 +310,7 @@ pub fn call_on<V: 'static, T: Send + 'static, Err, Fut>(
 pub fn call_in_on<V: 'static, T: Send + 'static, Err, Fut>(
     connection: &Entity<Connection>,
     io: &Io,
-    call: impl FnOnce(Arc<RpcClient>) -> Fut,
+    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
     done: impl FnOnce(&mut V, Result<T, UiError>, &mut Window, &mut Context<V>) + 'static,
     window: &Window,
     cx: &mut Context<V>,
@@ -329,17 +329,17 @@ pub fn call_in_on<V: 'static, T: Send + 'static, Err, Fut>(
 fn land_on<T: Send + 'static, Err, Fut>(
     connection: &Entity<Connection>,
     io: &Io,
-    call: impl FnOnce(Arc<RpcClient>) -> Fut,
+    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
     cx: &App,
 ) -> impl Future<Output = Result<T, UiError>> + 'static
 where
     Err: Into<UiError> + Send + 'static,
     Fut: Future<Output = Result<T, Err>> + Send + 'static,
 {
-    let fut = connection.read(cx).client().map(call);
+    let client = connection.read(cx).client();
     let landed = io.spawn(async move {
-        match fut {
-            Some(fut) => fut.await.map_err(Into::into),
+        match client {
+            Some(client) => call(client).await.map_err(Into::into),
             None => Err(UiError::disconnected()),
         }
     });
