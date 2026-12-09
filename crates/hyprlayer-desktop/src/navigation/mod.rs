@@ -11,25 +11,23 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
-use base64::engine::general_purpose::STANDARD as B64;
-use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::runtime::avatars::{github_owner, AvatarFormat};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, Anchors, Carry};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
@@ -40,14 +38,16 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::account::AccountButton;
 use crate::features::archive::ArchivePanel;
+use crate::features::board::BoardView;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::lead::phase::{DockEvent, DockPhase};
+use crate::features::lead::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
 use crate::features::library::{Leave, Library};
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::projects::settings::ProjectSettings;
-use crate::features::projects::AVATAR_PX;
+use crate::features::projects::{Sidebar, SidebarDrawer, SidebarProps, RAIL_W};
 use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
@@ -176,13 +176,10 @@ pub(crate) struct TabScroll {
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
-/// An owner's avatar, decoded off the UI thread; `None` once the server has
-/// answered with no image, which is what draws the letter tile.
-pub type RepoAvatar = Entity<Query<String, Option<Arc<gpui::Image>>>>;
-
-/// What a tab pill draws of its tab: its session's dot, and its composer's mode.
+/// What a tab pill and sidebar dot read from a session tab: bound model, state/activity, and stage.
 type Pill = (
-    Option<(SessionState, bool)>,
+    Option<gpui::EntityId>,
+    Option<(SessionState, bool, Option<dashboard::fleet::Activity>)>,
     Option<hyprlayer_models::Stage>,
 );
 
@@ -210,11 +207,11 @@ pub struct Navigation {
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
     pub seeds: Seeds,
-    pub lead_queue: Option<(String, LeadQueue)>,
-    pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     /// The shown workstream's newest written docs, for a tab's suggested chip.
     pub written: Option<crate::features::workstreams::Written>,
-    pub lead: crate::features::lead::LeadDock,
+    pub lead_dock: Entity<LeadDockView>,
+    pub(crate) lead_overlay: Entity<LeadDockOverlay>,
+    pub(crate) lead_panel: Entity<LeadPanelView>,
     pub scripts: Entity<Scripts>,
     /// The shown workstream's PR, which archives it once merged when Archive on merge is on.
     pub merge_watch: Option<crate::features::workstreams::MergeWatch>,
@@ -270,10 +267,15 @@ pub struct Navigation {
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
     shown: Option<(String, u32)>,
-    /// One read per GitHub owner, shared by every row that shows it.
-    pub(crate) avatars: HashMap<String, RepoAvatar>,
-    /// Virtualized projects/workstreams sidebar list state.
-    pub(crate) projects_list: crate::features::projects::ProjectsList,
+    /// Dedicated projects/workstreams sidebar entity.
+    pub sidebar: Entity<Sidebar>,
+    pub(crate) sidebar_drawer: Entity<SidebarDrawer>,
+    sidebar_carry: Carry,
+    /// Dedicated project board entity.
+    pub board: Entity<BoardView>,
+    pub(crate) board_carry: Carry,
+    pub(crate) tab_activity_rev: u64,
+    pub(crate) tabs_rev: u64,
     /// Written through `set_overlay`.
     pub overlay: Option<Overlay>,
     /// `layer_seq` when the overlay last opened; only meaningful while it is open.
@@ -296,8 +298,8 @@ pub struct Navigation {
     tab_pills: HashMap<(String, u32), Pill>,
     /// Repaints the tab strips while one glides.
     pub(crate) tab_glides: bool,
-    /// The status bar's session controls.
-    pub controls: crate::features::statusbar::ControlsState,
+    /// The status bar's session controls entity.
+    pub session_controls: Entity<crate::features::statusbar::SessionControls>,
     pub toast: Option<toast::Shown>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -306,7 +308,6 @@ pub struct Navigation {
     route_read: u64,
     /// Workstreams some client is archiving, from `WorkstreamArchiving`.
     pub archiving: std::collections::BTreeSet<String>,
-    pub cards: crate::features::board::Cards,
     pub stage_write: Option<Task<()>>,
     pub create_form: Option<WeakEntity<crate::features::workstreams::create::CreateWorkstream>>,
     /// The create dialog's reads by project, kept across opens.
@@ -315,8 +316,6 @@ pub struct Navigation {
     pub add_dialog: Option<WeakEntity<AddProject>>,
     pub add_reads: Option<crate::features::projects::add::Reads>,
     pub remove_dialog: Option<WeakEntity<crate::features::projects::remove::RemoveProject>>,
-    /// The board title's open Switch project menu, with its trigger's bounds.
-    pub project_picker: Option<gpui::Bounds<gpui::Pixels>>,
     /// Draws the status bar's Resume while a tour is paused.
     pub tour: Option<gpui::WeakEntity<crate::features::tour::Tour>>,
     /// The CLI config isn't ready, so the sidebar offers setup.
@@ -338,32 +337,6 @@ impl Focusable for Navigation {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-/// Decoded here, on the io thread, so render never turns bytes into an image.
-/// Anything the server cannot answer is no picture, not an error: the row has a
-/// letter tile to fall back to.
-async fn read_avatar(
-    client: Arc<RpcClient>,
-    owner: String,
-) -> Result<Option<Arc<gpui::Image>>, WireError> {
-    if !client.server_features().repo_avatars {
-        return Ok(None);
-    }
-    // server-compat: gated on repo_avatars
-    let Some(found) = client.get_repo_avatar(owner, AVATAR_PX).await? else {
-        return Ok(None);
-    };
-    let Ok(bytes) = B64.decode(&found.data) else {
-        return Ok(None);
-    };
-    let format = match found.format {
-        AvatarFormat::Png => ImageFormat::Png,
-        AvatarFormat::Jpeg => ImageFormat::Jpeg,
-        AvatarFormat::Gif => ImageFormat::Gif,
-        AvatarFormat::Webp => ImageFormat::Webp,
-    };
-    Ok(Some(Arc::new(gpui::Image::from_bytes(format, bytes))))
 }
 
 fn list<T: Send + 'static>(
@@ -441,6 +414,39 @@ impl Navigation {
             cx.new(|cx| Scripts::new(dock, nav, focus, connection, io, cx))
         };
         let ptys = services.ptys.clone();
+        let sidebar = {
+            let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
+            cx.new(|cx| Sidebar::new(nav, services, leads, cx))
+        };
+        let sidebar_drawer = {
+            let sidebar = sidebar.clone();
+            cx.new(|_| SidebarDrawer::new(sidebar, crate::navigation::drawer::SIDEBAR_NARROW))
+        };
+        let lead_dock = {
+            let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
+            cx.new(|cx| LeadDockView::new(nav, services, leads, cx))
+        };
+        let lead_overlay = {
+            let dock = lead_dock.clone();
+            cx.new(|cx| LeadDockOverlay::new(dock, cx))
+        };
+        let lead_panel = {
+            let dock = lead_dock.clone();
+            cx.new(|cx| LeadPanelView::new(dock, cx))
+        };
+        let board = {
+            let (nav, services, archived, leads) = (
+                cx.weak_entity(),
+                services.clone(),
+                archived.clone(),
+                leads.clone(),
+            );
+            cx.new(|cx| BoardView::new(nav, services, archived, leads, cx))
+        };
+        let session_controls = {
+            let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
+            cx.new(|cx| crate::features::statusbar::SessionControls::new(nav, services, leads, cx))
+        };
         let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, cx);
         let subscriptions = vec![
             // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
@@ -544,6 +550,7 @@ impl Navigation {
             connection: connection.clone(),
             io: io.clone(),
         });
+        kinds::set_host(cx.entity_id(), cx);
         crate::features::files::register(cx);
         crate::features::library::register(cx);
         crate::features::review::register(cx);
@@ -578,10 +585,10 @@ impl Navigation {
             archived,
             leads,
             seeds: Seeds::default(),
-            lead_queue: None,
-            lead_ask: None,
             written: None,
-            lead: Default::default(),
+            lead_dock,
+            lead_overlay,
+            lead_panel,
             scripts,
             merge_watch: None,
             changes: None,
@@ -627,15 +634,19 @@ impl Navigation {
             split_from: None,
             tab_pills: HashMap::new(),
             tab_glides: false,
-            avatars: HashMap::new(),
-            projects_list: crate::features::projects::ProjectsList::default(),
-            controls: Default::default(),
+            sidebar,
+            sidebar_drawer,
+            sidebar_carry: Carry::default(),
+            board,
+            board_carry: Carry::default(),
+            tab_activity_rev: 0,
+            tabs_rev: 0,
+            session_controls,
             toast: None,
             lost_at: None,
             pending_stage: None,
             route_read: 0,
             archiving: Default::default(),
-            cards: Default::default(),
             stage_write: None,
             create_form: None,
             create_reads: HashMap::new(),
@@ -643,7 +654,6 @@ impl Navigation {
             add_dialog: None,
             add_reads: None,
             remove_dialog: None,
-            project_picker: None,
             tour: None,
             setup_required: false,
             focus,
@@ -704,6 +714,10 @@ impl Navigation {
                 }
             }
             self.scripts.update(cx, |s, _| s.retain(&live));
+            let live_plans: HashSet<String> =
+                live.iter().filter_map(|id| self.carried_plan(id)).collect();
+            self.board
+                .update(cx, |b, _| b.retain_workstreams(&live, &live_plans));
         }
         self.prune_archiving(cx);
         cx.notify();
@@ -828,10 +842,7 @@ impl Navigation {
     }
 
     pub fn lead_for(&self, project: &str, cx: &App) -> Option<LeadView> {
-        self.leads
-            .read(cx)
-            .last()
-            .and_then(|l| l.iter().find(|l| l.project_path == project).cloned())
+        crate::features::lead::lead_for(&self.leads, project, cx)
     }
 
     pub fn lead_for_session(&self, session_id: &str, cx: &App) -> Option<LeadView> {
@@ -886,7 +897,7 @@ impl Navigation {
         self.reviewing = None;
         let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
         self.set_drawer(kept);
-        self.project_picker = None;
+        self.board.update(cx, |b, cx| b.close_picker(cx));
         self.status_open = false;
         self.follow_project(cx);
         cx.notify();
@@ -926,24 +937,76 @@ impl Navigation {
         }
     }
 
-    /// A project's owner avatar, read once per owner however many rows show it.
-    /// `None` draws the letter tile: no GitHub origin, the read not yet landed,
-    /// or a server too old to know `get_repo_avatar`.
-    pub(crate) fn avatar_of(
-        &mut self,
-        project: Option<&ProjectView>,
-        cx: &mut Context<Self>,
-    ) -> Option<Arc<gpui::Image>> {
-        let owner = github_owner(project?.origin_url.as_deref()?)?;
-        if !self.avatars.contains_key(&owner) {
-            let (connection, io) = (self.connection.clone(), self.io.clone());
-            let read = fetch(|c: Arc<RpcClient>, owner: String| read_avatar(c, owner));
-            let query = cx.new(|cx| Query::new(owner.clone(), &[], read, connection, io, cx));
-            self._subscriptions
-                .push(cx.observe(&query, |_, _, cx| cx.notify()));
-            self.avatars.insert(owner.clone(), query);
+    pub(crate) fn sidebar_props(&self) -> SidebarProps {
+        SidebarProps {
+            route: self.route.clone(),
+            sidebar_width: self.sidebar_width(),
+            compact: self.compact(),
+            drawer_open: self.drawer == Some(Drawer::Project),
+            sidebar_collapsed: self.state.sidebar_collapsed,
+            setup_required: self.setup_required,
+            pins: self.state.pins.clone(),
+            pins_collapsed: self.state.pins_collapsed,
+            collapsed_projects: self.state.collapsed_projects.clone(),
+            collapsed_parents: self.state.collapsed_parents.clone(),
+            archiving: self.archiving.clone(),
+            tab_activity_rev: self.tab_activity_rev,
+            tabs_rev: self.tabs_rev,
         }
-        self.avatars.get(&owner)?.read(cx).last().cloned().flatten()
+    }
+
+    fn render_sidebar_slot(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let props = self.sidebar_props();
+        let total_w = RAIL_W + props.sidebar_width.unwrap_or(0.0);
+        let handle = props
+            .sidebar_width
+            .filter(|_| !self.narrow())
+            .map(|w| self.sidebar_handle(w, cx));
+        self.sidebar.update(cx, |s, cx| s.sync(props, cx));
+        let sidebar = self.sidebar.clone();
+        let body: Vec<gpui::AnyElement> = if Anchors::active(cx) {
+            vec![div()
+                .w(zpx(total_w))
+                .h_full()
+                .flex_none()
+                .child(sidebar)
+                .into_any_element()]
+        } else {
+            let renders = sidebar.clone();
+            self.sidebar_carry
+                .around(
+                    AnyView::from(sidebar)
+                        .cached(
+                            StyleRefinement::default()
+                                .w(zpx(total_w))
+                                .h_full()
+                                .flex_none(),
+                        )
+                        .into_any_element(),
+                    move |cx| renders.read(cx).renders(),
+                )
+                .into_iter()
+                .collect()
+        };
+        div()
+            .relative()
+            .flex_none()
+            .h_full()
+            .flex()
+            .children(body)
+            .children(handle)
+    }
+
+    pub(crate) fn lead_dock_props(&self) -> LeadDockProps {
+        LeadDockProps {
+            project: self
+                .route
+                .project_path()
+                .filter(|_| self.route.item().is_none())
+                .map(str::to_string),
+            lead_panel_hidden: self.state.lead_panel_hidden,
+            lead_state: self.state.lead.clone(),
+        }
     }
 
     /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.
@@ -953,25 +1016,16 @@ impl Navigation {
         let active_scripts = self.scripts_workstream(cx);
         self.scripts
             .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));
-        self.lead.stop_host();
-        let Some(path) = self.route.project_path().map(str::to_string) else {
-            self.lead_queue = None;
-            return;
-        };
-        if self.lead_queue.as_ref().is_some_and(|(p, _)| *p == path) {
-            return;
-        }
-        let (connection, io) = (self.connection.clone(), self.io.clone());
-        let read =
-            fetch(|c: Arc<RpcClient>, path: String| async move { c.list_lead_queue(path).await });
-        let scope_path = path.clone();
-        let queue = cx.new(|cx| {
-            Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx)
-                .with_scope(crate::events::for_project(scope_path))
+        let project = self.route.project_path().map(str::to_string);
+        self.lead_dock
+            .update(cx, |d, cx| d.follow_project(project.as_deref(), cx));
+        let on_board = self.route.project_path().is_some() && self.route.item().is_none();
+        self.board.update(cx, |b, _| {
+            b.set_project(project.as_deref());
+            if !on_board {
+                b.clear_model_observers();
+            }
         });
-        let observed = cx.observe(&queue, |_, _, cx| cx.notify());
-        self._subscriptions.push(observed);
-        self.lead_queue = Some((path, queue));
     }
 
     /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.
@@ -1032,6 +1086,7 @@ impl Navigation {
             self.drop_view(&id, tab, cx);
         }
         if changed {
+            self.tabs_rev += 1;
             self.prune_tab_scroll(&id);
             self.save();
             cx.notify();
@@ -1064,6 +1119,8 @@ impl Navigation {
         // A restored tab never shown has no view, yet still runs, so its kind always hears.
         let view = self.views.remove(&(workstream.to_string(), tab.id));
         self.tab_pills.remove(&(workstream.to_string(), tab.id));
+        self.tabs_rev += 1;
+        self.tab_activity_rev += 1;
         let project = self
             .workstream(workstream, cx)
             .map(|w| w.item.project_path)
@@ -1095,6 +1152,7 @@ impl Navigation {
             origin,
             ..Default::default()
         });
+        self.tabs_rev += 1;
         self.save();
         cx.notify();
     }
@@ -1112,6 +1170,7 @@ impl Navigation {
             return;
         };
         self.tabs(workstream).open(spec);
+        self.tabs_rev += 1;
         self.go(Route::workstream(&project, workstream), cx);
         self.save();
         cx.notify();
@@ -1126,6 +1185,7 @@ impl Navigation {
     ) -> Option<u32> {
         let project = self.workstream(workstream, cx)?.item.project_path;
         let tab = self.tabs(workstream).append(spec);
+        self.tabs_rev += 1;
         self.go(Route::workstream(&project, workstream), cx);
         self.save();
         cx.notify();
@@ -1284,6 +1344,7 @@ impl Navigation {
                 self.prune_tab_scroll(&place.workstream);
             }
         }
+        self.tabs_rev += 1;
         self.save();
     }
 
@@ -1314,20 +1375,39 @@ impl Navigation {
             let at = key.clone();
             cx.observe(&session, move |this, session, cx| {
                 let tab = session.read(cx);
-                let dot = (tab.model())
-                    .and_then(|m| m.read(cx).entry().map(|e| (e.view.state, e.view.streaming)));
-                let pill = (dot, tab.composer(cx).map(|c| c.read(cx).stage()));
-                if this.tab_pills.insert(at.clone(), pill) != Some(pill) {
+                let model = tab.model();
+                let model_id = model.map(Entity::entity_id);
+                let dot = model.and_then(|m| {
+                    m.read(cx).entry().map(|e| {
+                        (
+                            e.view.state,
+                            e.view.streaming,
+                            dashboard::fleet::classify(e, None),
+                        )
+                    })
+                });
+                let pill = (model_id, dot, tab.composer(cx).map(|c| c.read(cx).stage()));
+                let prev = this.tab_pills.insert(at.clone(), pill);
+                if prev != Some(pill) {
+                    if prev.map(|(m, _, _)| m) != Some(model_id) {
+                        this.tabs_rev += 1;
+                    }
+                    this.tab_activity_rev += 1;
                     cx.notify();
                 }
             })
             .detach();
         }
         if let Ok(terminal) = view.clone().downcast::<TerminalView>() {
-            cx.subscribe(&terminal, |_, _, _: &Detected, cx| cx.notify())
-                .detach();
+            cx.subscribe(&terminal, |this, _, _: &Detected, cx| {
+                this.tab_activity_rev += 1;
+                cx.notify();
+            })
+            .detach();
         }
         self.views.insert(key, view.clone());
+        self.tabs_rev += 1;
+        self.tab_activity_rev += 1;
         view
     }
 
@@ -1381,7 +1461,7 @@ impl Navigation {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_overlay(None);
-        self.project_picker = None;
+        self.board.update(cx, |b, cx| b.close_picker(cx));
         self.status_open = false;
         session_extras::sessions::close(cx);
         self.focus.focus(window, cx);
@@ -1391,7 +1471,7 @@ impl Navigation {
     fn close_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.status_open = false;
         session_extras::sessions::close(cx);
-        self.controls.close();
+        self.session_controls.update(cx, |c, cx| c.close(cx));
         if let Some(watch) = &self.goal {
             watch.chip.update(cx, |c, cx| c.close(cx));
         }
@@ -1666,7 +1746,10 @@ impl Navigation {
             page.update(cx, |p, cx| p.dismiss(cx));
         }
         let on_board = matches!(self.route, Route::Project { item: None, .. });
-        let lead_open = matches!(self.lead.phase, DockPhase::Open | DockPhase::Growing);
+        let lead_open = matches!(
+            self.lead_dock.read(cx).phase(),
+            DockPhase::Open | DockPhase::Growing
+        );
         if self.overlay.is_none() && on_board && lead_open {
             return self.lead_go(DockEvent::Minimize, window, cx);
         }
@@ -2047,7 +2130,7 @@ impl Render for Navigation {
                         MouseButton::Left,
                         cx.listener(|nav, _, _, _| nav.end_pane_drag()),
                     )
-                    .child(self.render_sidebar(cx))
+                    .child(self.render_sidebar_slot(cx))
                     .child(
                         div()
                             .flex_1()
@@ -2078,3 +2161,6 @@ impl Render for Navigation {
             })
     }
 }
+
+#[cfg(test)]
+mod tests;

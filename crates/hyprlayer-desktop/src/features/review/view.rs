@@ -372,7 +372,7 @@ impl ReviewTab {
         let t = tokens(cx);
         let viewed: Rc<HashSet<String>> =
             Rc::new(self.viewed(cx).into_iter().map(str::to_string).collect());
-        let threads = model::group_threads(&review.comments);
+        let threads = self.threads(review, cx);
         let open = Rc::new(model::open_counts(&threads, &review.notes));
         let selected = self.current(cx).map(|(_, f)| f.path.clone());
         let needle = self.filter.read(cx).value().trim().to_lowercase();
@@ -1241,5 +1241,28 @@ mod tests {
             assert!(Tracker::find(cx, "review-file:src/mod-00/file-000.rs").is_some());
             assert!(Tracker::find(cx, "review-file:src/mod-19/file-499.rs").is_none());
         });
+
+        // A second render and repeated ordered()/layout()/threads() calls reuse the memoized revision.
+        cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        let (layout_builds, thread_builds) = tab.read_with(cx, |t, cx| {
+            let _ = t.ordered(cx);
+            let _ = t.layout(cx);
+            if let Some(r) = t.data(cx) {
+                let _ = t.threads(r, cx);
+                let _ = t.thread_by_root(r, "missing", cx);
+            }
+            let memo = t.memo.borrow();
+            (memo.layout_builds, memo.thread_builds)
+        });
+        assert_eq!(
+            layout_builds, 1,
+            "layout/ordered must build once per ReviewView revision"
+        );
+        assert_eq!(
+            thread_builds, 1,
+            "group_threads must build once per ReviewView revision"
+        );
     }
 }

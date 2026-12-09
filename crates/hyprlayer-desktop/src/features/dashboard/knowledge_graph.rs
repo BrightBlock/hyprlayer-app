@@ -108,6 +108,8 @@ pub struct KnowledgeGraph {
     _pulse: Option<Task<()>>,
     _activation: Option<Subscription>,
     _keys: Option<Subscription>,
+    #[cfg(test)]
+    wakes: usize,
 }
 
 impl KnowledgeGraph {
@@ -138,7 +140,26 @@ impl KnowledgeGraph {
             _pulse: None,
             _activation: None,
             _keys: None,
+            #[cfg(test)]
+            wakes: 0,
         }
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        if !active {
+            self._keys = None;
+            self._pulse = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keys_installed(&self) -> bool {
+        self._keys.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wake_count(&self) -> usize {
+        self.wakes
     }
 
     fn ensure_grain(&self, cx: &mut Context<Self>) {
@@ -318,6 +339,10 @@ impl KnowledgeGraph {
 
     /// Input keeps a running pulse going as it is, and starts a resting one on a new loop.
     fn wake(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.wakes += 1;
+        }
         let now = cx.background_executor().now();
         if !self.pulsing(now) {
             self.pulse_origin = now;
@@ -451,8 +476,12 @@ impl Render for KnowledgeGraph {
         }
         if self._keys.is_none() {
             let this = cx.weak_entity();
+            let nav = self.nav.clone();
             self._keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
-                if window.is_window_active() {
+                let on_home = nav
+                    .upgrade()
+                    .is_none_or(|n| n.read(cx).route == crate::navigation::Route::Home);
+                if window.is_window_active() && on_home {
                     let _ = this.update(cx, |k, cx| k.wake(cx));
                 }
             }));

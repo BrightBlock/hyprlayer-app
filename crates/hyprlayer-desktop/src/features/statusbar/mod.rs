@@ -24,7 +24,9 @@ mod cluster;
 pub mod controls;
 mod goal_chip;
 
-pub use cluster::ControlsState;
+#[cfg(test)]
+pub(crate) use cluster::Menu;
+pub use cluster::{SessionControls, SessionControlsProps};
 pub use goal_chip::GoalChip;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +297,12 @@ impl Navigation {
                     .child("Update server"),
             )
         });
+        let controls = {
+            let props = self.session_controls_props(cx);
+            self.session_controls.update(cx, |c, cx| c.sync(props, cx));
+            self.has_session_controls(cx)
+                .then(|| self.session_controls.clone())
+        };
         let popover = self
             .status_open
             .then(|| self.render_server_popover(window, cx));
@@ -322,7 +330,7 @@ impl Navigation {
                         .and_then(|t| crate::features::tour::Tour::resume_button(&t, cx)),
                 )
                 .child(div().flex_1())
-                .children(self.render_session_controls(cx).into_iter().flatten())
+                .children(controls)
                 // The Scripts toggle trails the session controls by 4px.
                 .children(
                     self.scripts_button(cx)

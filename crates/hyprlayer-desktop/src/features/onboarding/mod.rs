@@ -162,17 +162,22 @@ impl Onboarding {
             error: None,
         };
         let me = cx.entity().downgrade();
-        let subscriptions = vec![
+        let subscriptions: Vec<Subscription> = [
             cx.observe(&bootstrap, |this, _, cx| {
                 this.sync(cx);
                 cx.notify();
             }),
-            cx.observe(&name, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) && this.can_continue(cx) {
-                    this.next(window, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &name,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } if this.can_continue(cx) => {
+                        this.next(window, cx);
+                    }
+                    _ => {}
+                },
+            ),
             // Window-wide, as the webview's `useEscape` and Enter-to-continue are.
             cx.intercept_keystrokes(move |event, window, cx| {
                 let k = &event.keystroke;
@@ -191,15 +196,25 @@ impl Onboarding {
                     _ => {}
                 }
             }),
-        ];
-        for field in [
-            &thoughts.create,
-            &thoughts.disk,
-            &thoughts.url,
-            &thoughts.location,
-        ] {
-            cx.observe(field, |_, _, cx| cx.notify()).detach();
-        }
+        ]
+        .into_iter()
+        .chain(
+            [
+                &thoughts.create,
+                &thoughts.disk,
+                &thoughts.url,
+                &thoughts.location,
+            ]
+            .into_iter()
+            .map(|field| {
+                cx.subscribe(field, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+            }),
+        )
+        .collect();
         let mut this = Self {
             services,
             bootstrap,

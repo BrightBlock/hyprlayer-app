@@ -96,7 +96,7 @@ fn queue(dump: &Value) -> Vec<String> {
 /// Focuses the dock's ask field, types `text` and presses Enter.
 fn ask(shell: &mut Shell, text: &str) {
     shell.nav(|n, window, cx| {
-        if let Some((_, a)) = &n.lead_ask {
+        if let Some(a) = n.lead_ask(cx) {
             a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
         }
     });

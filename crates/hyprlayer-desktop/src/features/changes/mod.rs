@@ -333,7 +333,7 @@ pub fn aside(
     if !shows(nav) {
         // The Lead panel's host poll stops with the panel, except while the drawer still shows it.
         if nav.drawer != Some(Drawer::Diff) {
-            nav.lead.stop_host();
+            nav.lead_dock.update(cx, |d, _| d.stop_host());
         }
         return None;
     }
@@ -405,11 +405,11 @@ pub fn panel(
     let picked = match aside_view(nav, cx) {
         // The Lead panel belongs to the Changes segment, so its host poll stops outside it.
         AsideView::Plan => {
-            nav.lead.stop_host();
+            nav.lead_dock.update(cx, |d, _| d.stop_host());
             plan_panel(nav, workstream, cx)?
         }
         AsideView::Goal => {
-            nav.lead.stop_host();
+            nav.lead_dock.update(cx, |d, _| d.stop_host());
             nav.goal.as_ref()?.aside.clone().into_any_element()
         }
         AsideView::Changes => column(nav, cx)?.into_any_element(),
@@ -435,10 +435,14 @@ pub fn column(nav: &mut Navigation, cx: &mut Context<Navigation>) -> Option<gpui
         .and_then(|tab| tab.read(cx).model().cloned());
     let tasks = session.and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx));
     let panel = match lead_tab(nav, cx) {
-        Some((project, lead)) => nav.render_lead_panel(&project, &lead, cx),
+        Some((project, _)) => {
+            nav.lead_panel
+                .update(cx, |p, cx| p.set_project(Some(project), cx));
+            nav.lead_panel.clone().into_any_element()
+        }
         // `useHostStats` stops with the panel, as the dock's own hidden state stops it.
         None => {
-            nav.lead.stop_host();
+            nav.lead_dock.update(cx, |d, _| d.stop_host());
             changes.into_any_element()
         }
     };

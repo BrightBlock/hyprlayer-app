@@ -16,9 +16,9 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{anchor, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use super::dock::LeadDockView;
 use super::meters::{host_meters, host_rows};
 use crate::features::board::{column_of, Column};
-use crate::navigation::Navigation;
 
 const STEPS: [&str; 4] = ["plan", "build", "validate", "merged"];
 
@@ -186,7 +186,7 @@ fn driving_row(view: &WorkstreamView, sessions: &[ActiveSession], t: Tokens) -> 
     .into_any_element()
 }
 
-impl Navigation {
+impl LeadDockView {
     /// The queued items, each with its order arrows and remove.
     fn queue_list(&self, project: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
@@ -210,14 +210,14 @@ impl Navigation {
                     .text_color(t.ink_4)
                     .cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let to = at as isize + delta;
                         if to < 0 || to as usize >= ids.len() {
                             return;
                         }
                         let mut order = ids.clone();
                         order.swap(at, to as usize);
-                        this.reorder_lead_queue(&project, order, window, cx);
+                        this.reorder_lead_queue(&project, order, cx);
                     }))
                     .child(icon(key_icon, Size::Xs))
             };
@@ -266,8 +266,8 @@ impl Navigation {
                             .text_color(t.ink_4)
                             .cursor_pointer()
                             .hover(move |s| s.text_color(t.ink))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_lead_item(&project_path, &remove_id, window, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_lead_item(&project_path, &remove_id, cx)
                             }))
                             .child(icon(Key::Close, Size::Xs)),
                     ),
@@ -304,7 +304,10 @@ impl Navigation {
             .filter(|w| Some(&w.item.id) != lead.workstream_id.as_ref())
             .collect();
         let max = self
-            .app_settings(cx)
+            .services
+            .settings
+            .read(cx)
+            .view()
             .map_or(0, |s| s.agent_control.lead().max_live_children);
         let stat_rows = vec![
             ("Agents", format!("{}/{max}", lead.live_children)),
@@ -316,7 +319,13 @@ impl Navigation {
         ];
         let host = self.host_stats(cx);
         let queue = self.queue_list(project, cx);
-        let sessions = self.sessions.read(cx).last().cloned().unwrap_or_default();
+        let sessions = self
+            .services
+            .sessions
+            .read(cx)
+            .last()
+            .cloned()
+            .unwrap_or_default();
         let running = if driving.is_empty() {
             empty("No workstreams running", t).into_any_element()
         } else {

@@ -24,7 +24,7 @@ const COMPACT: f32 = 640.;
 const PEEK: f32 = 72.;
 pub const RAIL: f32 = 48.;
 /// `PROJECT_SIDEBAR_MIN`: the sidebar's width when narrow, and the project drawer's.
-const SIDEBAR_NARROW: f32 = 180.;
+pub(crate) const SIDEBAR_NARROW: f32 = 180.;
 const STATUS_BAR: f32 = 34.;
 const SCROLLBAR: f32 = 8.;
 
@@ -222,17 +222,21 @@ impl Navigation {
         let panel = match open {
             // The rail's projects panel, which is no project page's: it shows wherever the route
             // keeps it, and `toggleSidebar` on Library or Settings opens no projects drawer.
-            Drawer::Project if self.route.shows_drawer(open) => Some(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(zpx(RAIL))
-                    .w(zpx(drawer_width(SIDEBAR_NARROW, self.viewport.0 - RAIL)))
-                    .shadow_lg()
-                    .occlude()
-                    .child(self.render_panel(SIDEBAR_NARROW, cx)),
-            ),
+            Drawer::Project if self.route.shows_drawer(open) => {
+                let props = self.sidebar_props();
+                self.sidebar.update(cx, |s, cx| s.sync(props, cx));
+                Some(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(zpx(RAIL))
+                        .w(zpx(drawer_width(SIDEBAR_NARROW, self.viewport.0 - RAIL)))
+                        .shadow_lg()
+                        .occlude()
+                        .child(self.sidebar_drawer.clone()),
+                )
+            }
             Drawer::Project => None,
             Drawer::Library => None,
             Drawer::Diff => {

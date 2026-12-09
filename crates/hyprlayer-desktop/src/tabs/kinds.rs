@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Global, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window,
+    div, AnyView, App, AppContext as _, Context, EntityId, Global, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::tokens;
@@ -96,9 +96,17 @@ pub enum Change {
 }
 
 #[derive(Default)]
-struct Changes(Vec<(TabPlace, Change)>);
+struct Changes {
+    host: Option<EntityId>,
+    queued: Vec<(TabPlace, Change)>,
+}
 
 impl Global for Changes {}
+
+/// Registers the shell entity that drains queued tab changes on render.
+pub fn set_host(host: EntityId, cx: &mut App) {
+    cx.default_global::<Changes>().host = Some(host);
+}
 
 /// How a kind's view writes back to its tab.
 pub fn update(place: &TabPlace, update: TabUpdate, cx: &mut App) {
@@ -107,14 +115,15 @@ pub fn update(place: &TabPlace, update: TabUpdate, cx: &mut App) {
 
 /// Queued, never applied in place: a view's handler runs while the shell may be mid-update.
 pub fn request(place: &TabPlace, change: Change, cx: &mut App) {
-    cx.default_global::<Changes>()
-        .0
-        .push((place.clone(), change));
-    cx.refresh_windows();
+    let changes = cx.default_global::<Changes>();
+    changes.queued.push((place.clone(), change));
+    if let Some(host) = changes.host {
+        cx.notify(host);
+    }
 }
 
 pub fn take_changes(cx: &mut App) -> Vec<(TabPlace, Change)> {
-    std::mem::take(&mut cx.default_global::<Changes>().0)
+    std::mem::take(&mut cx.default_global::<Changes>().queued)
 }
 
 pub fn get(kind: &str, cx: &App) -> Option<Rc<dyn TabKind>> {
