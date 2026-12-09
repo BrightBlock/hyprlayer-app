@@ -34,6 +34,7 @@ pub struct AutoUpdate {
     pub retry_after: Option<Instant>,
     checking: bool,
     refused_read: Option<Instant>,
+    poll: Option<Task<()>>,
 }
 
 impl Default for AutoUpdate {
@@ -43,6 +44,7 @@ impl Default for AutoUpdate {
             retry_after: None,
             checking: false,
             refused_read: None,
+            poll: None,
         }
     }
 }
@@ -104,16 +106,19 @@ impl Probe {
 async fn connected_idle(
     client: &RpcClient,
 ) -> Result<Option<Vec<PtyAgent>>, hyprlayer_proto::WireError> {
+    let (active, agents, goals) = tokio::try_join!(
+        client.list_active_sessions(),
+        client.list_pty_agents(None),
+        client.list_goals(None, true),
+    )?;
     // Only a 0.9.6 server says a session between turns is waiting on a background task.
-    let sessions: Vec<Session> = (client.list_active_sessions().await?)
+    let sessions: Vec<Session> = active
         .into_iter()
         .map(|a| Session {
             working: a.session.working || a.background_pending,
             ..a.session
         })
         .collect();
-    let agents = client.list_pty_agents(None).await?;
-    let goals = client.list_goals(None, true).await?;
     Ok(is_idle(&sessions, &agents, &goals).then_some(agents))
 }
 
@@ -125,16 +130,63 @@ fn to_resume(agents: Vec<PtyAgent>) -> Vec<PtyAgent> {
         .collect()
 }
 
-pub fn start(cx: &mut Context<Hosts>) -> Task<()> {
-    cx.spawn(async move |this, cx| loop {
-        if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+impl Hosts {
+    /// Whether this server is outdated and eligible for idle auto-update polling.
+    fn auto_poll_wanted(&self, cx: &gpui::App) -> bool {
+        if !self.auto.enabled
+            || self.updating
+            || matches!(self.connection.read(cx).target(), Target::LocalProfile(_))
+        {
+            return false;
+        }
+        let Some(link) = self.link(cx) else {
+            return false;
+        };
+        match link.state {
+            LinkState::Connected => link.outdated && is_release_pair(link.release.as_deref()),
+            LinkState::Failed => {
+                link.host.is_some()
+                    && (link.error.as_ref()).is_some_and(|e| e.code == SERVER_OUTDATED)
+            }
+            LinkState::Lost => false,
+        }
+    }
+
+    /// Arms the auto-update poll only while `auto.enabled && outdated`; stops it immediately once
+    /// the server is up to date, lost, or updating.
+    pub(super) fn sync_auto_poll(&mut self, cx: &mut Context<Self>) {
+        if !self.auto_poll_wanted(cx) {
+            self.auto.poll = None;
             return;
         }
-        cx.background_executor().timer(POLL).await;
-    })
-}
+        if self.auto.poll.is_some() {
+            return;
+        }
+        self.auto.poll = Some(cx.spawn(async move |this, cx| loop {
+            let next_wait = match this.update(cx, |this, cx| {
+                if !this.auto_poll_wanted(cx) {
+                    this.auto.poll = None;
+                    return None;
+                }
+                if let Some(until) = this.auto.retry_after {
+                    let now = Instant::now();
+                    if now < until {
+                        return Some(until.saturating_duration_since(now));
+                    }
+                }
+                this.tick(cx);
+                let refused = this
+                    .link(cx)
+                    .is_some_and(|l| l.state == LinkState::Failed);
+                Some(if refused { REFUSED_POLL } else { POLL })
+            }) {
+                Ok(Some(wait)) => wait,
+                _ => return,
+            };
+            cx.background_executor().timer(next_wait).await;
+        }));
+    }
 
-impl Hosts {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let busy = !self.auto.enabled
             || self.updating
@@ -210,6 +262,7 @@ impl Hosts {
                     }
                     _ => {}
                 }
+                this.sync_auto_poll(cx);
             });
         })
         .detach();

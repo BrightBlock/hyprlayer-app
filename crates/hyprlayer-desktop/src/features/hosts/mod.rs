@@ -174,7 +174,6 @@ impl Hosts {
             }
         })
         .detach();
-        let ticker = update::start(cx);
         let mut this = Self {
             connection,
             io,
@@ -206,9 +205,10 @@ impl Hosts {
             settle_gen: 0,
             swapped: Vec::new(),
             auto: AutoUpdate::default(),
-            _tasks: vec![watch, ticker],
+            _tasks: vec![watch],
         };
         this.reload(cx);
+        this.sync_auto_poll(cx);
         this
     }
 
@@ -303,6 +303,7 @@ impl Hosts {
             self.install_host = None;
         }
         self.read_install(cx);
+        self.sync_auto_poll(cx);
         cx.notify();
     }
 
@@ -760,6 +761,7 @@ impl Hosts {
                         this.announce = None;
                         this.planned_restart = false;
                         this.updating = false;
+                        this.sync_auto_poll(cx);
                         if from_dialog {
                             this.update_error = Some(e);
                         } else {
@@ -805,6 +807,7 @@ impl Hosts {
         if self.connection.read(cx).client().is_none() {
             self.planned_restart = false;
         }
+        self.sync_auto_poll(cx);
         cx.notify();
     }
 

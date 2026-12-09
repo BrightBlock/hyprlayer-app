@@ -123,7 +123,7 @@ pub struct Dashboard {
     /// The open Discover dialog, for the dump.
     discover: Option<WeakEntity<Discover>>,
     _nav: Option<Subscription>,
-    _tick: Task<()>,
+    _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -188,18 +188,7 @@ impl Dashboard {
             let nav = nav.clone();
             cx.new(|cx| KnowledgeGraph::new(nav, cx))
         };
-        let tick = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(SLOW_NOW).await;
-            let ticked = this.update(cx, |this, cx| {
-                this.now = now_ms();
-                this.ticks += 1;
-                cx.notify();
-            });
-            if ticked.is_err() {
-                return;
-            }
-        });
-        Self {
+        let mut this = Self {
             nav,
             bootstrap,
             docs,
@@ -219,16 +208,41 @@ impl Dashboard {
             recents,
             discover: None,
             _nav: None,
-            _tick: tick,
+            _tick: None,
             _subscriptions: subscriptions,
+        };
+        this.sync_tick(true, cx);
+        this
+    }
+
+    fn sync_tick(&mut self, on_home: bool, cx: &mut Context<Self>) {
+        if !on_home {
+            self._tick = None;
+            return;
         }
+        if self._tick.is_some() {
+            return;
+        }
+        self._tick = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(SLOW_NOW).await;
+            let ticked = this.update(cx, |this, cx| {
+                this.now = now_ms();
+                this.ticks += 1;
+                cx.notify();
+            });
+            if ticked.is_err() {
+                return;
+            }
+        }));
     }
 
     /// Observes every open session's model, re-picking only when what a card shows changes.
     fn follow(&mut self, nav: &Entity<Navigation>, cx: &mut Context<Self>) {
         if self._nav.is_none() {
             self._nav = Some(cx.observe(nav, |this, nav, cx| {
-                this.away |= nav.read(cx).route != Route::Home;
+                let on_home = nav.read(cx).route == Route::Home;
+                this.away |= !on_home;
+                this.sync_tick(on_home, cx);
             }));
         }
         let models = open_models(nav.read(cx), cx);

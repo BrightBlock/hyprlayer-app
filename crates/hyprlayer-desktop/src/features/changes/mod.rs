@@ -1449,20 +1449,15 @@ impl ChangesPanel {
             .map(|s| s.id.clone());
         if let Some(session) = live {
             let _ = nav.update(cx, |n, cx| n.select_agent_tab(&ws, &session, "Ship", cx));
+            let timeout = SEND_TICK * SEND_TICKS as u32;
             cx.spawn(async move |_, cx| {
-                for _ in 0..SEND_TICKS {
-                    let sent = cx.update(|cx| {
-                        let model =
-                            live::get(&session, cx).filter(|m| m.read(cx).entry().is_some())?;
+                if let Some(model) = live::wait_ready(&session, timeout, cx).await {
+                    cx.update(|cx| {
                         model.update(cx, |m, cx| {
-                            m.send_message(text.clone(), vec![], None, false, cx)
+                            m.send_message(text, vec![], None, false, cx)
                         });
-                        Some(())
                     });
-                    if sent.is_some() {
-                        return;
-                    }
-                    cx.background_executor().timer(SEND_TICK).await;
+                    return;
                 }
                 let unread = UiError {
                     code: "dropped".into(),
