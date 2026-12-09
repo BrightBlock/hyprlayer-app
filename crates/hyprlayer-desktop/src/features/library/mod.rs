@@ -145,7 +145,7 @@ pub(crate) fn spine(t: hyprlayer_ui::theme::Tokens) -> impl IntoElement {
 
 /// The title bar's crumb on the Library: `‹ project › Library › <box> › <doc>`.
 pub fn breadcrumb(nav: &Navigation, cx: &App) -> Option<Breadcrumb> {
-    let projects = nav.projects.read(cx).last().cloned().unwrap_or_default();
+    let projects = nav.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
     nav.library
         .page
         .as_ref()
@@ -290,7 +290,7 @@ impl Navigation {
     /// `openProjectDocs` with one: that project's own last search, scoped to it.
     pub fn arrive_library(&mut self, from: Option<String>, cx: &App) {
         let memory = &self.state.library;
-        let projects = self.projects.read(cx).last().cloned().unwrap_or_default();
+        let projects = self.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
         let opener = from
             .as_ref()
             .and_then(|path| projects.iter().find(|p| &p.path == path));

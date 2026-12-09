@@ -178,12 +178,7 @@ impl AgentLibrary {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
         let reads = Reads::new(&services, scope.project.clone(), cx);
-        let probe = services.query(
-            (),
-            &[],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.claude_probe().await }),
-            cx,
-        );
+        let probe = services.claude_probe(cx);
         let subscriptions = vec![
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
             cx.observe(&probe, |_, _, cx| cx.notify()),

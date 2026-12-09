@@ -30,10 +30,10 @@ use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     auth_card, auth_section, binary, binary_card, call_in, commit_ship, commit_ship_dump,
     counted_title, detail_rows, disclosure, error_note, install_badge, installed, intro, item_row,
-    link, loading, login, login_button, on, patch, primary, providers, query, query_dump, reauth,
+    link, loading, login, login_button, on, patch, primary, providers, query_dump, reauth,
     refresh_settings, reveal_binary, spinning, Op,
 };
-use crate::catalog::{codex_stale, unique};
+use crate::catalog::unique;
 use crate::query::Query;
 
 const DOCS_URL: &str = "https://developers.openai.com/codex";
@@ -98,8 +98,7 @@ impl CodexTab {
 
     fn probe(&mut self, cx: &mut Context<Self>) -> Option<Entity<Query<(), CodexProbe>>> {
         if self.probe.is_none() && self.installed(cx) {
-            let q = query(&self.ctx, &[], |c| async move { c.codex_probe().await }, cx);
-            q.update(cx, |q, cx| q.reread_on_focus(codex_stale, cx));
+            let q = crate::catalog::codex_probe(&self.ctx.connection, &self.ctx.io, cx);
             cx.observe(&q, |this, q, cx| {
                 let method = q.read(cx).last().and_then(|p| p.auth.method.clone());
                 if method != this.seen_method {

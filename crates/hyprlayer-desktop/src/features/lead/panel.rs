@@ -304,9 +304,7 @@ impl Navigation {
             .filter(|w| Some(&w.item.id) != lead.workstream_id.as_ref())
             .collect();
         let max = self
-            .settings
-            .read(cx)
-            .last()
+            .app_settings(cx)
             .map_or(0, |s| s.agent_control.lead().max_live_children);
         let stat_rows = vec![
             ("Agents", format!("{}/{max}", lead.live_children)),

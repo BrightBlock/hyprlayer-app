@@ -141,7 +141,6 @@ pub struct LibraryPage {
     counts: Option<(Option<String>, Filters, CountQuery)>,
     /// Unscoped and unfiltered: whether the library is empty at all.
     totals: CountQuery,
-    config: Entity<Query<(), ConfigSummary>>,
     pub(super) search_input: Entity<InputState>,
     pub(super) picker_input: Entity<InputState>,
     pub(super) tag_input: Entity<InputState>,
@@ -224,12 +223,10 @@ impl LibraryPage {
             fetch(|c: Arc<RpcClient>, (p, f): CountKey| async move { c.count_docs(p, f).await }),
             cx,
         );
-        let config = query(
-            (),
-            &[Topic::Bootstrap],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await.map(|b| b.config) }),
-            cx,
-        );
+        let bootstrap_sub = cx
+            .try_global::<crate::services::Services>()
+            .map(|s| s.bootstrap.clone())
+            .map(|b| cx.observe(&b, |_, _, cx| cx.notify()));
         Self {
             nav,
             search: Search::default(),
@@ -244,7 +241,6 @@ impl LibraryPage {
             stale: None,
             counts: None,
             totals,
-            config,
             search_input,
             picker_input,
             tag_input,
@@ -263,7 +259,11 @@ impl LibraryPage {
             memory,
             sync: cx.new(|_| ThoughtsSync::new()),
             revisit: false,
-            _subscriptions: subscriptions.into_iter().chain([refocus]).collect(),
+            _subscriptions: subscriptions
+                .into_iter()
+                .chain([refocus])
+                .chain(bootstrap_sub)
+                .collect(),
         }
     }
 
@@ -716,7 +716,7 @@ impl LibraryPage {
     pub(super) fn projects(&self, cx: &App) -> Vec<ProjectView> {
         self.nav
             .upgrade()
-            .and_then(|n| n.read(cx).projects.read(cx).last().cloned())
+            .and_then(|n| n.read(cx).projects(cx).map(<[_]>::to_vec))
             .unwrap_or_default()
     }
 
@@ -748,7 +748,10 @@ impl LibraryPage {
 
     /// Assumed configured until the bootstrap lands, so "Set up thoughts" never flashes.
     pub(super) fn configured(&self, cx: &App) -> bool {
-        match self.config.read(cx).last() {
+        let config = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.bootstrap.read(cx).last().map(|b| &b.config));
+        match config {
             None => true,
             Some(ConfigSummary::Ready { configured, .. }) => *configured,
             Some(_) => false,

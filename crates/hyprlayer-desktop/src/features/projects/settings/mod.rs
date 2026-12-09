@@ -19,7 +19,7 @@ use hyprlayer_client::error::AppError;
 use hyprlayer_core::branch_prefix::{BranchPrefix, PrefixSource};
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::runtime::projects::{BackendHealth, ProjectInspection};
-use hyprlayer_core::settings::{AppSettings, LeadRuleScope};
+use hyprlayer_core::settings::LeadRuleScope;
 use hyprlayer_core::{CoreError, ScriptKind};
 use hyprlayer_models::{Harness, LeadView};
 use hyprlayer_proto::WireError;
@@ -145,7 +145,6 @@ impl Scripts {
 /// The Lead card: the project's harness and Remote Control, read from the same queries the dock uses.
 struct LeadCard {
     leads: Entity<Query<(), Vec<LeadView>>>,
-    settings: Entity<Query<(), AppSettings>>,
     /// The writer of `lead.projects`, the same one the Settings page used.
     store: Entity<crate::features::settings::store::Settings>,
     save: Save,
@@ -215,7 +214,6 @@ impl ProjectSettings {
             types: None,
             lead: LeadCard {
                 leads: nav.leads.clone(),
-                settings: nav.settings.clone(),
                 store: nav.services.settings.clone(),
                 save: Save::Idle,
             },
@@ -240,7 +238,6 @@ impl ProjectSettings {
         };
         let watched = [
             cx.observe(&this.lead.leads, |_, _, cx| cx.notify()),
-            cx.observe(&this.lead.settings, |_, _, cx| cx.notify()),
             cx.observe(&this.lead.store, |_, _, cx| cx.notify()),
         ];
         this._subs.extend(watched);
@@ -370,7 +367,7 @@ impl ProjectSettings {
             |this, result, _, cx| {
                 this.lead.save = result.err().map_or(Save::Idle, Save::Failed);
                 this.lead.leads.update(cx, |q, cx| q.invalidate(cx));
-                this.lead.settings.update(cx, |q, cx| q.invalidate(cx));
+                this.lead.store.update(cx, |s, cx| s.refresh(cx));
                 cx.notify();
             },
             window,
@@ -772,9 +769,9 @@ impl ProjectSettings {
 
     fn lead_settings(&self, cx: &App) -> hyprlayer_core::settings::LeadSettings {
         self.lead
-            .settings
+            .store
             .read(cx)
-            .last()
+            .view()
             .map(|s| s.agent_control.lead())
             .unwrap_or_default()
     }

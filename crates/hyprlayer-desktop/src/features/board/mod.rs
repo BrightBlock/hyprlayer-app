@@ -502,9 +502,7 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let known = self
-            .projects
-            .read(cx)
-            .last()
+            .projects(cx)
             .map(|list| list.iter().any(|p| p.path == project));
         if known == Some(false) {
             return not_found(project, cx);

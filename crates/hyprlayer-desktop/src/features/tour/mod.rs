@@ -242,9 +242,7 @@ impl Tour {
         let listed = self
             .nav
             .read(cx)
-            .projects
-            .read(cx)
-            .last()
+            .projects(cx)
             .map(|p| !p.is_empty());
         let has_projects = listed.unwrap_or_else(|| {
             self.bootstrap
@@ -704,7 +702,7 @@ fn status_name(status: Status) -> &'static str {
 
 /// The project on screen, else the one the tour remembers, else the first.
 fn tour_project(nav: &Navigation, store: &TourStore, cx: &App) -> Option<String> {
-    let projects = nav.projects.read(cx).last()?;
+    let projects = nav.projects(cx)?;
     let known = |p: Option<&str>| {
         p.filter(|p| projects.iter().any(|x| x.path == *p))
             .map(str::to_string)

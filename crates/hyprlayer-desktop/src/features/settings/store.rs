@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Entity, Subscription};
+use gpui::{App, Context, Entity, Subscription};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_core::branch_prefix;
@@ -18,11 +18,11 @@ use hyprlayer_core::settings::{AppSettings, GitSettings};
 use hyprlayer_proto::WireError;
 use serde_json::{json, Value};
 
-use crate::connection::Connection;
+use crate::connection::{Connection, Notice};
 use crate::error::UiError;
-use crate::events::Topic;
+use crate::events::{topics_for, Topic};
 use crate::io::Io;
-use crate::query::{fetch, Query};
+use crate::query::Query;
 
 type Patch = Rc<dyn Fn(&mut AppSettings)>;
 type Saved = Box<dyn FnOnce(&mut App)>;
@@ -47,24 +47,16 @@ pub struct Settings {
     floor: u64,
     pub error: Option<UiError>,
     pub writes: u64,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Settings {
-    pub fn new(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
-        let bootstrap = {
-            let (connection, io) = (connection.clone(), io.clone());
-            cx.new(|cx| {
-                Query::new(
-                    (),
-                    &[Topic::Bootstrap, Topic::Settings],
-                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
-                    connection,
-                    io,
-                    cx,
-                )
-            })
-        };
+    pub fn new(
+        bootstrap: Entity<Query<(), BootstrapResult>>,
+        connection: Entity<Connection>,
+        io: Io,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscriptions = [
             cx.observe(&bootstrap, |this, _, cx| {
                 this.adopt(cx);
@@ -72,6 +64,14 @@ impl Settings {
             }),
             // A queued RPC waits for the link rather than failing.
             cx.observe(&connection, |this, _, cx| this.pump(cx)),
+            // SettingsChanged re-reads settings alone instead of re-running full bootstrap.
+            cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
+                if let Notice::Runtime(event) = notice {
+                    if topics_for(event).contains(&Topic::Settings) {
+                        this.reread_settings(cx);
+                    }
+                }
+            }),
         ];
         let mut this = Self {
             bootstrap,
@@ -87,6 +87,31 @@ impl Settings {
         };
         this.adopt(cx);
         this
+    }
+
+    fn reread_settings(&mut self, cx: &mut Context<Self>) {
+        if self.sending || !self.queue.is_empty() {
+            return;
+        }
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        let writes = self.writes;
+        let landed = self
+            .io
+            .spawn(async move { client.get_app_settings().await });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(settings)) = landed.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !this.sending && this.queue.is_empty() && this.writes == writes {
+                    this.confirmed = Some(settings);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// A read that started before a write landed would undo it, so only a later, settled read counts.

@@ -1112,16 +1112,30 @@ impl ChangesPanel {
         });
         // `useWorkstreamSessions`: the gate's newest implement session may have ended.
         let history = (!folder).then(|| {
-            let list =
-                fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await });
-            read_on(
-                &services,
-                workstream.clone(),
-                &[Topic::ActiveSessions],
-                list,
-                &mut subscriptions,
-                cx,
-            )
+            let query = cx
+                .try_global::<crate::services::Services>()
+                .cloned()
+                .map(|s| s.workstream_sessions(&workstream, cx))
+                .unwrap_or_else(|| {
+                    let list = fetch(|c: Arc<RpcClient>, ws: String| async move {
+                        c.list_sessions(ws).await
+                    });
+                    let (connection, io) = (services.connection.clone(), services.io.clone());
+                    let scope_ws = workstream.clone();
+                    cx.new(|cx| {
+                        Query::new(
+                            workstream.clone(),
+                            &[Topic::Sessions, Topic::ActiveSessions],
+                            list,
+                            connection,
+                            io,
+                            cx,
+                        )
+                        .with_scope(crate::events::for_workstream(scope_ws))
+                    })
+                });
+            subscriptions.push(cx.observe(&query, |_, _, cx| cx.notify()));
+            query
         });
         let (status, docs) =
             if folder {

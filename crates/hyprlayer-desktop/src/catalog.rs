@@ -29,12 +29,18 @@ fn observed<T: 'static, V: Send + 'static>(
     query
 }
 
-/// `claude_probe`, refreshed when the binaries change; the caller re-renders on each read.
+/// `claude_probe`, shared through `Services` and refreshed when binaries change; the caller
+/// re-renders on each read.
 pub fn claude_probe<T: 'static>(
     connection: &Entity<Connection>,
     io: &Io,
     cx: &mut Context<T>,
 ) -> Entity<Query<(), ClaudeProbe>> {
+    if let Some(services) = cx.try_global::<crate::services::Services>().cloned() {
+        let probe = services.claude_probe(cx);
+        cx.observe(&probe, |_, _, cx| cx.notify()).detach();
+        return probe;
+    }
     let read = fetch(|c: Arc<RpcClient>, ()| async move { c.claude_probe().await });
     let probe = observed(&[Topic::Binaries], read, connection, io, cx);
     probe.update(cx, |q, cx| {
@@ -48,6 +54,11 @@ pub fn codex_probe<T: 'static>(
     io: &Io,
     cx: &mut Context<T>,
 ) -> Entity<Query<(), CodexProbe>> {
+    if let Some(services) = cx.try_global::<crate::services::Services>().cloned() {
+        let probe = services.codex_probe(cx);
+        cx.observe(&probe, |_, _, cx| cx.notify()).detach();
+        return probe;
+    }
     let read = fetch(|c: Arc<RpcClient>, ()| async move { c.codex_probe().await });
     let probe = observed(&[], read, connection, io, cx);
     probe.update(cx, |q, cx| q.reread_on_focus(codex_stale, cx));
@@ -58,12 +69,17 @@ pub fn codex_stale(probe: &CodexProbe) -> Duration {
     sign_in_stale(probe.auth.method.is_some())
 }
 
-/// `opencode_catalog(false)`: the cached catalog, never a forced refetch.
+/// `opencode_catalog(false)`: the cached catalog, shared through `Services`, never a forced refetch.
 pub fn opencode_catalog<T: 'static>(
     connection: &Entity<Connection>,
     io: &Io,
     cx: &mut Context<T>,
 ) -> Entity<Query<(), OpencodeCatalog>> {
+    if let Some(services) = cx.try_global::<crate::services::Services>().cloned() {
+        let catalog = services.opencode_catalog(cx);
+        cx.observe(&catalog, |_, _, cx| cx.notify()).detach();
+        return catalog;
+    }
     let read = fetch(|c: Arc<RpcClient>, ()| async move { c.opencode_catalog(false).await });
     observed(&[], read, connection, io, cx)
 }

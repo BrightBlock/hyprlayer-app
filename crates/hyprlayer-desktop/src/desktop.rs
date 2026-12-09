@@ -8,8 +8,9 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
 };
 use hyprlayer_core::omarchy::OmarchyStatus;
-use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary, ProjectView};
+use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_models::PtyAgent;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
 use hyprlayer_ui::track::{Anchors, Tracker};
@@ -50,14 +51,14 @@ pub enum Setup {
 
 pub struct Desktop {
     pub connection: Entity<Connection>,
-    pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
+    pub ptys: Entity<Query<(), Vec<PtyAgent>>>,
     pub navigation: Entity<Navigation>,
     pub hosts: Entity<Hosts>,
     hosts_layer: Entity<HostsLayer>,
     pub watch: Entity<Watch>,
-    /// The whole bootstrap: the CLI config's state, the binaries, the projects.
+    /// The whole bootstrap: the CLI config's state, the binaries, the projects, the settings.
     pub bootstrap: Entity<Query<(), BootstrapResult>>,
     pub tour: Entity<Tour>,
     pub setup: Setup,
@@ -131,9 +132,9 @@ impl Desktop {
         let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
         let kept = cx.new(|_| Kept::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-        let projects = list(
+        let bootstrap = list(
             &[Topic::Bootstrap],
-            fetch(|c, ()| async move { c.get_bootstrap().await.map(|b| b.projects) }),
+            fetch(|c, ()| async move { c.get_bootstrap().await }),
             &connection,
             &io,
             cx,
@@ -152,22 +153,32 @@ impl Desktop {
             &io,
             cx,
         );
+        let ptys = list(
+            &[Topic::PtyAgents],
+            fetch(|c, ()| async move { c.list_pty_agents(None).await }),
+            &connection,
+            &io,
+            cx,
+        );
         let settings = {
-            let (connection, io) = (connection.clone(), io.clone());
-            cx.new(|cx| Settings::new(connection, io, cx))
+            let (bootstrap, connection, io) = (bootstrap.clone(), connection.clone(), io.clone());
+            cx.new(|cx| Settings::new(bootstrap, connection, io, cx))
         };
-        let services = crate::services::Services {
-            connection: connection.clone(),
-            io: io.clone(),
-            workstreams: workstreams.clone(),
-            sessions: sessions.clone(),
+        let services = crate::services::Services::new(
+            connection.clone(),
+            io.clone(),
+            bootstrap.clone(),
+            workstreams.clone(),
+            sessions.clone(),
+            ptys.clone(),
             settings,
-        };
+        );
+        cx.set_global(services.clone());
         crate::features::review::register_lifecycle(services.clone(), &config_dir, &host, &io, cx);
         crate::features::goals::register(services.clone(), cx);
         let navigation = cx.new(|cx| {
-            let (p, w, s) = (projects.clone(), workstreams.clone(), sessions.clone());
-            let mut nav = Navigation::new(services.clone(), p, w, s, store, updates, cx);
+            let (w, s) = (workstreams.clone(), sessions.clone());
+            let mut nav = Navigation::new(services.clone(), w, s, store, updates, cx);
             nav.omarchy = omarchy;
             nav
         });
@@ -199,13 +210,6 @@ impl Desktop {
         );
         terminal::register(connection.clone(), io.clone(), cx);
         web::register(cx);
-        let bootstrap = list(
-            &[Topic::Bootstrap],
-            fetch(|c, ()| async move { c.get_bootstrap().await }),
-            &connection,
-            &io,
-            cx,
-        );
         let tour = cx.new(|cx| {
             let (n, c, b) = (navigation.clone(), connection.clone(), bootstrap.clone());
             Tour::new(&config_dir, release, &io, n, c, b, cx)
@@ -220,7 +224,6 @@ impl Desktop {
                 async {}
             }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
-            cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |_, _, cx| cx.notify()),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.subscribe(&navigation, |this, _, _: &AppearanceChanged, cx| {
@@ -280,9 +283,9 @@ impl Desktop {
         connection.update(cx, |c, cx| c.connect(cx));
         Self {
             connection,
-            projects,
             workstreams,
             sessions,
+            ptys,
             navigation,
             hosts,
             hosts_layer,
@@ -387,7 +390,7 @@ impl Desktop {
     }
 
     fn project_rows(&self, cx: &App) -> Option<Rows> {
-        let projects = self.projects.read(cx).current(cx)?;
+        let projects = &self.bootstrap.read(cx).current(cx)?.projects;
         Some(
             projects
                 .iter()
@@ -464,7 +467,7 @@ impl Desktop {
                 "sessions": rows(self.session_rows(cx)),
             },
             "fetches": {
-                "projects": self.projects.read(cx).fetches(),
+                "projects": self.bootstrap.read(cx).fetches(),
                 "workstreams": self.workstreams.read(cx).fetches(),
                 "sessions": self.sessions.read(cx).fetches(),
             },
@@ -659,6 +662,170 @@ mod tests {
         cx.read(|cx| {
             assert!(Tracker::find(cx, "status").is_some());
             assert!(!Anchors::active(cx));
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn boot_and_reconnect_rpc_counts_are_deduplicated() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        use hyprlayer_core::settings::AppSettings;
+        use hyprlayer_proto::frame::Frame;
+        use hyprlayer_proto::{Features, Outcome, WireError, PROTOCOL_VERSION};
+        use hyprlayer_server::rpc::{AnnouncedClient, Request, Response};
+        use hyprlayer_server::socket::Listener;
+        use hyprlayer_server::transport::{parse_control, Control, FrameReader, FrameWriter};
+
+        let dir = std::env::temp_dir().join(format!(
+            "hyprlayer-desktop-rpc-count-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let server_dir = dir.join("server");
+        std::fs::create_dir_all(&server_dir).unwrap();
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let io = Io::start();
+        let counts: Arc<Mutex<Vec<BTreeMap<String, usize>>>> = Arc::default();
+        let drop_conn = Arc::new(tokio::sync::Notify::new());
+        let drop_conn_srv = drop_conn.clone();
+        let counts_srv = counts.clone();
+        let server_dir_srv = server_dir.clone();
+        let _server = io.handle().spawn(async move {
+            let mut listener = Listener::bind(&server_dir_srv).expect("bind mock socket");
+            for conn_idx in 0..2 {
+                let Ok(stream) = listener.accept().await else {
+                    break;
+                };
+                let (rd, wr) = tokio::io::split(stream);
+                let mut reader = FrameReader::new(rd);
+                let mut writer = FrameWriter::new(wr);
+                let _ = reader.next_control().await;
+                let _ = writer
+                    .write_control(&Control::Hello {
+                        protocol_version: PROTOCOL_VERSION,
+                        build: Some("test".into()),
+                        version: Some(hyprlayer_client::server_version::SERVER_VERSION.into()),
+                        features: Features::ALL.names(),
+                        stream_window: None,
+                    })
+                    .await;
+                let mut map: BTreeMap<String, usize> = BTreeMap::new();
+                counts_srv.lock().unwrap().push(BTreeMap::new());
+                loop {
+                    tokio::select! {
+                        _ = drop_conn_srv.notified(), if conn_idx == 0 => {
+                            break;
+                        }
+                        frame = reader.next_frame() => {
+                            let Ok(Some(Frame::Control(line))) = frame else {
+                                break;
+                            };
+                            if let Ok(Control::Request { id, body }) = parse_control(&line) {
+                                let cmd = body.command().to_string();
+                                *map.entry(cmd).or_default() += 1;
+                                counts_srv.lock().unwrap()[conn_idx] = map.clone();
+                                let outcome = match body {
+                                    Request::WorktreeRoot {} => Outcome::Ok(Response::WorktreeRoot("/tmp".into())),
+                                    Request::SetEnvOverlay { .. } => Outcome::Ok(Response::SetEnvOverlay(())),
+                                    Request::TerminalTheme { .. } => Outcome::Ok(Response::TerminalTheme(())),
+                                    Request::AnnounceClient { .. } => Outcome::Ok(Response::AnnounceClient(AnnouncedClient { features: vec![] })),
+                                    Request::GetBootstrap {} => Outcome::Ok(Response::GetBootstrap(BootstrapResult {
+                                        config: ConfigSummary::Ready {
+                                            path: "/tmp/config.json".into(),
+                                            user: "tester".into(),
+                                            backend_kind: "git".into(),
+                                            configured: true,
+                                        },
+                                        projects: vec![],
+                                        binaries: vec![],
+                                        settings: AppSettings::default(),
+                                        default_repos_root: "/tmp".into(),
+                                    })),
+                                    Request::GetAppSettings {} => Outcome::Ok(Response::GetAppSettings(AppSettings::default())),
+                                    Request::ListAllWorkstreams {} => Outcome::Ok(Response::ListAllWorkstreams(vec![])),
+                                    Request::ListActiveSessions {} => Outcome::Ok(Response::ListActiveSessions(vec![])),
+                                    Request::ListPtyAgents { .. } => Outcome::Ok(Response::ListPtyAgents(vec![])),
+                                    _ => Outcome::Err(WireError::protocol("unhandled in mock")),
+                                };
+                                let _ = writer.write_control(&Control::Response { id, outcome }).await;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+
+        let config = Config::new(
+            "ai.brightblock.hyprlayer.unit".into(),
+            paths,
+            Some(Target::LocalProfile(server_dir)),
+        )
+        .expect("prepare test profile");
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        cx.update(crate::shell::init);
+        let mut desktop = None;
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| Desktop::new(config, io.clone(), window, cx));
+            desktop = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let desktop = desktop.expect("window built desktop");
+
+        let wait_settled = |cx: &mut TestAppContext, want_connects: u64| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                cx.run_until_parked();
+                let _ = cx.update_window(window.into(), |_, window, cx| window.draw(cx));
+                let settled = cx.read(|cx| {
+                    let d = desktop.read(cx);
+                    d.connection.read(cx).connects() >= want_connects
+                        && d.bootstrap.read(cx).settled()
+                        && d.workstreams.read(cx).settled()
+                        && d.sessions.read(cx).settled()
+                        && d.ptys.read(cx).settled()
+                });
+                if settled {
+                    std::thread::sleep(Duration::from_millis(100));
+                    cx.run_until_parked();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("timed out waiting for connects >= {want_connects}");
+        };
+
+        wait_settled(&mut cx, 1);
+        drop_conn.notify_one();
+        wait_settled(&mut cx, 2);
+
+        let snapshot = counts.lock().unwrap().clone();
+        assert_eq!(snapshot.len(), 2, "expected boot + reconnect: {snapshot:?}");
+        for (idx, map) in snapshot.iter().enumerate() {
+            assert_eq!(map.get("get_bootstrap").copied(), Some(1), "conn {idx}: {map:?}");
+            assert_eq!(map.get("get_app_settings").copied(), None, "conn {idx}: {map:?}");
+            assert_eq!(map.get("list_all_workstreams").copied(), Some(1), "conn {idx}: {map:?}");
+            assert_eq!(map.get("list_active_sessions").copied(), Some(1), "conn {idx}: {map:?}");
+            assert_eq!(map.get("list_pty_agents").copied(), Some(1), "conn {idx}: {map:?}");
+        }
+
+        // Shared probes and WeakEntity-keyed workstream sessions deduplicate across callers.
+        cx.update(|cx| {
+            let services = cx.global::<Services>().clone();
+            assert_eq!(services.claude_probe(cx), services.claude_probe(cx));
+            assert_eq!(services.codex_probe(cx), services.codex_probe(cx));
+            assert_eq!(services.opencode_catalog(cx), services.opencode_catalog(cx));
+            let s1 = services.workstream_sessions("ws-1", cx);
+            let s2 = services.workstream_sessions("ws-1", cx);
+            assert_eq!(s1, s2);
         });
 
         let _ = std::fs::remove_dir_all(&dir);

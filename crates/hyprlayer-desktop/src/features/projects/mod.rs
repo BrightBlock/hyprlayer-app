@@ -268,7 +268,7 @@ impl Navigation {
             self.route == Route::Library,
             self.route.project_path().is_some(),
         );
-        let multiplexed = (self.settings.read(cx).last()).is_some_and(|s| s.multiplexer.enabled);
+        let multiplexed = self.app_settings(cx).is_some_and(|s| s.multiplexer.enabled);
         let (home, home_title) = match multiplexed {
             true => (
                 Key::Multiplexer,
@@ -324,7 +324,7 @@ impl Navigation {
                                 n.state.sidebar_collapsed = false;
                                 n.save();
                                 let first =
-                                    n.projects.read(cx).last().and_then(|p| p.first().cloned());
+                                    n.projects(cx).and_then(|p| p.first().cloned());
                                 if let Some(p) = first {
                                     n.go(Route::project(&p.path), cx);
                                     // Compact, the panel is a drawer, so the button opens that.
@@ -371,7 +371,7 @@ impl Navigation {
     pub(crate) fn render_panel(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let nav = cx.entity();
-        let projects = self.projects.read(cx).last().cloned();
+        let projects = self.projects(cx).map(<[_]>::to_vec);
         let all = self
             .workstreams
             .read(cx)

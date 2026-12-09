@@ -255,12 +255,7 @@ pub fn sessions_query<V: 'static>(
     workstream: &str,
     cx: &mut Context<V>,
 ) -> SessionsQuery {
-    services.query(
-        workstream.to_string(),
-        &[Topic::ActiveSessions],
-        fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await }),
-        cx,
-    )
+    services.workstream_sessions(workstream, cx)
 }
 
 /// `useWorkstreamPr`: re-read on any PR status change for the workstream (`invalidateWorkstreamPr`)

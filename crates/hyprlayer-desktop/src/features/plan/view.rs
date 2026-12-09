@@ -15,7 +15,6 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::frontmatter::{FmPatch, FmValue};
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalTarget, StartGoalRequest};
 use hyprlayer_core::runtime::library::Document;
-use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{
     Goal, GoalCheck, GoalDetail, GoalSource, GoalSpec, GoalStatus, SessionState, Stage,
 };
@@ -174,7 +173,6 @@ pub struct PlanView {
     path: String,
     source: Source,
     goals: Entity<Query<String, Vec<Goal>>>,
-    settings: Entity<Query<(), AppSettings>>,
     plan: Option<PlanDoc>,
     parsed: Option<u64>,
     build: Build,
@@ -373,12 +371,6 @@ impl PlanView {
             ),
             cx,
         );
-        let settings = services.query(
-            (),
-            &[Topic::Bootstrap],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
-            cx,
-        );
         let lifecycle = {
             let (services, place) = (services.clone(), place.clone());
             cx.new(|cx| LifecycleSteps::new(services, place, key, cx))
@@ -391,7 +383,7 @@ impl PlanView {
                 this.follow_goal(cx);
                 cx.notify();
             }),
-            cx.observe(&settings, |_, _, cx| cx.notify()),
+            cx.observe(&services.settings, |_, _, cx| cx.notify()),
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
             cx.observe(&services.sessions, |_, _, cx| cx.notify()),
         ];
@@ -401,7 +393,6 @@ impl PlanView {
             path,
             source,
             goals,
-            settings,
             plan: None,
             parsed: None,
             build: Build::Once,
@@ -529,7 +520,8 @@ impl PlanView {
     }
 
     fn launch(&self, cx: &App) -> Launch {
-        Launch::from_settings(self.settings.read(cx).last())
+        let settings = self.services.app_settings(cx);
+        Launch::from_settings(settings.as_ref())
     }
 
     fn live_goal<'a>(&self, cx: &'a App) -> Option<&'a Goal> {
@@ -654,7 +646,7 @@ impl PlanView {
     /// `approvePlan` for a thoughts doc: starts the implement session with the plan attached,
     /// and only once it launched marks a draft active.
     fn approve(&mut self, cx: &mut Context<Self>) {
-        if self.building() || self.latched(cx) || self.settings.read(cx).last().is_none() {
+        if self.building() || self.latched(cx) || self.services.app_settings(cx).is_none() {
             return;
         }
         self.approving = true;
@@ -903,13 +895,13 @@ impl PlanView {
         if self.build != Build::Until {
             return;
         }
-        let Some(settings) = self.settings.read(cx).last() else {
+        let Some(settings) = self.services.app_settings(cx) else {
             return;
         };
         let request = DeriveGoalRequest {
             workstream_id: self.place.workstream.clone(),
             source: GoalSource::Plan,
-            harness: Some(Launch::from_settings(Some(settings)).harness),
+            harness: Some(Launch::from_settings(Some(&settings)).harness),
             text: None,
             plan_path: Some(self.path.clone()),
             phases: self.scope_phases(tracked),
@@ -1523,7 +1515,7 @@ impl PlanView {
             Approval::Blocked(reason) => Some(reason),
         };
         // Settings name the harness; until they land, a launch would fall back to Claude.
-        let busy = self.building() || self.settings.read(cx).last().is_none();
+        let busy = self.building() || self.services.app_settings(cx).is_none();
         let label = if self.approving {
             "Approving…"
         } else {

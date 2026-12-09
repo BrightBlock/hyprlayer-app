@@ -15,7 +15,6 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, GoalTarget, StartGoalRequest};
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{GoalCheck, GoalDetail, GoalSource, GoalSpec, Harness, Stage};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -141,7 +140,6 @@ pub struct GoalView {
     services: Services,
     place: TabPlace,
     request: Option<GoalRequest>,
-    settings: Entity<Query<(), AppSettings>>,
     source: Source,
     plan_doc: Option<(String, DocQuery, Subscription)>,
     plan: Option<PlanDoc>,
@@ -172,12 +170,6 @@ fn format_timeout(secs: u32) -> String {
 impl GoalView {
     fn new(services: Services, place: TabPlace, cx: &mut Context<Self>) -> Self {
         let request = place.spec.key.as_deref().and_then(GoalRequest::parse);
-        let settings = services.query(
-            (),
-            &[Topic::Bootstrap],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
-            cx,
-        );
         let source = match &request {
             Some(GoalRequest::Start(start)) => match &start.spec {
                 Some(spec) => Source::Given(spec.clone()),
@@ -195,7 +187,7 @@ impl GoalView {
             None => Source::Derive(None),
         };
         let mut subscriptions = vec![
-            cx.observe(&settings, |this, _, cx| this.settle(cx)),
+            cx.observe(&services.settings, |this, _, cx| this.settle(cx)),
             cx.observe(&services.sessions, |this, _, cx| this.settle(cx)),
         ];
         if let Source::Goal(goal) = &source {
@@ -205,7 +197,6 @@ impl GoalView {
             services,
             place,
             request,
-            settings,
             source,
             plan_doc: None,
             plan: None,
@@ -244,7 +235,7 @@ impl GoalView {
 
     /// Moves the sheet along as its reads land: derive, then the form, then the source plan.
     fn settle(&mut self, cx: &mut Context<Self>) {
-        let settings = self.settings.read(cx).last().cloned();
+        let settings = self.services.app_settings(cx);
         if let (Source::Derive(None), Some(start), Some(settings)) =
             (&self.source, self.start(), settings.as_ref())
         {
@@ -457,7 +448,7 @@ impl GoalView {
                             Harness::Claude => form.model.as_deref().and_then(claude_flag),
                             _ => form.model.clone(),
                         },
-                        effort: default_effort(self.settings.read(cx).last(), form.harness),
+                        effort: default_effort(self.services.app_settings(cx).as_ref(), form.harness),
                         permission_mode: form.permission,
                         attached_docs: match target {
                             Target::NewSession { attached, .. } => attached.clone(),
@@ -812,7 +803,8 @@ impl GoalView {
         let Some(form) = &self.form else {
             return div().into_any_element();
         };
-        let choices = model_choices(self.settings.read(cx).last(), form.harness);
+        let settings = self.services.app_settings(cx);
+        let choices = model_choices(settings.as_ref(), form.harness);
         let mut col = div().flex().flex_col().gap(zpx(8.0));
         let can_use_this = matches!(
             self.start().map(|s| &s.target),
@@ -864,7 +856,7 @@ impl GoalView {
                 )
                 .typed(Type::Body)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let settings = this.settings.read(cx).last().cloned();
+                    let settings = this.services.app_settings(cx);
                     this.edit_form(cx, |f| {
                         f.harness = h;
                         f.model = super::sheet::default_model(settings.as_ref(), h);
@@ -1114,10 +1106,9 @@ impl GoalView {
             return div().into_any_element();
         };
         let evaluator_model = self
-            .settings
-            .read(cx)
-            .last()
-            .and_then(|s| s.goals.evaluator_model.clone());
+            .services
+            .app_settings(cx)
+            .and_then(|s| s.goals.evaluator_model);
         let detail = match &row_data.check {
             GoalCheck::PlanBoxes { phase: Some(p), .. } => {
                 format!("Phase {p}'s automated boxes ticked")

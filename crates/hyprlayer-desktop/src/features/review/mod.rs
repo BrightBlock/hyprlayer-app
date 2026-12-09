@@ -356,11 +356,27 @@ impl ReviewTab {
             let read = fetch(|c: Arc<RpcClient>, ws: String| async move { c.get_review(ws).await });
             Query::new(ws.clone(), &[], read, connection.clone(), io.clone(), cx)
         });
-        let sessions = cx.new(|cx| {
-            let read =
-                fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await });
-            Query::new(ws.clone(), &[], read, connection.clone(), io.clone(), cx)
-        });
+        let sessions = cx
+            .try_global::<crate::services::Services>()
+            .cloned()
+            .map(|s| s.workstream_sessions(&ws, cx))
+            .unwrap_or_else(|| {
+                let scope_ws = ws.clone();
+                cx.new(|cx| {
+                    let read = fetch(|c: Arc<RpcClient>, ws: String| async move {
+                        c.list_sessions(ws).await
+                    });
+                    Query::new(
+                        ws.clone(),
+                        &[Topic::Sessions, Topic::ActiveSessions],
+                        read,
+                        connection.clone(),
+                        io.clone(),
+                        cx,
+                    )
+                    .with_scope(crate::events::for_workstream(scope_ws))
+                })
+            });
         let pr = cx.new(|cx| {
             let read =
                 fetch(
@@ -380,11 +396,6 @@ impl ReviewTab {
                         if *workstream_id == this.ws =>
                     {
                         this.review.update(cx, |q, cx| q.invalidate(cx));
-                    }
-                    RuntimeEvent::SessionLifecycle { workstream_id, .. }
-                        if *workstream_id == this.ws =>
-                    {
-                        this.sessions.update(cx, |q, cx| q.invalidate(cx));
                     }
                     RuntimeEvent::PrStatusChanged { workstream_id, .. }
                         if *workstream_id == this.ws =>
