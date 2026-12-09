@@ -37,12 +37,7 @@ impl<T: Serialize + Send + 'static> Saved<T> {
         io.handle().spawn(async move {
             while rx.recv().await.is_some() {
                 if !delay.is_zero() {
-                    loop {
-                        match tokio::time::timeout(delay, rx.recv()).await {
-                            Ok(Some(())) => continue,
-                            Ok(None) | Err(_) => break,
-                        }
-                    }
+                    while let Ok(Some(())) = tokio::time::timeout(delay, rx.recv()).await {}
                 } else {
                     while rx.try_recv().is_ok() {}
                 }
