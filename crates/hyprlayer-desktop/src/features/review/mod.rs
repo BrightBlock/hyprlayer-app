@@ -40,7 +40,7 @@ use hyprlayer_core::pr::{PrLookup, PrState};
 use hyprlayer_core::review::diff::{ReviewFile, ReviewFileSides};
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::{
-    AddReviewCommentRequest, ReviewView, SetReviewFileViewedRequest,
+    AddReviewCommentRequest, ReviewComment, ReviewView, SetReviewFileViewedRequest,
 };
 use hyprlayer_models::review::ReviewSide;
 use hyprlayer_models::{Session, Stage, Workstream, WorktreeMode};
@@ -63,7 +63,7 @@ use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Query};
 use crate::state::DiffMode;
 
-use model::{Compose, Group, GroupBy, Item, Placement};
+use model::{Compose, Group, GroupBy, GroupKind, Item, Placement, Thread};
 use slots::Slot;
 use submit::Submit;
 
@@ -338,12 +338,44 @@ enum PlanStamp {
 /// The implement log's length, by model, so a rewind or a new model moves it.
 type LogStamp = (Option<EntityId>, usize, i64);
 
-/// The plan's parse, once per revision, and the files' attribution, once per revision and log.
+/// A cached tree group, storing indices into `ReviewView::files.files`.
+#[derive(Clone)]
+struct CachedGroup {
+    key: String,
+    kind: GroupKind,
+    title: Option<String>,
+    detail: Option<String>,
+    files: Vec<usize>,
+}
+
+/// Cached grouped comment threads, storing indices into `ReviewView::comments`.
+struct CachedThreads {
+    threads: Vec<(usize, Vec<usize>)>,
+    by_root: HashMap<String, usize>,
+}
+
+type ReviewStamp = (u64, usize, usize, usize, usize);
+type LayoutStamp = (ReviewStamp, GroupBy, Option<PlanStamp>, LogStamp, String);
+
+struct CachedLayout {
+    stamp: LayoutStamp,
+    groups: Rc<Vec<CachedGroup>>,
+    toggle: Option<GroupBy>,
+    ordered: Rc<Vec<usize>>,
+}
+
+/// The plan's parse, once per revision, and the files' attribution, layout and threads once per revision.
 #[derive(Default)]
 struct Memo {
     presented: Option<(LogStamp, Option<rows::Plan>)>,
     parsed: Option<(PlanStamp, Option<Rc<PlanDoc>>)>,
     attributed: Option<(AttributionStamp, Rc<attribution::Attribution>)>,
+    layout: Option<CachedLayout>,
+    threads: Option<(ReviewStamp, Rc<CachedThreads>)>,
+    #[cfg(test)]
+    layout_builds: usize,
+    #[cfg(test)]
+    thread_builds: usize,
 }
 
 type AttributionStamp = (Option<PlanStamp>, LogStamp, String);
@@ -805,31 +837,176 @@ impl ReviewTab {
         self.follow(cx);
     }
 
-    /// The tree's groups and its toggle, from one attribution; a `None` toggle is hidden, as
-    /// untracked work has no tasks to group by.
-    fn layout<'a>(&self, cx: &'a App) -> (Vec<Group<'a>>, Option<GroupBy>) {
-        let Some(files) = self.data(cx).map(|r| r.files.files.as_slice()) else {
-            return (Vec::new(), None);
-        };
-        let plan = self.plan_read(cx);
-        let attribution = self.attribution(plan.as_ref(), cx);
+    fn review_stamp(&self, review: &ReviewView, cx: &App) -> ReviewStamp {
+        (
+            self.review.read(cx).value_read(),
+            std::ptr::from_ref(review) as usize,
+            review.files.files.len(),
+            review.comments.len(),
+            review.rounds.len(),
+        )
+    }
+
+    fn cached_threads(&self, review: &ReviewView, cx: &App) -> Rc<CachedThreads> {
+        let stamp = self.review_stamp(review, cx);
+        if let Some((at, cached)) = &self.memo.borrow().threads {
+            if *at == stamp {
+                return cached.clone();
+            }
+        }
+        let comments = &review.comments;
+        let by_ptr: HashMap<*const ReviewComment, usize> = comments
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (std::ptr::from_ref(c), i))
+            .collect();
+        let grouped = model::group_threads(comments);
+        let mut by_root = HashMap::with_capacity(grouped.len());
+        let threads: Vec<(usize, Vec<usize>)> = grouped
+            .into_iter()
+            .enumerate()
+            .map(|(ix, thread)| {
+                by_root.insert(thread.root.id.clone(), ix);
+                let root = by_ptr[&std::ptr::from_ref(thread.root)];
+                let replies = thread
+                    .replies
+                    .into_iter()
+                    .map(|r| by_ptr[&std::ptr::from_ref(r)])
+                    .collect();
+                (root, replies)
+            })
+            .collect();
+        let cached = Rc::new(CachedThreads { threads, by_root });
+        let mut memo = self.memo.borrow_mut();
+        #[cfg(test)]
+        {
+            memo.thread_builds += 1;
+        }
+        memo.threads = Some((stamp, cached.clone()));
+        cached
+    }
+
+    pub(super) fn threads<'a>(&self, review: &'a ReviewView, cx: &App) -> Vec<Thread<'a>> {
+        let cached = self.cached_threads(review, cx);
+        cached
+            .threads
+            .iter()
+            .map(|(root, replies)| Thread {
+                root: &review.comments[*root],
+                replies: replies.iter().map(|&i| &review.comments[i]).collect(),
+            })
+            .collect()
+    }
+
+    pub(super) fn thread_by_root<'a>(
+        &self,
+        review: &'a ReviewView,
+        root_id: &str,
+        cx: &App,
+    ) -> Option<Thread<'a>> {
+        let cached = self.cached_threads(review, cx);
+        let &ix = cached.by_root.get(root_id)?;
+        let (root, replies) = &cached.threads[ix];
+        Some(Thread {
+            root: &review.comments[*root],
+            replies: replies.iter().map(|&i| &review.comments[i]).collect(),
+        })
+    }
+
+    fn cached_layout(
+        &self,
+        review: &ReviewView,
+        cx: &App,
+    ) -> (Rc<Vec<CachedGroup>>, Option<GroupBy>, Rc<Vec<usize>>) {
         let by = self.group_by(cx);
-        let groups = match by == GroupBy::Task && attribution.tracked {
+        let plan = self.plan_read(cx);
+        let worktree = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.workstream(&self.ws, cx))
+            .map(|w| w.item.worktree_path.clone())
+            .unwrap_or_default();
+        let stamp = (
+            self.review_stamp(review, cx),
+            by,
+            plan.as_ref().and_then(|p| p.stamp.clone()),
+            self.log_stamp(cx),
+            worktree,
+        );
+        if let Some(cached) = &self.memo.borrow().layout {
+            if cached.stamp == stamp {
+                return (cached.groups.clone(), cached.toggle, cached.ordered.clone());
+            }
+        }
+        let files = review.files.files.as_slice();
+        let attribution = self.attribution(plan.as_ref(), cx);
+        let built = match by == GroupBy::Task && attribution.tracked {
             true => model::task_groups(files, &attribution, phases(plan.as_ref())),
             false => model::folder_groups(files),
         };
-        (groups, attribution.tracked.then_some(by))
+        let by_ptr: HashMap<*const ReviewFile, usize> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (std::ptr::from_ref(f), i))
+            .collect();
+        let groups: Vec<CachedGroup> = built
+            .into_iter()
+            .map(|g| CachedGroup {
+                key: g.key,
+                kind: g.kind,
+                title: g.title,
+                detail: g.detail,
+                files: g
+                    .files
+                    .into_iter()
+                    .map(|f| by_ptr[&std::ptr::from_ref(f)])
+                    .collect(),
+            })
+            .collect();
+        let ordered: Vec<usize> = groups
+            .iter()
+            .flat_map(|g| g.files.iter().copied())
+            .collect();
+        let toggle = attribution.tracked.then_some(by);
+        let groups = Rc::new(groups);
+        let ordered = Rc::new(ordered);
+        let mut memo = self.memo.borrow_mut();
+        #[cfg(test)]
+        {
+            memo.layout_builds += 1;
+        }
+        memo.layout = Some(CachedLayout {
+            stamp,
+            groups: groups.clone(),
+            toggle,
+            ordered: ordered.clone(),
+        });
+        (groups, toggle, ordered)
+    }
+
+    /// The tree's groups and its toggle, from one attribution; a `None` toggle is hidden, as
+    /// untracked work has no tasks to group by.
+    fn layout<'a>(&self, cx: &'a App) -> (Vec<Group<'a>>, Option<GroupBy>) {
+        let Some(review) = self.data(cx) else {
+            return (Vec::new(), None);
+        };
+        let files = review.files.files.as_slice();
+        let (cached, toggle, _) = self.cached_layout(review, cx);
+        let groups = cached
+            .iter()
+            .map(|g| Group {
+                key: g.key.clone(),
+                kind: g.kind,
+                title: g.title.clone(),
+                detail: g.detail.clone(),
+                files: g.files.iter().map(|&i| &files[i]).collect(),
+            })
+            .collect();
+        (groups, toggle)
     }
 
     /// `byTask`'s groups when chosen and tracked, else folders; their files are the walk order.
     fn groups<'a>(&self, cx: &'a App) -> Vec<Group<'a>> {
-        match self.group_by(cx) {
-            GroupBy::Folder => self
-                .data(cx)
-                .map(|r| model::folder_groups(&r.files.files))
-                .unwrap_or_default(),
-            GroupBy::Task => self.layout(cx).0,
-        }
+        self.layout(cx).0
     }
 
     fn show(&mut self, showing: Showing, cx: &mut Context<Self>) {
@@ -865,7 +1042,12 @@ impl ReviewTab {
 
     /// The tree's walk order.
     fn ordered<'a>(&self, cx: &'a App) -> Vec<&'a ReviewFile> {
-        self.groups(cx).into_iter().flat_map(|g| g.files).collect()
+        let Some(review) = self.data(cx) else {
+            return Vec::new();
+        };
+        let files = review.files.files.as_slice();
+        let (_, _, ordered) = self.cached_layout(review, cx);
+        ordered.iter().map(|&i| &files[i]).collect()
     }
 
     /// The selected file, falling back to the first.
@@ -1004,7 +1186,7 @@ impl ReviewTab {
     fn place(&mut self, cx: &mut Context<Self>) {
         let placed = match (self.data(cx), &self.pane) {
             (Some(review), Some(pane)) => {
-                let threads = model::group_threads(&review.comments);
+                let threads = self.threads(review, cx);
                 let threads: Vec<_> = threads
                     .into_iter()
                     .filter(|t| t.root.path == pane.path)
@@ -1530,7 +1712,7 @@ impl ReviewTab {
             });
         };
         let viewed = self.viewed(cx);
-        let threads = model::group_threads(&review.comments);
+        let threads = self.threads(review, cx);
         let counts = model::open_counts(&threads, &review.notes);
         let current = self.current(cx);
         let files: Vec<Value> = self

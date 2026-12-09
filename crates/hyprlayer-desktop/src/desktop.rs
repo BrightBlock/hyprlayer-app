@@ -224,8 +224,6 @@ impl Desktop {
                 async {}
             }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
-            cx.observe(&workstreams, |_, _, cx| cx.notify()),
-            cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.subscribe(&navigation, |this, _, _: &AppearanceChanged, cx| {
                 this.restyle(cx)
             }),
@@ -327,6 +325,7 @@ impl Desktop {
         {
             self.open_setup(window, cx);
         }
+        #[cfg(feature = "perf-probe")]
         cx.notify();
     }
 

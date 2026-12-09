@@ -1,5 +1,6 @@
 //! `PipelineCard`: a workstream on the board, its sub-workstreams folded under it.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::Column;
+use super::{BoardFrame, BoardView, Column, Live};
 use crate::events::Topic;
 use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::{self, fleet, model::compact_age};
@@ -40,12 +41,59 @@ use crate::format::{compact_count, now_ms};
 use crate::navigation::Navigation;
 use crate::query::{fetch, Query};
 
+type PlanProgress = (u64, usize, Option<(usize, usize)>);
+
 /// What the cards read beyond the lists the shell holds, and which folds are open.
 #[derive(Default)]
 pub struct Cards {
-    prs: HashMap<String, (PrQuery, Subscription)>,
-    plans: HashMap<String, Entity<Query<String, Document>>>,
+    project: Option<String>,
+    prs: HashMap<String, (PrQuery, Subscription, Subscription)>,
+    plans: HashMap<String, (Entity<Query<String, Document>>, Subscription)>,
+    plan_progress: RefCell<HashMap<String, PlanProgress>>,
     open_folds: HashSet<String>,
+    #[cfg(test)]
+    plan_parses: std::cell::Cell<usize>,
+}
+
+impl Cards {
+    pub fn set_project(&mut self, project: Option<&str>) {
+        if self.project.as_deref() != project {
+            self.prs.clear();
+            self.plans.clear();
+            self.plan_progress.borrow_mut().clear();
+            self.project = project.map(str::to_string);
+        }
+    }
+
+    pub fn retain_workstreams(&mut self, live: &HashSet<String>, live_plans: &HashSet<String>) {
+        self.prs.retain(|id, _| live.contains(id));
+        self.plans.retain(|path, _| live_plans.contains(path));
+        self.plan_progress
+            .borrow_mut()
+            .retain(|path, _| live_plans.contains(path));
+        self.open_folds.retain(|id| live.contains(id));
+    }
+
+    fn cached_progress(&self, path: &str, mtime_ms: f64, content: &str) -> Option<(usize, usize)> {
+        let key = (mtime_ms.to_bits(), content.len());
+        if let Some(&(cached_mtime, cached_len, cached)) = self.plan_progress.borrow().get(path) {
+            if (cached_mtime, cached_len) == key {
+                return cached;
+            }
+        }
+        #[cfg(test)]
+        self.plan_parses.set(self.plan_parses.get() + 1);
+        let parsed = progress(content, path);
+        self.plan_progress
+            .borrow_mut()
+            .insert(path.to_string(), (key.0, key.1, parsed));
+        parsed
+    }
+
+    #[cfg(test)]
+    pub fn counts(&self) -> (usize, usize) {
+        (self.prs.len(), self.plans.len())
+    }
 }
 
 /// A card and the sub-workstreams folded under it.
@@ -196,13 +244,27 @@ pub struct Ask {
     pub since: Option<f64>,
 }
 
-impl Navigation {
-    /// `useLeadAsk`.
-    pub(super) fn lead_ask(&self, project: &str, cx: &App) -> Option<Ask> {
-        let lead = self.lead_for(project, cx)?;
-        let model = live::get(&lead.session_id?, cx)?;
+struct CardState<'a> {
+    workstream: &'a WorkstreamView,
+    column: Column,
+    live: Option<&'a Live>,
+    ask: Option<&'a Ask>,
+    waiting: bool,
+    driven: bool,
+}
+
+impl BoardView {
+    /// `useLeadAsk` against an already-computed project board slice.
+    pub(super) fn lead_ask_in(
+        &self,
+        lead: Option<&hyprlayer_models::LeadView>,
+        shown: &[WorkstreamView],
+        cx: &App,
+    ) -> Option<Ask> {
+        let lead = lead?;
+        let model = live::get(lead.session_id.as_deref()?, cx)?;
         let entry = model.read(cx).entry()?;
-        let waiting = (self.sessions.read(cx).last()?.iter()).any(|a| {
+        let waiting = (self.services.sessions.read(cx).last()?.iter()).any(|a| {
             a.session.id == entry.id
                 && matches!(
                     a.session.state,
@@ -211,7 +273,6 @@ impl Navigation {
         });
         let pending = entry.view.pending_question.as_ref()?;
         let subject = pending.subject.as_ref()?.workstream_id.clone();
-        let shown = self.board_workstreams(project, cx);
         (waiting && shown.iter().any(|w| w.item.id == subject)).then(|| Ask {
             subject,
             question: pending.questions.first().map(|q| q.question.clone()),
@@ -220,22 +281,48 @@ impl Navigation {
     }
 
     /// Reads each Review card's PR and each Implementing card's plan, once per board.
-    pub(super) fn want_card_reads(&mut self, project: &str, cx: &mut Context<Self>) {
-        let wanted: Vec<(String, Column, bool, Option<String>)> = self
-            .board_workstreams(project, cx)
+    pub(super) fn want_card_reads(
+        &mut self,
+        project: &str,
+        frame: &BoardFrame,
+        cx: &mut Context<Self>,
+    ) {
+        self.cards.set_project(Some(project));
+        let wanted: Vec<(String, Column, bool, Option<String>)> = frame
+            .shown
             .iter()
             .map(|w| {
-                let column = self.column(w, cx);
+                let column = frame.column(w);
                 let id = w.item.id.clone();
-                let plan = self.carried_plan(&id);
+                let plan = self.carried_plan(&id, cx);
                 (id, column, w.item.pr_number.is_some(), plan)
             })
             .collect();
+        let wanted_prs: HashSet<&str> = wanted
+            .iter()
+            .filter(|(_, column, attached, _)| *column == Column::Review && *attached)
+            .map(|(id, ..)| id.as_str())
+            .collect();
+        let wanted_plans: HashSet<&str> = wanted
+            .iter()
+            .filter(|(_, column, _, _)| *column == Column::Implementing)
+            .filter_map(|(_, _, _, plan)| plan.as_deref())
+            .collect();
+        self.cards
+            .prs
+            .retain(|id, _| wanted_prs.contains(id.as_str()));
+        self.cards
+            .plans
+            .retain(|path, _| wanted_plans.contains(path.as_str()));
+        self.cards
+            .plan_progress
+            .borrow_mut()
+            .retain(|path, _| wanted_plans.contains(path.as_str()));
         for (id, column, attached, plan) in wanted {
             if column == Column::Review && attached && !self.cards.prs.contains_key(&id) {
                 let (query, changed) = pr_query(&self.services, &id, cx);
-                cx.observe(&query, |_, _, cx| cx.notify()).detach();
-                self.cards.prs.insert(id, (query, changed));
+                let observed = cx.observe(&query, |_, _, cx| cx.notify());
+                self.cards.prs.insert(id, (query, changed, observed));
             }
             let Some(path) = plan.filter(|_| column == Column::Implementing) else {
                 continue;
@@ -244,13 +331,13 @@ impl Navigation {
                 let read =
                     fetch(|c: Arc<RpcClient>, path: String| async move { c.get_doc(path).await });
                 let query = self.services.query(path.clone(), &[Topic::Docs], read, cx);
-                cx.observe(&query, |_, _, cx| cx.notify()).detach();
-                self.cards.plans.insert(path, query);
+                let observed = cx.observe(&query, |_, _, cx| cx.notify());
+                self.cards.plans.insert(path, (query, observed));
             }
         }
     }
 
-    fn toggle_fold(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_fold(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.cards.open_folds.remove(id) {
             self.cards.open_folds.insert(id.to_string());
         }
@@ -261,6 +348,7 @@ impl Navigation {
         &self,
         placed: &Placed,
         column: Column,
+        frame: &BoardFrame,
         ask: Option<&Ask>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -268,13 +356,25 @@ impl Navigation {
         let w = &placed.view;
         let id = w.item.id.clone();
         let key = format!("card:{id}");
-        let archiving = self.archiving.contains(&id);
-        let waiting = ask.is_some() || self.needs_you(w, cx);
+        let archiving = self.props.archiving.contains(&id);
+        let live = frame.live_of(&id);
+        let waiting =
+            ask.is_some() || live.is_some_and(|l| l.activity == fleet::Activity::NeedsYou);
         let hover = if waiting {
             t.warn.opacity(0.7)
         } else {
             t.ink_dim.opacity(0.5)
         };
+        let state = CardState {
+            workstream: w,
+            column,
+            live,
+            ask,
+            waiting,
+            driven: frame.driving.contains(&id),
+        };
+        let progress = self.card_progress(w, column, cx);
+        let session_info = self.sessions_of(&id, cx);
         let body = div()
             .id(SharedString::from(format!("{key}:body")))
             .px(zpx(12.0))
@@ -284,20 +384,17 @@ impl Navigation {
             .cursor_pointer()
             .tab_index(0)
             .focus_visible(|s| s.bg(t.panel_2))
-            .on_click(cx.listener({
-                let id = id.clone();
-                move |this, _, _, cx| this.open_card(&id, cx)
-            }))
-            .child(self.card_title(w, column, waiting, &t, cx))
-            .child(card_place(placed, self.sessions_of(&id, cx), cx))
-            .children(self.card_line(w, ask, waiting, cx).map(|line| {
+            .on_click(self.on_open_card(id.clone(), cx))
+            .child(self.card_title(&state, &t, cx))
+            .child(card_place(placed, session_info.clone(), cx))
+            .children(Self::card_line(live, ask, waiting).map(|line| {
                 div()
                     .mt(zpx(6.0))
                     .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(line)
             }))
-            .children(self.card_progress(w, column, cx).map(|(done, total)| {
+            .children(progress.map(|(done, total)| {
                 div()
                     .mt(zpx(10.0))
                     .h(zpx(4.0))
@@ -311,7 +408,7 @@ impl Navigation {
                             .bg(t.accent),
                     )
             }))
-            .child(self.card_foot(w, column, ask, waiting, cx));
+            .child(self.card_foot(&state, progress, session_info, cx));
         let card = tracked(
             key.clone(),
             div()
@@ -332,13 +429,13 @@ impl Navigation {
                 .children(self.fold(placed, cx)),
         );
         // `ProjectPage`'s `onCardContextMenu`: a folder project's cards have no menu.
-        if self.folder_project(&w.item.project_path, cx) {
+        if frame.folder {
             card.into_any_element()
         } else {
             let id = w.item.id.clone();
             // Read on the click that opens the menu, so painting the board reads no session.
             let want = cx.listener(move |this: &mut Self, _, _, cx| {
-                if this.carried_plan(&id).is_some() {
+                if this.carried_plan(&id, cx).is_some() {
                     this.want_plan_keys(&id, cx);
                 }
             });
@@ -354,7 +451,7 @@ impl Navigation {
     }
 
     fn sessions_of(&self, id: &str, cx: &App) -> Option<(Harness, Option<String>)> {
-        let sessions = self.sessions.read(cx).last()?;
+        let sessions = self.services.sessions.read(cx).last()?;
         newest(sessions, id).map(|a| {
             let model = a.session.model.as_deref();
             let shown = model_display_name(model).or_else(|| model.map(str::to_string));
@@ -363,7 +460,8 @@ impl Navigation {
     }
 
     fn goal_label(&self, id: &str, cx: &App) -> Option<String> {
-        self.sessions
+        self.services
+            .sessions
             .read(cx)
             .last()?
             .iter()
@@ -373,17 +471,11 @@ impl Navigation {
             .map(|g| format!("goal {}/{}", g.iteration, g.max_iterations))
     }
 
-    fn card_title(
-        &self,
-        w: &WorkstreamView,
-        column: Column,
-        waiting: bool,
-        t: &Tokens,
-        cx: &App,
-    ) -> AnyElement {
+    fn card_title(&self, state: &CardState<'_>, t: &Tokens, cx: &App) -> AnyElement {
+        let w = state.workstream;
         let id = &w.item.id;
-        let live = self.card_live(w, cx).filter(|_| !waiting);
-        let mark = if self.archiving.contains(id) {
+        let live = state.live.filter(|_| !state.waiting);
+        let mark = if self.props.archiving.contains(id) {
             Some(Navigation::archiving_mark(
                 format!("card-archiving:{id}"),
                 t,
@@ -396,24 +488,21 @@ impl Navigation {
                 live.activity.running(),
             ))
         } else {
-            (column != Column::Planning).then(|| {
+            (state.column != Column::Planning).then(|| {
                 div()
                     .flex_none()
                     .size(zpx(7.0))
                     .rounded_full()
-                    .bg(column.dot(*t))
+                    .bg(state.column.dot(*t))
                     .into_any_element()
             })
         };
-        let driven = self
-            .lead_for(&w.item.project_path, cx)
-            .is_some_and(|l| l.driving.contains(id));
         div()
             .flex()
             .items_center()
             .gap(zpx(8.0))
             .children(mark)
-            .when(driven, |el| {
+            .when(state.driven, |el| {
                 el.child(
                     div()
                         .flex_none()
@@ -441,16 +530,10 @@ impl Navigation {
     }
 
     /// The ask's question, else what a waiting card's agent waits on.
-    fn card_line(
-        &self,
-        w: &WorkstreamView,
-        ask: Option<&Ask>,
-        waiting: bool,
-        cx: &App,
-    ) -> Option<String> {
+    fn card_line(live: Option<&Live>, ask: Option<&Ask>, waiting: bool) -> Option<String> {
         match ask {
             Some(ask) => ask.question.clone(),
-            None => self.card_live(w, cx).filter(|_| waiting)?.line,
+            None => live.filter(|_| waiting)?.line.clone(),
         }
     }
 
@@ -461,29 +544,38 @@ impl Navigation {
         cx: &App,
     ) -> Option<(usize, usize)> {
         let path = self
-            .carried_plan(&w.item.id)
+            .carried_plan(&w.item.id, cx)
             .filter(|_| column == Column::Implementing)?;
-        let doc = self.cards.plans.get(&path)?.read(cx).last()?;
-        progress(&doc.content, &path)
+        let doc = self.cards.plans.get(&path)?.0.read(cx).last()?;
+        self.cards
+            .cached_progress(&path, doc.mtime_ms, &doc.content)
     }
 
     fn card_foot(
         &self,
-        w: &WorkstreamView,
-        column: Column,
-        ask: Option<&Ask>,
-        waiting: bool,
+        state: &CardState<'_>,
+        progress: Option<(usize, usize)>,
+        session_info: Option<(Harness, Option<String>)>,
         cx: &App,
     ) -> AnyElement {
+        let (w, column, live, ask, waiting) = (
+            state.workstream,
+            state.column,
+            state.live,
+            state.ask,
+            state.waiting,
+        );
         let t = tokens(cx);
         let id = &w.item.id;
-        let live = self.card_live(w, cx);
         let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
         let left: Vec<AnyElement> = if waiting {
+            #[cfg(test)]
+            self.last_lines
+                .borrow_mut()
+                .insert(id.clone(), Self::card_line(live, ask, waiting));
             let since = match ask {
                 Some(ask) => ask.since,
                 None => live
-                    .as_ref()
                     .and_then(|l| l.session.as_deref())
                     .and_then(|s| live::get(s, cx))
                     .and_then(|m| m.read(cx).entry().and_then(|e| e.awaiting_since)),
@@ -498,17 +590,25 @@ impl Navigation {
                 .then(|| pr_number(w))
                 .flatten()
                 .map(|n| {
-                    let lookup = self.cards.prs.get(id).and_then(|(q, _)| q.read(cx).last());
+                    let lookup = self
+                        .cards
+                        .prs
+                        .get(id)
+                        .and_then(|(q, _, _)| q.read(cx).last());
                     pr_summary(
                         n,
                         known_pr(lookup).filter(|s| s.state != LookupState::Closed),
                     )
                 });
             let summary = pr
-                .or_else(|| live.as_ref().and_then(|l| l.line.clone()))
+                .or_else(|| live.and_then(|l| l.line.clone()))
                 .or_else(|| {
                     (column == Column::Planning).then(|| stage_label(w.item.stage).to_string())
                 });
+            #[cfg(test)]
+            self.last_lines
+                .borrow_mut()
+                .insert(id.clone(), summary.clone());
             let count = |n: u32, sign: char, color: Hsla| {
                 (n > 0).then(|| {
                     mono()
@@ -544,10 +644,9 @@ impl Navigation {
         let right = match (ask, waiting) {
             (Some(_), _) => Some(mono().text_color(t.ink_dim).child("answer below ↓")),
             (None, true) => Some(sans("Answer", t.accent)),
-            (None, false) => self
-                .card_progress(w, column, cx)
+            (None, false) => progress
                 .map(|(done, total)| format!("{}%", (done * 100 + total / 2) / total))
-                .or_else(|| self.sessions_of(id, cx).and_then(|(_, model)| model))
+                .or_else(|| session_info.and_then(|(_, model)| model))
                 .map(|text| mono().text_color(t.ink_4).child(text)),
         };
         div()
@@ -640,7 +739,7 @@ impl Navigation {
         let id = view.item.id.clone();
         let key = format!("card-child:{id}");
         let activity = self.card_live(view, cx).map(|l| l.activity);
-        let mark = if self.archiving.contains(&id) {
+        let mark = if self.props.archiving.contains(&id) {
             Navigation::archiving_mark(format!("card-child-archiving:{id}"), &t)
         } else {
             dashboard::dot(
@@ -655,7 +754,7 @@ impl Navigation {
             row(SharedString::from(key), Tier::Compact, cx)
                 .gap(zpx(8.0))
                 .px(zpx(6.0))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
+                .on_click(self.on_open_card(id, cx))
                 .child(mark)
                 .child(
                     div()
@@ -783,5 +882,25 @@ mod tests {
         let plan = "# P\n\n## Phase 1: a\n\n- [x] one\n- [ ] two\n";
         assert_eq!(progress(plan, "p.md"), Some((1, 2)));
         assert_eq!(progress("# P\n", "p.md"), None);
+    }
+
+    #[test]
+    fn cached_progress_memoizes_by_mtime() {
+        let cards = Cards::default();
+        let plan1 = "# P\n\n## Phase 1: a\n\n- [x] one\n- [ ] two\n";
+        assert_eq!(cards.cached_progress("p.md", 1000.0, plan1), Some((1, 2)));
+        assert_eq!(cards.cached_progress("p.md", 1000.0, plan1), Some((1, 2)));
+        assert_eq!(cards.cached_progress("p.md", 1000.0, plan1), Some((1, 2)));
+        assert_eq!(cards.plan_parses.get(), 1);
+
+        let plan2 = "# P\n\n## Phase 1: a\n\n- [x] one\n- [x] two\n";
+        assert_eq!(cards.cached_progress("p.md", 2000.0, plan2), Some((2, 2)));
+        assert_eq!(cards.cached_progress("p.md", 2000.0, plan2), Some((2, 2)));
+        assert_eq!(cards.plan_parses.get(), 2);
+
+        // Same mtime with a different file length must invalidate the cache.
+        let plan3 = "# P\n\n## Phase 1: a\n\n- [x] one\n- [x] two\n- [ ] three\n";
+        assert_eq!(cards.cached_progress("p.md", 2000.0, plan3), Some((2, 3)));
+        assert_eq!(cards.plan_parses.get(), 3);
     }
 }

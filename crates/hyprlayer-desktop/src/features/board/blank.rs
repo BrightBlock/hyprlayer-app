@@ -15,8 +15,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use super::BoardView;
 use crate::keymap::{self, COMMANDS};
-use crate::navigation::Navigation;
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -117,7 +117,7 @@ fn kbd(chord: String, t: Tokens) -> Div {
     )
 }
 
-impl Navigation {
+impl BoardView {
     fn blank(&self, project: &str, cx: &App) -> Blank {
         let archived = self.archived.read(cx).last().map_or(0, |a| {
             a.iter().filter(|a| a.item.project_path == project).count()
@@ -150,7 +150,7 @@ impl Navigation {
     pub(super) fn render_blank(
         &mut self,
         project: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -183,13 +183,17 @@ impl Navigation {
             )
         });
         let lead = (!blank.folder).then_some(Key::Branch);
+        let nav_new = self.nav.clone();
         let new = cta("board-blank-new", blank.action(), lead)
             .px(zpx(16.0))
             .border_color(t.accent)
             .bg(t.accent)
             .text_color(t.accent_ink)
             .hover(move |s| s.bg(t.accent_hover))
-            .on_click(cx.listener(|this, _, window, cx| this.new_workstream(window, cx)));
+            .on_click(move |_, window, cx| {
+                let _ = nav_new.update(cx, |n, cx| n.new_workstream(window, cx));
+            });
+        let nav_restore = self.nav.clone();
         let restore = (blank.archived > 0).then(|| {
             cta("board-blank-restore", "Restore an archived one", None)
                 .px(zpx(15.0))
@@ -197,74 +201,68 @@ impl Navigation {
                 .bg(t.panel.opacity(0.7))
                 .text_color(t.ink_2)
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
-                .on_click(cx.listener(|this, _, window, cx| this.open_archive(window, cx)))
+                .on_click(move |_, window, cx| {
+                    let _ = nav_restore.update(cx, |n, cx| n.open_archive(window, cx));
+                })
         });
         let [first, second] = blank.title();
-        div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(t.surface)
-            .child(tracked(
-                "board-blank",
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(blank_art("board-blank-art", art::SESSION, t))
-                    .child(
-                        div()
-                            .relative()
-                            .mx_auto()
-                            .max_w(zpx(680.0))
-                            .px(zpx(40.0))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .text_center()
-                            .child(tracked(
-                                "board-blank-title",
-                                div()
-                                    .relative()
-                                    .w_full()
-                                    .mb(zpx(18.0))
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .typed(Type::Display)
-                                    .text_color(t.ink)
-                                    .child(first)
-                                    .child(second),
-                            ))
-                            .child(tracked(
-                                "board-blank-lede",
-                                div()
-                                    .relative()
-                                    .mb(zpx(30.0))
-                                    .max_w(zpx(520.0))
-                                    .typed(Type::BodyLg)
-                                    .text_color(t.ink_dim)
-                                    .child(blank.lede()),
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(zpx(10.0))
-                                    .child(new)
-                                    .children(restore),
-                            )
-                            .children(hint),
-                    ),
-            ))
-            .children(self.render_lead_dock(project, window, cx))
-            .into_any_element()
+        tracked(
+            "board-blank",
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .bg(t.surface)
+                .child(blank_art("board-blank-art", art::SESSION, t))
+                .child(
+                    div()
+                        .relative()
+                        .mx_auto()
+                        .max_w(zpx(680.0))
+                        .px(zpx(40.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .text_center()
+                        .child(tracked(
+                            "board-blank-title",
+                            div()
+                                .relative()
+                                .w_full()
+                                .mb(zpx(18.0))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .typed(Type::Display)
+                                .text_color(t.ink)
+                                .child(first)
+                                .child(second),
+                        ))
+                        .child(tracked(
+                            "board-blank-lede",
+                            div()
+                                .relative()
+                                .mb(zpx(30.0))
+                                .max_w(zpx(520.0))
+                                .typed(Type::BodyLg)
+                                .text_color(t.ink_dim)
+                                .child(blank.lede()),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(zpx(10.0))
+                                .child(new)
+                                .children(restore),
+                        )
+                        .children(hint),
+                ),
+        )
+        .into_any_element()
     }
 
     pub(super) fn blank_dump(&self, project: &str, cx: &App) -> Value {

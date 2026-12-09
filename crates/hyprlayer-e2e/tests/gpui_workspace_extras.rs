@@ -176,7 +176,7 @@ fn gpui_workspace_extras() {
 
     j.step("with the Lead running and its link in, the toggle says how to turn it off");
     shell.nav(|n, window, cx| {
-        if let Some((_, a)) = &n.lead_ask {
+        if let Some(a) = n.lead_ask(cx) {
             a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
         }
     });

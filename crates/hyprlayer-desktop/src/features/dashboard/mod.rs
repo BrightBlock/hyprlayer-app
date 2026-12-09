@@ -104,7 +104,7 @@ pub struct Dashboard {
     docs: Entity<Query<(), QueryResult>>,
     ptys: Entity<Query<(), Vec<PtyAgent>>>,
     graph: Graph,
-    knowledge: Entity<KnowledgeGraph>,
+    pub(crate) knowledge: Entity<KnowledgeGraph>,
     open: HashMap<String, Picked>,
     models: HashMap<EntityId, Subscription>,
     /// `useSlowNow`: set when Home shows and on each tick.
@@ -243,6 +243,7 @@ impl Dashboard {
                 let on_home = nav.read(cx).route == Route::Home;
                 this.away |= !on_home;
                 this.sync_tick(on_home, cx);
+                this.knowledge.update(cx, |k, _| k.set_active(on_home));
             }));
         }
         let models = open_models(nav.read(cx), cx);
@@ -299,7 +300,7 @@ impl Dashboard {
     }
 }
 
-fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
+pub(crate) fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
     nav.tab_views()
         .into_iter()
         .filter_map(SessionTab::of)

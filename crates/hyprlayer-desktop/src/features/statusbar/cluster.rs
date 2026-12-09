@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div, relative, Anchor, AnyElement, App, Context, Div, Entity, EntityId, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
+    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, WeakEntity, Window,
 };
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
@@ -18,6 +19,7 @@ use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState};
 use hyprlayer_core::{PermissionMode, Stage};
+use hyprlayer_models::LeadView;
 use hyprlayer_ui::brand::{mark, Brand};
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
@@ -43,8 +45,9 @@ use crate::features::session::tab::SessionTab;
 use crate::features::session_extras::pty;
 use crate::features::settings::Section;
 use crate::features::workstreams::footer;
-use crate::navigation::Navigation;
+use crate::navigation::{Navigation, Route};
 use crate::query::Query;
+use crate::services::Services;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
@@ -404,16 +407,26 @@ fn nav_row(id: String, focused: bool, t: Tokens) -> Stateful<Div> {
         .when(focused, |el| el.bg(t.panel_2))
 }
 
-type Nav = WeakEntity<Navigation>;
+type ControlsRef = WeakEntity<SessionControls>;
 
-fn on_act(nav: &Nav, tab: &Target, act: Act) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) {
-    let (nav, tab) = (nav.clone(), tab.clone());
+fn on_act(
+    controls: &ControlsRef,
+    tab: &Target,
+    act: Act,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) {
+    let (controls, tab) = (controls.clone(), tab.clone());
     move |_, window, cx| {
-        let _ = nav.update(cx, |this, cx| this.act(&tab, act.clone(), window, cx));
+        let _ = controls.update(cx, |this, cx| this.act(&tab, act.clone(), window, cx));
     }
 }
 
-fn row_element(row: &Row, focused: bool, nav: &Nav, tab: &Target, t: Tokens) -> AnyElement {
+fn row_element(
+    row: &Row,
+    focused: bool,
+    controls: &ControlsRef,
+    tab: &Target,
+    t: Tokens,
+) -> AnyElement {
     match row {
         Row::Heading(label, brand) => heading(label, *brand, t).into_any_element(),
         Row::Separator(above) => {
@@ -427,7 +440,7 @@ fn row_element(row: &Row, focused: bool, nav: &Nav, tab: &Target, t: Tokens) -> 
             grouped,
         } => item_row(id.clone(), item, *active, *grouped, focused, t)
             .when(item.disabled.is_none(), |el| {
-                el.on_click(on_act(nav, tab, act.clone()))
+                el.on_click(on_act(controls, tab, act.clone()))
             })
             .into_any_element(),
         Row::More { key, count, open } => {
@@ -436,7 +449,7 @@ fn row_element(row: &Row, focused: bool, nav: &Nav, tab: &Target, t: Tokens) -> 
                 id.clone(),
                 nav_row(id, focused, t)
                     .hover(move |s| s.bg(t.panel_2))
-                    .on_click(on_act(nav, tab, Act::More(key)))
+                    .on_click(on_act(controls, tab, Act::More(key)))
                     .child(icon(
                         if *open {
                             Key::ChevronDown
@@ -460,7 +473,7 @@ fn row_element(row: &Row, focused: bool, nav: &Nav, tab: &Target, t: Tokens) -> 
             "status:model:harnesses",
             nav_row("status:model:harnesses".into(), focused, t)
                 .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                .on_click(on_act(nav, tab, Act::Harnesses))
+                .on_click(on_act(controls, tab, Act::Harnesses))
                 .child("Harnesses")
                 .child(div().ml_auto().child(icon(Key::ChevronRight, Size::Sm))),
         )
@@ -476,7 +489,7 @@ struct Panel {
     cursor: Option<String>,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    nav: Nav,
+    controls: ControlsRef,
     tab: Target,
 }
 
@@ -486,9 +499,9 @@ impl Panel {
         let t = tokens(cx);
         let children = self.rows.iter().map(|row| {
             let focused = (row.stop()).is_some_and(|(id, _)| Some(&id) == self.cursor.as_ref());
-            row_element(row, focused, &self.nav, &self.tab, t)
+            row_element(row, focused, &self.controls, &self.tab, t)
         });
-        let (nav, tab, menu) = (self.nav.clone(), self.tab.clone(), self.menu);
+        let (controls, tab, menu) = (self.controls.clone(), self.tab.clone(), self.menu);
         // The classic scrollbar's 8px gutter, while the rows overflow.
         let gutter = self.scroll.max_offset().y > Pixels::ZERO;
         tracked(
@@ -510,7 +523,7 @@ impl Panel {
                         return;
                     }
                     let key = e.keystroke.key.as_str();
-                    let handled = nav
+                    let handled = controls
                         .update(cx, |this, cx| this.menu_key(&tab, menu, key, window, cx))
                         .unwrap_or(false);
                     if handled {
@@ -523,11 +536,152 @@ impl Panel {
     }
 }
 
-impl Navigation {
+/// Shell state synced into `SessionControls` without reading `Navigation` in `new()`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionControlsProps {
+    pub route: Route,
+    pub compact: bool,
+    pub show_context: bool,
+    pub show_effort: bool,
+    pub reviewing: bool,
+    pub active_view: Option<EntityId>,
+    pub lead_main_view: Option<EntityId>,
+    pub goal_chip: Option<EntityId>,
+    pub tab_activity_rev: u64,
+    pub tabs_rev: u64,
+}
+
+impl Default for SessionControlsProps {
+    fn default() -> Self {
+        Self {
+            route: Route::Home,
+            compact: false,
+            show_context: true,
+            show_effort: true,
+            reviewing: false,
+            active_view: None,
+            lead_main_view: None,
+            goal_chip: None,
+            tab_activity_rev: 0,
+            tabs_rev: 0,
+        }
+    }
+}
+
+/// Dedicated GPUI view entity for the status bar's session controls (context meter, permission
+/// pill, model/effort pickers, goal chip, and PTY restart button). Owns popover open/cursor state
+/// and model probe queries so opening or navigating menus notifies only this view.
+pub struct SessionControls {
+    nav: WeakEntity<Navigation>,
+    services: Services,
+    leads: Entity<Query<(), Vec<LeadView>>>,
+    controls: ControlsState,
+    props: SessionControlsProps,
+    renders: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SessionControls {
+    pub(crate) fn new(
+        nav: WeakEntity<Navigation>,
+        services: Services,
+        leads: Entity<Query<(), Vec<LeadView>>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.observe(&services.sessions, |_, _, cx| cx.notify()),
+            cx.observe(&services.ptys, |_, _, cx| cx.notify()),
+            cx.observe(&services.settings, |_, _, cx| cx.notify()),
+            cx.observe(&services.bootstrap, |_, _, cx| cx.notify()),
+            cx.observe(&leads, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            nav,
+            services,
+            leads,
+            controls: ControlsState::default(),
+            props: SessionControlsProps::default(),
+            renders: 0,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn renders(&self) -> u64 {
+        self.renders
+    }
+
+    pub(crate) fn sync(&mut self, props: SessionControlsProps, cx: &mut Context<Self>) {
+        if self.props != props {
+            let switched = self.props.route != props.route
+                || self.props.active_view != props.active_view
+                || self.props.lead_main_view != props.lead_main_view
+                || self.props.reviewing != props.reviewing;
+            if switched {
+                self.controls.close();
+            }
+            self.props = props;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        if self.controls.open.is_some() || self.controls.cursor.is_some() {
+            self.controls.close();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.controls.close();
+        self.controls.open = Some(menu);
+        self.controls.fresh = true;
+        self.controls.scroll = ScrollHandle::new();
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_state(&self) -> Option<Menu> {
+        self.controls.open
+    }
+
+    #[cfg(test)]
+    pub(crate) fn step_menu(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(menu) = self.controls.open else {
+            return false;
+        };
+        let Some((target, _)) = self.target(cx) else {
+            return false;
+        };
+        self.menu_key(&target, menu, key, window, cx)
+    }
+
+    fn lead_for_session(&self, session_id: &str, cx: &App) -> Option<LeadView> {
+        let enabled = self
+            .services
+            .app_settings(cx)
+            .and_then(|s| s.agent_control.lead)
+            .is_some_and(|l| l.enabled);
+        enabled
+            .then(|| {
+                self.leads.read(cx).last().and_then(|l| {
+                    l.iter()
+                        .find(|l| l.session_id.as_deref() == Some(session_id))
+                        .cloned()
+                })
+            })
+            .flatten()
+    }
+
     /// None while the review replaces the panes, as Tauri's cluster unmounts with them.
-    fn focused_session(&self, cx: &App) -> Option<Entity<SessionTab>> {
-        (!crate::features::review::shown(self))
-            .then(|| self.active_view().or_else(|| self.lead_main_view(cx)))
+    fn focused_session(nav: &Navigation, cx: &App) -> Option<Entity<SessionTab>> {
+        (!crate::features::review::shown(nav))
+            .then(|| nav.active_view().or_else(|| nav.lead_main_view(cx)))
             .flatten()
             .and_then(|view| SessionTab::of(&view))
     }
@@ -535,7 +689,11 @@ impl Navigation {
     /// Read once a chat tab is focused, as Tauri's chat pane reads them when it mounts.
     fn want_catalogs(&mut self, cx: &mut Context<Self>) {
         if self.controls.claude.is_none() {
-            self.controls.claude = Some(catalog::claude_probe(&self.connection, &self.io, cx));
+            self.controls.claude = Some(catalog::claude_probe(
+                &self.services.connection,
+                &self.services.io,
+                cx,
+            ));
         }
         // `useCodexProbe(codexInstalled)`: no probe until the bootstrap finds codex.
         let codex = (self.services.settings.read(cx).bootstrap.read(cx).last()).is_some_and(|b| {
@@ -543,14 +701,22 @@ impl Navigation {
                 .any(|b| b.kind == BinaryKind::Codex && matches!(b.state, BinaryState::Ok))
         });
         if codex && self.controls.codex.is_none() {
-            self.controls.codex = Some(catalog::codex_probe(&self.connection, &self.io, cx));
+            self.controls.codex = Some(catalog::codex_probe(
+                &self.services.connection,
+                &self.services.io,
+                cx,
+            ));
         }
         let opencode = self
+            .services
             .app_settings(cx)
             .is_some_and(|s| !s.providers.opencode.selected_models.is_empty());
         if opencode && self.controls.opencode.is_none() {
-            self.controls.opencode =
-                Some(catalog::opencode_catalog(&self.connection, &self.io, cx));
+            self.controls.opencode = Some(catalog::opencode_catalog(
+                &self.services.connection,
+                &self.services.io,
+                cx,
+            ));
         }
     }
 
@@ -564,7 +730,7 @@ impl Navigation {
         let t = tab.read(cx);
         let id = t.session_id();
         let row = id.and_then(|id| {
-            let rows = self.sessions.read(cx).last()?;
+            let rows = self.services.sessions.read(cx).last()?;
             rows.iter().find(|a| a.session.id == id).map(|a| &a.session)
         });
         let probe = (self.controls.claude.as_ref()).and_then(|q| q.read(cx).last());
@@ -584,7 +750,7 @@ impl Navigation {
             entry: t.model().and_then(|m| m.read(cx).entry()),
             stage,
         };
-        let settings = self.app_settings(cx);
+        let settings = self.services.app_settings(cx);
         let sources = Sources {
             settings: settings.as_ref(),
             claude: &claude,
@@ -599,14 +765,19 @@ impl Navigation {
     }
 
     /// The focused chat tab, else the focused terminal agent.
-    fn target(&self, cx: &App) -> Option<(Target, String)> {
-        match self.focused_session(cx) {
+    fn target_in(nav: &Navigation, cx: &App) -> Option<(Target, String)> {
+        match Self::focused_session(nav, cx) {
             Some(tab) => Some((
                 Target::Chat(tab.clone()),
                 format!("chat:{}", tab.entity_id()),
             )),
-            None => pty::focused(self, cx).map(|f| (Target::Pty, f.key())),
+            None => pty::focused(nav, cx).map(|f| (Target::Pty, f.key())),
         }
+    }
+
+    fn target(&self, cx: &App) -> Option<(Target, String)> {
+        let nav = self.nav.upgrade()?;
+        Self::target_in(nav.read(cx), cx)
     }
 
     fn claude_catalog(&self, cx: &App) -> Vec<catalog::ModelOption> {
@@ -620,7 +791,7 @@ impl Navigation {
         let codex = (self.controls.codex.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |p| p.models.as_slice());
-        let settings = self.app_settings(cx);
+        let settings = self.services.app_settings(cx);
         let providers = settings.as_ref().map(|s| &s.providers);
         let catalogs = pty::Catalogs {
             claude: &claude,
@@ -631,25 +802,39 @@ impl Navigation {
         pty::controls(f, catalogs)
     }
 
+    fn controls_for_in(&self, target: &Target, nav: &Navigation, cx: &App) -> Option<Controls> {
+        match target {
+            Target::Chat(tab) => Some(self.resolve_for(tab, cx).controls),
+            Target::Pty => pty::focused(nav, cx).map(|f| self.pty_controls(&f, cx)),
+        }
+    }
+
     fn controls_for(&self, target: &Target, cx: &App) -> Option<Controls> {
         match target {
             Target::Chat(tab) => Some(self.resolve_for(tab, cx).controls),
-            Target::Pty => pty::focused(self, cx).map(|f| self.pty_controls(&f, cx)),
+            Target::Pty => {
+                let nav = self.nav.upgrade()?;
+                pty::focused(nav.read(cx), cx).map(|f| self.pty_controls(&f, cx))
+            }
         }
     }
 
     /// The goal chip, while the focused session has a goal.
-    fn goal_chip(&self, tab: &Entity<SessionTab>, cx: &App) -> Option<Entity<GoalChip>> {
+    fn goal_chip_in(
+        nav: &Navigation,
+        tab: &Entity<SessionTab>,
+        cx: &App,
+    ) -> Option<Entity<GoalChip>> {
         let session = tab.read(cx).session_id()?;
-        let chip = &self.goal.as_ref()?.chip;
+        let chip = &nav.goal.as_ref()?.chip;
         (chip.read(cx).shows(cx) && chip.read(cx).session(cx) == session).then(|| chip.clone())
     }
 
-    pub fn controls_dump(&self, cx: &App) -> Value {
-        let Some((target, _)) = self.target(cx) else {
+    pub fn dump(&self, nav: &Navigation, cx: &App) -> Value {
+        let Some((target, _)) = Self::target_in(nav, cx) else {
             return Value::Null;
         };
-        let Some(c) = self.controls_for(&target, cx) else {
+        let Some(c) = self.controls_for_in(&target, nav, cx) else {
             return Value::Null;
         };
         let mut dump = c.dump();
@@ -678,15 +863,13 @@ impl Navigation {
         {
             dump["leadHarness"] = json!(lead.harness.as_str());
         }
-        dump["goal"] = self
-            .goal_chip(&tab, cx)
-            .map_or(Value::Null, |c| c.read(cx).dump(cx));
+        dump["goal"] =
+            Self::goal_chip_in(nav, &tab, cx).map_or(Value::Null, |c| c.read(cx).dump(cx));
         dump
     }
 
-    /// The cluster's items, each its own item of the bar's row, so only the model's label shrinks
-    /// and a fixed item never slides under its neighbour.
-    pub fn render_session_controls(&mut self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
+    /// The cluster's items, arranged in a shrinking row so only the model's label truncates.
+    fn render_items(&mut self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let Some((target, owner)) = self.target(cx) else {
             self.controls.owner = None;
             return None;
@@ -707,10 +890,16 @@ impl Navigation {
                 if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
                     self.wire_launch(tab, &composer, cx);
                 }
-                self.goal_chip(tab, cx)
+                self.nav
+                    .upgrade()
+                    .and_then(|n| Self::goal_chip_in(n.read(cx), tab, cx))
             }
             Target::Pty => {
-                let reporting = pty::focused(self, cx).and_then(|f| f.reporting());
+                let reporting = self
+                    .nav
+                    .upgrade()
+                    .and_then(|n| pty::focused(n.read(cx), cx))
+                    .and_then(|f| f.reporting());
                 self.want_pty_catalog(reporting, cx);
                 None
             }
@@ -734,12 +923,12 @@ impl Navigation {
         }
         let t = tokens(cx);
         let context = (c.context)
-            .filter(|_| self.bar_shows(Drops::Context))
+            .filter(|_| self.props.show_context)
             .map(|u| self.context_meter(u, cx));
         let permission = (c.permission).map(|p| self.permission_pill(p, &c, &target, cx));
         let model = (c.model.as_ref()).map(|m| self.model_picker(m, &c, &target, cx));
         let effort = (c.effort.as_ref())
-            .filter(|_| self.bar_shows(Drops::Effort))
+            .filter(|_| self.props.show_effort)
             .map(|(choice, _)| self.effort_picker(choice, &c, &target, cx));
         let restart = c.restart.then(|| self.restart_button(cx));
         // Model and effort read as one setting, so effort pulls in over the bar's gap.
@@ -771,10 +960,18 @@ impl Navigation {
     ) {
         match harness {
             Some(hyprlayer_core::Harness::Claude) if self.controls.claude.is_none() => {
-                self.controls.claude = Some(catalog::claude_probe(&self.connection, &self.io, cx));
+                self.controls.claude = Some(catalog::claude_probe(
+                    &self.services.connection,
+                    &self.services.io,
+                    cx,
+                ));
             }
             Some(hyprlayer_core::Harness::Codex) if self.controls.codex.is_none() => {
-                self.controls.codex = Some(catalog::codex_probe(&self.connection, &self.io, cx));
+                self.controls.codex = Some(catalog::codex_probe(
+                    &self.services.connection,
+                    &self.services.io,
+                    cx,
+                ));
             }
             _ => {}
         }
@@ -796,7 +993,11 @@ impl Navigation {
                 .text_color(t.ink_dim)
                 .tooltip(tip("Restart".into()))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(f) = pty::focused(this, cx) {
+                    if let Some(f) = this
+                        .nav
+                        .upgrade()
+                        .and_then(|n| pty::focused(n.read(cx), cx))
+                    {
                         pty::restart(&f, cx);
                     }
                 }))
@@ -814,13 +1015,13 @@ impl Navigation {
         focus: Option<&FocusHandle>,
         cx: &Context<Self>,
     ) -> Popover {
-        let nav = cx.weak_entity();
+        let controls = cx.weak_entity();
         popover(SharedString::from(format!("{id}:popover")))
             .anchor(Anchor::BottomRight)
             .appearance(false)
             .open(self.controls.open == Some(menu))
             .on_open_change(move |open, _, cx| {
-                let _ = nav.update(cx, |this, cx| {
+                let _ = controls.update(cx, |this, cx| {
                     this.controls.close();
                     this.controls.open = open.then_some(menu);
                     this.controls.fresh = *open;
@@ -849,7 +1050,7 @@ impl Navigation {
             cursor: self.controls.cursor.clone(),
             focus: (self.controls.focus.clone()).unwrap_or_else(|| cx.focus_handle()),
             scroll: self.controls.scroll.clone(),
-            nav: cx.weak_entity(),
+            controls: cx.weak_entity(),
             tab: tab.clone(),
         }
     }
@@ -866,7 +1067,11 @@ impl Navigation {
             }
             (Act::Harnesses, Target::Chat(_)) => {
                 self.controls.close();
-                self.open_settings(Section::Harnesses, None, cx);
+                cx.notify();
+                let nav = self.nav.clone();
+                window.defer(cx, move |_, cx| {
+                    let _ = nav.update(cx, |n, cx| n.open_settings(Section::Harnesses, None, cx));
+                });
             }
             // `openHarnessSettings` is a no-op for a terminal agent; the menu only closes.
             (Act::Harnesses, Target::Pty) => {
@@ -879,7 +1084,11 @@ impl Navigation {
     fn pty_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         self.controls.close();
         cx.notify();
-        let Some(f) = pty::focused(self, cx) else {
+        let Some(f) = self
+            .nav
+            .upgrade()
+            .and_then(|n| pty::focused(n.read(cx), cx))
+        else {
             return;
         };
         f.refocus(window, cx);
@@ -946,6 +1155,10 @@ impl Navigation {
                 })
                 .child(usage_meter("ctx", percent, t)),
         );
+        let pop = self.menu(Menu::Context, "status:ctx", trigger, None, cx);
+        if self.controls.open != Some(Menu::Context) {
+            return pop.into_any_element();
+        }
         let used = usage.used();
         let line = move |label: &'static str, value: String| {
             div()
@@ -954,55 +1167,54 @@ impl Navigation {
                 .child(div().text_color(t.ink_dim).child(label))
                 .child(div().text_color(t.ink).child(value))
         };
-        self.menu(Menu::Context, "status:ctx", trigger, None, cx)
-            .content(move |_, _, cx| {
-                tracked(
-                    "status:ctx:popover",
-                    popover::panel(cx)
-                        .relative()
-                        .w(zpx(256.))
-                        .p(zpx(12.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .typed(Type::Body)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(t.ink)
-                                        .child("Context"),
-                                )
-                                .child(
-                                    div()
-                                        .typed(Type::Meta)
-                                        .text_color(t.ink_dim)
-                                        .child(tokens_label.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .mt(zpx(8.))
-                                .h(zpx(6.))
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(t.edge)
-                                .child(div().h_full().w(relative(used)).rounded_full().bg(fill)),
-                        )
-                        .child(
-                            div()
-                                .mt(zpx(10.))
-                                .flex()
-                                .flex_col()
-                                .gap(zpx(4.))
-                                .typed(Type::Ui)
-                                .child(line("Used", format!("{:.1}%", used * 100.)))
-                                .child(line("Free space", format!("{:.1}%", (1. - used) * 100.))),
-                        ),
-                )
-            })
-            .into_any_element()
+        pop.content(move |_, _, cx| {
+            tracked(
+                "status:ctx:popover",
+                popover::panel(cx)
+                    .relative()
+                    .w(zpx(256.))
+                    .p(zpx(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .typed(Type::Body)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.ink)
+                                    .child("Context"),
+                            )
+                            .child(
+                                div()
+                                    .typed(Type::Meta)
+                                    .text_color(t.ink_dim)
+                                    .child(tokens_label.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(zpx(8.))
+                            .h(zpx(6.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(t.edge)
+                            .child(div().h_full().w(relative(used)).rounded_full().bg(fill)),
+                    )
+                    .child(
+                        div()
+                            .mt(zpx(10.))
+                            .flex()
+                            .flex_col()
+                            .gap(zpx(4.))
+                            .typed(Type::Ui)
+                            .child(line("Used", format!("{:.1}%", used * 100.)))
+                            .child(line("Free space", format!("{:.1}%", (1. - used) * 100.))),
+                    ),
+            )
+        })
+        .into_any_element()
     }
 
     fn permission_pill(
@@ -1042,16 +1254,21 @@ impl Navigation {
         if !enabled {
             return trigger.into_any_element();
         }
-        let panel = self.menu_panel(Menu::Permission, "status:permission", c, tab, cx);
-        self.menu(
-            Menu::Permission,
-            "status:permission",
-            trigger,
-            Some(&panel.focus),
-            cx,
-        )
-        .min_w(zpx(176.))
-        .content(move |_, _, cx| panel.render(None, cx))
+        let panel = (self.controls.open == Some(Menu::Permission))
+            .then(|| self.menu_panel(Menu::Permission, "status:permission", c, tab, cx));
+        let pop = self
+            .menu(
+                Menu::Permission,
+                "status:permission",
+                trigger,
+                panel.as_ref().map(|p| &p.focus),
+                cx,
+            )
+            .min_w(zpx(176.));
+        match panel {
+            Some(panel) => pop.content(move |_, _, cx| panel.render(None, cx)),
+            None => pop,
+        }
         .into_any_element()
     }
 
@@ -1069,7 +1286,7 @@ impl Navigation {
                 .min_w_0()
                 .flex_shrink_1()
                 // `compact && "max-w-32"`: below 640 the bar gives the model 128px.
-                .when(self.compact(), |el| el.max_w(zpx(128.)))
+                .when(self.props.compact, |el| el.max_w(zpx(128.)))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink)
                 .when(self.controls.open != Some(Menu::Model), |el| {
@@ -1086,16 +1303,27 @@ impl Navigation {
         if !c.interactive {
             return trigger.into_any_element();
         }
-        let panel = self.menu_panel(Menu::Model, "status:model", c, tab, cx);
-        self.menu(Menu::Model, "status:model", trigger, Some(&panel.focus), cx)
+        let panel = (self.controls.open == Some(Menu::Model))
+            .then(|| self.menu_panel(Menu::Model, "status:model", c, tab, cx));
+        let pop = self
+            .menu(
+                Menu::Model,
+                "status:model",
+                trigger,
+                panel.as_ref().map(|p| &p.focus),
+                cx,
+            )
             .trigger_style(shrinks())
             .min_w(zpx(176.))
-            .max_w(zpx(352.))
+            .max_w(zpx(352.));
+        match panel {
             // `max-h-[60vh]` on the panel's border box, which scrolls whole.
-            .content(move |_, window, cx| {
+            Some(panel) => pop.content(move |_, window, cx| {
                 panel.render(Some(window.viewport_size().height * 0.6), cx)
-            })
-            .into_any_element()
+            }),
+            None => pop,
+        }
+        .into_any_element()
     }
 
     fn effort_picker(
@@ -1132,16 +1360,21 @@ impl Navigation {
         if !c.interactive {
             return trigger.into_any_element();
         }
-        let panel = self.menu_panel(Menu::Effort, "status:effort", c, tab, cx);
-        self.menu(
-            Menu::Effort,
-            "status:effort",
-            trigger,
-            Some(&panel.focus),
-            cx,
-        )
-        .min_w(zpx(160.))
-        .content(move |_, _, cx| panel.render(None, cx))
+        let panel = (self.controls.open == Some(Menu::Effort))
+            .then(|| self.menu_panel(Menu::Effort, "status:effort", c, tab, cx));
+        let pop = self
+            .menu(
+                Menu::Effort,
+                "status:effort",
+                trigger,
+                panel.as_ref().map(|p| &p.focus),
+                cx,
+            )
+            .min_w(zpx(160.));
+        match panel {
+            Some(panel) => pop.content(move |_, _, cx| panel.render(None, cx)),
+            None => pop,
+        }
         .into_any_element()
     }
 
@@ -1165,7 +1398,7 @@ impl Navigation {
             return;
         };
         match plan.confirm.clone() {
-            None => self.apply(tab, plan, window, cx),
+            None => self.apply(tab, plan, cx),
             Some(confirm) => self.confirm(tab.clone(), plan, confirm, window, cx),
         }
     }
@@ -1179,12 +1412,12 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let nav = cx.weak_entity();
+        let controls = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let (nav, tab, plan) = (nav.clone(), tab.clone(), plan.clone());
+            let (controls, tab, plan) = (controls.clone(), tab.clone(), plan.clone());
             let go = move |window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                let _ = nav.update(cx, |this, cx| this.apply(&tab, plan.clone(), window, cx));
+                let _ = controls.update(cx, |this, cx| this.apply(&tab, plan.clone(), cx));
             };
             sized(dialog, DialogSize::Md, window)
                 .title(confirm.title)
@@ -1205,13 +1438,7 @@ impl Navigation {
         });
     }
 
-    fn apply(
-        &mut self,
-        tab: &Entity<SessionTab>,
-        plan: Plan,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply(&mut self, tab: &Entity<SessionTab>, plan: Plan, cx: &mut Context<Self>) {
         tab.update(cx, |t, cx| t.set_picks(plan.picks, cx));
         let (model, composer, id) = {
             let t = tab.read(cx);
@@ -1228,16 +1455,14 @@ impl Navigation {
             (Some(Op::ClaudeModel { flag, effort, mode }), _, Some(model)) => {
                 model.update(cx, |m, cx| m.apply_model(flag, effort, mode, cx))
             }
-            (Some(Op::Model(model)), Some(id), _) => self.rpc(
+            (Some(Op::Model(model)), Some(id), _) => self.services.call(
                 move |c| async move { c.set_session_model(id, Some(model)).await },
                 Self::wrote,
-                window,
                 cx,
             ),
-            (Some(Op::Effort(effort)), Some(id), _) => self.rpc(
+            (Some(Op::Effort(effort)), Some(id), _) => self.services.call(
                 move |c| async move { c.set_session_effort(id, effort).await },
                 Self::wrote,
-                window,
                 cx,
             ),
             _ => {}
@@ -1252,11 +1477,11 @@ impl Navigation {
         composer: &Entity<Composer>,
         cx: &mut Context<Self>,
     ) {
-        let (nav, weak) = (cx.weak_entity(), tab.downgrade());
+        let (controls, weak) = (cx.weak_entity(), tab.downgrade());
         let launch: LaunchFor = Rc::new(move |stage, cx: &App| {
             let tab = weak.upgrade()?;
-            let nav = nav.upgrade()?;
-            let launch = nav
+            let controls = controls.upgrade()?;
+            let launch = controls
                 .read(cx)
                 .with_facts(&tab, stage, cx, |p, f, s| controls::resolve(p, f, s).launch);
             Some(launch)
@@ -1264,10 +1489,55 @@ impl Navigation {
         composer.update(cx, |c, _| c.set_launch(launch));
     }
 
-    fn wrote(&mut self, result: Result<(), UiError>, _: &mut Window, cx: &mut Context<Self>) {
+    fn wrote(&mut self, result: Result<(), UiError>, cx: &mut Context<Self>) {
         match result {
-            Ok(()) => self.sessions.update(cx, |q, cx| q.invalidate(cx)),
-            Err(e) => self.fail(&e, cx),
+            Ok(()) => self.services.sessions.update(cx, |q, cx| q.invalidate(cx)),
+            Err(e) => {
+                let _ = self.nav.update(cx, |n, cx| n.fail(&e, cx));
+            }
         }
+    }
+}
+
+impl Render for SessionControls {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let items = self.render_items(cx).unwrap_or_default();
+        div()
+            .flex()
+            .items_center()
+            .gap(zpx(12.))
+            .min_w_0()
+            .flex_shrink_1()
+            .children(items)
+    }
+}
+
+impl Navigation {
+    pub(crate) fn session_controls_props(&self, cx: &App) -> SessionControlsProps {
+        SessionControlsProps {
+            route: self.route.clone(),
+            compact: self.compact(),
+            show_context: self.bar_shows(Drops::Context),
+            show_effort: self.bar_shows(Drops::Effort),
+            reviewing: crate::features::review::shown(self),
+            active_view: self.active_view().map(|v| v.entity_id()),
+            lead_main_view: self.lead_main_view(cx).map(|v| v.entity_id()),
+            goal_chip: self.goal.as_ref().map(|g| g.chip.entity_id()),
+            tab_activity_rev: self.tab_activity_rev,
+            tabs_rev: self.tabs_rev,
+        }
+    }
+
+    pub(crate) fn has_session_controls(&self, cx: &App) -> bool {
+        SessionControls::target_in(self, cx).is_some()
+    }
+
+    pub fn pty_controls(&self, f: &pty::Focused, cx: &App) -> Controls {
+        self.session_controls.read(cx).pty_controls(f, cx)
+    }
+
+    pub fn controls_dump(&self, cx: &App) -> Value {
+        self.session_controls.read(cx).dump(self, cx)
     }
 }

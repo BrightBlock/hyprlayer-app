@@ -16,7 +16,7 @@ use hyprlayer_core::runtime::projects::{BootstrapResult, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::Session;
-use hyprlayer_models::PtyAgent;
+use hyprlayer_models::{PtyAgent, WorkstreamStatus};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 
@@ -89,6 +89,25 @@ impl Services {
             .read(cx)
             .last()
             .and_then(|list| list.iter().find(|w| w.item.id == id).cloned())
+    }
+
+    /// Active workstreams for `project`, newest updated first.
+    pub fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
+        let mut list: Vec<WorkstreamView> = self
+            .workstreams
+            .read(cx)
+            .last()
+            .map(|l| {
+                l.iter()
+                    .filter(|w| {
+                        w.item.project_path == project && w.item.status == WorkstreamStatus::Active
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        list.sort_by(|a, b| b.item.updated_at.total_cmp(&a.item.updated_at));
+        list
     }
 
     pub fn pty_agent(&self, workstream: &str, terminal: &str, cx: &App) -> Option<PtyAgent> {
