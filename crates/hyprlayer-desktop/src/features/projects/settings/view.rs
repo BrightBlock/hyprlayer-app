@@ -9,6 +9,7 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::projects::{BackendHealthCheck, HealthStatus, ProjectInspection};
 use hyprlayer_core::ScriptKind;
+use hyprlayer_models::Harness;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputState};
@@ -19,6 +20,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::{script, ProjectSettings};
 use crate::error::UiError;
+use crate::features::lead::harness::parse_lead_harness;
 use crate::features::settings::branch_types::{icon_button, row_button};
 use crate::features::settings::ui::{self, Tone};
 
@@ -176,6 +178,35 @@ fn pill(label: &str, glyph: Option<Key>, tone: Tone, cx: &App) -> Div {
         .child(label.to_string())
 }
 
+/// One entry of the section list, in the order the body stacks them.
+pub(super) struct Entry {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+pub(super) fn sections(git: bool) -> Vec<Entry> {
+    let entry = |id, label| Entry { id, label };
+    [entry("storage", "Storage")]
+        .into_iter()
+        .chain(git.then(|| entry("lead", "Lead Engineer")))
+        .chain(git.then(|| entry("files", "Worktree files")))
+        .chain(git.then(|| entry("branches", "Branch types")))
+        .chain([
+            entry("scripts", "Scripts"),
+            entry("health", "Backend health"),
+        ])
+        .collect()
+}
+
+const DEFAULT_HARNESS: &str = "default";
+
+fn harness_label(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Codex => "Codex",
+        _ => "Claude Code",
+    }
+}
+
 impl ProjectSettings {
     fn on(&self, f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> ui::Click {
         let this = self.this.clone();
@@ -217,6 +248,169 @@ impl ProjectSettings {
                             .text_color(t.ink_dim)
                             .child(d.project.path.clone())
                     })),
+            ))
+    }
+
+    fn render_nav(&self, cx: &App) -> Div {
+        let t = tokens(cx);
+        let entries = sections(self.is_git_backed());
+        let current = self.current_section();
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(zpx(2.0))
+            .w(zpx(176.0))
+            .p(zpx(8.0))
+            .border_r_1()
+            .border_color(t.edge)
+            .children(entries.iter().enumerate().map(|(i, entry)| {
+                let key: SharedString = format!("psettings-nav:{}", entry.id).into();
+                let on = i == current.min(entries.len() - 1);
+                tracked(
+                    key.clone(),
+                    div()
+                        .id(ElementId::Name(key))
+                        .px(zpx(10.0))
+                        .py(zpx(6.0))
+                        .rounded(zpx(3.0))
+                        .typed(Type::Body)
+                        .cursor_pointer()
+                        .when(on, |el| el.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                        .when(!on, |el| {
+                            el.text_color(t.ink_dim)
+                                .hover(move |s| s.bg(t.edge.opacity(0.6)))
+                        })
+                        .child(entry.label)
+                        .on_click({
+                            let this = self.this.clone();
+                            move |_, _, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.picked = Some(i);
+                                    this.body.scroll_to_item(i);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                )
+            }))
+    }
+
+    fn render_lead(&self, cx: &App) -> Div {
+        let t = tokens(cx);
+        let global = self.global_harness(cx);
+        let own = self.own_harness(cx);
+        let default_label = format!("Default ({})", harness_label(global));
+        let options = [
+            (DEFAULT_HARNESS, default_label.as_str()),
+            (Harness::Claude.as_str(), harness_label(Harness::Claude)),
+            (Harness::Codex.as_str(), harness_label(Harness::Codex)),
+        ];
+        let value = own.map_or(DEFAULT_HARNESS, Harness::as_str);
+        let saving = self.lead.save.pending();
+        let harness = ui::segmented(
+            "psettings-lead:harness",
+            &options,
+            value,
+            ui::pick({
+                let this = self.this.clone();
+                move |v, window, cx| {
+                    let next = parse_lead_harness(v);
+                    if next.is_none() && v != DEFAULT_HARNESS {
+                        return;
+                    }
+                    let _ = this.update(cx, |this, cx| this.set_harness(next, window, cx));
+                }
+            }),
+            cx,
+        );
+        let remote = self.lead_view(cx).map(|l| l.remote_control);
+        let switch = ui::switch(
+            "psettings-lead:remote",
+            remote.unwrap_or(false),
+            remote.is_none() || saving,
+            self.on(move |this, window, cx| {
+                this.set_remote_control(!remote.unwrap_or(false), window, cx)
+            }),
+            cx,
+        );
+        let rules = self.path.clone() + "/.claude/agents/lead-engineer.md";
+        let open = ui::button(
+            "psettings-lead:open-rules",
+            "Open file",
+            false,
+            ui::click(move |_, cx| cx.open_with_system(std::path::Path::new(&rules))),
+            cx,
+        );
+        let follows_file = self.follows_rules_file(cx);
+        let follows = ui::switch(
+            "psettings-lead:rules-file",
+            follows_file.unwrap_or(false),
+            follows_file.is_none(),
+            self.on(move |this, _, cx| {
+                this.set_follows_rules_file(!follows_file.unwrap_or(false), cx)
+            }),
+            cx,
+        );
+        let code = |text: &'static str| {
+            div()
+                .font_family(fonts::MONO)
+                .text_color(t.ink_dim)
+                .child(text)
+        };
+        section("psettings-lead", false, cx)
+            .child(section_heading("Lead Engineer", cx))
+            .child(card_copy("Default follows Settings › Lead Engineer.", cx))
+            .children(self.lead.save.error().map(|e| {
+                self.note(
+                    "psettings-lead-error",
+                    e,
+                    Some(self.on(|this, _, cx| {
+                        this.lead.save = super::Save::Idle;
+                        cx.notify();
+                    })),
+                    cx,
+                )
+            }))
+            .child(ui::rows(
+                [
+                    ui::row(
+                        "Harness",
+                        Some("Switching keeps the conversation."),
+                        harness,
+                        cx,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "Remote Control",
+                        Some("Reach this Lead from the Claude app."),
+                        switch,
+                        cx,
+                    )
+                    .into_any_element(),
+                    ui::row_with(
+                        "Also follow this project's rules file",
+                        Some(
+                            div()
+                                .flex()
+                                .child(ui::copy("Adds ", cx))
+                                .child(
+                                    ui::copy("", cx).child(code(".claude/agents/lead-engineer.md")),
+                                )
+                                .child(ui::copy(" to the global rules.", cx))
+                                .into_any_element(),
+                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(12.0))
+                            .child(open)
+                            .child(follows),
+                        cx,
+                    )
+                    .into_any_element(),
+                ],
+                cx,
             ))
     }
 
@@ -651,7 +845,7 @@ impl ProjectSettings {
             )
     }
 
-    fn render_body(&self, window: &Window, cx: &App) -> AnyElement {
+    fn render_body(&self, cx: &App) -> AnyElement {
         match &self.detail {
             super::Load::Loading => tracked(
                 "psettings-loading",
@@ -670,16 +864,48 @@ impl ProjectSettings {
                         .child(ui::error_note("psettings-error", error, None, cx)),
                 )
                 .into_any_element(),
-            super::Load::Ready(detail) => div()
-                .flex()
-                .flex_col()
-                .child(self.render_storage(detail, cx))
-                .children(self.render_files(window, cx))
-                .children(self.render_types(cx))
-                .child(self.render_scripts(cx))
-                .child(self.render_health(cx))
-                .into_any_element(),
+            super::Load::Ready(_) => div().into_any_element(),
         }
+    }
+
+    /// The section list beside the scrolling body; each section is one child of the scroller,
+    /// so `scroll_to_item` and `top_item` count sections.
+    pub(super) fn render_split(&self, window: &Window, cx: &App) -> Option<Div> {
+        let detail = self.detail.ready()?;
+        let git = detail.project.source.is_git();
+        let this = self.this.clone();
+        Some(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(self.render_nav(cx))
+                .child(
+                    div()
+                        .id("psettings-body")
+                        .min_w_0()
+                        .min_h_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.body)
+                        .on_scroll(move |_, _, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.picked = None;
+                                cx.notify();
+                            });
+                        })
+                        .py(zpx(16.0))
+                        .child(self.render_storage(detail, cx))
+                        .children(git.then(|| self.render_lead(cx)))
+                        .children(self.render_files(window, cx))
+                        .children(self.render_types(cx))
+                        .child(self.render_scripts(cx))
+                        .child(self.render_health(cx))
+                        .child(div().flex_none().h(zpx(320.0))),
+                ),
+        )
     }
 }
 
@@ -725,8 +951,9 @@ impl Render for ProjectSettings {
                 .flex_col()
                 .typed(Type::Body)
                 .child(self.render_header(cx))
-                .child(
-                    div()
+                .child(match self.render_split(window, cx) {
+                    Some(split) => split.into_any_element(),
+                    None => div()
                         .id("psettings-body")
                         .min_h_0()
                         .flex_1()
@@ -734,8 +961,9 @@ impl Render for ProjectSettings {
                         .flex_col()
                         .overflow_y_scroll()
                         .py(zpx(16.0))
-                        .child(self.render_body(window, cx)),
-                ),
+                        .child(self.render_body(cx))
+                        .into_any_element(),
+                }),
         )
     }
 }

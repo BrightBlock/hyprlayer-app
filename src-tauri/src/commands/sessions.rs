@@ -484,10 +484,11 @@ pub async fn message_lead(
 pub async fn set_lead_harness(
     state: State<'_, AppState>,
     project_path: String,
-    harness: Harness,
+    harness: Option<Harness>,
 ) -> CmdResult<LeadView> {
     let client = state.client()?;
-    if !client.server_features().lead_harness {
+    let features = client.server_features();
+    if !features.lead_harness || (harness.is_none() && !features.lead_harness_default) {
         return Err(AppError::server_unavailable_with(
             "This Hyprlayer server can't change the Lead's engine.",
             "Update it from the Hyprlayer server panel.",

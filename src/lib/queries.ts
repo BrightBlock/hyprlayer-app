@@ -749,7 +749,7 @@ export function useSetLeadRemoteControl() {
 
 export function useSetLeadHarness() {
   return useMutation({
-    mutationFn: ({ projectPath, harness }: { projectPath: string; harness: Harness }) =>
+    mutationFn: ({ projectPath, harness }: { projectPath: string; harness: Harness | null }) =>
       unwrap(commands.setLeadHarness(projectPath, harness)),
     onSuccess: (updated) => {
       queryClient.setQueryData<LeadView[]>(["leads"], (prev) =>

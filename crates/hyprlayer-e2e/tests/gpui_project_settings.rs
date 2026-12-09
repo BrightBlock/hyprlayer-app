@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::Focusable as _;
 use hyprlayer_core::branch_prefix::BranchPrefix;
 use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_core::settings::LeadRuleScope;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -183,6 +184,85 @@ fn gpui_project_settings() {
             "source": ps(&d)["types"]["source"],
             "health": ps(&d)["health"]["checks"].as_array().map(|c| c.iter().map(|c| json!([c["id"], c["status"]])).collect::<Vec<_>>()),
         }),
+    );
+
+    j.step(
+        "the Lead section sets the project's harness and Remote Control on the dock's own state",
+    );
+    let leads = |io: &Io, client: &RpcClient, path: &str| {
+        io.handle()
+            .block_on(client.list_leads())
+            .unwrap_or_default()
+            .into_iter()
+            .find(|l| l.project_path == path)
+    };
+    let lead_painted = painted(&d, "psettings-lead:harness:default")
+        && painted(&d, "psettings-lead:remote")
+        && painted(&d, "psettings-lead:open-rules");
+    shell.click("psettings-lead:harness:codex");
+    let (codex, d) = shell.wait(SETTLE, |d| {
+        ps(d)["lead"]["harness"] == json!("codex") && ps(d)["lead"]["saving"] == json!(false)
+    });
+    let on_codex = leads(&io, &client, &project).map(|l| l.harness.as_str());
+    shell.click("psettings-lead:harness:default");
+    let (followed, d2) = shell.wait(SETTLE, |d| {
+        ps(d)["lead"]["harness"].is_null() && ps(d)["lead"]["saving"] == json!(false)
+    });
+    let on_default = leads(&io, &client, &project).map(|l| l.harness.as_str());
+    shell.click("psettings-lead:remote");
+    let (remote, _) = shell.wait(SETTLE, |d| {
+        ps(d)["lead"]["remoteControl"] == json!(true) && ps(d)["lead"]["saving"] == json!(false)
+    });
+    let remembered = leads(&io, &client, &project).map(|l| l.remote_control);
+    shell.click("psettings-lead:remote");
+    let (off, _) = shell.wait(SETTLE, |d| ps(d)["lead"]["remoteControl"] == json!(false));
+    j.guard(
+        "Codex, then Default, and Remote Control on then off, each reach the server's Lead view",
+        lead_painted
+            && codex
+            && followed
+            && remote
+            && off
+            && on_codex == Some("codex")
+            && on_default == Some("claude")
+            && remembered == Some(true),
+        json!({
+            "painted": lead_painted,
+            "picked": ps(&d)["lead"]["harness"],
+            "global": ps(&d2)["lead"]["globalHarness"],
+            "serverOnCodex": on_codex,
+            "serverOnDefault": on_default,
+            "serverRemote": remembered,
+        }),
+    );
+
+    let scope = |io: &Io, client: &RpcClient, path: &str| {
+        io.handle()
+            .block_on(client.get_app_settings())
+            .ok()
+            .and_then(|s| s.agent_control.lead().projects.get(path).copied())
+    };
+    let before = ps(&shell
+        .wait(SETTLE, |d| ps(d)["lead"]["followsRulesFile"].is_boolean())
+        .1)["lead"]["followsRulesFile"]
+        .clone();
+    shell.click("psettings-lead:rules-file");
+    let (followed_file, _) =
+        shell.wait(SETTLE, |d| ps(d)["lead"]["followsRulesFile"] == json!(true));
+    let on = scope(&io, &client, &project);
+    shell.click("psettings-lead:rules-file");
+    let (inherit_only, _) = shell.wait(SETTLE, |d| {
+        ps(d)["lead"]["followsRulesFile"] == json!(false)
+    });
+    let off = scope(&io, &client, &project);
+    j.guard(
+        "the rules-file switch starts off and stores inherit_and_file, then inherit_only, for the project",
+        before == json!(false)
+            && followed_file
+            && inherit_only
+            && on == Some(LeadRuleScope::InheritAndFile)
+            && off == Some(LeadRuleScope::InheritOnly),
+        json!({ "before": before, "on": on, "off": off }),
     );
 
     j.step("a pattern added with Enter, one with the button, and one removed");
@@ -394,9 +474,13 @@ fn gpui_project_settings() {
     });
     let runs = ps(&d)["health"]["runs"].as_u64().unwrap_or(0);
     shell.click("psettings-run-checks");
-    let (rechecked, d) = shell.wait(SETTLE, |d| {
+    let (rechecked, _) = shell.wait(SETTLE, |d| {
         ps(d)["health"]["runs"].as_u64() == Some(runs + 1)
             && ps(d)["health"]["checking"] == json!(false)
+    });
+    shell.click("psettings-nav:health");
+    let (jumped, d) = shell.wait(SETTLE, |d| {
+        ps(d)["section"] == json!("health") && painted(d, "psettings-health:thoughts.symlinks")
     });
     let checks: Vec<String> = ps(&d)["health"]["checks"]
         .as_array()
@@ -405,9 +489,10 @@ fn gpui_project_settings() {
         .filter_map(|c| c["id"].as_str().map(str::to_string))
         .collect();
     j.guard(
-        "the button runs the checks once more and each result paints",
+        "the button runs the checks once more, and the section list brings each result into view",
         healthy
             && rechecked
+            && jumped
             && !checks.is_empty()
             && checks
                 .iter()

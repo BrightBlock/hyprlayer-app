@@ -303,7 +303,7 @@ hyprlayer_proto::commands! {
     LaunchAndConverse: launch_and_converse(session_id: String) -> ();
     ListLeads: list_leads() -> Vec<LeadView>;
     MessageLead: message_lead(project_path: String, text: String) -> String;
-    SetLeadHarness: set_lead_harness(project_path: String, harness: Harness) -> LeadView;
+    SetLeadHarness: set_lead_harness(project_path: String, harness: Option<Harness>) -> LeadView;
     LeadWriteScope: lead_write_scope() -> LeadWriteScope;
     LeadMemory: lead_memory(request: LeadMemoryRequest) -> serde_json::Value;
     CommitWorkstream: commit_workstream(workstream_id: String, message: String, paths: Vec<String>) -> String;
