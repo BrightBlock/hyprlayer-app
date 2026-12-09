@@ -311,10 +311,13 @@ pub struct Discover {
     /// What the last frame painted, for the dump and memoized across hover re-renders.
     shown: Option<Rc<Listing>>,
     shown_filter: String,
+    shown_minute: u64,
     listing_rev: u64,
     shown_rev: u64,
     owners_scroll: UniformListScrollHandle,
     repos_scroll: UniformListScrollHandle,
+    #[cfg(test)]
+    now_override: Option<f64>,
     #[cfg(test)]
     listing_computes: u64,
     #[cfg(test)]
@@ -396,10 +399,13 @@ impl Discover {
             hovered: None,
             shown: None,
             shown_filter: String::new(),
+            shown_minute: 0,
             listing_rev: 1,
             shown_rev: 0,
             owners_scroll: UniformListScrollHandle::new(),
             repos_scroll: UniformListScrollHandle::new(),
+            #[cfg(test)]
+            now_override: None,
             #[cfg(test)]
             listing_computes: 0,
             #[cfg(test)]
@@ -408,9 +414,22 @@ impl Discover {
         }
     }
 
+    fn clock_ms(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(now) = self.now_override {
+            return now;
+        }
+        now_ms()
+    }
+
     fn ensure_listing(&mut self, cx: &App) -> Rc<Listing> {
         let filter = self.filter.read(cx).value().to_string();
-        if self.shown_rev == self.listing_rev && self.shown_filter == filter {
+        let now = self.clock_ms();
+        let minute = (now.max(0.0) / 60_000.0) as u64;
+        if self.shown_rev == self.listing_rev
+            && self.shown_filter == filter
+            && self.shown_minute == minute
+        {
             if let Some(shown) = &self.shown {
                 return shown.clone();
             }
@@ -425,7 +444,7 @@ impl Discover {
                 projects: boot.map_or(&[][..], |b| b.projects.as_slice()),
                 owner: self.owner.as_deref(),
                 filter: &filter,
-                now: now_ms(),
+                now,
             })
         };
         // Stored, so a later refresh that brings the owner back doesn't select it again.
@@ -433,6 +452,7 @@ impl Discover {
         let shown = Rc::new(l);
         self.shown = Some(shown.clone());
         self.shown_filter = filter;
+        self.shown_minute = minute;
         self.shown_rev = self.listing_rev;
         #[cfg(test)]
         {
@@ -1051,10 +1071,21 @@ mod tests {
             });
         };
 
+        // Pin the clock inside a single minute so the test never flakes across a boundary.
+        let base_ms = 1_750_000_020_000.0;
+        view.update(cx, |v, cx| {
+            v.now_override = Some(base_ms);
+            v.recents.update(cx, |r, _| r.synced = Some(base_ms));
+        });
+
         draw(cx, &view);
         assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 1);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.dump()["sync"].as_str().map(str::to_string)),
+            Some("Synced just now".to_string())
+        );
 
-        // Simulate hovering across rows: listing must stay memoized.
+        // Simulate hovering across rows within the same minute: listing must stay memoized.
         for name in [Some("org-0/repo-000"), Some("org-1/repo-001"), None] {
             view.update(cx, |v, cx| {
                 v.hovered = name.map(str::to_string);
@@ -1068,6 +1099,18 @@ mod tests {
             );
         }
 
+        // Advancing into the next minute invalidates the memo and refreshes relative ages.
+        view.update(cx, |v, cx| {
+            v.now_override = Some(base_ms + 60_000.0);
+            cx.notify();
+        });
+        draw(cx, &view);
+        assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 2);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.dump()["sync"].as_str().map(str::to_string)),
+            Some("Synced 1m ago".to_string())
+        );
+
         // Changing the filter invalidates and recomputes once.
         cx.update(|window, cx| {
             let filter = view.read(cx).filter.clone();
@@ -1076,7 +1119,7 @@ mod tests {
             });
         });
         draw(cx, &view);
-        assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 2);
+        assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 3);
     }
 
     #[gpui::test]
