@@ -191,10 +191,17 @@ impl GoalView {
         cx.notify();
     }
 
-    fn apply(&mut self, field: &Field, value: String, cx: &mut Context<Self>) {
+    fn apply(
+        &mut self,
+        field: &Field,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = &mut self.form else {
             return;
         };
+        let mut rebuild = false;
         match field {
             Field::Condition => form.condition = value,
             Field::WorkPrompt => form.work_prompt = value,
@@ -204,10 +211,11 @@ impl GoalView {
             Field::Minutes => form.active_minutes = value,
             Field::PhaseDir(phase) => {
                 form.set_phase_dir(phase, &value);
-                // The cards' own directory fields now show a stale value; they rebuild.
+                // The cards' own directory fields now show a stale value; rebuild them immediately.
                 let owned: Vec<u32> = form.own_rows(phase).iter().map(|r| r.id).collect();
                 self.editors
                     .retain(|f, _| !matches!(f, Field::Command(id, CommandField::Dir) if owned.contains(id)));
+                rebuild = true;
             }
             Field::Command(id, f) => {
                 let home = form
@@ -218,8 +226,12 @@ impl GoalView {
                 form.set_command(*id, *f, &value);
                 if let (CommandField::Dir, Some(home)) = (f, home) {
                     self.editors.remove(&Field::PhaseDir(home));
+                    rebuild = true;
                 }
             }
+        }
+        if rebuild {
+            self.sync_editors(window, cx);
         }
         cx.notify();
     }
@@ -278,12 +290,13 @@ impl GoalView {
                     .placeholder(placeholder)
                     .default_value(value)
             });
-            let sub = cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::Change) {
-                    let value = state.read(cx).value().to_string();
-                    this.apply(&key, value, cx);
-                }
-            });
+            let sub =
+                cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, window, cx| {
+                    if matches!(e, InputEvent::Change) {
+                        let value = state.read(cx).value().to_string();
+                        this.apply(&key, value, window, cx);
+                    }
+                });
             (Editor::Area(state), sub)
         } else {
             let state = cx.new(|cx| {
@@ -291,12 +304,13 @@ impl GoalView {
                     .placeholder(placeholder)
                     .default_value(value)
             });
-            let sub = cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::Change) {
-                    let value = state.read(cx).value().to_string();
-                    this.apply(&key, value, cx);
-                }
-            });
+            let sub =
+                cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, window, cx| {
+                    if matches!(e, InputEvent::Change) {
+                        let value = state.read(cx).value().to_string();
+                        this.apply(&key, value, window, cx);
+                    }
+                });
             (Editor::Line(state), sub)
         };
         self.editors.insert(field, editor);
@@ -566,6 +580,184 @@ mod tests {
             view.read_with(vcx, |v, _| v.editor_creations),
             initial_creations,
             "rendering GoalView must not create any editors"
+        );
+    }
+
+    #[gpui::test]
+    fn editing_phase_dir_and_command_dir_rebuilds_linked_editors(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("hl-goal-dir-edit-{}", std::process::id()));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        let services = cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let bootstrap = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(
+                    BootstrapResult {
+                        config: ConfigSummary::Ready {
+                            path: "/tmp/config.json".into(),
+                            user: "tester".into(),
+                            backend_kind: "git".into(),
+                            configured: true,
+                        },
+                        projects: Vec::new(),
+                        binaries: Vec::new(),
+                        settings: AppSettings::default(),
+                        default_repos_root: "/tmp".into(),
+                    },
+                    cx,
+                );
+                q
+            });
+            let workstreams = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_all_workstreams().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let sessions = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let ptys = cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            let settings = cx.new(|cx| {
+                let mut s = Settings::new(bootstrap.clone(), connection.clone(), io.clone(), cx);
+                s.seed(AppSettings::default(), cx);
+                s
+            });
+            Services::new(
+                connection,
+                io,
+                bootstrap,
+                workstreams,
+                sessions,
+                ptys,
+                settings,
+            )
+        });
+
+        let spec = GoalSpec {
+            source: GoalSource::Plan,
+            source_ref: Some("thoughts/plan.md".into()),
+            source_phase: None,
+            condition: "Phase 1 passes".into(),
+            work_prompt: "Build it".into(),
+            checks: vec![GoalCheck::Command {
+                command: "cargo test".into(),
+                label: Some("Tests".into()),
+                cwd: None,
+                phases: vec!["phase-1".into()],
+                timeout_secs: 120,
+            }],
+            limits: GoalLimits {
+                max_iterations: 5,
+                max_cost_usd: Some(3.0),
+                max_tokens: None,
+                max_active_secs: 600,
+            },
+        };
+        let req = GoalRequest::Start(Box::new(StartRequest {
+            text: None,
+            source: GoalSource::Plan,
+            plan: Some("thoughts/plan.md".into()),
+            phases: vec!["phase-1".into()],
+            manual: None,
+            spec: Some(spec),
+            target: Target::NewSession {
+                stage: Stage::Implement,
+                attached: Vec::new(),
+            },
+            findings: Vec::new(),
+            with_validation: false,
+        }));
+        let place = TabPlace {
+            workstream: "ws-1".into(),
+            project: "/tmp/proj".into(),
+            tab: 1,
+            spec: req.tab(),
+        };
+        let (view, vcx) =
+            cx.add_window_view(|window, cx| GoalView::new(services.clone(), place, window, cx));
+
+        let cmd_id = view
+            .read_with(vcx, |v, _| v.form.as_ref().map(|f| f.rows[0].id))
+            .expect("command row id");
+        let phase_field = Field::PhaseDir("phase-1".into());
+        let cmd_dir_field = Field::Command(cmd_id, CommandField::Dir);
+
+        // Real entry point: type into PhaseDir's InputState -> triggers InputEvent::Change -> apply().
+        let phase_input = view.read_with(vcx, |v, _| match v.editors.get(&phase_field) {
+            Some((Editor::Line(s), _)) => s.clone(),
+            _ => panic!("expected PhaseDir line editor"),
+        });
+        vcx.update(|window, cx| {
+            phase_input.update(cx, |s, cx| s.insert("crates/app", window, cx));
+        });
+        vcx.run_until_parked();
+
+        let cmd_dir_val = view.read_with(vcx, |v, cx| match v.editors.get(&cmd_dir_field) {
+            Some((Editor::Line(s), _)) => Some(s.read(cx).value().to_string()),
+            _ => None,
+        });
+        assert_eq!(
+            cmd_dir_val.as_deref(),
+            Some("crates/app"),
+            "B3: editing PhaseDir must immediately rebuild the command Dir editor with the new value"
+        );
+
+        // Reverse direction: type into Command Dir's InputState -> PhaseDir editor must remain and update.
+        let cmd_dir_input = view.read_with(vcx, |v, _| match v.editors.get(&cmd_dir_field) {
+            Some((Editor::Line(s), _)) => s.clone(),
+            _ => panic!("expected Command Dir line editor"),
+        });
+        vcx.update(|window, cx| {
+            cmd_dir_input.update(cx, |s, cx| s.insert("prefix/", window, cx));
+        });
+        vcx.run_until_parked();
+
+        let phase_dir_val = view.read_with(vcx, |v, cx| match v.editors.get(&phase_field) {
+            Some((Editor::Line(s), _)) => Some(s.read(cx).value().to_string()),
+            _ => None,
+        });
+        assert_eq!(
+            phase_dir_val.as_deref(),
+            Some("prefix/crates/app"),
+            "B3: editing Command Dir must immediately rebuild the PhaseDir editor with the new value"
         );
     }
 }
