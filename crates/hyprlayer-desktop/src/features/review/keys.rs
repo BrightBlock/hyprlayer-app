@@ -8,7 +8,6 @@ use gpui::Context;
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_models::LogCursor;
 
-use crate::features::session::ready;
 use crate::features::session::rows;
 use crate::features::session::store::{self, Read};
 use crate::services::Services;
@@ -73,7 +72,7 @@ impl PlanKeys {
                     return;
                 }
                 this.reading.remove(&id);
-                let key = ready::referenced_plan(&items)
+                let key = rows::referenced_plan(&items)
                     .or_else(|| rows::newest_plan(&items).map(|p| p.key));
                 this.keys.insert(id, key);
                 cx.notify();

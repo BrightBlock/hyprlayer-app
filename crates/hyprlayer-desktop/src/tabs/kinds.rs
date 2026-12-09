@@ -122,6 +122,14 @@ pub fn request(place: &TabPlace, change: Change, cx: &mut App) {
     }
 }
 
+pub fn open_session(place: &TabPlace, session: &str, title: &str, cx: &mut App) {
+    request(
+        place,
+        Change::Open(TabSpec::keyed(crate::tabs::tree::SESSION, session, title)),
+        cx,
+    );
+}
+
 pub fn take_changes(cx: &mut App) -> Vec<(TabPlace, Change)> {
     std::mem::take(&mut cx.default_global::<Changes>().queued)
 }

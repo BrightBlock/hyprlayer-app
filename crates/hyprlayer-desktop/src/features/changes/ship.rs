@@ -30,9 +30,9 @@ use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use super::commit::{self, Started};
 use super::ChangesPanel;
 use crate::features::files::basename;
-use crate::features::review::{self, Goto};
 use crate::format::harness_label;
 use crate::keymap;
+use crate::seams::{request_open_review, ReviewGoto as Goto};
 
 /// What Ship offers a git workstream right now.
 #[derive(Clone, Debug, PartialEq)]
@@ -537,7 +537,7 @@ fn check_row(
                     .child(label)
                     .on_click(move |_, window, cx| {
                         window.close_dialog(cx);
-                        review::request_open_at(&workstream, goto.clone(), cx);
+                        request_open_review(&workstream, goto.clone(), cx);
                     }),
             )
         }))

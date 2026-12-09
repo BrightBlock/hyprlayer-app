@@ -45,13 +45,12 @@ use crate::features::goals::sheet::Unit;
 use crate::features::goals::{
     harness_label, permission_label, stage_permission, GoalRequest, Launch, StartRequest, Target,
 };
-use crate::features::review::lifecycle::LifecycleSteps;
 use crate::features::session::model::SessionModel;
-use crate::features::session::ready;
 use crate::features::session::rows::{self, Plan};
 use crate::features::session::transcript::Transcript;
 use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
 use crate::query::{fetch, Query};
+use crate::seams::{new_plan_lifecycle, PlanLifecycle};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::tree::DOC;
@@ -193,7 +192,7 @@ pub struct PlanView {
     checking: BTreeSet<String>,
     error: Option<UiError>,
     /// Validate, review and ship once an implement session builds this plan.
-    lifecycle: Entity<LifecycleSteps>,
+    lifecycle: Option<Box<dyn PlanLifecycle>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -373,12 +372,9 @@ impl PlanView {
             ),
             cx,
         );
-        let lifecycle = {
-            let (services, place) = (services.clone(), place.clone());
-            cx.new(|cx| LifecycleSteps::new(services, place, key, cx))
-        };
-        let subscriptions = vec![
-            cx.observe(&lifecycle, |_, _, cx| cx.notify()),
+        let lifecycle = new_plan_lifecycle(services.clone(), place.clone(), key, cx);
+        let weak_self = cx.weak_entity();
+        let mut subscriptions = vec![
             reparse,
             // Not from render: a panel off screen still follows its goal.
             cx.observe(&goals, |this, _, cx| {
@@ -389,6 +385,14 @@ impl PlanView {
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
             cx.observe(&services.sessions, |_, _, cx| cx.notify()),
         ];
+        if let Some(l) = &lifecycle {
+            subscriptions.push(l.observe(
+                std::rc::Rc::new(move |cx| {
+                    let _ = weak_self.update(cx, |_, cx| cx.notify());
+                }),
+                cx,
+            ));
+        }
         let mut view = Self {
             services,
             place,
@@ -423,7 +427,7 @@ impl PlanView {
             return None;
         };
         (model.upgrade()?.read(cx).entry())
-            .and_then(|e| ready::session_plan(&e.view.items, e.stage))
+            .and_then(|e| rows::session_plan(&e.view.items, e.stage))
             .filter(|plan| plan.key == rows::INLINE_PLAN_KEY)
     }
 
@@ -1227,11 +1231,9 @@ impl PlanView {
             return div().into_any_element();
         };
         // `PlanAside`'s lifecycle slot: its badge replaces Build/Done and its body sits above the phases.
-        let lifecycle = self.lifecycle.read(cx).mounted().then(|| {
-            let badge = self.lifecycle.read(cx).badge(tracked, cx);
-            let body = self
-                .lifecycle
-                .update(cx, |l, cx| l.render_body(tracked, cx));
+        let lifecycle = self.lifecycle.as_ref().filter(|l| l.mounted(cx)).map(|l| {
+            let badge = l.badge(tracked, cx);
+            let body = l.render_body(tracked, cx);
             (badge, body)
         });
         let (badge, badge_bg, detail) = match lifecycle.as_ref().and_then(|(b, _)| b.clone()) {
@@ -1897,10 +1899,10 @@ impl PlanView {
         let tracked = tracker::track(plan, self.signal(cx));
         let approve = self.approve_state(&tracked, cx);
         let outcomes = self.outcomes(cx);
-        let lifecycle = self.lifecycle.read(cx);
-        let mounted = tracked.mode == Mode::Tracking && lifecycle.mounted();
+        let mounted = tracked.mode == Mode::Tracking
+            && self.lifecycle.as_ref().is_some_and(|l| l.mounted(cx));
         let stage_badge = mounted
-            .then(|| lifecycle.badge(&tracked, cx))
+            .then(|| self.lifecycle.as_ref().and_then(|l| l.badge(&tracked, cx)))
             .flatten()
             .map(|b| b.label);
         let phases: Vec<Value> = tracked
@@ -1962,7 +1964,13 @@ impl PlanView {
             "progressLabel": progress_label(&tracked),
             "phaseLine": phase_line(&tracked),
             "badge": (tracked.mode == Mode::Tracking).then_some(stage_badge.unwrap_or(if tracked.all_done { "Done" } else { "Build" })),
-            "lifecycle": if mounted { lifecycle.dump(&tracked, cx) } else { Value::Null },
+            "lifecycle": if mounted {
+                self.lifecycle
+                    .as_ref()
+                    .map_or(Value::Null, |l| l.dump(&tracked, cx))
+            } else {
+                Value::Null
+            },
             "openManual": tracked.open_manual.iter().map(|o| o.key.clone()).collect::<Vec<_>>(),
             "approve": match approve {
                 Approval::Hidden => Value::Null,

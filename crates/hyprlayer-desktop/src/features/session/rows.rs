@@ -9,6 +9,7 @@ use hyprlayer_client::session::transcript::{
     Attachment, ItemKind, PermissionDecision, ToolResult, TranscriptItem,
 };
 use hyprlayer_core::models::session::ExitOutcome;
+use hyprlayer_core::Stage;
 use regex::Regex;
 use serde::Serialize;
 
@@ -1339,6 +1340,104 @@ pub fn mounted_tool_use_ids(rows: &[Row]) -> HashSet<String> {
     let mut out = HashSet::new();
     walk(rows, &mut out);
     out
+}
+
+/// `planKeyForSession` for an implement session: the plan its prompt names, else the newest it
+/// presented or wrote.
+pub fn session_plan(items: &[TranscriptItem], stage: Stage) -> Option<Plan> {
+    let newest = newest_plan(items);
+    let referenced = referenced_plan(items);
+    // `planKeyForSession`: an implement session keeps the plan it was handed; every other stage
+    // follows its own newest, so a plan written after one was handed over wins.
+    let key = match stage {
+        Stage::Implement => referenced.or_else(|| newest.as_ref().map(|p| p.key.clone())),
+        _ => newest.as_ref().map(|p| p.key.clone()).or(referenced),
+    }?;
+    Some(match newest {
+        Some(plan) if plan.key == key => plan,
+        _ => Plan {
+            tool_use_id: String::new(),
+            title: tools::doc_title(&key),
+            key,
+            superseded: false,
+            text: None,
+        },
+    })
+}
+
+/// `referencedPlan`: an attached plan, one in the prompt's documents, or `/implement_plan`'s argument.
+pub(crate) fn referenced_plan(items: &[TranscriptItem]) -> Option<String> {
+    static IMPLEMENT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^/implement_plan\s+(\S+\.md)").expect("a valid pattern"));
+    let (text, attachments) = items.iter().find_map(|it| match &it.kind {
+        ItemKind::User {
+            text, attachments, ..
+        } => Some((text, attachments)),
+        _ => None,
+    })?;
+    if let Some(a) = attachments.iter().find(|a| tools::is_plan_path(&a.path)) {
+        return Some(a.path.clone());
+    }
+    let docs = text.split("\n\nRelevant documents:\n").nth(1).unwrap_or("");
+    let listed = docs.lines().find_map(|line| {
+        let path = line.strip_prefix("- ").unwrap_or(line).trim();
+        tools::is_plan_path(path).then(|| path.to_string())
+    });
+    listed.or_else(|| {
+        IMPLEMENT
+            .captures(text)
+            .map(|c| c[1].to_string())
+            .filter(|p| tools::is_plan_path(p))
+    })
+}
+
+const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+fn edits_worktree(item: &TranscriptItem, root: &str) -> bool {
+    let ItemKind::Tool { name, input, .. } = &item.kind else {
+        return false;
+    };
+    if !EDIT_TOOLS.contains(&name.as_str()) {
+        return false;
+    }
+    let Some(path) = tools::file_path(name, input).map(|p| p.replace('\\', "/")) else {
+        return false;
+    };
+    let bytes = path.as_bytes();
+    let absolute = path.starts_with('/')
+        || (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/");
+    let rel = match absolute {
+        false => Some(path.as_str()),
+        true => path.strip_prefix(root).and_then(|p| p.strip_prefix('/')),
+    };
+    rel.is_some_and(|r| r != "thoughts" && !r.starts_with("thoughts/"))
+}
+
+/// `reviewAnchor`: the user item the card sits before, the one opening the turn after the last
+/// finished turn that edited the worktree; `None` puts it last.
+pub fn anchor<'a>(items: &'a [TranscriptItem], busy: bool, worktree: &str) -> Option<&'a str> {
+    let normalized = worktree.replace('\\', "/");
+    let root = normalized.trim_end_matches('/');
+    let mut starts = Vec::new();
+    let mut edited: Vec<bool> = Vec::new();
+    for item in items {
+        if matches!(item.kind, ItemKind::User { .. }) {
+            starts.push(item.id.as_str());
+            edited.push(false);
+        } else if let Some(last) = edited.last_mut().filter(|e| !**e) {
+            *last = edits_worktree(item, root);
+        }
+    }
+    let finished = if busy {
+        starts.len().checked_sub(1)?
+    } else {
+        starts.len()
+    };
+    match (0..finished).rev().find(|&i| edited[i]) {
+        // Nothing seen edited: a running turn still opens below the card.
+        None => (busy && finished >= 1).then(|| starts[finished]),
+        Some(last) => starts.get(last + 1).copied(),
+    }
 }
 
 #[cfg(test)]

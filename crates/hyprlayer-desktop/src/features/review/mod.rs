@@ -14,6 +14,7 @@ pub mod keys;
 pub mod lifecycle;
 mod model;
 pub mod reads;
+pub(crate) mod ready;
 pub mod report;
 pub mod seams;
 mod slots;
@@ -120,6 +121,33 @@ pub fn register(cx: &mut App) {
         }),
         cx,
     );
+    crate::seams::register_open_review_tab(Rc::new(open), cx);
+    crate::seams::register_request_open_review(Rc::new(request_open_at), cx);
+    crate::seams::register_plan_lifecycle(
+        Rc::new(|services, place, key, cx| {
+            Box::new(cx.new(|cx| lifecycle::LifecycleSteps::new(services, place, key, cx)))
+        }),
+        cx,
+    );
+    crate::features::session::cards::register_ready(
+        Rc::new(|model, workstream, connection, io, cx| {
+            Box::new(cx.new(|cx| ready::Ready::new(model, workstream, connection, io, cx)))
+        }),
+        cx,
+    );
+    crate::features::session::cards::register_goal_card(
+        Rc::new(|row, on_event, window, cx| {
+            let review = cx.try_global::<Review>()?.clone();
+            let card = cx.new(|cx| handoff::GoalCard::new(review, row, cx));
+            let handle = window.window_handle();
+            let sub = cx.subscribe(&card, move |_, event, cx| {
+                let event = event.clone();
+                let _ = handle.update(cx, |_, window, cx| on_event(&event, window, cx));
+            });
+            Some((Box::new(card), sub))
+        }),
+        cx,
+    );
 }
 
 /// Whether `workstream` shows its review; a folder workstream has none.
@@ -182,14 +210,7 @@ pub fn workspace(
     nav.review.clone().map(Into::into)
 }
 
-/// Where another surface sends the review: `openReview`'s file and line, and
-/// `requestSubmitPopover`.
-#[derive(Clone, Debug, Default)]
-pub struct Goto {
-    pub file: Option<String>,
-    pub line: Option<u32>,
-    pub submit: bool,
-}
+pub use crate::seams::ReviewGoto as Goto;
 
 /// Each workstream's Group by for the app's run, as `reviewStore` keeps it.
 #[derive(Default)]

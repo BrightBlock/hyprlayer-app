@@ -574,7 +574,7 @@ impl GoalAside {
             tracked(
                 "goal-check-open-validate",
                 action("goal-check-open-validate".into(), "Open").on_click(move |_, _, cx| {
-                    crate::features::review::flow::open_session(&place, &session, "Validate", cx)
+                    crate::tabs::kinds::open_session(&place, &session, "Validate", cx)
                 }),
             )
         });

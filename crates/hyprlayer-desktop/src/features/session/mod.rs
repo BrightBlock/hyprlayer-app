@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod background;
+pub mod cards;
 pub mod complete;
 pub mod composer;
 pub mod drafts;
@@ -14,7 +15,6 @@ pub mod live;
 pub mod model;
 mod place;
 pub mod question;
-pub mod ready;
 pub mod rows;
 mod saved;
 pub mod store;
