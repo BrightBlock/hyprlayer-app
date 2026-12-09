@@ -78,6 +78,48 @@ const TOAST_LAYER: usize = 40;
 
 pub use drawer::Drawer;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddProjectMode {
+    Clone,
+    Disk,
+    Create,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BoardColumn {
+    Planning,
+    Implementing,
+    Waiting,
+    Review,
+    Merged,
+}
+
+/// `pipelineColumnOf`: a live question, then the PR, then the stage; a closed PR didn't ship.
+pub fn column_of(view: &WorkstreamView, waiting: bool) -> BoardColumn {
+    if waiting {
+        return BoardColumn::Waiting;
+    }
+    match view.item.observed_pr.map(|p| p.state) {
+        Some(hyprlayer_core::pr::PrState::Merged) => return BoardColumn::Merged,
+        Some(hyprlayer_core::pr::PrState::Closed) => return BoardColumn::Implementing,
+        Some(hyprlayer_core::pr::PrState::Open) => return BoardColumn::Review,
+        None if view.item.pr_number.is_some() => return BoardColumn::Review,
+        None => {}
+    }
+    match view.item.stage {
+        hyprlayer_models::Stage::Implement => BoardColumn::Implementing,
+        hyprlayer_models::Stage::Validate
+        | hyprlayer_models::Stage::Commit
+        | hyprlayer_models::Stage::Ship
+        | hyprlayer_models::Stage::Revise => BoardColumn::Review,
+        // Untracked files don't count: a worktree's .envrc and thoughts/ would mark every one as started.
+        hyprlayer_models::Stage::General if view.git.dirty > 0 || view.git.base.ahead > 0 => {
+            BoardColumn::Implementing
+        }
+        _ => BoardColumn::Planning,
+    }
+}
+
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]

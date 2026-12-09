@@ -5,7 +5,7 @@
 mod diagnostics;
 mod disk_access;
 mod notices;
-pub mod notifications;
+pub use crate::notifications;
 mod quit;
 
 use gpui::{

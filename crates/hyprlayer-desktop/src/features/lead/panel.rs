@@ -18,7 +18,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::dock::LeadDockView;
 use super::meters::{host_meters, host_rows};
-use crate::features::board::{column_of, Column};
+use crate::navigation::{column_of, BoardColumn as Column};
 
 const STEPS: [&str; 4] = ["plan", "build", "validate", "merged"];
 

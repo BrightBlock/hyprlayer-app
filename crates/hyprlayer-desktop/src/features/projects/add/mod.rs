@@ -66,12 +66,7 @@ const TEMPLATES: [(GitignoreTemplate, &str); 4] = [
     (GitignoreTemplate::Go, "Go"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Clone,
-    Disk,
-    Create,
-}
+pub use crate::navigation::AddProjectMode as Mode;
 
 impl Mode {
     const ALL: [Self; 3] = [Self::Clone, Self::Disk, Self::Create];

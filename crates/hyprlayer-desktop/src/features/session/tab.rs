@@ -40,7 +40,6 @@ use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
 use crate::features::settings::HarnessTab;
 use crate::features::statusbar::controls::Picks;
-use crate::features::system::notifications;
 use crate::features::terminal::TERMINAL;
 use crate::io::Io;
 use crate::keymap::{
@@ -50,6 +49,7 @@ use crate::keymap::{
 };
 use crate::navigation::toast::{Toast, Tone};
 use crate::navigation::{Navigation, Route};
+use crate::notifications;
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
 use crate::tabs::tree::TabSpec;

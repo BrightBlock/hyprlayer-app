@@ -45,7 +45,6 @@ use crate::features::goals::sheet::Unit;
 use crate::features::goals::{
     harness_label, permission_label, stage_permission, GoalRequest, Launch, StartRequest, Target,
 };
-use crate::features::library::DOC;
 use crate::features::review::lifecycle::LifecycleSteps;
 use crate::features::session::model::SessionModel;
 use crate::features::session::ready;
@@ -55,6 +54,7 @@ use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
+use crate::tabs::tree::DOC;
 use crate::tabs::tree::{TabSpec, SESSION};
 
 /// The last few plan docs read, newest first: a rebuilt panel starts from its copy, as

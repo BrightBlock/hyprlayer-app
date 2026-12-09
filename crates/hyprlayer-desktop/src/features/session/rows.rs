@@ -994,16 +994,7 @@ pub fn is_auth_exit(stderr: &str) -> bool {
     AUTH.is_match(stderr)
 }
 
-pub fn format_tokens(n: u32) -> String {
-    let n = f64::from(n);
-    if n >= 1_000_000.0 {
-        format!("{:.1}M", n / 1_000_000.0)
-    } else if n >= 1_000.0 {
-        format!("{:.1}k", n / 1_000.0)
-    } else {
-        format!("{n}")
-    }
-}
+pub use crate::format::format_tokens;
 
 fn string_field(input: &str, key: &str) -> Option<String> {
     match tools::parse_input(input)?.get(key)? {

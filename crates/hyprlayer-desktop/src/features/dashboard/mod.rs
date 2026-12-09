@@ -77,7 +77,7 @@ const SCRIM: [(f32, f32); 8] = [
     (1.0, 1.0),
 ];
 
-pub use crate::features::projects::add::Mode;
+pub use crate::navigation::AddProjectMode as Mode;
 
 pub fn add_project(
     nav: &mut Navigation,

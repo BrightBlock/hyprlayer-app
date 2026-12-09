@@ -21,10 +21,10 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use crate::features::library::DOC;
 use crate::keymap;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::TabSpec;
+use crate::tabs::tree::DOC;
 
 const PER_GROUP: usize = 8;
 const DEBOUNCE: Duration = Duration::from_millis(120);

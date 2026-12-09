@@ -31,7 +31,7 @@ use super::commit::{self, Started};
 use super::ChangesPanel;
 use crate::features::files::basename;
 use crate::features::review::{self, Goto};
-use crate::features::session::transcript::harness_label;
+use crate::format::harness_label;
 use crate::keymap;
 
 /// What Ship offers a git workstream right now.

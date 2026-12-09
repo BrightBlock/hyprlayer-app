@@ -1142,8 +1142,8 @@ impl SessionControls {
         let (fill, ..) = meter_colors(percent, t);
         let tokens_label = format!(
             "{} / {}",
-            crate::features::session::rows::format_tokens(usage.tokens),
-            crate::features::session::rows::format_tokens(usage.window)
+            crate::format::format_tokens(usage.tokens),
+            crate::format::format_tokens(usage.window)
         );
         let trigger = tracked(
             "status:ctx",

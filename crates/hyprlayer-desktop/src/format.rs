@@ -1,8 +1,11 @@
 //! Shared display formatting.
 
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local, Locale, TimeZone, Utc};
+use hyprlayer_models::Harness;
+use regex::Regex;
 
 /// `Date.now()`.
 pub fn now_ms() -> f64 {
@@ -142,6 +145,50 @@ fn parse_locale(tag: &str) -> Option<Locale> {
         .rfind(|part| part.len() == 2)
         .map_or_else(|| language.to_ascii_uppercase(), str::to_ascii_uppercase);
     Locale::try_from(format!("{language}_{region}").as_str()).ok()
+}
+
+/// `formatTokens`: compact token count (`1.2k`, `3.4M`).
+pub fn format_tokens(n: u32) -> String {
+    let n = f64::from(n);
+    if n >= 1_000_000.0 {
+        format!("{:.1}M", n / 1_000_000.0)
+    } else if n >= 1_000.0 {
+        format!("{:.1}k", n / 1_000.0)
+    } else {
+        format!("{n}")
+    }
+}
+
+/// Human-readable title derived from a thoughts doc path (`YYYY-MM-DD-foo-bar.md` -> `foo bar`).
+pub fn doc_title(path: &str) -> String {
+    static DATE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}[-_]?").expect("a valid pattern"));
+    static SEPARATORS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[-_]+").expect("a valid pattern"));
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let stem = file
+        .strip_suffix(".md")
+        .or_else(|| file.strip_suffix(".MD"))
+        .unwrap_or(file);
+    let title = SEPARATORS
+        .replace_all(&DATE.replace(stem, ""), " ")
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        file.into()
+    } else {
+        title
+    }
+}
+
+/// Display name for a harness in session/review/ship copy.
+pub fn harness_label(harness: Option<Harness>) -> &'static str {
+    match harness {
+        Some(Harness::Codex) => "Codex",
+        Some(Harness::Opencode) => "OpenCode",
+        Some(Harness::Claude) => "Claude Code",
+        None => "The agent",
+    }
 }
 
 #[cfg(test)]

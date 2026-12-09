@@ -64,14 +64,14 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::files::diff::{At, DiffKey};
 use crate::features::files::{basename, renamed_label, rpc, short_sha, FILE};
-use crate::features::library::DOC;
 use crate::features::plan;
 use crate::features::session::live;
 use crate::features::session::tab::SessionTab;
-use crate::features::session::tools::doc_title;
-use crate::features::session::transcript::{harness_label, Transcript};
+use crate::features::session::transcript::Transcript;
 use crate::features::session::{ready, rows};
 use crate::features::terminal::{launch_in_cli, ActionAgent};
+use crate::format::doc_title;
+use crate::format::harness_label;
 use crate::list::changed_span;
 use crate::navigation::drawer::css;
 use crate::navigation::{Drawer, Navigation, Services};
@@ -79,6 +79,7 @@ use crate::query::{fetch, Fetch, Query};
 use crate::settings_store::Settings;
 use crate::state::{AsideView, AsideWidth};
 use crate::tabs::tree::TabSpec;
+use crate::tabs::tree::DOC;
 
 /// `list_workstream_commits` stops here.
 const LISTED_COMMITS: usize = 200;

@@ -19,6 +19,7 @@ pub mod keymap;
 pub mod list;
 pub mod logging;
 pub mod navigation;
+pub mod notifications;
 pub mod notify;
 pub mod omarchy;
 #[cfg(feature = "perf-probe")]

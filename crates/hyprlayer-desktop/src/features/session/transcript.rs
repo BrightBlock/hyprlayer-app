@@ -227,14 +227,7 @@ struct PlanFacts {
     mtime: Option<f64>,
 }
 
-pub fn harness_label(harness: Option<Harness>) -> &'static str {
-    match harness {
-        Some(Harness::Codex) => "Codex",
-        Some(Harness::Opencode) => "OpenCode",
-        Some(Harness::Claude) => "Claude Code",
-        None => "The agent",
-    }
-}
+pub use crate::format::harness_label;
 
 impl Transcript {
     pub fn new(
