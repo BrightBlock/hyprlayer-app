@@ -23,8 +23,8 @@ use serde_json::{json, Value};
 use super::ui::{self, click, Committed, Field};
 use super::{Ctx, Tab};
 use crate::features::hosts::Hosts;
-use crate::features::projects::browse;
 use crate::query::{fetch, Query};
+use crate::seams::{self, FolderPick};
 
 const DEFAULT: &str = "Default";
 const NOT_FULL_PATH: &str = "Use a full path, like /home/you/worktrees or ~/worktrees.";
@@ -309,7 +309,7 @@ impl Storage {
         let start = chosen(&self.field(location).read(cx).text(cx))
             .or_else(|| self.default_root(location, cx));
         let this = self.this.clone();
-        let picked: browse::Pick = Rc::new(move |path, window, cx| {
+        let picked: FolderPick = Rc::new(move |path, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 this.field(location).update(cx, |f, cx| {
                     f.input
@@ -318,7 +318,7 @@ impl Storage {
                 this.commit(location, &path, window, cx);
             });
         });
-        browse::open(location.title(), start, nav, picked, window, cx);
+        seams::browse_folder(location.title(), start, nav, picked, window, cx);
     }
 
     fn location_row(&self, location: Location, cx: &App) -> impl IntoElement {

@@ -27,9 +27,9 @@ use super::model::{
 use super::parts::{chord_hint, icon_button, mac};
 use super::preview::Preview;
 use crate::connection::Notice;
-use crate::features::workshop::toast::Toast;
-use crate::features::workshop::WorkshopRequest;
 use crate::services::Services;
+use crate::workshop_state::toast::Toast;
+use crate::workshop_state::WorkshopRequest;
 use hyprlayer_ui::button::Btn;
 use hyprlayer_ui::field::text_input;
 use hyprlayer_ui::list_frame::frame;

@@ -45,9 +45,9 @@ use crate::connection::Connection;
 use crate::features::hosts::domain::server_rows;
 use crate::features::hosts::Hosts;
 use crate::features::hosts::ServersPage;
-use crate::features::workshop::Section as WorkshopSection;
 use crate::io::Io;
 use crate::navigation::Navigation;
+use crate::workshop_state::Section as WorkshopSection;
 use store::Settings;
 use ui::Menus;
 
@@ -221,6 +221,12 @@ pub struct Ctx {
 /// A section's page and its slice of the drive bridge's `state`.
 pub trait Tab: Render {
     fn dump(&self, cx: &App) -> Value;
+}
+
+impl Tab for ServersPage {
+    fn dump(&self, cx: &App) -> Value {
+        ServersPage::dump(self, cx)
+    }
 }
 
 #[derive(Clone)]

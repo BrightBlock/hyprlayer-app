@@ -621,6 +621,10 @@ impl Navigation {
         crate::features::files::register(cx);
         crate::features::library::register(cx);
         crate::features::review::register(cx);
+        crate::seams::register_browse_folder(
+            std::rc::Rc::new(crate::features::projects::browse::open),
+            cx,
+        );
         let mut clicks = crate::notify::clicks();
         cx.spawn(async move |this, cx| loop {
             let workstream_id = match clicks.recv().await {

@@ -553,12 +553,6 @@ impl ServersPage {
     }
 }
 
-impl crate::features::settings::Tab for ServersPage {
-    fn dump(&self, cx: &App) -> Value {
-        ServersPage::dump(self, cx)
-    }
-}
-
 impl Render for ServersPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(key) = self.pending_edit.take() {
