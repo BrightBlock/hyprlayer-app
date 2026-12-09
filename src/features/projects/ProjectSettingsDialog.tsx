@@ -199,7 +199,7 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
   const detail = useProjectDetail(projectPath);
   const health = useBackendHealth(projectPath);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [selected, setSelected] = useState<Section>("storage");
+  const [selected, setSelected] = useState<Section>("scripts");
 
   const heading = detail.data
     ? `Project settings: ${detail.data.project.mappedName}`
@@ -207,7 +207,7 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
   const gitBacked = isGitProject(detail.data?.project);
 
   const nav: NavItem[] = [
-    { id: "storage", label: "Storage" },
+    { id: "scripts", label: "Scripts" },
     ...(gitBacked
       ? ([
           { id: "lead", label: "Lead Engineer" },
@@ -215,8 +215,8 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
           { id: "branches", label: "Branch types" },
         ] as const)
       : []),
-    { id: "scripts", label: "Scripts" },
     { id: "health", label: "Backend health" },
+    { id: "storage", label: "Storage" },
   ];
   const current = nav.some((n) => n.id === selected) ? selected : nav[0].id;
 
@@ -234,7 +234,7 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
       padded={false}
       scroll={false}
       size="4xl"
-      className="h-[85vh]"
+      className="h-[45rem]"
       title={
         <>
           {heading}

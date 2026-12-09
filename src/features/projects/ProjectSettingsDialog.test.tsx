@@ -50,17 +50,27 @@ const nav = () => screen.getByRole("navigation", { name: "Sections" });
 const entry = (name: string) => screen.getByRole("button", { name });
 
 describe("Project settings section list", () => {
-  it("opens on Storage and shows only the section picked from the list", () => {
+  it("lists Scripts first and Storage last, and opens on Scripts", () => {
     render(<ProjectSettingsDialog projectPath="/repo" onClose={() => {}} />);
-    expect(nav()).toBeTruthy();
-    expect(entry("Storage").getAttribute("aria-current")).toBe("page");
-    expect(screen.queryByText("Scripts body")).toBeNull();
-
-    fireEvent.click(entry("Scripts"));
-    expect(screen.getByText("Scripts body")).toBeTruthy();
-    expect(screen.queryByText("Lead body")).toBeNull();
+    const labels = Array.from(nav().querySelectorAll("button")).map((b) => b.textContent);
+    expect(labels).toEqual([
+      "Scripts",
+      "Lead Engineer",
+      "Worktree files",
+      "Branch types",
+      "Backend health",
+      "Storage",
+    ]);
     expect(entry("Scripts").getAttribute("aria-current")).toBe("page");
-    expect(entry("Storage").getAttribute("aria-current")).toBeNull();
+    expect(screen.getByText("Scripts body")).toBeTruthy();
+  });
+
+  it("shows only the section picked from the list", () => {
+    render(<ProjectSettingsDialog projectPath="/repo" onClose={() => {}} />);
+    fireEvent.click(entry("Storage"));
+    expect(screen.queryByText("Scripts body")).toBeNull();
+    expect(entry("Storage").getAttribute("aria-current")).toBe("page");
+    expect(entry("Scripts").getAttribute("aria-current")).toBeNull();
 
     fireEvent.click(entry("Lead Engineer"));
     expect(screen.getByText("Lead body")).toBeTruthy();

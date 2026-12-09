@@ -848,7 +848,10 @@ impl Navigation {
             let flush = settings.downgrade();
             let content = settings.clone();
             // `Dialog seams`: the header and body draw their own padding and rule.
+            // One height for every section, so switching never resizes it; the dialog's own max_h
+            // keeps it inside a short window, and the section body scrolls.
             sized(dialog, Size::X4, window)
+                .h(zpx(720.0))
                 .centered()
                 .close_button(false)
                 .p_0()

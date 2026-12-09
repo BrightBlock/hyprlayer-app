@@ -54,12 +54,12 @@ fn fill(shell: &mut Shell, id: &str, text: &str) -> bool {
 
 /// The section list's entries, each with the section the body shows for it.
 const PAGES: [(&str, &str); 6] = [
-    ("storage", "psettings-storage"),
+    ("scripts", "psettings-scripts"),
     ("lead", "psettings-lead"),
     ("files", "psettings-files"),
     ("branches", "psettings-branch-types"),
-    ("scripts", "psettings-scripts"),
     ("health", "psettings-health"),
+    ("storage", "psettings-storage"),
 ];
 
 fn page_section(page: &str) -> &'static str {
@@ -87,6 +87,19 @@ fn painted_sections(d: &Value) -> Vec<&'static str> {
         .filter(|(_, section)| painted(d, section))
         .map(|(id, _)| *id)
         .collect()
+}
+
+/// The section list's painted entries, top to bottom.
+fn nav_order(shell: &mut Shell) -> Vec<&'static str> {
+    let mut placed: Vec<(f32, &'static str)> = PAGES
+        .iter()
+        .filter_map(|(id, _)| {
+            let top = shell.bounds_of(&format!("psettings-nav:{id}"))?.origin.y;
+            Some((f32::from(top), *id))
+        })
+        .collect();
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    placed.into_iter().map(|(_, id)| id).collect()
 }
 
 fn open(shell: &mut Shell, path: &str) {
@@ -197,18 +210,18 @@ fn gpui_project_settings() {
     open(&mut shell, &project);
     let sections = ["detail", "files", "types", "scripts", "health"];
     let (loaded, d) = shell.wait(SETTLE, |d| sections.iter().all(|s| ready(d, s)));
+    let order = nav_order(&mut shell);
     j.guard(
-        "every section loads under the project's name, and the body opens on Storage alone",
+        "every section loads under the project's name, the list runs Scripts to Storage, and the body opens on Scripts alone",
         loaded
             && ps(&d)["title"] == json!("Project settings: demo")
             && ps(&d)["subtitle"] == json!(project)
             && ps(&d)["detail"]["gitBacked"] == json!(true)
-            && ps(&d)["section"] == json!("storage")
-            && painted_sections(&d) == ["storage"]
-            && PAGES
-                .iter()
-                .all(|(id, _)| painted(&d, &format!("psettings-nav:{id}"))),
+            && ps(&d)["section"] == json!("scripts")
+            && painted_sections(&d) == ["scripts"]
+            && order == PAGES.map(|(id, _)| id),
         json!({
+            "order": order,
             "section": ps(&d)["section"],
             "painted": painted_sections(&d),
             "title": ps(&d)["title"],
@@ -681,16 +694,21 @@ fn gpui_project_settings() {
         .map(|(id, _)| *id)
         .filter(|id| painted(&d, &format!("psettings-nav:{id}")))
         .collect();
-    let scripts_shown = show(&mut shell, "scripts");
+    let order = nav_order(&mut shell);
+    let opened_on_scripts = ps(&d)["section"] == json!("scripts");
+    let storage_shown = show(&mut shell, "storage");
+    let note = painted(&shell.dump(), "psettings-folder-note");
     j.guard(
         "no Lead, worktree files or branch types in the list, the local folder badge and the not-a-repository note",
         folder
             && ps(&d)["detail"]["gitBacked"] == json!(false)
             && ps(&d)["files"].is_null()
             && ps(&d)["types"].is_null()
-            && listed == ["storage", "scripts", "health"]
-            && painted(&d, "psettings-folder-note")
-            && scripts_shown
+            && listed == ["scripts", "health", "storage"]
+            && order == ["scripts", "health", "storage"]
+            && opened_on_scripts
+            && storage_shown
+            && note
             && ps(&d)["detail"]["storage"] == json!("local folder"),
         json!({
             "listed": listed,

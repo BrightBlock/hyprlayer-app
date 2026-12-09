@@ -172,12 +172,12 @@ fn pill(label: &str, glyph: Option<Key>, tone: Tone, cx: &App) -> Div {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Page {
     #[default]
-    Storage,
+    Scripts,
     Lead,
     Files,
     Branches,
-    Scripts,
     Health,
+    Storage,
 }
 
 impl Page {
@@ -206,10 +206,10 @@ impl Page {
 
 pub(super) fn pages(git: bool) -> Vec<Page> {
     let git_only = [Page::Lead, Page::Files, Page::Branches];
-    [Page::Storage]
+    [Page::Scripts]
         .into_iter()
         .chain(git_only.into_iter().filter(|_| git))
-        .chain([Page::Scripts, Page::Health])
+        .chain([Page::Health, Page::Storage])
         .collect()
 }
 
