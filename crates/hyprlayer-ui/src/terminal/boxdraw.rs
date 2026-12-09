@@ -14,17 +14,30 @@ const LINES: &str =
 0333 3011 1033 3033 3301 1103 3303 3310 1130 3330 3311 1133 3333 ---- ---- ---- \
 ---- ---- ---- ---- 1000 0010 0100 0001 2000 0020 0200 0002 1200 0012 2100 0021";
 
+const WEIGHTS: [Option<[u8; 4]>; 128] = parse_weights(LINES.as_bytes());
+
+const fn parse_weights(bytes: &[u8]) -> [Option<[u8; 4]>; 128] {
+    assert!(bytes.len() == 128 * 5 - 1);
+    let mut table = [None; 128];
+    let mut i = 0;
+    while i < 128 {
+        let at = i * 5;
+        if bytes[at] != b'-' {
+            table[i] = Some([
+                bytes[at] - b'0',
+                bytes[at + 1] - b'0',
+                bytes[at + 2] - b'0',
+                bytes[at + 3] - b'0',
+            ]);
+        }
+        i += 1;
+    }
+    table
+}
+
 fn weights(c: char) -> Option<[u8; 4]> {
     let i = (c as u32).checked_sub(0x2500)? as usize;
-    let code = LINES.split_whitespace().nth(i)?.as_bytes();
-    (code[0] != b'-').then(|| {
-        [
-            code[0] - b'0',
-            code[1] - b'0',
-            code[2] - b'0',
-            code[3] - b'0',
-        ]
-    })
+    *WEIGHTS.get(i)?
 }
 
 fn single(text: &str) -> Option<char> {
@@ -180,5 +193,26 @@ fn block(code: u32, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weights_table_matches_lines_spec_for_all_box_drawing_codepoints() {
+        let tokens: Vec<&str> = LINES.split_whitespace().collect();
+        assert_eq!(tokens.len(), 128);
+        for (i, token) in tokens.iter().enumerate() {
+            let c = char::from_u32(0x2500 + i as u32).unwrap();
+            let b = token.as_bytes();
+            let expected =
+                (b[0] != b'-').then(|| [b[0] - b'0', b[1] - b'0', b[2] - b'0', b[3] - b'0']);
+            assert_eq!(weights(c), expected, "mismatch at U+{:04X}", c as u32);
+        }
+        assert_eq!(weights('a'), None);
+        assert_eq!(weights('\u{24ff}'), None);
+        assert_eq!(weights('\u{2580}'), None);
     }
 }

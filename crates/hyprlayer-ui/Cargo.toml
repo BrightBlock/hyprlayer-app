@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Enables PaintLog capture in release builds for drive-bridge live checks.
+drive-bridge = []
+
 [dependencies]
 # Pinned together: gpui-component 0.11.0 is built against exactly gpui-pre 0.3.14 (ADR-0013).
 gpui = { package = "gpui-pre", version = "=0.3.14" }
