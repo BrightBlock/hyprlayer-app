@@ -32,7 +32,7 @@ hyprlayer-ui = { path = "../hyprlayer-ui", optional = true }
 
 [features]
 # The GPUI tier. Off by default so the server's release gate never builds GPUI.
-gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_apple", "dep:gpui_platform", "dep:hyprlayer-client", "dep:hyprlayer-desktop", "hyprlayer-desktop/test-support", "dep:hyprlayer-ui"]
+gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_apple", "dep:gpui_platform", "dep:hyprlayer-client", "dep:hyprlayer-desktop", "hyprlayer-desktop/test-support", "dep:hyprlayer-ui", "hyprlayer-ui/drive-bridge"]
 
 [dev-dependencies]
 ghostty-vt.workspace = true

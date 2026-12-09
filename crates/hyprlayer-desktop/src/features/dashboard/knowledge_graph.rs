@@ -760,12 +760,14 @@ impl Frame {
                     )
                 });
                 let reach = g.len((node.radius + 5.0).max(8.0) * scale);
-                track::record(
-                    SharedString::from(format!("graph:node:{}", node.id)),
-                    Bounds::centered_at(centre, size(reach * 2.0, reach * 2.0)),
-                    window,
-                    cx,
-                );
+                if track::ENABLED {
+                    track::record(
+                        SharedString::from(format!("graph:node:{}", node.id)),
+                        Bounds::centered_at(centre, size(reach * 2.0, reach * 2.0)),
+                        window,
+                        cx,
+                    );
+                }
                 Target {
                     node: i,
                     centre,

@@ -24,7 +24,7 @@ drive-bridge = ["hyprlayer-ui/drive-bridge"]
 perf-probe = ["drive-bridge"]
 # Lets an E2E test hold Stop's escalation check (`HOLD_STOP_CHECKS`) and the OSC 52 gesture window
 # (`HOLD_USER_GESTURE`).
-test-support = []
+test-support = ["hyprlayer-ui/drive-bridge"]
 # The drive bridge's `capture {render: true}`: the scene drawn offscreen, for captures while the screen is locked.
 render-capture = ["gpui/test-support", "gpui_platform/test-support"]
 
@@ -59,6 +59,7 @@ uuid = { version = "1.23.3", features = ["v4"] }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+hyprlayer-ui = { workspace = true, features = ["drive-bridge"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

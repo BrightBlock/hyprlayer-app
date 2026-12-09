@@ -24,7 +24,7 @@ use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tip, tracked};
+use hyprlayer_ui::track::{anchor, danger_menu_item, menu_item, sized_menu, tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::dashboard::{self, fleet::Activity};
@@ -452,21 +452,25 @@ impl Navigation {
             )
             .child(tracked(
                 "projects-add",
-                div()
-                    .id("projects-add")
-                    .relative()
-                    .size(zpx(24.0))
-                    .rounded(zpx(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(t.ink_dim)
-                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.add_project(Mode::Clone, None, window, cx)
-                    }))
-                    .child(icon(Key::Add, Size::Sm)),
+                anchor(
+                    "projects-add",
+                    div()
+                        .id("projects-add")
+                        .relative()
+                        .size(zpx(24.0))
+                        .rounded(zpx(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(t.ink_dim)
+                        .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.add_project(Mode::Clone, None, window, cx)
+                        }))
+                        .child(icon(Key::Add, Size::Sm)),
+                    cx,
+                ),
             ));
         let body: AnyElement = match projects {
             None => div()
@@ -860,7 +864,7 @@ impl Navigation {
         let picture = self.avatar_of(Some(project), cx);
         let current =
             self.route.project_path() == Some(path.as_str()) && self.route.item().is_none();
-        let key = format!("projects:{path}");
+        let key: SharedString = format!("projects:{path}").into();
         let toggle = {
             let path = path.clone();
             cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
@@ -875,7 +879,7 @@ impl Navigation {
         let menu_path = path.clone();
         let row_group = SharedString::from(format!("project-row:{path}"));
         let add_id = SharedString::from(format!("projects-new:{path}"));
-        let head = head_frame(SharedString::from(key.clone()))
+        let head = head_frame(key.clone())
             .group(row_group.clone())
             .typed(Type::Body)
             .when_else(
@@ -1036,7 +1040,7 @@ impl Navigation {
                         ),
                     )
             });
-        tracked(key, head).into_any_element()
+        tracked(key.clone(), anchor(key, head, cx)).into_any_element()
     }
 
     fn render_workstream_row(

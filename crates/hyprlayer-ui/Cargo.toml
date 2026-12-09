@@ -8,7 +8,8 @@ repository.workspace = true
 publish = false
 
 [features]
-# Enables PaintLog capture in release builds for drive-bridge live checks.
+# Element-bounds tracking, PaintLog capture, and test-inspection globals (drive bridge and E2E).
+# Always on in debug and unit-test builds; compiled out of release builds unless enabled here.
 drive-bridge = []
 
 [dependencies]
