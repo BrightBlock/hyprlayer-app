@@ -34,7 +34,7 @@ use super::model::{
 use super::page::{LibraryPage, Popup, RowMenu};
 use super::{anchor_point, list_scroll_area, probe, spine};
 use crate::list::{changed_span, reveal};
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 
 pub(super) enum ListEntry {
     Error(String),
@@ -402,7 +402,7 @@ impl LibraryPage {
         let Some(menu) = self.menu.take() else {
             return;
         };
-        let services = cx.global::<Services>().clone();
+        let services = cx.global::<ShellServices>().clone();
         if let Some(client) = services.connection.read(cx).client() {
             let call = async move |c: Arc<RpcClient>| {
                 if menu.unread {
@@ -1152,7 +1152,7 @@ mod tests {
             gpui_component::init(cx);
             theme::install(look.mode, look.tokens, cx);
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            cx.set_global(Services {
+            cx.set_global(ShellServices {
                 nav: WeakEntity::new_invalid(),
                 connection,
                 io,
@@ -1278,7 +1278,7 @@ mod tests {
             gpui_component::init(cx);
             theme::install(look.mode, look.tokens, cx);
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            cx.set_global(Services {
+            cx.set_global(ShellServices {
                 nav: WeakEntity::new_invalid(),
                 connection,
                 io,

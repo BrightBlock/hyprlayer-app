@@ -282,13 +282,13 @@ type Pill = (
 /// What a tab kind's view reaches the server and the shell through: `TabKind::open` runs while
 /// `Navigation` renders, so it can't read it.
 #[derive(Clone)]
-pub struct Services {
+pub struct ShellServices {
     pub nav: WeakEntity<Navigation>,
     pub connection: Entity<Connection>,
     pub io: Io,
 }
 
-impl Global for Services {}
+impl Global for ShellServices {}
 
 pub struct Navigation {
     pub connection: Entity<Connection>,
@@ -641,7 +641,7 @@ impl Navigation {
             ptys: ptys.clone(),
         });
         let nav = cx.weak_entity();
-        cx.set_global(Services {
+        cx.set_global(ShellServices {
             nav,
             connection: connection.clone(),
             io: io.clone(),

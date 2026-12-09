@@ -41,7 +41,7 @@ use crate::connection::{Connection, Notice};
 use crate::effects::{self, Effect};
 use crate::io::Io;
 use crate::keymap::COMMANDS;
-use crate::navigation::{Services, Toast, Tone};
+use crate::navigation::{ShellServices, Toast, Tone};
 use crate::notifications;
 use crate::tabs::kinds::{self, Change, TabPlace, TabUpdate};
 
@@ -912,7 +912,10 @@ impl TerminalView {
         let Some(place) = &self.place else {
             return;
         };
-        let Some(nav) = cx.try_global::<Services>().and_then(|s| s.nav.upgrade()) else {
+        let Some(nav) = cx
+            .try_global::<ShellServices>()
+            .and_then(|s| s.nav.upgrade())
+        else {
             return;
         };
         let settings = cx
@@ -1983,7 +1986,10 @@ fn uploads(target: &Target) -> bool {
 }
 
 fn drop_failed(message: String, cx: &mut App) {
-    if let Some(nav) = cx.try_global::<Services>().and_then(|s| s.nav.upgrade()) {
+    if let Some(nav) = cx
+        .try_global::<ShellServices>()
+        .and_then(|s| s.nav.upgrade())
+    {
         let toast = Toast::new("Couldn't drop the files", Tone::Bad).body(message);
         nav.update(cx, |n, cx| n.show_toast(toast, cx));
     }

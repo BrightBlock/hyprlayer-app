@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use super::{rpc, Save};
 use crate::connection::Notice;
 use crate::error::UiError;
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 use crate::query::Fetched;
 use crate::tabs::kinds::{self, TabPlace, TabUpdate};
 
@@ -163,7 +163,7 @@ enum Then {
 
 pub struct TextEditor {
     source: Rc<dyn Source>,
-    services: Services,
+    services: ShellServices,
     /// `None` when embedded rather than a tab.
     place: Option<TabPlace>,
     base: Option<Base>,
@@ -189,7 +189,7 @@ pub struct TextEditor {
 impl TextEditor {
     pub fn new(
         source: Rc<dyn Source>,
-        services: Services,
+        services: ShellServices,
         place: Option<TabPlace>,
         window: &mut Window,
         cx: &mut Context<Self>,

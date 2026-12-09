@@ -12,7 +12,7 @@ use gpui::{actions, App, Context, KeyBinding, Window};
 use hyprlayer_client::client::RpcClient;
 
 use crate::error::UiError;
-use crate::navigation::{Navigation, Services};
+use crate::navigation::{Navigation, ShellServices};
 use crate::tabs::kinds;
 
 actions!(files, [Save]);
@@ -48,7 +48,7 @@ pub fn toggle_preview(nav: &mut Navigation, cx: &mut Context<Navigation>) {
 /// Runs `call`'s future on the io thread with the live client, then `done` on the foreground.
 pub fn rpc<E: 'static, T, Err, Fut>(
     this: &mut E,
-    services: &Services,
+    services: &ShellServices,
     call: impl FnOnce(Arc<RpcClient>) -> Fut,
     done: impl FnOnce(&mut E, Result<T, UiError>, &mut Window, &mut Context<E>) + 'static,
     window: &mut Window,

@@ -58,7 +58,7 @@ use crate::features::session::store::SessionEntry;
 use crate::features::session::{live, rows};
 use crate::format::harness_label;
 use crate::io::Io;
-use crate::navigation::{Navigation, Services};
+use crate::navigation::{Navigation, ShellServices};
 use crate::plan_doc::tracker;
 use crate::plan_doc::{self, PlanDoc};
 use crate::query::{fetch, Query};
@@ -203,7 +203,7 @@ pub fn workspace(
         .as_ref()
         .is_none_or(|r| r.read(cx).ws != workstream)
     {
-        let (services, ws) = (cx.global::<Services>().clone(), workstream.to_string());
+        let (services, ws) = (cx.global::<ShellServices>().clone(), workstream.to_string());
         let open_in = nav.open_in.clone();
         nav.review = Some(cx.new(|cx| ReviewTab::new(ws, services, open_in, window, cx)));
     }
@@ -234,7 +234,7 @@ fn request_open(workstream: &str, goto: Goto, cx: &mut App) {
     cx.default_global::<Gotos>()
         .0
         .insert(workstream.clone(), goto);
-    let nav = cx.global::<Services>().nav.clone();
+    let nav = cx.global::<ShellServices>().nav.clone();
     // A click inside a view the shell renders: Navigation may be updating.
     cx.defer(move |cx| {
         let _ = nav.update(cx, |nav, cx| show(nav, &workstream, cx));
@@ -285,7 +285,7 @@ type DocQuery = Query<String, Document>;
 
 pub struct ReviewTab {
     ws: String,
-    services: Services,
+    services: ShellServices,
     /// Detects the apps a file's Open button uses.
     open_in: Entity<OpenIn>,
     review: Entity<Query<String, ReviewView>>,
@@ -404,7 +404,7 @@ type AttributionStamp = (Option<PlanStamp>, LogStamp, String);
 impl ReviewTab {
     fn new(
         ws: String,
-        services: Services,
+        services: ShellServices,
         open_in: Entity<OpenIn>,
         window: &mut Window,
         cx: &mut Context<Self>,

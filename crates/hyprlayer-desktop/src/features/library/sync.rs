@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 use crate::query::{fetch, Query};
 
 /// Codes whose repo never syncs through git, so the control hides.
@@ -58,7 +58,7 @@ fn status_query<V: 'static>(path: &str, cx: &mut Context<V>) -> StatusQuery {
         .get(path)
         .and_then(WeakEntity::upgrade);
     cached.unwrap_or_else(|| {
-        let services = cx.global::<Services>();
+        let services = cx.global::<ShellServices>();
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let read = fetch(|c: Arc<RpcClient>, path: String| async move {
             c.get_thoughts_git_status(path).await
@@ -229,7 +229,7 @@ impl ThoughtsSync {
         };
         self.syncing = true;
         self.failure = None;
-        let services = cx.global::<Services>();
+        let services = cx.global::<ShellServices>();
         let client = services.connection.read(cx).client();
         let call = path.clone();
         let landed = services.io.spawn(async move {

@@ -1127,7 +1127,7 @@ mod tests {
     use crate::connection::Connection;
     use crate::features::open_in::OpenIn;
     use crate::io::Io;
-    use crate::navigation::Services;
+    use crate::navigation::ShellServices;
 
     struct EmptyRoot;
     impl Render for EmptyRoot {
@@ -1206,7 +1206,7 @@ mod tests {
         };
         let (tab, host) = cx.update(|window, cx| {
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let services = Services {
+            let services = ShellServices {
                 nav: WeakEntity::new_invalid(),
                 connection: connection.clone(),
                 io: io.clone(),

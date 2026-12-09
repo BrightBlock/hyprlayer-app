@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use super::{basename, renamed_label, rpc, short_sha};
 use crate::connection::{Connection, Notice};
 use crate::error::UiError;
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 use crate::state::DiffMode;
 use crate::tabs::kinds::{TabKind, TabPlace};
 use crate::tabs::tree::TabSpec;
@@ -121,7 +121,7 @@ fn one_sided(sides: &FileSides) -> bool {
 }
 
 pub struct DiffTab {
-    services: Services,
+    services: ShellServices,
     workstream: String,
     key: Option<DiffKey>,
     /// The latest sides read; a diff built for older ones is dropped.
@@ -135,7 +135,7 @@ pub struct DiffTab {
 
 impl DiffTab {
     fn new(
-        services: Services,
+        services: ShellServices,
         place: &TabPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -436,7 +436,7 @@ pub struct Kind;
 
 impl TabKind for Kind {
     fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
-        let services = cx.global::<Services>().clone();
+        let services = cx.global::<ShellServices>().clone();
         cx.new(|cx| DiffTab::new(services, place, window, cx))
             .into()
     }

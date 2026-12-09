@@ -42,7 +42,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::files::editor::{self, save_status, Edited, Head, TextEditor};
 use crate::features::files::{rpc, Save};
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 use crate::query::{fetch, Query};
 
 pub const RAIL_W: f32 = 300.0;
@@ -73,7 +73,7 @@ impl EventEmitter<DetailEvent> for DocDetail {}
 pub struct DocDetail {
     pub id: String,
     pub(super) page: WeakEntity<LibraryPage>,
-    pub(super) services: Services,
+    pub(super) services: ShellServices,
     pub(super) editor: Entity<TextEditor>,
     pub mode: Mode,
     pub(super) fm: FmEdit,
@@ -107,7 +107,7 @@ impl DocDetail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let services = cx.global::<Services>().clone();
+        let services = cx.global::<ShellServices>().clone();
         let source = Rc::new(Doc { id: id.clone() });
         let editor = cx
             .new(|cx| TextEditor::new(source, services.clone(), None, window, cx).without_stash());
