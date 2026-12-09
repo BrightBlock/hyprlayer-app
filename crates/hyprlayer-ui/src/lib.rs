@@ -17,6 +17,7 @@ pub mod fonts;
 pub mod hint;
 pub mod icon;
 pub mod input;
+pub mod kbd;
 pub mod markdown;
 pub mod note;
 pub mod picture;

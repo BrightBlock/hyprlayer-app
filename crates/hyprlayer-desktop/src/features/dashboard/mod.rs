@@ -1253,30 +1253,7 @@ fn stat_pills(p: &Pills, t: Tokens) -> Stateful<Div> {
 
 /// `Kbd`'s chip around a formatted chord.
 fn kbd(chord: String, t: Tokens) -> Div {
-    // `ChordHint`'s 0.14em tracking on macOS: a gap after each key, as letter-spacing leaves one.
-    let keys: Vec<AnyElement> = if MAC {
-        let track = zpx(Type::Meta.size().0 * 16.0 * 0.14);
-        (chord.chars())
-            .map(|key| div().pr(track).child(key.to_string()).into_any_element())
-            .collect()
-    } else {
-        vec![chord.into_any_element()]
-    };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(zpx(3.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel.opacity(0.7))
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .typed(Type::Meta)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.ink_dim)
-        .whitespace_nowrap()
-        .children(keys)
+    hyprlayer_ui::kbd::chord(&chord, &t)
 }
 
 /// `HeroSearch`: opens the search palette, showing `search.open`'s effective chord.

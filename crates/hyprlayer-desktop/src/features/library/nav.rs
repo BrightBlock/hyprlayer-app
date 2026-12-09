@@ -730,19 +730,7 @@ pub(super) fn hint(chord: &str, label: &'static str, t: Tokens) -> impl IntoElem
 
 /// `Kbd`.
 pub(super) fn kbd(chord: &str, t: Tokens) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .rounded(zpx(3.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel.opacity(0.7))
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .typed(Type::Meta)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.ink_dim)
-        .child(chord.to_string())
+    hyprlayer_ui::kbd::kbd(chord.to_string(), &t).font_weight(FontWeight::MEDIUM)
 }
 
 /// `Highlighted`: the letters `fuzzy` matched, bold.

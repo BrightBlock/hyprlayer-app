@@ -19,6 +19,7 @@ use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::Input;
+use hyprlayer_ui::kbd::kbd;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -29,7 +30,6 @@ use super::model::{
     effective_builtin_body, effective_custom_body, first_line, is_runnable, BuiltinId,
     BUILTIN_PROMPTS,
 };
-use super::parts::kbd;
 use super::{chord, PromptContext};
 use crate::features::changes::{self, ship};
 use crate::query::{fetch, Query};
@@ -460,7 +460,7 @@ impl Render for PromptPalette {
                                         .typed(Type::Body),
                                 ),
                             ))
-                            .child(kbd("esc", cx)),
+                            .child(kbd("esc", &t)),
                     )
                     .child(
                         div()
@@ -489,7 +489,7 @@ impl Render for PromptPalette {
                                     .flex()
                                     .items_center()
                                     .gap(zpx(4.0))
-                                    .child(kbd("↑↓", cx))
+                                    .child(kbd("↑↓", &t))
                                     .child("navigate"),
                             )
                             .child(
@@ -497,7 +497,7 @@ impl Render for PromptPalette {
                                     .flex()
                                     .items_center()
                                     .gap(zpx(4.0))
-                                    .child(kbd("↵", cx))
+                                    .child(kbd("↵", &t))
                                     .child("run"),
                             )
                             .child(
