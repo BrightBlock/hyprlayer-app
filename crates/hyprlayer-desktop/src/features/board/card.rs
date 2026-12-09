@@ -41,13 +41,15 @@ use crate::format::{compact_count, now_ms};
 use crate::navigation::Navigation;
 use crate::query::{fetch, Query};
 
+type PlanProgress = (u64, Option<(usize, usize)>);
+
 /// What the cards read beyond the lists the shell holds, and which folds are open.
 #[derive(Default)]
 pub struct Cards {
     project: Option<String>,
     prs: HashMap<String, (PrQuery, Subscription, Subscription)>,
     plans: HashMap<String, (Entity<Query<String, Document>>, Subscription)>,
-    plan_progress: RefCell<HashMap<String, (u64, Option<(usize, usize)>)>>,
+    plan_progress: RefCell<HashMap<String, PlanProgress>>,
     open_folds: HashSet<String>,
     #[cfg(test)]
     plan_parses: std::cell::Cell<usize>,

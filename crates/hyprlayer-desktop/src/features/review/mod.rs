@@ -357,18 +357,20 @@ struct CachedThreads {
 type ReviewStamp = (u64, usize, usize, usize, usize);
 type LayoutStamp = (ReviewStamp, GroupBy, Option<PlanStamp>, LogStamp, String);
 
+struct CachedLayout {
+    stamp: LayoutStamp,
+    groups: Rc<Vec<CachedGroup>>,
+    toggle: Option<GroupBy>,
+    ordered: Rc<Vec<usize>>,
+}
+
 /// The plan's parse, once per revision, and the files' attribution, layout and threads once per revision.
 #[derive(Default)]
 struct Memo {
     presented: Option<(LogStamp, Option<rows::Plan>)>,
     parsed: Option<(PlanStamp, Option<Rc<PlanDoc>>)>,
     attributed: Option<(AttributionStamp, Rc<attribution::Attribution>)>,
-    layout: Option<(
-        LayoutStamp,
-        Rc<Vec<CachedGroup>>,
-        Option<GroupBy>,
-        Rc<Vec<usize>>,
-    )>,
+    layout: Option<CachedLayout>,
     threads: Option<(ReviewStamp, Rc<CachedThreads>)>,
     #[cfg(test)]
     layout_builds: usize,
@@ -930,9 +932,9 @@ impl ReviewTab {
             self.log_stamp(cx),
             worktree,
         );
-        if let Some((at, groups, toggle, ordered)) = &self.memo.borrow().layout {
-            if *at == stamp {
-                return (groups.clone(), *toggle, ordered.clone());
+        if let Some(cached) = &self.memo.borrow().layout {
+            if cached.stamp == stamp {
+                return (cached.groups.clone(), cached.toggle, cached.ordered.clone());
             }
         }
         let files = review.files.files.as_slice();
@@ -972,7 +974,12 @@ impl ReviewTab {
         {
             memo.layout_builds += 1;
         }
-        memo.layout = Some((stamp, groups.clone(), toggle, ordered.clone()));
+        memo.layout = Some(CachedLayout {
+            stamp,
+            groups: groups.clone(),
+            toggle,
+            ordered: ordered.clone(),
+        });
         (groups, toggle, ordered)
     }
 
