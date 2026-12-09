@@ -1185,3 +1185,603 @@ enum Sender {
     Pty(PtyAgent),
     Ended(Session),
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::{Harness, SessionEvent, Stage};
+    use hyprlayer_models::{
+        Session, SessionOrigin, SessionState, Workstream, WorkstreamStatus, WorktreeMode,
+    };
+    use hyprlayer_server::streams::SessionFrame;
+    use hyprlayer_ui::theme;
+
+    use super::*;
+    use crate::appearance::{look, ThemeMode};
+    use crate::config::Config;
+    use crate::features::session::kept::Kept;
+    use crate::features::session::rows::TAIL_ITEMS;
+    use crate::features::session::store::tests::restored;
+    use crate::query::fetch;
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct ScrollState {
+        offset: f32,
+        max: f32,
+        viewport: f32,
+        following: bool,
+        start: usize,
+        end: usize,
+        top_level: usize,
+    }
+
+    struct HarnessCtx<'a> {
+        tab: Entity<SessionTab>,
+        model: Entity<SessionModel>,
+        transcript: Entity<Transcript>,
+        composer: Entity<Composer>,
+        vcx: &'a mut VisualTestContext,
+        _dir: TempDir,
+    }
+
+    impl HarnessCtx<'_> {
+        fn state(&self) -> ScrollState {
+            let (offset, max, viewport, following, start, end, top_level) = self
+                .transcript
+                .read_with(&*self.vcx, |t, _| t.scroll_state_for_test());
+            ScrollState {
+                offset,
+                max,
+                viewport,
+                following,
+                start,
+                end,
+                top_level,
+            }
+        }
+
+        fn draw(&mut self) {
+            self.vcx.run_until_parked();
+            self.vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            self.vcx.run_until_parked();
+            self.vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            self.vcx.run_until_parked();
+        }
+
+        fn press(&mut self, keystrokes: &str) {
+            self.vcx.simulate_keystrokes(keystrokes);
+            self.draw();
+        }
+
+        fn focus_composer(&mut self) {
+            let composer = self.composer.clone();
+            self.vcx.update(|window, cx| {
+                composer.update(cx, |c, cx| c.focus(window, cx));
+            });
+            self.draw();
+        }
+
+        fn draft(&self) -> String {
+            self.composer.read_with(&*self.vcx, |c, cx| c.text(cx))
+        }
+
+        fn cursor(&self) -> usize {
+            self.composer
+                .read_with(&*self.vcx, |c, cx| c.cursor_offset(cx))
+        }
+
+        fn rebuilds(&self) -> u64 {
+            self.transcript
+                .read_with(&*self.vcx, |t, _| t.rebuilds_for_test())
+        }
+
+        fn structural_rev(&self) -> u64 {
+            self.model.read_with(&*self.vcx, |m, _| m.structural_rev())
+        }
+    }
+
+    fn make_turns(turns: usize) -> Vec<SessionEvent> {
+        (0..turns)
+            .flat_map(|i| {
+                [
+                    SessionEvent::UserMessage {
+                        text: format!("User prompt {i}: line one\nline two\nline three"),
+                        stage: None,
+                        prompt_name: None,
+                        client_message_id: None,
+                        author: None,
+                    },
+                    SessionEvent::AssistantText {
+                        text: format!(
+                            "Assistant reply {i}: paragraph with enough content to fill multiple \
+                             vertical lines in the transcript viewport.\n\nSecond paragraph for \
+                             turn {i}."
+                        ),
+                        parent_id: None,
+                        injected: false,
+                        auth_required: false,
+                    },
+                ]
+            })
+            .collect()
+    }
+
+    fn setup<'a>(
+        events: Vec<SessionEvent>,
+        live: bool,
+        cx: &'a mut TestAppContext,
+    ) -> HarnessCtx<'a> {
+        let root = std::env::temp_dir().join(format!("hl-chat-keys-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config = Config::new("test.chat.keys".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let look = look(ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::keymap::bind(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+        let drafts = cx.new(|_| Drafts::load(&paths.config, io.clone()));
+        let sessions = cx.new(|cx| {
+            Query::new(
+                (),
+                &[],
+                fetch(|c, ()| async move { c.list_active_sessions().await }),
+                connection.clone(),
+                io.clone(),
+                cx,
+            )
+        });
+        let workstreams = cx.new(|cx| {
+            Query::new(
+                (),
+                &[],
+                fetch(|c, ()| async move { c.list_workstreams(String::new(), false).await }),
+                connection.clone(),
+                io.clone(),
+                cx,
+            )
+        });
+        let leads = cx.new(|cx| {
+            Query::new(
+                (),
+                &[],
+                fetch(|c, ()| async move { c.list_leads().await }),
+                connection.clone(),
+                io.clone(),
+                cx,
+            )
+        });
+
+        let entry = restored(events, live);
+        let session_id = entry.id.clone();
+        let model = cx.new(|cx| {
+            SessionModel::for_test(
+                entry,
+                connection.clone(),
+                io.clone(),
+                watch.clone(),
+                kept,
+                cx,
+            )
+        });
+        let ws = Workstream {
+            id: "ws-1".into(),
+            project_path: "/repo".into(),
+            title: "t".into(),
+            slug: "t".into(),
+            branch: "main".into(),
+            worktree_path: "/repo".into(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Existing,
+            stage: Stage::General,
+            status: WorkstreamStatus::Active,
+            parent_workstream_id: None,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.,
+            updated_at: 0.,
+            archived_at: None,
+        };
+        let row = ActiveSession {
+            session: Session {
+                id: session_id.clone(),
+                workstream_id: ws.id.clone(),
+                stage: Stage::General,
+                harness: Harness::Claude,
+                provider_session_id: None,
+                cwd: "/repo".into(),
+                state: if live {
+                    SessionState::Running
+                } else {
+                    SessionState::Idle
+                },
+                model: None,
+                cost_usd: None,
+                started_at: 0.,
+                ended_at: None,
+                exit_summary: None,
+                title: None,
+                preview: None,
+                archived_at: None,
+                working: live,
+                last_active_at: None,
+                goal: None,
+                origin: SessionOrigin::User,
+                parent_session_id: None,
+                effort: None,
+                requested_permission_mode: None,
+                permission_mode: None,
+                lead: false,
+            },
+            workstream: ws,
+            background_pending: false,
+        };
+
+        let shared = Rc::new(Shared {
+            connection: connection.clone(),
+            io: io.clone(),
+            sessions,
+            workstreams,
+            watch,
+            drafts: drafts.clone(),
+            navigation: WeakEntity::new_invalid(),
+            leads,
+        });
+        let place = TabPlace {
+            workstream: "ws-1".into(),
+            project: "/repo".into(),
+            tab: 1,
+            spec: TabSpec {
+                key: Some(session_id),
+                ..Default::default()
+            },
+        };
+
+        let model_for_tab = model.clone();
+        let (tab, vcx) = cx.add_window_view(|window, cx| {
+            let fallback = kinds::placeholder("test", cx);
+            let view = cx.new(|cx| {
+                SessionView::new(
+                    &row,
+                    model_for_tab.clone(),
+                    connection,
+                    io,
+                    drafts,
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            SessionTab {
+                shared,
+                place,
+                fallback,
+                focus: cx.focus_handle(),
+                origin: Some(SessionOrigin::User),
+                model: Some(model_for_tab),
+                view: Some(view),
+                pending: None,
+                restoring: None,
+                attached: None,
+                successor: None,
+                _composer: Vec::new(),
+                _sessions: cx.observe(&cx.entity(), |_, _, _| {}),
+                _leads: cx.observe(&cx.entity(), |_, _, _| {}),
+                _model: Vec::new(),
+            }
+        });
+
+        let (transcript, composer) = tab.read_with(vcx, |t, cx| {
+            let view = t.view.as_ref().expect("session view").read(cx);
+            (view.transcript.clone(), view.composer.clone())
+        });
+        let mut harness = HarnessCtx {
+            tab,
+            model,
+            transcript,
+            composer,
+            vcx,
+            _dir,
+        };
+        harness.focus_composer();
+        harness
+    }
+
+    #[gpui::test]
+    fn page_up_and_page_down_scroll_viewport_and_manage_follow_with_composer_focused(
+        cx: &mut TestAppContext,
+    ) {
+        let mut h = setup(make_turns(30), false, cx);
+        let initial = h.state();
+        assert!(initial.following, "starts pinned to bottom");
+        assert!(initial.viewport > 100., "has a laid-out viewport");
+        assert!(
+            initial.max > initial.viewport * 2.,
+            "transcript overflows by multiple viewports"
+        );
+        assert!(
+            (initial.offset + initial.max).abs() < 2.,
+            "starts scrolled to bottom: offset={} max={}",
+            initial.offset,
+            initial.max
+        );
+        assert!(
+            h.vcx
+                .update(|w, cx| h.composer.read(cx).input_focused(w, cx)),
+            "composer has focus"
+        );
+
+        // Page Up moves up by ~88% of viewport height and unpins follow mode.
+        h.press("pageup");
+        let after_up1 = h.state();
+        let expected_step = initial.viewport * 0.88;
+        let delta1 = after_up1.offset - initial.offset;
+        assert!(
+            (delta1 - expected_step).abs() < 2.,
+            "PageUp should move by ~88% of viewport ({expected_step}), moved {delta1}"
+        );
+        assert!(!after_up1.following, "scrolling up unpins follow mode");
+
+        // Second Page Up moves another ~88% of viewport height.
+        h.press("pageup");
+        let after_up2 = h.state();
+        let delta2 = after_up2.offset - after_up1.offset;
+        assert!(
+            (delta2 - expected_step).abs() < 2.,
+            "second PageUp should move by ~88% of viewport ({expected_step}), moved {delta2}"
+        );
+        assert!(!after_up2.following);
+
+        // Page Down moves back down by ~88% of viewport height, staying unpinned.
+        h.press("pagedown");
+        let after_dn1 = h.state();
+        let delta_dn = after_up2.offset - after_dn1.offset;
+        assert!(
+            (delta_dn - expected_step).abs() < 2.,
+            "PageDown should move down by ~88% of viewport ({expected_step}), moved {delta_dn}"
+        );
+        assert!(!after_dn1.following);
+
+        // Reaching the bottom by Page Down re-pins follow mode.
+        h.press("pagedown");
+        let after_dn2 = h.state();
+        assert!(
+            (after_dn2.offset + after_dn2.max).abs() < 2.,
+            "second PageDown reaches bottom"
+        );
+        assert!(
+            after_dn2.following,
+            "reaching bottom by PageDown re-pins follow mode"
+        );
+
+        // Page Up still scrolls the transcript even when the composer has draft text.
+        let composer = h.composer.clone();
+        h.vcx.update(|window, cx| {
+            composer.update(cx, |c, cx| c.set_draft("some draft text", window, cx));
+        });
+        h.focus_composer();
+        h.press("pageup");
+        let with_draft = h.state();
+        assert!(!with_draft.following);
+        assert!(
+            (with_draft.offset - after_dn2.offset - expected_step).abs() < 2.,
+            "PageUp scrolls transcript with non-empty composer draft"
+        );
+        assert_eq!(h.draft(), "some draft text");
+    }
+
+    #[gpui::test]
+    fn ctrl_home_pages_earlier_history_and_ctrl_end_returns_to_bottom_following(
+        cx: &mut TestAppContext,
+    ) {
+        // 80 turns = 160 top-level items (> TAIL_ITEMS = 120).
+        let mut h = setup(make_turns(80), false, cx);
+        let initial = h.state();
+        assert_eq!(initial.top_level, 160);
+        assert_eq!(initial.start, 160 - TAIL_ITEMS);
+        assert_eq!(initial.end, 160);
+        assert!(initial.following);
+
+        // Keep a non-empty draft: Ctrl+Home / Ctrl+End must always scroll the transcript.
+        let composer = h.composer.clone();
+        h.vcx.update(|window, cx| {
+            composer.update(cx, |c, cx| c.set_draft("keep typing", window, cx));
+        });
+        h.focus_composer();
+
+        h.press("ctrl-home");
+        let at_top = h.state();
+        assert_eq!(at_top.start, 0, "Ctrl+Home mounts the very first item");
+        assert_eq!(
+            at_top.end, TAIL_ITEMS,
+            "sliding window stays bounded to TAIL_ITEMS"
+        );
+        assert_eq!(at_top.offset, 0., "Ctrl+Home scrolls to offset 0");
+        assert!(!at_top.following, "Ctrl+Home unpins follow mode");
+        assert_eq!(h.draft(), "keep typing");
+
+        h.press("ctrl-end");
+        let at_bottom = h.state();
+        assert_eq!(at_bottom.end, 160, "Ctrl+End mounts the newest items");
+        assert!(at_bottom.following, "Ctrl+End pins follow mode");
+        assert!(
+            (at_bottom.offset + at_bottom.max).abs() < 2.,
+            "Ctrl+End reaches the bottom: offset={} max={}",
+            at_bottom.offset,
+            at_bottom.max
+        );
+        assert_eq!(h.draft(), "keep typing");
+    }
+
+    #[gpui::test]
+    fn home_and_end_scroll_when_draft_empty_and_move_cursor_when_non_empty(
+        cx: &mut TestAppContext,
+    ) {
+        let mut h = setup(make_turns(80), false, cx);
+        assert!(h.draft().is_empty());
+
+        // Empty draft: Home jumps to top (loading earlier history), End jumps to bottom.
+        h.press("home");
+        let at_top = h.state();
+        assert_eq!(at_top.start, 0);
+        assert_eq!(at_top.offset, 0.);
+        assert!(!at_top.following);
+
+        h.press("end");
+        let at_bottom = h.state();
+        assert_eq!(at_bottom.end, 160);
+        assert!(at_bottom.following);
+        assert!((at_bottom.offset + at_bottom.max).abs() < 2.);
+
+        // Non-empty draft: scroll transcript to a middle position, then Home/End move the caret.
+        let composer = h.composer.clone();
+        h.vcx.update(|window, cx| {
+            composer.update(cx, |c, cx| c.set_draft("hello world", window, cx));
+        });
+        h.focus_composer();
+        h.press("pageup");
+        let mid = h.state();
+        assert!(!mid.following);
+        assert_eq!(h.cursor(), 11);
+
+        h.press("home");
+        assert_eq!(
+            h.cursor(),
+            0,
+            "Home with non-empty draft moves cursor to start of line"
+        );
+        let after_home = h.state();
+        assert_eq!(after_home.offset, mid.offset);
+        assert_eq!(after_home.start, mid.start);
+        assert!(!after_home.following);
+
+        h.press("end");
+        assert_eq!(
+            h.cursor(),
+            11,
+            "End with non-empty draft moves cursor to end of line"
+        );
+        let after_end = h.state();
+        assert_eq!(after_end.offset, mid.offset);
+        assert_eq!(after_end.start, mid.start);
+        assert!(!after_end.following);
+    }
+
+    #[gpui::test]
+    fn page_down_pages_through_held_window_and_repins_at_tail(cx: &mut TestAppContext) {
+        let mut h = setup(make_turns(80), false, cx);
+        h.press("ctrl-home");
+        assert_eq!(h.state().start, 0);
+        assert_eq!(h.state().end, TAIL_ITEMS);
+        assert!(!h.state().following);
+
+        // Page down until we cross the held window boundary and reach the true tail.
+        let mut paged = false;
+        for _ in 0..80 {
+            h.press("pagedown");
+            let s = h.state();
+            if s.end == 160 {
+                paged = true;
+            }
+            if s.following {
+                break;
+            }
+        }
+        let final_state = h.state();
+        assert!(paged, "PageDown paged in the held tail items");
+        assert_eq!(final_state.end, 160);
+        assert!(
+            final_state.following,
+            "continuing PageDown to the end re-pins follow mode"
+        );
+    }
+
+    #[gpui::test]
+    fn ctrl_home_keeps_streaming_fast_path_intact(cx: &mut TestAppContext) {
+        let mut h = setup(make_turns(80), true, cx);
+        let model = h.model.clone();
+        h.vcx.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                m.drain_frames_for_test(
+                    vec![SessionFrame::Bare(SessionEvent::PartialText {
+                        text: "Streaming".into(),
+                        parent_id: None,
+                    })],
+                    cx,
+                );
+            });
+        });
+        h.draw();
+
+        // Jump to top while streaming; subsequent PartialText deltas stay on the fast path.
+        h.press("ctrl-home");
+        let (rebuilds_before, struct_before) = (h.rebuilds(), h.structural_rev());
+        h.vcx.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                m.drain_frames_for_test(
+                    vec![SessionFrame::Bare(SessionEvent::PartialText {
+                        text: " more".into(),
+                        parent_id: None,
+                    })],
+                    cx,
+                );
+            });
+        });
+        h.draw();
+
+        assert_eq!(h.structural_rev(), struct_before);
+        assert_eq!(
+            h.rebuilds(),
+            rebuilds_before,
+            "PartialText while scrolled to top must not trigger a full rebuild"
+        );
+        assert_eq!(h.state().start, 0);
+        assert!(!h.state().following);
+    }
+
+    #[gpui::test]
+    fn tab_focus_home_and_end_scroll_even_with_draft(cx: &mut TestAppContext) {
+        let mut h = setup(make_turns(80), false, cx);
+        let composer = h.composer.clone();
+        let tab = h.tab.clone();
+        h.vcx.update(|window, cx| {
+            composer.update(cx, |c, cx| c.set_draft("saved draft", window, cx));
+            let focus = tab.read(cx).focus.clone();
+            focus.focus(window, cx);
+        });
+        h.draw();
+
+        h.press("home");
+        assert_eq!(h.state().start, 0);
+        assert_eq!(h.state().offset, 0.);
+        assert!(!h.state().following);
+
+        h.press("end");
+        assert_eq!(h.state().end, 160);
+        assert!(h.state().following);
+    }
+}

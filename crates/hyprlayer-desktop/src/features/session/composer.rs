@@ -902,6 +902,11 @@ impl Composer {
             .contains_focused(window, cx)
     }
 
+    #[cfg(test)]
+    pub(crate) fn cursor_offset(&self, cx: &App) -> usize {
+        self.input.read(cx).cursor()
+    }
+
     fn project(&self) -> &str {
         &self.workstream.project_path
     }

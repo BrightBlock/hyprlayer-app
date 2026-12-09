@@ -983,6 +983,24 @@ impl Transcript {
         self.jump = None;
     }
 
+    #[cfg(test)]
+    pub(crate) fn scroll_state_for_test(&self) -> (f32, f32, f32, bool, usize, usize, usize) {
+        (
+            f32::from(self.scroll.offset().y),
+            f32::from(self.scroll.max_offset().y),
+            f32::from(self.scroll.bounds().size.height),
+            self.stuck,
+            self.built.start,
+            self.built.end,
+            self.built.top_level,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rebuilds_for_test(&self) -> u64 {
+        self.built_at
+    }
+
     pub fn model(&self) -> &Entity<SessionModel> {
         &self.model
     }
