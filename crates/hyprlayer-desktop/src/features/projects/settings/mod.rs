@@ -170,8 +170,7 @@ pub struct ProjectSettings {
     scripts: Scripts,
     health: Health,
     body: ScrollHandle,
-    /// A section the list jumped to, until the body is scrolled by hand.
-    picked: Option<usize>,
+    page: view::Page,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -219,7 +218,7 @@ impl ProjectSettings {
                 save: Save::Idle,
             },
             body: ScrollHandle::new(),
-            picked: None,
+            page: view::Page::default(),
             scripts: Scripts {
                 saved: Load::Loading,
                 draft: None,
@@ -711,9 +710,22 @@ impl ProjectSettings {
         cx.notify();
     }
 
-    /// The section the list highlights: the one it jumped to, else the one at the body's top.
-    fn current_section(&self) -> usize {
-        self.picked.unwrap_or_else(|| self.body.top_item())
+    /// The selected section, or the first when a plain folder has no such section.
+    fn current_page(&self) -> view::Page {
+        let pages = view::pages(self.is_git_backed());
+        pages
+            .iter()
+            .copied()
+            .find(|p| *p == self.page)
+            .unwrap_or(pages[0])
+    }
+
+    /// Shows `page` from its top. Focus leaves for the dialog, since the field that held it may be gone.
+    fn select(&mut self, page: view::Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        self.body.set_offset(gpui::Point::default());
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     fn is_git_backed(&self) -> bool {
@@ -791,7 +803,7 @@ impl ProjectSettings {
                 "saving": self.lead.save.pending(),
                 "saveError": error(self.lead.save.error()),
             },
-            "section": view::sections(self.is_git_backed()).get(self.current_section()).map(|s| s.id),
+            "section": self.current_page().id(),
             "scripts": {
                 "state": self.scripts.saved.state(),
                 "error": error(self.scripts.saved.error()),

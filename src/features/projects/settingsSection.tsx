@@ -1,18 +1,10 @@
 import type { ReactNode } from "react";
 
-
 export function SectionHeading({ children }: { children: ReactNode }) {
   return <p className="text-label text-ink-dim">{children}</p>;
 }
 
-export function SettingsSection({ first, children }: { first?: boolean; children: ReactNode }) {
-  return (
-    <section
-      className={
-        first ? "shrink-0" : "-mx-4 mt-5 shrink-0 border-t border-edge/60 px-4 pt-5"
-      }
-    >
-      {children}
-    </section>
-  );
+/** One section of Project settings, shown alone in the dialog's body. */
+export function SettingsSection({ children }: { children: ReactNode }) {
+  return <section className="shrink-0">{children}</section>;
 }
