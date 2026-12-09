@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, list, uniform_list, AnyElement, App, AppContext as _, Bounds, Context, Entity,
-    FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ListAlignment, ListSizingBehavior, ListState, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
-    WeakEntity, Window,
+    canvas, div, list, uniform_list, AbsoluteLength, AnyElement, App, AppContext as _, Bounds,
+    Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ListAlignment, ListOffset, ListSizingBehavior, ListState, ParentElement as _,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, WeakEntity, Window,
 };
 use gpui::{Anchor, Focusable as _};
 use gpui_component::input::MoveDown;
@@ -211,6 +211,8 @@ pub struct AgentSessions {
     #[cfg(test)]
     built_archived: Rc<Cell<usize>>,
     #[cfg(test)]
+    current_list_height: Rc<Cell<Pixels>>,
+    #[cfg(test)]
     test_current: Option<Vec<Current>>,
     #[cfg(test)]
     test_archived: Option<Vec<Archived>>,
@@ -244,13 +246,15 @@ impl AgentSessions {
             cursor: None,
             active: 0,
             rows_focus: cx.focus_handle(),
-            current_list: ListState::new(0, ListAlignment::Top, gpui::px(600.)),
+            current_list: ListState::new(0, ListAlignment::Top, gpui::px(200.)),
             current_keys: RefCell::new(Vec::new()),
             archived_scroll: UniformListScrollHandle::new(),
             #[cfg(test)]
             built_current: Rc::default(),
             #[cfg(test)]
             built_archived: Rc::default(),
+            #[cfg(test)]
+            current_list_height: Rc::new(Cell::new(gpui::px(-1.))),
             #[cfg(test)]
             test_current: None,
             #[cfg(test)]
@@ -315,6 +319,8 @@ impl AgentSessions {
         self.view = view;
         if !open || opening {
             self.clear_filter(window, cx);
+            self.current_list.scroll_to(ListOffset::default());
+            self.archived_scroll = UniformListScrollHandle::new();
         }
         // `usePtyAgents`: an unhooked agent publishes no change, so each open re-reads.
         if let (true, Some(ptys)) = (opening, &self.ptys) {
@@ -942,6 +948,91 @@ fn confirm_delete(
     });
 }
 
+fn row_min_height(row: &Current, rem: Pixels) -> Pixels {
+    let line = Type::Meta
+        .line_height()
+        .to_pixels(AbsoluteLength::Pixels(gpui::px(0.)), rem);
+    let pad = zpx(20.).to_pixels(rem) + gpui::px(1.);
+    match row {
+        Current::Session { .. } => pad + zpx(2.).to_pixels(rem) + line * 2.,
+        Current::Pty { .. } => pad + line,
+    }
+}
+
+fn render_current_row(
+    row: &Current,
+    cursor: Option<&str>,
+    row_me: &WeakEntity<AgentSessions>,
+    cx: &App,
+) -> AnyElement {
+    let t = tokens(cx);
+    let key = row.key();
+    let me_open = row_me.clone();
+    let id = format!("sessions:{key}");
+    let focused = cursor == Some(key.as_str());
+    let el = (row_shell(id.clone(), t).cursor_pointer()).when(focused, |el| el.bg(t.panel_2));
+    let el = match row {
+        Current::Session {
+            session,
+            title,
+            live,
+            local,
+        } => {
+            let meta = [
+                stage_label(session.stage).to_string(),
+                harness_label(session.harness).to_string(),
+                compact_age(session.started_at),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let archivable = !local && !session.working;
+            let archive = archivable.then(|| {
+                let (me, sid) = (row_me.clone(), session.id.clone());
+                row_action(
+                    format!("sessions-archive:{}", session.id),
+                    "Archive",
+                    false,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = me.update(cx, |s, cx| s.archive(sid.clone(), cx));
+                })
+                .into_any_element()
+            });
+            el.child(dot(if *live {
+                t.ok
+            } else {
+                gpui::transparent_black()
+            }))
+            .child(titled(title.clone(), Some(meta), t))
+            .when(*local, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child("Open"),
+                )
+            })
+            .when_some(archive, |el, a| el.child(hover_actions(vec![a], t)))
+        }
+        Current::Pty { agent, title } => el
+            .child(dot(agent_dot(agent, t)))
+            .child(titled(title.clone(), None, t)),
+    };
+    let click_row = row.clone();
+    tracked(
+        id,
+        el.on_click(move |_, _, cx| {
+            let _ = me_open.update(cx, |s, cx| s.open_current(&click_row, cx));
+        }),
+    )
+    .into_any_element()
+}
+
 impl AgentSessions {
     fn render_current(&self, me: &WeakEntity<Self>, window: &mut Window, cx: &App) -> AnyElement {
         let t = tokens(cx);
@@ -960,93 +1051,48 @@ impl AgentSessions {
                 *prev = keys;
             }
         }
-        let visible = Rc::new(visible);
+        let rem = window.rem_size();
+        let max_h = (window.viewport_size().height - zpx(CHROME).to_pixels(rem)).max(gpui::px(0.));
+        let min_total = visible
+            .iter()
+            .fold(gpui::px(0.), |acc, row| acc + row_min_height(row, rem));
         let cursor = self.cursor.clone();
         let row_me = me.clone();
         #[cfg(test)]
         let built = self.built_current.clone();
-        let max_h = window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size());
-        let rows = list(self.current_list.clone(), move |ix, _window, cx| {
-            let t = tokens(cx);
-            let Some(row) = visible.get(ix) else {
-                return div().into_any_element();
-            };
-            #[cfg(test)]
-            built.set(built.get() + 1);
-            let key = row.key();
-            let me_open = row_me.clone();
-            let id = format!("sessions:{key}");
-            let focused = cursor.as_ref() == Some(&key);
-            let el =
-                (row_shell(id.clone(), t).cursor_pointer()).when(focused, |el| el.bg(t.panel_2));
-            let el = match row {
-                Current::Session {
-                    session,
-                    title,
-                    live,
-                    local,
-                } => {
-                    let meta = [
-                        stage_label(session.stage).to_string(),
-                        harness_label(session.harness).to_string(),
-                        compact_age(session.started_at),
-                    ]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                    let archivable = !local && !session.working;
-                    let archive = archivable.then(|| {
-                        let (me, sid) = (row_me.clone(), session.id.clone());
-                        row_action(
-                            format!("sessions-archive:{}", session.id),
-                            "Archive",
-                            false,
-                            cx,
-                        )
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            let _ = me.update(cx, |s, cx| s.archive(sid.clone(), cx));
-                        })
-                        .into_any_element()
-                    });
-                    el.child(dot(if *live {
-                        t.ok
-                    } else {
-                        gpui::transparent_black()
-                    }))
-                    .child(titled(title.clone(), Some(meta), t))
-                    .when(*local, |el| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .typed(Type::Meta)
-                                .text_color(t.ink_dim)
-                                .child("Open"),
-                        )
-                    })
-                    .when_some(archive, |el, a| el.child(hover_actions(vec![a], t)))
-                }
-                Current::Pty { agent, title } => {
-                    el.child(dot(agent_dot(agent, t)))
-                        .child(titled(title.clone(), None, t))
-                }
-            };
-            let click_row = row.clone();
-            tracked(
-                id,
-                el.on_click(move |_, _, cx| {
-                    let _ = me_open.update(cx, |s, cx| s.open_current(&click_row, cx));
-                }),
-            )
+        // `ListSizingBehavior::Infer` only measures up to `2 * overdraw` on its first frame, which
+        // undershoots `max_h` on tall viewports and grows on frame 2. Fix the height at `max_h`
+        // once the rows are guaranteed to overflow, and let short lists size directly.
+        let rows = if min_total >= max_h {
+            let visible = Rc::new(visible);
+            list(self.current_list.clone(), move |ix, _window, cx| {
+                let Some(row) = visible.get(ix) else {
+                    return div().into_any_element();
+                };
+                #[cfg(test)]
+                built.set(built.get() + 1);
+                render_current_row(row, cursor.as_deref(), &row_me, cx)
+            })
+            .w_full()
+            .h(max_h)
             .into_any_element()
-        })
-        .with_sizing_behavior(ListSizingBehavior::Infer)
-        .w_full()
-        .max_h(max_h);
+        } else {
+            div()
+                .id("sessions-current-short")
+                .w_full()
+                .max_h(max_h)
+                .overflow_y_scroll()
+                .children(visible.iter().map(|row| {
+                    #[cfg(test)]
+                    built.set(built.get() + 1);
+                    render_current_row(row, cursor.as_deref(), &row_me, cx)
+                }))
+                .into_any_element()
+        };
         let keys = me.clone();
-        div()
+        let container = div()
             .id("sessions-list")
+            .relative()
             .track_focus(&self.rows_focus)
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 let m = e.keystroke.modifiers;
@@ -1058,8 +1104,17 @@ impl AgentSessions {
                     cx.stop_propagation();
                 }
             })
-            .child(rows)
-            .into_any_element()
+            .child(rows);
+        #[cfg(test)]
+        let container = {
+            let height = self.current_list_height.clone();
+            container.child(
+                canvas(move |bounds, _, _| height.set(bounds.size.height), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+        };
+        container.into_any_element()
     }
 
     fn render_archived(&self, me: &WeakEntity<Self>, window: &mut Window, cx: &App) -> AnyElement {
@@ -1345,7 +1400,8 @@ mod tests {
     impl Render for PanelHost {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let body = self.0.update(cx, |s, cx| s.panel(window, cx));
-            div().size_full().flex().child(body)
+            // `items_start` keeps the panel at its intrinsic height, matching the popover shell.
+            div().size_full().flex().items_start().child(body)
         }
     }
 
@@ -1399,8 +1455,11 @@ mod tests {
             .collect()
     }
 
-    #[gpui::test]
-    fn active_and_archived_sessions_virtualize_500_rows(cx: &mut TestAppContext) {
+    fn setup_sessions(
+        current: usize,
+        archived: usize,
+        cx: &mut TestAppContext,
+    ) -> (Entity<AgentSessions>, Entity<PanelHost>, &mut gpui::VisualTestContext) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -1426,13 +1485,20 @@ mod tests {
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
             let s = cx.new(|cx| {
                 let mut s = AgentSessions::new(connection, io, WeakEntity::new_invalid(), cx);
-                s.test_current = Some(make_current(500));
-                s.test_archived = Some(make_archived(500));
+                s.test_current = Some(make_current(current));
+                s.test_archived = Some(make_archived(archived));
                 s
             });
             let host = cx.new(|_| PanelHost(s.clone()));
             (s, host)
         });
+        (entity, host, cx)
+    }
+
+    #[gpui::test]
+    fn active_and_archived_sessions_virtualize_500_rows(cx: &mut TestAppContext) {
+        let (entity, host, cx) = setup_sessions(500, 500, cx);
+        cx.simulate_resize(size(px(500.), px(700.)));
 
         // Active sessions (ListState)
         cx.update(|_, cx| Tracker::clear(cx));
@@ -1467,6 +1533,112 @@ mod tests {
         cx.update(|_, cx| {
             assert!(Tracker::find(cx, "archived:arch-000").is_some());
             assert!(Tracker::find(cx, "archived:arch-499").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn tall_viewport_first_frame_fills_max_h(cx: &mut TestAppContext) {
+        let (entity, host, cx) = setup_sessions(200, 0, cx);
+        let viewport = size(px(500.), px(1500.));
+        cx.simulate_resize(viewport);
+        let expected_max_h =
+            cx.update(|window, _| window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size()));
+
+        entity.update(cx, |s, _| s.built_current.set(0));
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        let frame1_h = entity.read_with(cx, |s, _| s.current_list_height.get());
+        let built = entity.read_with(cx, |s, _| s.built_current.get());
+        assert!(
+            (frame1_h - expected_max_h).abs() <= px(0.5),
+            "first frame height {frame1_h:?} should equal max_h {expected_max_h:?}"
+        );
+        assert!(
+            built > 0 && built < 60,
+            "expected virtualized row count at 1500px viewport, got {built}"
+        );
+
+        // Second frame stays at the same height (no jump).
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        let frame2_h = entity.read_with(cx, |s, _| s.current_list_height.get());
+        assert!(
+            (frame2_h - expected_max_h).abs() <= px(0.5),
+            "second frame height {frame2_h:?} should remain {expected_max_h:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn reopening_popover_resets_scroll_to_top(cx: &mut TestAppContext) {
+        let (entity, host, cx) = setup_sessions(200, 200, cx);
+        let viewport = size(px(500.), px(700.));
+        cx.simulate_resize(viewport);
+
+        // Open, render, and scroll active sessions down to row 100.
+        cx.update(|window, cx| {
+            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
+        });
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        entity.update(cx, |s, _| {
+            s.current_list.scroll_to(ListOffset {
+                item_ix: 100,
+                offset_in_item: px(0.),
+            });
+        });
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "sessions:sess-100").is_some());
+            assert!(Tracker::find(cx, "sessions:sess-000").is_none());
+        });
+
+        // Also scroll archived sessions down to row 150.
+        entity.update(cx, |s, _| {
+            s.view = View::Archived;
+            s.archived_scroll
+                .scroll_to_item(150, gpui::ScrollStrategy::Top);
+        });
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "archived:arch-150").is_some());
+            assert!(Tracker::find(cx, "archived:arch-000").is_none());
+        });
+
+        // Closing and reopening resets both lists to the top.
+        cx.update(|window, cx| {
+            entity.update(cx, |s, cx| s.set_open(false, View::Current, window, cx));
+            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
+        });
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        assert_eq!(
+            entity.read_with(cx, |s, _| s.current_list.logical_scroll_top().item_ix),
+            0
+        );
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "sessions:sess-000").is_some());
+            assert!(Tracker::find(cx, "sessions:sess-100").is_none());
+        });
+
+        entity.update(cx, |s, _| s.view = View::Archived);
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "archived:arch-000").is_some());
+            assert!(Tracker::find(cx, "archived:arch-150").is_none());
         });
     }
 }
