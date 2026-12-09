@@ -302,19 +302,6 @@ fn colors(theme: &TerminalTheme) -> Colors {
     }
 }
 
-/// A link in a plain-text token: the URL around `at`, trailing punctuation dropped.
-fn url_range(token: &str, at: usize) -> Option<Range<usize>> {
-    let start = ["https://", "http://", "file://"]
-        .iter()
-        .filter_map(|scheme| token.find(scheme))
-        .min()?;
-    let mut end = token.len();
-    while end > start && token[..end].ends_with(['.', ',', ';', ':', ')', ']', '>', '\'', '"']) {
-        end -= 1;
-    }
-    (start..end).contains(&at).then_some(start..end)
-}
-
 /// Deferred per-batch work coalesced across one `drain()` wake.
 #[derive(Default)]
 struct Batch {
@@ -1150,34 +1137,8 @@ impl TerminalView {
         )
     }
 
-    fn link_at(&self, (col, row): (u16, u16)) -> Option<(String, Highlight)> {
-        let t = self.screen.terminal();
-        match t.viewport_link_target(col, u32::from(row)).ok()?? {
-            ghostty_vt::LinkTarget::Uri(uri) => Some((
-                uri,
-                Highlight {
-                    row,
-                    start: col,
-                    end: col,
-                },
-            )),
-            ghostty_vt::LinkTarget::Text { text, clicked_byte } => {
-                let range = url_range(&text, clicked_byte)?;
-                let region = t
-                    .viewport_link_regions(col, u32::from(row), url_range)
-                    .ok()?
-                    .into_iter()
-                    .find(|r| r.row == row)?;
-                Some((
-                    text[range].to_string(),
-                    Highlight {
-                        row,
-                        start: region.start_col,
-                        end: region.end_col,
-                    },
-                ))
-            }
-        }
+    fn link_at(&self, cell: (u16, u16)) -> Option<(String, Highlight)> {
+        hyprlayer_ui::terminal::links::link_at(self.screen.terminal(), cell)
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1557,45 +1518,7 @@ fn program_wins(keystroke: &Keystroke, context: &[gpui::KeyContext], cx: &App) -
             .iter()
             .any(|c| c.id.starts_with("terminal.") && (c.action)().partial_eq(binding.action()))
     });
-    bound && (clipboard(keystroke).is_some() || xterm_takes(keystroke))
-}
-
-/// Whether `Keyboard.ts`'s `evaluateKeyboardEvent` turns the key into input, so the Tauri app's
-/// keymap never sees it.
-fn xterm_takes(k: &Keystroke) -> bool {
-    let (m, key) = (&k.modifiers, k.key.as_str());
-    if m.platform {
-        return false;
-    }
-    let named = matches!(
-        key,
-        "escape"
-            | "tab"
-            | "enter"
-            | "backspace"
-            | "up"
-            | "down"
-            | "left"
-            | "right"
-            | "home"
-            | "end"
-            | "pageup"
-            | "pagedown"
-            | "insert"
-            | "delete"
-    ) || key
-        .strip_prefix('f')
-        .is_some_and(|n| n.parse::<u8>().is_ok());
-    let control = m.control
-        && !m.shift
-        && !m.alt
-        && (matches!(
-            key,
-            "space" | "3" | "4" | "5" | "6" | "7" | "8" | "[" | "\\" | "]"
-        ) || (key.len() == 1 && key.as_bytes()[0].is_ascii_lowercase()));
-    // Option composes text on macOS; elsewhere Alt sends ESC and the key.
-    let alt = m.alt && !cfg!(target_os = "macos");
-    named || control || alt
+    bound && (clipboard(keystroke).is_some() || keys::xterm_takes(keystroke))
 }
 
 /// The terminal's own copy (`c`) and paste (`v`) chords.

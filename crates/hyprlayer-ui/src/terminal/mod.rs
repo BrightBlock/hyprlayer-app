@@ -4,6 +4,7 @@
 mod boxdraw;
 mod grid;
 pub mod keys;
+pub mod links;
 pub mod select;
 mod snapshot;
 
