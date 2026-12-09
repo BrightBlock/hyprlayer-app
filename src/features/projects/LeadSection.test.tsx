@@ -51,10 +51,10 @@ afterEach(() => {
 });
 
 describe("Project settings Lead Engineer section", () => {
-  it("names the global harness on Default and marks the project's own choice", async () => {
+  it("offers Default beside the harnesses and marks the project's own choice", async () => {
     mount();
     const group = await screen.findByRole("radiogroup", { name: "Lead harness" });
-    expect(await within(group).findByRole("radio", { name: "Default (Codex)" })).toBeTruthy();
+    expect(await within(group).findByRole("radio", { name: "Default" })).toBeTruthy();
     await waitFor(() =>
       expect(within(group).getByRole("radio", { name: "Claude Code" }).getAttribute("aria-checked")).toBe("true"),
     );
@@ -64,7 +64,7 @@ describe("Project settings Lead Engineer section", () => {
     ipc.setLeadHarness.mockReturnValue(ok({ projectPath: PROJECT, harness: "codex" }));
     mount();
     const group = await screen.findByRole("radiogroup", { name: "Lead harness" });
-    fireEvent.click(await within(group).findByRole("radio", { name: "Default (Codex)" }));
+    fireEvent.click(await within(group).findByRole("radio", { name: "Default" }));
     await waitFor(() => expect(ipc.setLeadHarness).toHaveBeenCalledWith(PROJECT, null));
   });
 

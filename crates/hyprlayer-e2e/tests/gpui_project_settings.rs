@@ -53,13 +53,12 @@ fn fill(shell: &mut Shell, id: &str, text: &str) -> bool {
 }
 
 /// The section list's entries, each with the section the body shows for it.
-const PAGES: [(&str, &str); 6] = [
+const PAGES: [(&str, &str); 5] = [
     ("scripts", "psettings-scripts"),
     ("lead", "psettings-lead"),
     ("files", "psettings-files"),
     ("branches", "psettings-branch-types"),
     ("health", "psettings-health"),
-    ("storage", "psettings-storage"),
 ];
 
 fn page_section(page: &str) -> &'static str {
@@ -206,13 +205,13 @@ fn gpui_project_settings() {
         d["shell"]["route"]["project"] == json!(notes_path)
     });
 
-    j.step("the opener shows a git project's storage, files, branch types, scripts and health");
+    j.step("the opener shows a git project's files, branch types, scripts and health");
     open(&mut shell, &project);
     let sections = ["detail", "files", "types", "scripts", "health"];
     let (loaded, d) = shell.wait(SETTLE, |d| sections.iter().all(|s| ready(d, s)));
     let order = nav_order(&mut shell);
     j.guard(
-        "every section loads under the project's name, the list runs Scripts to Storage, and the body opens on Scripts alone",
+        "every section loads under the project's name, the list runs Scripts to Backend health, and the body opens on Scripts alone",
         loaded
             && ps(&d)["title"] == json!("Project settings: demo")
             && ps(&d)["subtitle"] == json!(project)
@@ -345,6 +344,33 @@ fn gpui_project_settings() {
             && on == Some(LeadRuleScope::InheritAndFile)
             && off == Some(LeadRuleScope::InheritOnly),
         json!({ "before": before, "on": on, "off": off }),
+    );
+
+    j.step("Open file toasts while the project has no rules file, then opens the one it gets");
+    let rules = Path::new(&project).join(".claude/agents/lead-engineer.md");
+    let opens = |d: &Value| {
+        d["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["op"] == "openPath" && e["path"] == json!(rules))
+            .count()
+    };
+    shell.click("psettings-lead:open-rules");
+    let (toasted, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["toast"]["message"] == "Couldn't open the file"
+    });
+    let missing_toast = d["shell"]["toast"].clone();
+    let opened_missing = opens(&d);
+    std::fs::create_dir_all(rules.parent().expect("the agents dir")).expect("make the agents dir");
+    std::fs::write(&rules, "# Lead rules\n").expect("write the rules file");
+    shell.click("psettings-lead:open-rules");
+    let (opened, _) = shell.wait(SETTLE, |d| opens(d) == 1);
+    std::fs::remove_file(&rules).expect("remove the rules file");
+    j.guard(
+        "no file: the toast says so and nothing opens; with the file: one open for that path",
+        toasted && opened_missing == 0 && opened,
+        json!({ "toast": missing_toast, "openedWithFile": opened }),
     );
 
     j.step("a pattern added with Enter, one with the button, and one removed");
@@ -696,19 +722,15 @@ fn gpui_project_settings() {
         .collect();
     let order = nav_order(&mut shell);
     let opened_on_scripts = ps(&d)["section"] == json!("scripts");
-    let storage_shown = show(&mut shell, "storage");
-    let note = painted(&shell.dump(), "psettings-folder-note");
     j.guard(
-        "no Lead, worktree files or branch types in the list, the local folder badge and the not-a-repository note",
+        "no Lead, worktree files or branch types in the list, and the body opens on Scripts",
         folder
             && ps(&d)["detail"]["gitBacked"] == json!(false)
             && ps(&d)["files"].is_null()
             && ps(&d)["types"].is_null()
-            && listed == ["scripts", "health", "storage"]
-            && order == ["scripts", "health", "storage"]
+            && listed == ["scripts", "health"]
+            && order == ["scripts", "health"]
             && opened_on_scripts
-            && storage_shown
-            && note
             && ps(&d)["detail"]["storage"] == json!("local folder"),
         json!({
             "listed": listed,

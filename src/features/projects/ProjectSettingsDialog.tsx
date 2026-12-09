@@ -157,7 +157,7 @@ type Props = {
   onClose: () => void;
 };
 
-type Section = "storage" | "lead" | "files" | "branches" | "scripts" | "health";
+type Section = "lead" | "files" | "branches" | "scripts" | "health";
 type NavItem = { id: Section; label: string };
 
 const ROW =
@@ -216,7 +216,6 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
         ] as const)
       : []),
     { id: "health", label: "Backend health" },
-    { id: "storage", label: "Storage" },
   ];
   const current = nav.some((n) => n.id === selected) ? selected : nav[0].id;
 
@@ -255,35 +254,6 @@ export function ProjectSettingsDialog({ projectPath, onClose }: Props) {
           <SectionNav items={nav} current={current} onSelect={select} />
           <div ref={bodyRef} className="min-w-0 flex-1 overflow-y-auto p-4">
             <div className="flex flex-col">
-              {current === "storage" && (
-                <SettingsSection>
-                  <SectionHeading>Storage</SectionHeading>
-                  <div className="mt-2 text-body">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Badge tone={detail.data!.storage ? "accent" : "dim"}>
-                        {detail.data!.storage?.backend ?? "local folder"}
-                      </Badge>
-                      {detail.data!.project.profile && detail.data!.storage && (
-                        <span className="shrink-0 text-ink-dim">
-                          profile {detail.data!.project.profile}
-                        </span>
-                      )}
-                      {detail.data!.thoughtsRoot && (
-                        <span className="selectable min-w-0 truncate text-meta text-ink-dim">
-                          {detail.data!.thoughtsRoot}
-                        </span>
-                      )}
-                    </div>
-                    {!detail.data!.thoughtsRoot && !gitBacked && (
-                      <p className="mt-1 text-ink-dim">
-                        Not a git repository, so no branches, worktrees or thoughts. Agents run in
-                        the folder itself.
-                      </p>
-                    )}
-                  </div>
-                </SettingsSection>
-              )}
-
               {current === "lead" && <LeadSection projectPath={projectPath} />}
 
               {current === "files" && <WorktreeFilesCard projectPath={projectPath} />}

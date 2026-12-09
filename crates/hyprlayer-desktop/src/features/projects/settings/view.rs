@@ -177,13 +177,11 @@ pub(super) enum Page {
     Files,
     Branches,
     Health,
-    Storage,
 }
 
 impl Page {
     pub fn id(self) -> &'static str {
         match self {
-            Page::Storage => "storage",
             Page::Lead => "lead",
             Page::Files => "files",
             Page::Branches => "branches",
@@ -194,7 +192,6 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
-            Page::Storage => "Storage",
             Page::Lead => "Lead Engineer",
             Page::Files => "Worktree files",
             Page::Branches => "Branch types",
@@ -209,8 +206,29 @@ pub(super) fn pages(git: bool) -> Vec<Page> {
     [Page::Scripts]
         .into_iter()
         .chain(git_only.into_iter().filter(|_| git))
-        .chain([Page::Health, Page::Storage])
+        .chain([Page::Health])
         .collect()
+}
+
+/// One wrapping line of `Type::Ui` copy whose flagged parts are set in the mono face.
+fn inline_code<const N: usize>(parts: [(&str, bool); N], color: gpui::Hsla) -> StyledText {
+    let text: String = parts.iter().map(|(s, _)| *s).collect();
+    let runs = parts
+        .iter()
+        .map(|(s, mono)| gpui::TextRun {
+            len: s.len(),
+            font: gpui::font(if *mono {
+                fonts::MONO
+            } else {
+                Type::Ui.spec().family
+            }),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        })
+        .collect();
+    StyledText::new(text).with_runs(runs)
 }
 
 const DEFAULT_HARNESS: &str = "default";
@@ -317,11 +335,9 @@ impl ProjectSettings {
 
     fn render_lead(&self, cx: &App) -> Div {
         let t = tokens(cx);
-        let global = self.global_harness(cx);
         let own = self.own_harness(cx);
-        let default_label = format!("Default ({})", harness_label(global));
         let options = [
-            (DEFAULT_HARNESS, default_label.as_str()),
+            (DEFAULT_HARNESS, "Default"),
             (Harness::Claude.as_str(), harness_label(Harness::Claude)),
             (Harness::Codex.as_str(), harness_label(Harness::Codex)),
         ];
@@ -353,12 +369,16 @@ impl ProjectSettings {
             }),
             cx,
         );
-        let rules = self.path.clone() + "/.claude/agents/lead-engineer.md";
+        let this = self.this.clone();
         let open = ui::button(
             "psettings-lead:open-rules",
             "Open file",
             false,
-            ui::click(move |_, cx| cx.open_with_system(std::path::Path::new(&rules))),
+            ui::click(move |_, cx| {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |this, cx| this.open_rules_file(cx));
+                }
+            }),
             cx,
         );
         let follows_file = self.follows_rules_file(cx);
@@ -371,12 +391,6 @@ impl ProjectSettings {
             }),
             cx,
         );
-        let code = |text: &'static str| {
-            div()
-                .font_family(fonts::MONO)
-                .text_color(t.ink_dim)
-                .child(text)
-        };
         section("psettings-lead")
             .child(section_heading("Lead Engineer", cx))
             .child(card_copy("Default follows Settings › Lead Engineer.", cx))
@@ -410,13 +424,15 @@ impl ProjectSettings {
                     ui::row_with(
                         "Also follow this project's rules file",
                         Some(
-                            div()
-                                .flex()
-                                .child(ui::copy("Adds ", cx))
-                                .child(
-                                    ui::copy("", cx).child(code(".claude/agents/lead-engineer.md")),
-                                )
-                                .child(ui::copy(" to the global rules.", cx))
+                            ui::copy("", cx)
+                                .child(inline_code(
+                                    [
+                                        ("Adds ", false),
+                                        (super::RULES_FILE, true),
+                                        (" to the global rules.", false),
+                                    ],
+                                    t.ink_dim,
+                                ))
                                 .into_any_element(),
                         ),
                         div()
@@ -431,58 +447,6 @@ impl ProjectSettings {
                 ],
                 cx,
             ))
-    }
-
-    fn render_storage(&self, detail: &ProjectInspection, cx: &App) -> Div {
-        let t = tokens(cx);
-        let git = detail.project.source.is_git();
-        let tone = if detail.storage.is_some() {
-            Tone::Accent
-        } else {
-            Tone::Dim
-        };
-        let profile = detail
-            .project
-            .profile
-            .as_ref()
-            .filter(|_| detail.storage.is_some());
-        section("psettings-storage")
-            .child(section_heading("Storage", cx))
-            .child(
-                div()
-                    .mt(zpx(8.0))
-                    .typed(Type::Body)
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .items_center()
-                            .gap(zpx(8.0))
-                            .child(ui::badge(storage_label(detail), tone, cx))
-                            .children(profile.map(|p| {
-                                div()
-                                    .flex_none()
-                                    .text_color(t.ink_dim)
-                                    .child(format!("profile {p}"))
-                            }))
-                            .children(detail.thoughts_root.as_ref().map(|root| {
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .typed(Type::Meta)
-                                    .text_color(t.ink_dim)
-                                    .child(root.clone())
-                            })),
-                    )
-                    .when(detail.thoughts_root.is_none() && !git, |el| {
-                        el.child(tracked(
-                            "psettings-folder-note",
-                            div().mt(zpx(4.0)).text_color(t.ink_dim).child(
-                                "Not a git repository, so no branches, worktrees or thoughts. Agents run in the folder itself.",
-                            ),
-                        ))
-                    }),
-            )
     }
 
     fn render_files(&self, window: &Window, cx: &App) -> Option<Div> {
@@ -887,15 +851,8 @@ impl ProjectSettings {
         }
     }
 
-    fn render_page(
-        &self,
-        page: Page,
-        detail: &ProjectInspection,
-        window: &Window,
-        cx: &App,
-    ) -> Option<Div> {
+    fn render_page(&self, page: Page, window: &Window, cx: &App) -> Option<Div> {
         match page {
-            Page::Storage => Some(self.render_storage(detail, cx)),
             Page::Lead => Some(self.render_lead(cx)),
             Page::Files => self.render_files(window, cx),
             Page::Branches => self.render_types(cx),
@@ -906,7 +863,7 @@ impl ProjectSettings {
 
     /// The section list beside the body, which shows only the selected section.
     pub(super) fn render_split(&self, window: &Window, cx: &App) -> Option<Div> {
-        let detail = self.detail.ready()?;
+        self.detail.ready()?;
         Some(
             div()
                 .flex()
@@ -924,7 +881,7 @@ impl ProjectSettings {
                         .overflow_y_scroll()
                         .track_scroll(&self.body)
                         .py(zpx(16.0))
-                        .children(self.render_page(self.current_page(), detail, window, cx)),
+                        .children(self.render_page(self.current_page(), window, cx)),
                 ),
         )
     }

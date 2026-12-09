@@ -1,4 +1,4 @@
-//! `ProjectSettingsDialog`: one project's storage, worktree files, branch types, scripts and
+//! `ProjectSettingsDialog`: one project's scripts, Lead Engineer, worktree files, branch types and
 //! backend health. Each card is its own read and its own save, as the webview's queries are.
 
 mod script;
@@ -197,6 +197,8 @@ fn script_differs(a: &ScriptSettings, b: &ScriptSettings) -> bool {
     KINDS.iter().any(|k| script(a, *k) != script(b, *k))
 }
 
+const RULES_FILE: &str = ".claude/agents/lead-engineer.md";
+
 fn is_git(detail: &Load<ProjectInspection>) -> bool {
     detail.ready().is_some_and(|d| d.project.source.is_git())
 }
@@ -293,7 +295,7 @@ impl ProjectSettings {
         );
     }
 
-    /// The cards below Storage, as `ProjectSettingsDialog` mounts them once the detail lands.
+    /// The cards, as `ProjectSettingsDialog` mounts them once the detail lands.
     fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.detail.ready().is_none() {
             return;
@@ -397,6 +399,33 @@ impl ProjectSettings {
         let lead = self.lead.store.read(cx).view()?.agent_control.lead?;
         let scope = lead.projects.get(&self.path).copied().unwrap_or_default();
         Some(scope == LeadRuleScope::InheritAndFile)
+    }
+
+    /// `openRules`: the project's rules file in its default app, or a toast saying why not. The app
+    /// never creates the file.
+    fn open_rules_file(&self, cx: &mut App) {
+        let path = std::path::Path::new(&self.path).join(RULES_FILE);
+        let failed = if path.is_file() {
+            crate::effects::try_run(crate::effects::Effect::OpenPath { path, app: None }, cx).err()
+        } else {
+            Some(format!("This project has no {RULES_FILE} yet."))
+        };
+        let Some(why) = failed else { return };
+        if let Some(nav) = cx
+            .try_global::<crate::navigation::Services>()
+            .map(|s| s.nav.clone())
+        {
+            let _ = nav.update(cx, |n, cx| {
+                n.show_toast(
+                    crate::navigation::Toast::new(
+                        "Couldn't open the file",
+                        crate::navigation::Tone::Bad,
+                    )
+                    .body(why),
+                    cx,
+                )
+            });
+        }
     }
 
     fn set_follows_rules_file(&mut self, on: bool, cx: &mut Context<Self>) {

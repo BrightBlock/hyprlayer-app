@@ -3,7 +3,6 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { Button, ErrorNote, SegmentedControl, SettingRow, Toggle } from "@/components/ui";
 import type { Harness } from "@/lib/bindings";
 import { HARNESSES } from "@/lib/domain/harnessing";
-import { effectiveLeadHarness } from "@/lib/domain/leadHarness";
 import { errorMessage } from "@/lib/ipc";
 import {
   useBootstrap,
@@ -31,7 +30,6 @@ export function LeadSection({ projectPath }: { projectPath: string }) {
   const saveLead = useSetAppSettings();
 
   const lead = settings?.agentControl?.lead;
-  const global = effectiveLeadHarness(lead?.harness);
   const own = lead?.projectHarnesses?.[projectPath];
   const choice: HarnessChoice = own === "claude" || own === "codex" ? own : "default";
 
@@ -66,7 +64,7 @@ export function LeadSection({ projectPath }: { projectPath: string }) {
               value={choice}
               disabled={setHarness.isPending}
               options={[
-                { value: "default", label: `Default (${LEAD_CHOICES.find((h) => h.value === global)?.label})` },
+                { value: "default", label: "Default" },
                 ...LEAD_CHOICES,
               ]}
               onChange={(next) =>
