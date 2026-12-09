@@ -41,6 +41,10 @@ pub struct HostsLayer {
     focus: FocusHandle,
     /// The layer that owned the keys last frame.
     top: Option<Top>,
+    #[cfg(test)]
+    secret_creations: usize,
+    #[cfg(test)]
+    focus_syncs: usize,
 }
 
 /// The highest layer shown, which Escape and focus belong to.
@@ -52,15 +56,93 @@ enum Top {
 }
 
 impl HostsLayer {
-    pub fn new(hosts: Entity<Hosts>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&hosts, |_, _, cx| cx.notify()).detach();
+    pub fn new(hosts: Entity<Hosts>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_in(&hosts, window, |this, _, window, cx| {
+            this.sync_hosts(window, cx);
+            cx.notify();
+        })
+        .detach();
         let list = cx.new(|cx| HostList::new(hosts.clone(), cx));
-        Self {
+        let mut this = Self {
             hosts,
             list,
             secret: None,
             focus: cx.focus_handle(),
             top: None,
+            #[cfg(test)]
+            secret_creations: 0,
+            #[cfg(test)]
+            focus_syncs: 0,
+        };
+        this.sync_hosts(window, cx);
+        this
+    }
+
+    fn sync_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hosts = self.hosts.read(cx);
+        let dialog = hosts.dialog_visible(cx);
+        let blocking = hosts.blocking(cx);
+        let confirming = hosts.confirm.is_some();
+        let prompt = hosts.prompt().cloned();
+
+        match &prompt {
+            Some(prompt) if prompt.kind == SshPromptKind::Secret => {
+                if self.secret.as_ref().is_none_or(|s| s.id != prompt.id) {
+                    let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+                    let pid = prompt.id.clone();
+                    let sub = cx.subscribe_in(
+                        &input,
+                        window,
+                        move |this, input, e: &InputEvent, window, cx| match e {
+                            InputEvent::PressEnter { .. } => {
+                                let value = input.read(cx).value().to_string();
+                                if !value.is_empty() {
+                                    input.update(cx, |i, cx| i.set_value("", window, cx));
+                                    this.answer(pid.clone(), Some(value), cx);
+                                }
+                            }
+                            _ => cx.notify(),
+                        },
+                    );
+                    input.read(cx).focus_handle(cx).focus(window, cx);
+                    self.secret = Some(Secret {
+                        id: prompt.id.clone(),
+                        input,
+                        _sub: sub,
+                    });
+                    #[cfg(test)]
+                    {
+                        self.secret_creations += 1;
+                    }
+                }
+            }
+            _ => {
+                self.secret = None;
+            }
+        }
+
+        let top = match (&prompt, confirming, dialog) {
+            (Some(p), _, _) => Some(Top::Prompt {
+                id: p.id.clone(),
+                secret: p.kind == SshPromptKind::Secret,
+            }),
+            (None, true, _) => Some(Top::Confirm),
+            (None, false, true) => Some(Top::Dialog { blocking }),
+            (None, false, false) => None,
+        };
+        if top != self.top {
+            match &top {
+                // The secret's own field takes focus when it is built.
+                Some(Top::Prompt { secret: true, .. }) => {}
+                Some(_) => self.focus.focus(window, cx),
+                // Hands the keys back to the shell, which takes focus when nothing holds it.
+                None => window.blur(cx),
+            }
+            self.top = top;
+            #[cfg(test)]
+            {
+                self.focus_syncs += 1;
+            }
         }
     }
 
@@ -621,31 +703,9 @@ impl HostsLayer {
         };
         let body = match prompt.kind {
             SshPromptKind::Secret => {
-                if self.secret.as_ref().is_none_or(|s| s.id != prompt.id) {
-                    let input = cx.new(|cx| InputState::new(window, cx).masked(true));
-                    let pid = prompt.id.clone();
-                    let sub = cx.subscribe_in(
-                        &input,
-                        window,
-                        move |this, input, e: &InputEvent, window, cx| match e {
-                            InputEvent::PressEnter { .. } => {
-                                let value = input.read(cx).value().to_string();
-                                if !value.is_empty() {
-                                    input.update(cx, |i, cx| i.set_value("", window, cx));
-                                    this.answer(pid.clone(), Some(value), cx);
-                                }
-                            }
-                            _ => cx.notify(),
-                        },
-                    );
-                    input.read(cx).focus_handle(cx).focus(window, cx);
-                    self.secret = Some(Secret {
-                        id: prompt.id.clone(),
-                        input,
-                        _sub: sub,
-                    });
-                }
-                let secret = self.secret.as_ref().expect("made above");
+                let Some(secret) = self.secret.as_ref().filter(|s| s.id == prompt.id) else {
+                    return div().into_any_element();
+                };
                 let filled = !secret.input.read(cx).value().is_empty();
                 let submit = {
                     let (this, input, id) = (cx.entity(), secret.input.clone(), prompt.id.clone());
@@ -845,34 +905,7 @@ impl Render for HostsLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hosts = self.hosts.read(cx);
         let dialog = hosts.dialog_visible(cx);
-        let blocking = hosts.blocking(cx);
-        let confirming = hosts.confirm.is_some();
         let prompt = hosts.prompt().cloned();
-        if prompt
-            .as_ref()
-            .is_none_or(|p| p.kind != SshPromptKind::Secret)
-        {
-            self.secret = None;
-        }
-        let top = match (&prompt, confirming, dialog) {
-            (Some(p), _, _) => Some(Top::Prompt {
-                id: p.id.clone(),
-                secret: p.kind == SshPromptKind::Secret,
-            }),
-            (None, true, _) => Some(Top::Confirm),
-            (None, false, true) => Some(Top::Dialog { blocking }),
-            (None, false, false) => None,
-        };
-        if top != self.top {
-            match &top {
-                // The secret's own field takes focus when it is built.
-                Some(Top::Prompt { secret: true, .. }) => {}
-                Some(_) => self.focus.focus(window, cx),
-                // Hands the keys back to the shell, which takes focus when nothing holds it.
-                None => window.blur(cx),
-            }
-            self.top = top;
-        }
         let layers: Vec<AnyElement> = [
             dialog.then(|| self.render_dialog(window, cx)),
             self.render_confirm(window, cx),
@@ -900,5 +933,76 @@ impl Render for HostsLayer {
         )
         .with_priority(30)
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{px, size, TestAppContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+
+    use super::*;
+    use crate::connection::Connection;
+    use crate::io::Io;
+
+    #[gpui::test]
+    fn secret_prompt_input_and_focus_sync_run_in_observer_not_render(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("hl-hosts-layer-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        let hosts = cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            cx.new(|cx| Hosts::new(connection, io.clone(), cx))
+        });
+        let (layer, vcx) =
+            cx.add_window_view(|window, cx| HostsLayer::new(hosts.clone(), window, cx));
+
+        let viewport = size(px(800.), px(600.));
+        vcx.simulate_resize(viewport);
+        for _ in 0..3 {
+            vcx.refresh().unwrap();
+        }
+        assert_eq!(layer.read_with(vcx, |l, _| l.secret_creations), 0);
+        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), 0);
+
+        // Delivering a secret SSH prompt creates the InputState and syncs focus via the observer.
+        vcx.update(|_, cx| {
+            hosts.update(cx, |h, cx| {
+                h.prompts.push(SshPrompt {
+                    id: "prompt-1".into(),
+                    host: hyprlayer_client::hosts::Host {
+                        destination: "dev@box".into(),
+                        label: String::new(),
+                    },
+                    message: "Password:".into(),
+                    kind: SshPromptKind::Secret,
+                    key_type: None,
+                    fingerprint: None,
+                    key_host: None,
+                    retry: false,
+                });
+                cx.notify();
+            });
+        });
+        assert_eq!(layer.read_with(vcx, |l, _| l.secret_creations), 1);
+        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), 1);
+        assert!(layer.read_with(vcx, |l, _| l.secret.is_some()));
+
+        // Repeated renders must not recreate the secret input or re-run focus transitions.
+        for _ in 0..5 {
+            vcx.refresh().unwrap();
+        }
+        assert_eq!(layer.read_with(vcx, |l, _| l.secret_creations), 1);
+        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), 1);
     }
 }

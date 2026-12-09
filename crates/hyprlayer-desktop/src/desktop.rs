@@ -183,7 +183,7 @@ impl Desktop {
             nav
         });
         let hosts = navigation.read(cx).hosts.clone();
-        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), cx));
+        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), window, cx));
         let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
         cx.set_global(live::Restorer {
             connection: connection.clone(),
