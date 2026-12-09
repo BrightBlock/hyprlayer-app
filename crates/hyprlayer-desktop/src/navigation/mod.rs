@@ -1017,8 +1017,13 @@ impl Navigation {
         let project = self.route.project_path().map(str::to_string);
         self.lead_dock
             .update(cx, |d, cx| d.follow_project(project.as_deref(), cx));
-        self.board
-            .update(cx, |b, _| b.set_project(project.as_deref()));
+        let on_board = self.route.project_path().is_some() && self.route.item().is_none();
+        self.board.update(cx, |b, _| {
+            b.set_project(project.as_deref());
+            if !on_board {
+                b.clear_model_observers();
+            }
+        });
     }
 
     /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.

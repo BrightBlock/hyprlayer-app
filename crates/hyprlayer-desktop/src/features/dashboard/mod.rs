@@ -300,7 +300,7 @@ impl Dashboard {
     }
 }
 
-fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
+pub(crate) fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
     nav.tab_views()
         .into_iter()
         .filter_map(SessionTab::of)

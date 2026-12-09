@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use gpui::{
-    canvas, div, AnyElement, AnyView, App, Bounds, Context, Entity, FontWeight, Hsla,
+    canvas, div, AnyElement, AnyView, App, Bounds, Context, Entity, EntityId, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
     Window,
@@ -33,6 +33,7 @@ use crate::features::goals::{GoalRequest, StartRequest, Target};
 use crate::features::projects::{git_chip, pr_items};
 use crate::features::review::Review;
 use crate::features::session::live;
+use crate::features::session::model::SessionModel;
 use crate::features::settings::ui;
 use crate::format::now_ms;
 use crate::navigation::Navigation;
@@ -315,6 +316,9 @@ pub struct BoardView {
     pub(super) project_picker: Option<Bounds<Pixels>>,
     pub(super) props: BoardProps,
     renders: u64,
+    model_observers: HashMap<EntityId, Subscription>,
+    #[cfg(test)]
+    pub(super) last_lines: std::cell::RefCell<HashMap<String, Option<String>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -344,6 +348,9 @@ impl BoardView {
             project_picker: None,
             props: BoardProps::default(),
             renders: 0,
+            model_observers: HashMap::new(),
+            #[cfg(test)]
+            last_lines: std::cell::RefCell::new(HashMap::new()),
             _subscriptions: subscriptions,
         }
     }
@@ -352,8 +359,40 @@ impl BoardView {
         self.renders
     }
 
+    #[cfg(test)]
+    pub(crate) fn last_rendered_line(&self, id: &str) -> Option<String> {
+        self.last_lines.borrow().get(id).cloned().flatten()
+    }
+
     pub(crate) fn picker_open(&self) -> bool {
         self.project_picker.is_some()
+    }
+
+    pub(crate) fn clear_model_observers(&mut self) {
+        self.model_observers.clear();
+    }
+
+    fn sync_model_observers(&mut self, models: &[Entity<SessionModel>], cx: &mut Context<Self>) {
+        let live_ids: HashSet<EntityId> = models.iter().map(Entity::entity_id).collect();
+        self.model_observers.retain(|id, _| live_ids.contains(id));
+        for model in models {
+            let id = model.entity_id();
+            self.model_observers.entry(id).or_insert_with(|| {
+                let mut last_structural = model.read(cx).structural_rev();
+                let mut last_stream = model.read(cx).stream_rev();
+                cx.observe(model, move |_, model, cx| {
+                    let m = model.read(cx);
+                    let (s_rev, t_rev) = (m.structural_rev(), m.stream_rev());
+                    // Pure PartialText tail appends never change working_line, tokens, since, or queued.
+                    let text_only = s_rev == last_structural && t_rev != last_stream;
+                    last_structural = s_rev;
+                    last_stream = t_rev;
+                    if !text_only {
+                        cx.notify();
+                    }
+                })
+            });
+        }
     }
 
     pub(crate) fn sync(&mut self, props: BoardProps, cx: &mut Context<Self>) {
@@ -361,6 +400,9 @@ impl BoardView {
             if self.props.project != props.project {
                 self.project_picker = None;
                 self.cards.set_project(props.project.as_deref());
+                if props.project.is_none() {
+                    self.model_observers.clear();
+                }
             }
             self.props = props;
             cx.notify();
@@ -939,11 +981,23 @@ impl Render for BoardView {
         let Some(project) = self.props.project.clone() else {
             return div().into_any_element();
         };
-        let frame = {
+        let (frame, open_models) = {
             let nav_entity = self.nav.upgrade();
             let nav = nav_entity.as_ref().map(|n| n.read(cx));
-            self.board_frame(&project, nav, cx)
+            let frame = self.board_frame(&project, nav, cx);
+            let mut models = nav
+                .map(|n| crate::features::dashboard::open_models(n, cx))
+                .unwrap_or_default();
+            if let Some(lead_model) = self
+                .lead_for(&project, cx)
+                .and_then(|l| l.session_id)
+                .and_then(|id| live::get(&id, cx))
+            {
+                models.push(lead_model);
+            }
+            (frame, models)
         };
+        self.sync_model_observers(&open_models, cx);
         if frame.all.is_empty() {
             self.cards
                 .retain_workstreams(&HashSet::new(), &HashSet::new());

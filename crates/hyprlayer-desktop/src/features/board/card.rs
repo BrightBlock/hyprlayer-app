@@ -569,6 +569,10 @@ impl BoardView {
         let id = &w.item.id;
         let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
         let left: Vec<AnyElement> = if waiting {
+            #[cfg(test)]
+            self.last_lines
+                .borrow_mut()
+                .insert(id.clone(), Self::card_line(live, ask, waiting));
             let since = match ask {
                 Some(ask) => ask.since,
                 None => live
@@ -601,6 +605,10 @@ impl BoardView {
                 .or_else(|| {
                     (column == Column::Planning).then(|| stage_label(w.item.stage).to_string())
                 });
+            #[cfg(test)]
+            self.last_lines
+                .borrow_mut()
+                .insert(id.clone(), summary.clone());
             let count = |n: u32, sign: char, color: Hsla| {
                 (n > 0).then(|| {
                     mono()
