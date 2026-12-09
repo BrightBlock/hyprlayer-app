@@ -444,9 +444,7 @@ impl Navigation {
         };
         let session_controls = {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
-            cx.new(|cx| {
-                crate::features::statusbar::SessionControls::new(nav, services, leads, cx)
-            })
+            cx.new(|cx| crate::features::statusbar::SessionControls::new(nav, services, leads, cx))
         };
         let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, cx);
         let subscriptions = vec![
@@ -715,10 +713,8 @@ impl Navigation {
                 }
             }
             self.scripts.update(cx, |s, _| s.retain(&live));
-            let live_plans: HashSet<String> = live
-                .iter()
-                .filter_map(|id| self.carried_plan(id))
-                .collect();
+            let live_plans: HashSet<String> =
+                live.iter().filter_map(|id| self.carried_plan(id)).collect();
             self.board
                 .update(cx, |b, _| b.retain_workstreams(&live, &live_plans));
         }
@@ -2141,3 +2137,6 @@ impl Render for Navigation {
             })
     }
 }
+
+#[cfg(test)]
+mod tests;

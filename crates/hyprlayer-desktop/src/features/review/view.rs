@@ -1256,7 +1256,13 @@ mod tests {
             let memo = t.memo.borrow();
             (memo.layout_builds, memo.thread_builds)
         });
-        assert_eq!(layout_builds, 1, "layout/ordered must build once per ReviewView revision");
-        assert_eq!(thread_builds, 1, "group_threads must build once per ReviewView revision");
+        assert_eq!(
+            layout_builds, 1,
+            "layout/ordered must build once per ReviewView revision"
+        );
+        assert_eq!(
+            thread_builds, 1,
+            "group_threads must build once per ReviewView revision"
+        );
     }
 }

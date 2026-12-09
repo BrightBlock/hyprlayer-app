@@ -208,12 +208,7 @@ impl LeadDockView {
         );
     }
 
-    pub fn reorder_lead_queue(
-        &mut self,
-        project: &str,
-        ids: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn reorder_lead_queue(&mut self, project: &str, ids: Vec<String>, cx: &mut Context<Self>) {
         let project = project.to_string();
         self.services.call(
             move |c| async move { c.reorder_lead_queue(project, ids).await },
@@ -313,7 +308,6 @@ pub(crate) fn render_lead_chip(
 }
 
 impl Navigation {
-
     pub fn offer_lead_draft(
         &mut self,
         project: &str,
@@ -326,8 +320,6 @@ impl Navigation {
     }
 
     pub fn lead_dump(&self, cx: &App) -> Value {
-        self.lead_dock
-            .read(cx)
-            .dump(self.route.project_path(), cx)
+        self.lead_dock.read(cx).dump(self.route.project_path(), cx)
     }
 }

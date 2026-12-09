@@ -24,6 +24,8 @@ mod cluster;
 pub mod controls;
 mod goal_chip;
 
+#[cfg(test)]
+pub(crate) use cluster::Menu;
 pub use cluster::{SessionControls, SessionControlsProps};
 pub use goal_chip::GoalChip;
 
@@ -297,8 +299,7 @@ impl Navigation {
         });
         let controls = {
             let props = self.session_controls_props(cx);
-            self.session_controls
-                .update(cx, |c, cx| c.sync(props, cx));
+            self.session_controls.update(cx, |c, cx| c.sync(props, cx));
             self.has_session_controls(cx)
                 .then(|| self.session_controls.clone())
         };

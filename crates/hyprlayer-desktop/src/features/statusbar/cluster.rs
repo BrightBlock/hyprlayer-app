@@ -645,6 +645,22 @@ impl SessionControls {
         self.controls.open
     }
 
+    #[cfg(test)]
+    pub(crate) fn step_menu(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(menu) = self.controls.open else {
+            return false;
+        };
+        let Some((target, _)) = self.target(cx) else {
+            return false;
+        };
+        self.menu_key(&target, menu, key, window, cx)
+    }
+
     fn lead_for_session(&self, session_id: &str, cx: &App) -> Option<LeadView> {
         let enabled = self
             .services
@@ -804,7 +820,11 @@ impl SessionControls {
     }
 
     /// The goal chip, while the focused session has a goal.
-    fn goal_chip_in(nav: &Navigation, tab: &Entity<SessionTab>, cx: &App) -> Option<Entity<GoalChip>> {
+    fn goal_chip_in(
+        nav: &Navigation,
+        tab: &Entity<SessionTab>,
+        cx: &App,
+    ) -> Option<Entity<GoalChip>> {
         let session = tab.read(cx).session_id()?;
         let chip = &nav.goal.as_ref()?.chip;
         (chip.read(cx).shows(cx) && chip.read(cx).session(cx) == session).then(|| chip.clone())
@@ -843,8 +863,8 @@ impl SessionControls {
         {
             dump["leadHarness"] = json!(lead.harness.as_str());
         }
-        dump["goal"] = Self::goal_chip_in(nav, &tab, cx)
-            .map_or(Value::Null, |c| c.read(cx).dump(cx));
+        dump["goal"] =
+            Self::goal_chip_in(nav, &tab, cx).map_or(Value::Null, |c| c.read(cx).dump(cx));
         dump
     }
 
@@ -1048,9 +1068,10 @@ impl SessionControls {
             (Act::Harnesses, Target::Chat(_)) => {
                 self.controls.close();
                 cx.notify();
-                let _ = self
-                    .nav
-                    .update(cx, |n, cx| n.open_settings(Section::Harnesses, None, cx));
+                let nav = self.nav.clone();
+                window.defer(cx, move |_, cx| {
+                    let _ = nav.update(cx, |n, cx| n.open_settings(Section::Harnesses, None, cx));
+                });
             }
             // `openHarnessSettings` is a no-op for a terminal agent; the menu only closes.
             (Act::Harnesses, Target::Pty) => {
@@ -1147,53 +1168,53 @@ impl SessionControls {
                 .child(div().text_color(t.ink).child(value))
         };
         pop.content(move |_, _, cx| {
-                tracked(
-                    "status:ctx:popover",
-                    popover::panel(cx)
-                        .relative()
-                        .w(zpx(256.))
-                        .p(zpx(12.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .typed(Type::Body)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(t.ink)
-                                        .child("Context"),
-                                )
-                                .child(
-                                    div()
-                                        .typed(Type::Meta)
-                                        .text_color(t.ink_dim)
-                                        .child(tokens_label.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .mt(zpx(8.))
-                                .h(zpx(6.))
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(t.edge)
-                                .child(div().h_full().w(relative(used)).rounded_full().bg(fill)),
-                        )
-                        .child(
-                            div()
-                                .mt(zpx(10.))
-                                .flex()
-                                .flex_col()
-                                .gap(zpx(4.))
-                                .typed(Type::Ui)
-                                .child(line("Used", format!("{:.1}%", used * 100.)))
-                                .child(line("Free space", format!("{:.1}%", (1. - used) * 100.))),
-                        ),
-                )
-            })
-            .into_any_element()
+            tracked(
+                "status:ctx:popover",
+                popover::panel(cx)
+                    .relative()
+                    .w(zpx(256.))
+                    .p(zpx(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .typed(Type::Body)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.ink)
+                                    .child("Context"),
+                            )
+                            .child(
+                                div()
+                                    .typed(Type::Meta)
+                                    .text_color(t.ink_dim)
+                                    .child(tokens_label.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(zpx(8.))
+                            .h(zpx(6.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(t.edge)
+                            .child(div().h_full().w(relative(used)).rounded_full().bg(fill)),
+                    )
+                    .child(
+                        div()
+                            .mt(zpx(10.))
+                            .flex()
+                            .flex_col()
+                            .gap(zpx(4.))
+                            .typed(Type::Ui)
+                            .child(line("Used", format!("{:.1}%", used * 100.)))
+                            .child(line("Free space", format!("{:.1}%", (1. - used) * 100.))),
+                    ),
+            )
+        })
+        .into_any_element()
     }
 
     fn permission_pill(
@@ -1417,12 +1438,7 @@ impl SessionControls {
         });
     }
 
-    fn apply(
-        &mut self,
-        tab: &Entity<SessionTab>,
-        plan: Plan,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply(&mut self, tab: &Entity<SessionTab>, plan: Plan, cx: &mut Context<Self>) {
         tab.update(cx, |t, cx| t.set_picks(plan.picks, cx));
         let (model, composer, id) = {
             let t = tab.read(cx);

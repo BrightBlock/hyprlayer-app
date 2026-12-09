@@ -104,7 +104,7 @@ pub struct Dashboard {
     docs: Entity<Query<(), QueryResult>>,
     ptys: Entity<Query<(), Vec<PtyAgent>>>,
     graph: Graph,
-    knowledge: Entity<KnowledgeGraph>,
+    pub(crate) knowledge: Entity<KnowledgeGraph>,
     open: HashMap<String, Picked>,
     models: HashMap<EntityId, Subscription>,
     /// `useSlowNow`: set when Home shows and on each tick.

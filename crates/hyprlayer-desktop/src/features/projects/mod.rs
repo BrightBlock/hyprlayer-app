@@ -11,9 +11,9 @@ use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, list, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla, Image,
-    ImageFormat, InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _,
-    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window,
+    ImageFormat, InteractiveElement as _, IntoElement, ListAlignment, ListState,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_client::client::RpcClient;
@@ -138,8 +138,7 @@ impl SidebarDrawer {
 impl Render for SidebarDrawer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.width;
-        self.sidebar
-            .update(cx, |s, cx| s.render_panel(width, cx))
+        self.sidebar.update(cx, |s, cx| s.render_panel(width, cx))
     }
 }
 
@@ -1447,7 +1446,6 @@ impl Render for Sidebar {
 }
 
 impl Navigation {
-
     pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(at) = self.state.pins.iter().position(|p| p == id) {
             self.state.pins.remove(at);

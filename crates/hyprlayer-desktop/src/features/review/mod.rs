@@ -363,7 +363,12 @@ struct Memo {
     presented: Option<(LogStamp, Option<rows::Plan>)>,
     parsed: Option<(PlanStamp, Option<Rc<PlanDoc>>)>,
     attributed: Option<(AttributionStamp, Rc<attribution::Attribution>)>,
-    layout: Option<(LayoutStamp, Rc<Vec<CachedGroup>>, Option<GroupBy>, Rc<Vec<usize>>)>,
+    layout: Option<(
+        LayoutStamp,
+        Rc<Vec<CachedGroup>>,
+        Option<GroupBy>,
+        Rc<Vec<usize>>,
+    )>,
     threads: Option<(ReviewStamp, Rc<CachedThreads>)>,
     #[cfg(test)]
     layout_builds: usize,
@@ -955,7 +960,10 @@ impl ReviewTab {
                     .collect(),
             })
             .collect();
-        let ordered: Vec<usize> = groups.iter().flat_map(|g| g.files.iter().copied()).collect();
+        let ordered: Vec<usize> = groups
+            .iter()
+            .flat_map(|g| g.files.iter().copied())
+            .collect();
         let toggle = attribution.tracked.then_some(by);
         let groups = Rc::new(groups);
         let ordered = Rc::new(ordered);

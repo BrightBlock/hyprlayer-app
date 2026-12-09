@@ -174,9 +174,7 @@ impl LeadDockOverlay {
 impl Render for LeadDockOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
-        let overlay = self
-            .dock
-            .update(cx, |d, cx| d.render_overlay(window, cx));
+        let overlay = self.dock.update(cx, |d, cx| d.render_overlay(window, cx));
         match overlay {
             Some(el) => el,
             None => div().absolute().size_0().into_any_element(),
@@ -420,11 +418,7 @@ impl LeadDockView {
             self.lead_queue = None;
             return;
         };
-        if self
-            .lead_queue
-            .as_ref()
-            .is_some_and(|(p, _, _)| *p == path)
-        {
+        if self.lead_queue.as_ref().is_some_and(|(p, _, _)| *p == path) {
             return;
         }
         let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
@@ -616,12 +610,7 @@ impl LeadDockView {
             .flatten();
         let Some((tab_id, view)) = built else {
             // None means archived or not yet ready; keep existing if unchanged.
-            if self
-                .dock
-                .chat
-                .as_ref()
-                .is_some_and(|c| c.workstream != ws)
-            {
+            if self.dock.chat.as_ref().is_some_and(|c| c.workstream != ws) {
                 self.dock.chat = None;
             }
             return;
@@ -910,9 +899,9 @@ impl LeadDockView {
                     })
                     .when(!pending, |el| {
                         let glyph = if on { Key::LeadRemote } else { Key::LeadLocal };
-                        el.on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_remote_control(!on, cx)
-                        }))
+                        el.on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_remote_control(!on, cx)),
+                        )
                         .child(icon(glyph, Size::Xs))
                     }),
                 cx,
@@ -1127,7 +1116,11 @@ impl LeadDockView {
     }
 
     /// The expanded dock: the panel slides up over the board, then shows the chat and the Lead panel.
-    fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let project = self.props.project.clone()?;
         let lead = self.lead_for(&project, cx)?;
         let phase = self.dock.phase;

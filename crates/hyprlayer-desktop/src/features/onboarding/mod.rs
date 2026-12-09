@@ -167,15 +167,17 @@ impl Onboarding {
                 this.sync(cx);
                 cx.notify();
             }),
-            cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
-                match event {
+            cx.subscribe_in(
+                &name,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => cx.notify(),
                     InputEvent::PressEnter { .. } if this.can_continue(cx) => {
                         this.next(window, cx);
                     }
                     _ => {}
-                }
-            }),
+                },
+            ),
             // Window-wide, as the webview's `useEscape` and Enter-to-continue are.
             cx.intercept_keystrokes(move |event, window, cx| {
                 let k = &event.keystroke;
