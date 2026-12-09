@@ -3,7 +3,6 @@
 #[cfg(test)]
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -30,6 +29,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use crate::features::dashboard::{self, fleet::Activity};
 use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
+use crate::list::changed_span;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 
 pub mod add;
@@ -80,20 +80,6 @@ enum SidebarRow {
         children: usize,
     },
     ProjectGap,
-}
-
-fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(Range<usize>, usize)> {
-    if old == new {
-        return None;
-    }
-    let lead = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let tail = old[lead..]
-        .iter()
-        .rev()
-        .zip(new[lead..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    Some((lead..old.len() - tail, new.len() - lead - tail))
 }
 
 /// `WorkstreamGitChip`: unreadable, then the diff, then dirty, then unpushed; only the diff is meta.

@@ -33,6 +33,7 @@ use crate::effects::{self, Effect};
 use crate::features::changes::{self, ship};
 use crate::features::plan;
 use crate::features::settings::ui::{segmented, segmented_with, Pick};
+use crate::list::changed_span;
 use crate::navigation::Navigation;
 use crate::state::DiffMode;
 
@@ -885,20 +886,6 @@ enum TreeRow {
     EmptyTask(String),
     File(usize),
     NoMatch,
-}
-
-fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(std::ops::Range<usize>, usize)> {
-    if old == new {
-        return None;
-    }
-    let lead = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let tail = old[lead..]
-        .iter()
-        .rev()
-        .zip(new[lead..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    Some((lead..old.len() - tail, new.len() - lead - tail))
 }
 
 struct RowCtx<'a> {

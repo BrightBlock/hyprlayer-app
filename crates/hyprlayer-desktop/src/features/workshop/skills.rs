@@ -11,7 +11,6 @@ mod widgets;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -51,6 +50,7 @@ use super::{AgentSkills, Scope, SkillFiles, WorkshopRequest};
 use crate::error::UiError;
 use crate::features::agents::{is_system, AgentTab};
 use crate::format::compact_count;
+use crate::list::changed_span;
 use crate::query::{fetch, Query};
 use crate::services::Services;
 
@@ -1617,20 +1617,6 @@ impl Render for SkillLibrary {
             div().relative().size_full().child(frame(list, detail, cx)),
         )
     }
-}
-
-fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(Range<usize>, usize)> {
-    if old == new {
-        return None;
-    }
-    let lead = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let tail = old[lead..]
-        .iter()
-        .rev()
-        .zip(new[lead..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    Some((lead..old.len() - tail, new.len() - lead - tail))
 }
 
 #[cfg(test)]

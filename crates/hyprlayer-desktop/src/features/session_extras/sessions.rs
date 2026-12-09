@@ -11,9 +11,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, list, uniform_list, AnyElement, App, AppContext as _, Bounds, Context, Entity,
     FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ListAlignment, ListOffset, ListSizingBehavior, ListState, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, WeakEntity, Window,
+    ListAlignment, ListSizingBehavior, ListState, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
+    WeakEntity, Window,
 };
 use gpui::{Anchor, Focusable as _};
 use gpui_component::input::MoveDown;
@@ -39,6 +39,7 @@ use crate::connection::Connection;
 use crate::events::Topic;
 use crate::features::terminal::TERMINAL;
 use crate::io::Io;
+use crate::list::{changed_span, reveal};
 use crate::navigation::{Navigation, Toast, Tone};
 use crate::query::{fetch, Query};
 use crate::tabs::tree::TabSpec;
@@ -1323,31 +1324,6 @@ pub fn dump(cx: &App) -> Value {
         fields.insert("cursor".into(), cursor.clone().into());
     }
     dump
-}
-
-fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(Range<usize>, usize)> {
-    if old == new {
-        return None;
-    }
-    let lead = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let tail = old[lead..]
-        .iter()
-        .rev()
-        .zip(new[lead..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    Some((lead..old.len() - tail, new.len() - lead - tail))
-}
-
-fn reveal(state: &ListState, ix: usize) {
-    if state.bounds_for_item(ix).is_some() {
-        state.scroll_to_reveal_item(ix);
-    } else {
-        state.scroll_to(ListOffset {
-            item_ix: ix,
-            offset_in_item: gpui::px(0.0),
-        });
-    }
 }
 
 #[cfg(test)]

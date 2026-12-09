@@ -73,6 +73,7 @@ use crate::features::session::{ready, rows};
 use crate::features::settings::store::Settings;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::features::workshop::chrome::menu_item;
+use crate::list::changed_span;
 use crate::navigation::drawer::css;
 use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
@@ -1059,20 +1060,6 @@ enum CommitRow {
     FilesEmpty,
     CommitFile { commit_idx: usize, file_idx: usize },
     MoreFooter { total: usize, base: String },
-}
-
-fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(Range<usize>, usize)> {
-    if old == new {
-        return None;
-    }
-    let lead = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let tail = old[lead..]
-        .iter()
-        .rev()
-        .zip(new[lead..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    Some((lead..old.len() - tail, new.len() - lead - tail))
 }
 
 /// `QuotaLow`.

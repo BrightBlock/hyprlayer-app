@@ -30,8 +30,9 @@ use super::model::{
     ticket_label, type_icon, type_label, Filters, Owns, Sort,
 };
 use super::page::{LibraryPage, Popup, RowMenu};
-use super::{anchor_point, changed_span, list_scroll_area, probe, spine};
+use super::{anchor_point, list_scroll_area, probe, spine};
 use crate::features::settings::ui::{pick, select, Choice};
+use crate::list::{changed_span, reveal};
 use crate::navigation::Services;
 
 pub(super) enum ListEntry {
@@ -1044,19 +1045,6 @@ impl LibraryPage {
             gpui::Anchor::TopLeft,
             tracked("library-menu", body),
         ))
-    }
-}
-
-/// Reveals `ix` even when intermediate items are still unmeasured (where `scroll_to_reveal_item`
-/// sums unmeasured heights as zero).
-fn reveal(state: &ListState, ix: usize) {
-    if state.bounds_for_item(ix).is_some() {
-        state.scroll_to_reveal_item(ix);
-    } else {
-        state.scroll_to(gpui::ListOffset {
-            item_ix: ix,
-            offset_in_item: gpui::px(0.0),
-        });
     }
 }
 
