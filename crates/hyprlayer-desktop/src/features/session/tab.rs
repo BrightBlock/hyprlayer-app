@@ -45,7 +45,9 @@ use crate::features::terminal::TERMINAL;
 use crate::features::workstreams::footer;
 use crate::io::Io;
 use crate::keymap::{
-    SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionStop, SessionTogglePlan, When,
+    SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionScrollBottom,
+    SessionScrollBottomIfEmpty, SessionScrollPageDown, SessionScrollPageUp, SessionScrollTop,
+    SessionScrollTopIfEmpty, SessionStop, SessionTogglePlan, When,
 };
 use crate::navigation::toast::{Toast, Tone};
 use crate::navigation::{Navigation, Route};
@@ -956,6 +958,70 @@ impl SessionTab {
         }
     }
 
+    fn composer_has_draft(&self, window: &Window, cx: &App) -> bool {
+        self.composer(cx).is_some_and(|c| {
+            let c = c.read(cx);
+            c.input_focused(window, cx) && !c.text(cx).is_empty()
+        })
+    }
+
+    fn scroll_page_up(&mut self, _: &SessionScrollPageUp, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(transcript) = self.transcript(cx) {
+            transcript.update(cx, |t, cx| t.scroll_page_up(cx));
+        }
+    }
+
+    fn scroll_page_down(
+        &mut self,
+        _: &SessionScrollPageDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(transcript) = self.transcript(cx) {
+            transcript.update(cx, |t, cx| t.scroll_page_down(cx));
+        }
+    }
+
+    fn scroll_top(&mut self, _: &SessionScrollTop, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(transcript) = self.transcript(cx) {
+            transcript.update(cx, |t, cx| t.scroll_to_top(cx));
+        }
+    }
+
+    fn scroll_bottom(&mut self, _: &SessionScrollBottom, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(transcript) = self.transcript(cx) {
+            transcript.update(cx, |t, cx| t.scroll_to_bottom(cx));
+        }
+    }
+
+    fn scroll_top_if_empty(
+        &mut self,
+        _: &SessionScrollTopIfEmpty,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer_has_draft(window, cx) {
+            return cx.propagate();
+        }
+        if let Some(transcript) = self.transcript(cx) {
+            transcript.update(cx, |t, cx| t.scroll_to_top(cx));
+        }
+    }
+
+    fn scroll_bottom_if_empty(
+        &mut self,
+        _: &SessionScrollBottomIfEmpty,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer_has_draft(window, cx) {
+            return cx.propagate();
+        }
+        if let Some(transcript) = self.transcript(cx) {
+            transcript.update(cx, |t, cx| t.scroll_to_bottom(cx));
+        }
+    }
+
     pub fn dump(&self, cx: &App) -> Value {
         let mut dump = match (&self.view, &self.model) {
             (Some(view), _) => view.read(cx).dump(cx),
@@ -1013,6 +1079,12 @@ impl Render for SessionTab {
             .when(busy, |el| el.on_action(cx.listener(Self::stop)))
             .when(self.view.is_some(), |el| {
                 el.on_action(cx.listener(Self::on_clear))
+                    .on_action(cx.listener(Self::scroll_page_up))
+                    .on_action(cx.listener(Self::scroll_page_down))
+                    .on_action(cx.listener(Self::scroll_top))
+                    .on_action(cx.listener(Self::scroll_bottom))
+                    .on_action(cx.listener(Self::scroll_top_if_empty))
+                    .on_action(cx.listener(Self::scroll_bottom_if_empty))
             })
             .on_action(cx.listener(Self::history_prev))
             .on_action(cx.listener(Self::history_next))
