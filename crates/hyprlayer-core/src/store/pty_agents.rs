@@ -180,6 +180,17 @@ impl Db {
         })
     }
 
+    /// Writes a transcript-rebuilt `last_reply` back to a stored row when none is persisted yet.
+    pub fn set_pty_agent_last_reply(&self, terminal_id: &str, last_reply: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE pty_agents SET last_reply = ?2 WHERE terminal_id = ?1 AND last_reply IS NULL",
+                params![terminal_id, last_reply],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn delete_pty_agent(&self, terminal_id: &str) -> Result<()> {
         self.with(|conn| {
             conn.execute(

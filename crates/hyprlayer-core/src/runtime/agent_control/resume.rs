@@ -422,23 +422,8 @@ impl AgentControlService<'_> {
                 if agents.snapshot(&row.terminal_id).is_some() {
                     continue;
                 }
-                let last_reply = match row.last_reply.clone() {
-                    Some(reply) => Some(reply),
-                    None => row.provider_session_id.as_deref().and_then(|sid| {
-                        let worktree = db
-                            .get_workstream(&row.workstream_id)
-                            .ok()
-                            .flatten()
-                            .map(|ws| ws.worktree_path);
-                        rebuild_last_reply(
-                            &home,
-                            &claude_config_dir,
-                            worktree.as_deref(),
-                            &row.engine_id,
-                            sid,
-                        )
-                    }),
-                };
+                let last_reply =
+                    resolve_row_last_reply(&db, &agents, &home, &claude_config_dir, &row);
                 let last_reply_stale =
                     last_reply.is_some() && (row.last_reply_stale || row.working);
                 stopped.push(PtyAgent {
@@ -469,24 +454,18 @@ impl AgentControlService<'_> {
         if let Some(reply) = &row.last_reply {
             return Some(reply.clone());
         }
-        let sid = row.provider_session_id.clone()?;
+        let agents = self.runtime.pty_agents.clone();
         let home = self.runtime.environment.home_dir.clone();
         let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
         let db = self.runtime.db.clone();
-        let ws_id = row.workstream_id.clone();
-        let engine_id = row.engine_id.clone();
+        let row = row.clone();
         blocking(move || {
-            let worktree = db
-                .get_workstream(&ws_id)
-                .ok()
-                .flatten()
-                .map(|ws| ws.worktree_path);
-            Ok(rebuild_last_reply(
+            Ok(resolve_row_last_reply(
+                &db,
+                &agents,
                 &home,
                 &claude_config_dir,
-                worktree.as_deref(),
-                &engine_id,
-                &sid,
+                &row,
             ))
         })
         .await
@@ -510,6 +489,50 @@ impl AgentControlService<'_> {
         .await;
         if let Err(e) = settled {
             tracing::warn!("terminal {}: may be retried: {e}", row.terminal_id);
+        }
+    }
+}
+
+/// Rebuilds a stopped row's `lastReply` at most once: writes any found reply back to SQLite and
+/// caches empty transcripts in memory so repeated `list_stopped_pty_agents` calls do no disk I/O.
+fn resolve_row_last_reply(
+    db: &Db,
+    agents: &super::pty_agents::PtyAgents,
+    home: &Path,
+    claude_config_dir: &Path,
+    row: &PtyAgentRow,
+) -> Option<String> {
+    if let Some(reply) = &row.last_reply {
+        return Some(reply.clone());
+    }
+    let sid = row.provider_session_id.as_deref()?;
+    if agents.is_empty_reply_cached(&row.terminal_id, sid) {
+        return None;
+    }
+    let worktree = db
+        .get_workstream(&row.workstream_id)
+        .ok()
+        .flatten()
+        .map(|ws| ws.worktree_path);
+    match rebuild_last_reply(
+        home,
+        claude_config_dir,
+        worktree.as_deref(),
+        &row.engine_id,
+        sid,
+    ) {
+        Some(reply) => {
+            if let Err(e) = db.set_pty_agent_last_reply(&row.terminal_id, &reply) {
+                tracing::warn!(
+                    "terminal {}: rebuilt last_reply was not cached: {e}",
+                    row.terminal_id
+                );
+            }
+            Some(reply)
+        }
+        None => {
+            agents.cache_empty_reply(row.terminal_id.clone(), sid.to_string());
+            None
         }
     }
 }
@@ -1494,5 +1517,78 @@ mod tests {
         assert!(reply.len() <= LAST_REPLY_BYTES);
         assert!(reply.contains("line 000:"));
         assert!(reply.ends_with(&format!("\n…(truncated, {} bytes total)", long.len())));
+    }
+
+    #[tokio::test]
+    async fn list_stopped_pty_agents_persists_rebuilt_reply_and_caches_empty_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(root.path()).await;
+        let ws = rt
+            .db
+            .insert_workstream(crate::store::NewWorkstream {
+                project_path: root.path().display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: root.path().display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: hyprlayer_models::WorktreeMode::Inplace,
+            })
+            .unwrap();
+
+        let brain = antigravity::brain_transcript_path(&rt.environment.home_dir, "conv-cache");
+        std::fs::create_dir_all(brain.parent().unwrap()).unwrap();
+        std::fs::write(
+            &brain,
+            "{\"type\":\"PLANNER_RESPONSE\",\"source\":\"MODEL\",\"content\":\"cached reply\"}\n",
+        )
+        .unwrap();
+
+        let mut with_reply = row(false);
+        with_reply.terminal_id = "t-rebuilt".into();
+        with_reply.workstream_id = ws.id.clone();
+        with_reply.engine_id = ANTIGRAVITY_ENGINE.into();
+        with_reply.provider_session_id = Some("conv-cache".into());
+        with_reply.last_reply = None;
+        rt.db.upsert_pty_agent(&with_reply).unwrap();
+
+        let mut empty_row = row(false);
+        empty_row.terminal_id = "t-empty".into();
+        empty_row.workstream_id = ws.id;
+        empty_row.engine_id = ANTIGRAVITY_ENGINE.into();
+        empty_row.provider_session_id = Some("conv-empty".into());
+        empty_row.last_reply = None;
+        rt.db.upsert_pty_agent(&empty_row).unwrap();
+
+        let first = rt.agent_control().list_stopped_pty_agents().await.unwrap();
+        assert_eq!(
+            first
+                .iter()
+                .find(|a| a.terminal_id == "t-rebuilt")
+                .and_then(|a| a.last_reply.as_deref()),
+            Some("cached reply")
+        );
+        // The rebuilt reply was persisted to SQLite, so removing the transcript still returns it.
+        std::fs::remove_file(&brain).unwrap();
+        assert_eq!(
+            rt.db
+                .pty_agent("t-rebuilt")
+                .unwrap()
+                .unwrap()
+                .last_reply
+                .as_deref(),
+            Some("cached reply")
+        );
+        let second = rt.agent_control().list_stopped_pty_agents().await.unwrap();
+        assert_eq!(
+            second
+                .iter()
+                .find(|a| a.terminal_id == "t-rebuilt")
+                .and_then(|a| a.last_reply.as_deref()),
+            Some("cached reply")
+        );
+        assert!(rt.pty_agents.is_empty_reply_cached("t-empty", "conv-empty"));
+
+        rt.shutdown().await;
     }
 }

@@ -515,20 +515,11 @@ fn fold_system_task(v: &serde_json::Value, pending: &mut Vec<AgentTask>) {
     }
 }
 
-/// Reads the latest assistant reply after the last user input from an Antigravity `transcript.jsonl`
-/// (or a directory of ordered `.jsonl` chunks). Falls back to the matching line in `transcript_full`
-/// (joined across chunk files if chunked) when `content` was truncated.
-pub fn last_reply_from_transcript(path: &Path) -> Option<String> {
-    read_reply_from_transcript(path, true)
-}
-
 /// Reads the most recent assistant reply anywhere in an Antigravity transcript, even when a
 /// subsequent `USER_INPUT` has not produced a reply yet (used to rebuild `lastReply` on load).
+/// Falls back to the matching line in `transcript_full` (joined across chunk files if chunked)
+/// when `content` was truncated.
 pub fn latest_reply_from_transcript(path: &Path) -> Option<String> {
-    read_reply_from_transcript(path, false)
-}
-
-fn read_reply_from_transcript(path: &Path, reset_on_user_input: bool) -> Option<String> {
     let reader = open_jsonl_reader(path)?;
     let mut last: Option<(usize, String, bool)> = None;
     for (idx, line) in std::io::BufReader::new(reader)
@@ -539,12 +530,7 @@ fn read_reply_from_transcript(path: &Path, reset_on_user_input: bool) -> Option<
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        let kind = v.get("type").and_then(serde_json::Value::as_str);
-        if reset_on_user_input && kind == Some("USER_INPUT") {
-            last = None;
-            continue;
-        }
-        if kind == Some("PLANNER_RESPONSE")
+        if v.get("type").and_then(serde_json::Value::as_str) == Some("PLANNER_RESPONSE")
             && v.get("source").and_then(serde_json::Value::as_str) == Some("MODEL")
         {
             if let Some(content) = v
@@ -1091,7 +1077,13 @@ mod tests {
         std::fs::write(&full, full_lines.join("\n") + "\n").unwrap();
 
         assert_eq!(
-            last_reply_from_transcript(&compact).as_deref(),
+            transcript_stop_state(&compact)
+                .and_then(|(reply, _)| reply)
+                .as_deref(),
+            Some("complete untruncated answer")
+        );
+        assert_eq!(
+            latest_reply_from_transcript(&compact).as_deref(),
             Some("complete untruncated answer")
         );
     }
@@ -1129,12 +1121,14 @@ mod tests {
 
         // Compact transcript falls back to the ordered chunks and reconstructs the split line.
         assert_eq!(
-            last_reply_from_transcript(&compact).as_deref(),
+            transcript_stop_state(&compact)
+                .and_then(|(reply, _)| reply)
+                .as_deref(),
             Some(full_text.as_str())
         );
         // Passing the chunk directory directly also works.
         assert_eq!(
-            last_reply_from_transcript(&chunks_dir).as_deref(),
+            latest_reply_from_transcript(&chunks_dir).as_deref(),
             Some(full_text.as_str())
         );
     }

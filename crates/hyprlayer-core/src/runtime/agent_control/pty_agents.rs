@@ -27,6 +27,7 @@ pub(crate) const CLAUDE_ENGINE: &str = "claude-code";
 pub(crate) const ANTIGRAVITY_ENGINE: &str = "antigravity";
 pub const LAST_REPLY_BYTES: usize = 4 * 1024;
 const ACTIVITY_THROTTLE: Duration = Duration::from_millis(500);
+const CONTEXT_SAVE_THROTTLE: Duration = Duration::from_secs(15);
 const SETTLE_QUIET: Duration = Duration::from_secs(2);
 const SETTLE_GIVE_UP: Duration = Duration::from_secs(30);
 /// Title model calls per terminal, so a broken one isn't called on every prompt.
@@ -93,7 +94,12 @@ struct Entry {
     /// Live background tasks started by this process that have not completed yet.
     pending_tasks: Vec<AgentTask>,
     /// Pre-restart background task ids that died with an earlier process and must never resurface.
+    /// `screen:*` ids are dropped once the resumed agent runs a new turn so a re-run task counts.
     dead_task_ids: HashSet<String>,
+    /// Task ids already seen completed/stopped in this session so a late `task_started` ignores them.
+    finished_task_ids: HashSet<String>,
+    /// Last time a status context change was persisted to SQLite (context-only writes are throttled).
+    context_saved_at: Option<Instant>,
     /// Hooked claude only: what the change driver reads.
     screen: Option<Arc<Screen>>,
     /// Held by an agent's message or a change from the bar, so their keystrokes never interleave.
@@ -139,6 +145,9 @@ pub struct PtyAgents {
     links: Arc<AgentLinks>,
     launch_root: PathBuf,
     store: PtyStore,
+    /// Stopped `(terminal_id, provider_session_id)` pairs whose transcript held no reply,
+    /// so repeated `list_stopped_pty_agents` calls skip re-scanning disk until resumed.
+    empty_reply_cache: Mutex<HashSet<(String, String)>>,
     /// Set once the server stops: exits after it are the server's, so their rows stay to resume.
     stopping: AtomicBool,
 }
@@ -188,8 +197,21 @@ impl PtyAgents {
             links,
             launch_root,
             store: PtyStore::spawn(db),
+            empty_reply_cache: Mutex::new(HashSet::new()),
             stopping: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn is_empty_reply_cached(&self, terminal_id: &str, session_id: &str) -> bool {
+        lock(&self.empty_reply_cache).contains(&(terminal_id.to_string(), session_id.to_string()))
+    }
+
+    pub(crate) fn cache_empty_reply(&self, terminal_id: String, session_id: String) {
+        lock(&self.empty_reply_cache).insert((terminal_id, session_id));
+    }
+
+    fn clear_empty_reply_cache(&self, terminal_id: &str) {
+        lock(&self.empty_reply_cache).retain(|(tid, _)| tid != terminal_id);
     }
 
     /// Before shutdown kills the PTYs: their exits keep their rows, and every queued write lands.
@@ -198,7 +220,7 @@ impl PtyAgents {
         {
             let mut entries = lock(&self.entries);
             for entry in entries.values_mut() {
-                self.save(entry);
+                self.save_entry(entry, true);
             }
         }
         self.store.flush();
@@ -206,6 +228,7 @@ impl PtyAgents {
 
     /// The tab was closed: no server resumes it, running or not.
     pub(crate) fn forget(&self, terminal_id: &str) {
+        self.clear_empty_reply_cache(terminal_id);
         self.store.send(StoreOp::Delete(terminal_id.to_string()));
         self.links.unlink(terminal_id);
     }
@@ -290,6 +313,7 @@ impl PtyAgents {
         let screen = (agent.hooked && agent.engine_id == CLAUDE_ENGINE).then(|| session.screen());
         agent.status.controllable = screen.is_some() || remote.is_some();
         let terminal_id = agent.terminal_id.clone();
+        self.clear_empty_reply_cache(&terminal_id);
         let mut reader = session.subscribe();
         let saved = record.map(|row| {
             let saved = PtyAgentSync {
@@ -324,6 +348,8 @@ impl PtyAgents {
                 claude_tasks: Arc::new(Mutex::new(claude_tasks.unwrap_or_default())),
                 pending_tasks: Vec::new(),
                 dead_task_ids,
+                finished_task_ids: HashSet::new(),
+                context_saved_at: None,
                 screen,
                 input: Arc::default(),
                 footer_watch: None,
@@ -648,12 +674,16 @@ impl PtyAgents {
             &mut entry.session_id_captured,
             &mut entry.pending_tasks,
             &entry.dead_task_ids,
+            &mut entry.finished_task_ids,
             signal,
         );
         if signal.event == "UserPromptSubmit"
             || (!mid_turn(before.state) && mid_turn(entry.agent.state))
         {
             entry.turn += 1;
+            // Once the resumed agent runs a new turn, a re-run task matching a pre-restart screen
+            // label is a fresh run; transcript task ids stay retired because they are unique.
+            entry.dead_task_ids.retain(|id| !id.starts_with("screen:"));
         }
         let hook_mode = remote.as_ref().is_none_or(|r| !r.mode_reported());
         fold_status(&mut entry.agent, signal, hook_mode);
@@ -765,7 +795,7 @@ impl PtyAgents {
             if !keep_persisted || report.effort.is_some() {
                 status.effort = report.effort;
             }
-            if !keep_persisted || report.context.is_some() {
+            if report.context.is_some() {
                 status.context = report.context;
             }
             if let Some(mode) = mode {
@@ -879,7 +909,11 @@ impl PtyAgents {
             let mut entries = lock(&agents.entries);
             if let Some(entry) = entries.get_mut(&id) {
                 let before = entry.pending_tasks.clone();
-                delta.apply(&mut entry.pending_tasks, &entry.dead_task_ids);
+                delta.apply(
+                    &mut entry.pending_tasks,
+                    &entry.dead_task_ids,
+                    &mut entry.finished_task_ids,
+                );
                 if entry.pending_tasks != before {
                     agents.save(entry);
                 }
@@ -1030,6 +1064,10 @@ impl PtyAgents {
 
 impl PtyAgents {
     fn save(&self, entry: &mut Entry) {
+        self.save_entry(entry, false);
+    }
+
+    fn save_entry(&self, entry: &mut Entry, force: bool) {
         let Some(saved) = entry.saved.as_ref() else {
             return;
         };
@@ -1040,7 +1078,16 @@ impl PtyAgents {
         else {
             return;
         };
+        if !force
+            && context_only_change(saved, &next)
+            && entry
+                .context_saved_at
+                .is_some_and(|at| at.elapsed() < CONTEXT_SAVE_THROTTLE)
+        {
+            return;
+        }
         let sync = next.clone();
+        entry.context_saved_at = Some(Instant::now());
         entry.saved = Some(PtyAgentSync {
             turn_done: false,
             ..next
@@ -1048,6 +1095,23 @@ impl PtyAgents {
         self.store
             .send(StoreOp::Sync(entry.agent.terminal_id.clone(), sync));
     }
+}
+
+fn context_only_change(saved: &PtyAgentSync, next: &PtyAgentSync) -> bool {
+    let without_context = |status: &Option<PtyAgentStatus>| {
+        status.as_ref().map(|s| PtyAgentStatus {
+            context: None,
+            ..s.clone()
+        })
+    };
+    next.provider_session_id == saved.provider_session_id
+        && next.title == saved.title
+        && next.working == saved.working
+        && next.turn_done == saved.turn_done
+        && next.last_reply == saved.last_reply
+        && next.last_reply_stale == saved.last_reply_stale
+        && next.pending_tasks == saved.pending_tasks
+        && without_context(&next.status) == without_context(&saved.status)
 }
 
 fn persisted_status(status: &PtyAgentStatus) -> PtyAgentStatus {
@@ -1209,6 +1273,7 @@ fn fold(
     session_id_captured: &mut bool,
     pending_tasks: &mut Vec<AgentTask>,
     dead_task_ids: &HashSet<String>,
+    finished_task_ids: &mut HashSet<String>,
     signal: &AgentSignal,
 ) {
     let was_asking = asking(agent.state);
@@ -1243,6 +1308,7 @@ fn fold(
                 agent.last_reply_stale = false;
                 agent.status.context = None;
                 pending_tasks.clear();
+                finished_task_ids.clear();
             }
             agent.provider_session_id = Some(id.clone());
             *session_id_captured = false;
@@ -1331,20 +1397,24 @@ fn fold(
     if !asking(agent.state) {
         asks.clear();
     }
+    if let Some(id) = &signal.task_stopped {
+        finished_task_ids.insert(id.clone());
+        pending_tasks.retain(|task| task.id != *id);
+    }
     if let Some(task) = &signal.task_started {
         if !dead_task_ids.contains(&task.id)
+            && !finished_task_ids.contains(&task.id)
             && !pending_tasks.iter().any(|existing| existing.id == task.id)
         {
             pending_tasks.push(task.clone());
         }
     }
-    if let Some(id) = &signal.task_stopped {
-        pending_tasks.retain(|task| task.id != *id);
-    }
     if let Some(tasks) = &signal.pending_tasks {
         *pending_tasks = tasks
             .iter()
-            .filter(|task| !dead_task_ids.contains(&task.id))
+            .filter(|task| {
+                !dead_task_ids.contains(&task.id) && !finished_task_ids.contains(&task.id)
+            })
             .cloned()
             .collect();
     }
@@ -1571,7 +1641,16 @@ mod tests {
     ) {
         let mut pending = Vec::new();
         let dead = HashSet::new();
-        fold(agent, asks, captured, &mut pending, &dead, signal);
+        let mut finished = HashSet::new();
+        fold(
+            agent,
+            asks,
+            captured,
+            &mut pending,
+            &dead,
+            &mut finished,
+            signal,
+        );
     }
 
     #[test]
@@ -1833,6 +1912,7 @@ mod tests {
         let mut captured = false;
         let mut pending = Vec::new();
         let dead = HashSet::from([task.id.clone()]);
+        let mut finished = HashSet::new();
         let fresh = AgentTask {
             id: "conv/task-2".into(),
             label: "pnpm lint".into(),
@@ -1843,6 +1923,7 @@ mod tests {
             &mut captured,
             &mut pending,
             &dead,
+            &mut finished,
             &AgentSignal {
                 event: "Stop".into(),
                 pending_tasks: Some(vec![task, fresh.clone()]),
@@ -1850,5 +1931,279 @@ mod tests {
             },
         );
         assert_eq!(pending, vec![fresh]);
+
+        // Completion recorded before a late PostToolUse task_started never re-adds the task.
+        let mut claude = agent(PtyAgentState::Working);
+        let mut claude_pending = Vec::new();
+        let mut claude_finished = HashSet::new();
+        fold(
+            &mut claude,
+            &mut asks,
+            &mut captured,
+            &mut claude_pending,
+            &HashSet::new(),
+            &mut claude_finished,
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                task_stopped: Some("fast-task".into()),
+                ..Default::default()
+            },
+        );
+        fold(
+            &mut claude,
+            &mut asks,
+            &mut captured,
+            &mut claude_pending,
+            &HashSet::new(),
+            &mut claude_finished,
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                task_started: Some(AgentTask {
+                    id: "fast-task".into(),
+                    label: "quick cmd".into(),
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(claude_pending.is_empty(), "{claude_pending:?}");
+    }
+
+    #[test]
+    fn context_only_change_detects_context_ticks_and_not_other_fields() {
+        let mut base = saved(true);
+        base.status = Some(PtyAgentStatus {
+            model: Some("opus".into()),
+            context: Some(hyprlayer_models::PtyAgentContext {
+                tokens: 1000,
+                window: 200_000,
+                percent: Some(1),
+            }),
+            ..Default::default()
+        });
+        let mut ctx_only = base.clone();
+        ctx_only.status.as_mut().unwrap().context = Some(hyprlayer_models::PtyAgentContext {
+            tokens: 2000,
+            window: 200_000,
+            percent: Some(1),
+        });
+        assert!(context_only_change(&base, &ctx_only));
+
+        let mut model_changed = ctx_only.clone();
+        model_changed.status.as_mut().unwrap().model = Some("sonnet".into());
+        assert!(!context_only_change(&base, &model_changed));
+
+        let mut reply_changed = ctx_only;
+        reply_changed.last_reply = Some("done".into());
+        assert!(!context_only_change(&base, &reply_changed));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn report_status_keeps_persisted_context_after_session_start_and_screen_rerun_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let ws = rt
+            .db
+            .insert_workstream(crate::store::NewWorkstream {
+                project_path: dir.path().display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: dir.path().display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: hyprlayer_models::WorktreeMode::Inplace,
+            })
+            .unwrap();
+        let pty = crate::terminal::PtySession::spawn(crate::terminal::SpawnTerminal {
+            shell: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: dir.path().to_path_buf(),
+            cols: 80,
+            rows: 24,
+            env: Vec::new(),
+            workstream_id: ws.id.clone(),
+        })
+        .unwrap();
+        let initial_ctx = hyprlayer_models::PtyAgentContext {
+            tokens: 12_345,
+            window: 200_000,
+            percent: Some(6),
+        };
+        let mut initial = agent(PtyAgentState::Starting);
+        initial.terminal_id = "t-ctx".into();
+        initial.workstream_id = ws.id.clone();
+        initial.engine_id = CLAUDE_ENGINE.into();
+        initial.status.model = Some("claude-opus".into());
+        initial.status.context = Some(initial_ctx.clone());
+        let record = PtyAgentRow {
+            terminal_id: "t-ctx".into(),
+            workstream_id: ws.id,
+            engine_id: CLAUDE_ENGINE.into(),
+            launch: Default::default(),
+            spawned_by: None,
+            depth: 0,
+            mode: None,
+            provider_session_id: Some("p1".into()),
+            title: None,
+            working: false,
+            resumes: 0,
+            last_reply: None,
+            last_reply_stale: false,
+            status: initial.status.clone(),
+            pending_tasks: Vec::new(),
+        };
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: pty,
+            token: None,
+            remote: None,
+            record: Some(record),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::from([
+                "screen:cargo test".to_string(),
+                "conv/task-1".to_string(),
+            ]),
+            claude_tasks: None,
+        });
+
+        // SessionStart moves Claude from Starting -> Idle; a statusLine report with no context
+        // afterward must NOT clear the persisted context.
+        rt.pty_agents.apply(
+            "t-ctx",
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("p1".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.report_status(
+            "t-ctx",
+            AgentStatusReport {
+                model: Some("claude-opus".into()),
+                context: None,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            rt.pty_agents
+                .snapshot("t-ctx")
+                .unwrap()
+                .agent
+                .status
+                .context,
+            Some(initial_ctx)
+        );
+        // Once a report actually carries context, it updates in memory, and rapid context-only
+        // updates are throttled in SQLite until server_stopping flushes them.
+        tokio::time::sleep(ACTIVITY_THROTTLE + Duration::from_millis(50)).await;
+        let updated_ctx = hyprlayer_models::PtyAgentContext {
+            tokens: 20_000,
+            window: 200_000,
+            percent: Some(10),
+        };
+        rt.pty_agents.report_status(
+            "t-ctx",
+            AgentStatusReport {
+                model: Some("claude-opus".into()),
+                context: Some(updated_ctx.clone()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.flush_store();
+        assert_eq!(
+            rt.pty_agents
+                .snapshot("t-ctx")
+                .unwrap()
+                .agent
+                .status
+                .context,
+            Some(updated_ctx.clone())
+        );
+        assert_eq!(
+            rt.db.pty_agent("t-ctx").unwrap().unwrap().status.context,
+            Some(updated_ctx.clone())
+        );
+
+        // Wait past ACTIVITY_THROTTLE so publish calls emit -> save, verifying CONTEXT_SAVE_THROTTLE.
+        tokio::time::sleep(ACTIVITY_THROTTLE + Duration::from_millis(50)).await;
+        let rapid_ctx = hyprlayer_models::PtyAgentContext {
+            tokens: 21_500,
+            window: 200_000,
+            percent: Some(11),
+        };
+        rt.pty_agents.report_status(
+            "t-ctx",
+            AgentStatusReport {
+                model: Some("claude-opus".into()),
+                context: Some(rapid_ctx.clone()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.flush_store();
+        assert_eq!(
+            rt.pty_agents
+                .snapshot("t-ctx")
+                .unwrap()
+                .agent
+                .status
+                .context,
+            Some(rapid_ctx.clone())
+        );
+        assert_eq!(
+            rt.db.pty_agent("t-ctx").unwrap().unwrap().status.context,
+            Some(updated_ctx)
+        );
+
+        // Before running a new turn, a pre-restart screen id is still filtered out.
+        let screen_task = AgentTask {
+            id: "screen:cargo test".into(),
+            label: "cargo test".into(),
+        };
+        let old_transcript_task = AgentTask {
+            id: "conv/task-1".into(),
+            label: "old".into(),
+        };
+        rt.pty_agents.apply(
+            "t-ctx",
+            &AgentSignal {
+                event: "Stop".into(),
+                pending_tasks: Some(vec![screen_task.clone(), old_transcript_task.clone()]),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.flush_store();
+        assert!(rt
+            .db
+            .pty_agent("t-ctx")
+            .unwrap()
+            .unwrap()
+            .pending_tasks
+            .is_empty());
+
+        // Once the agent runs a new turn, re-running the same screen task counts as new, while the
+        // pre-restart transcript task id stays retired.
+        rt.pty_agents.apply(
+            "t-ctx",
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            "t-ctx",
+            &AgentSignal {
+                event: "Stop".into(),
+                pending_tasks: Some(vec![screen_task.clone(), old_transcript_task]),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.flush_store();
+        assert_eq!(
+            rt.db.pty_agent("t-ctx").unwrap().unwrap().pending_tasks,
+            vec![screen_task]
+        );
+
+        rt.shutdown().await;
     }
 }

@@ -28,6 +28,9 @@ pub(crate) struct ClaudeTaskTail {
     offset: u64,
     /// `tool_use_id` -> `(tool_name, label)` remembered until the matching `tool_result` lands.
     tool_labels: HashMap<String, (String, String)>,
+    /// Task ids already seen completed/stopped so a later `tool_result` carrying `backgroundTaskId`
+    /// never re-adds a fast-finishing task.
+    finished: HashSet<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -41,14 +44,23 @@ impl ClaudeTaskDelta {
         self.started.is_empty() && self.stopped.is_empty()
     }
 
-    pub(crate) fn apply(self, pending: &mut Vec<AgentTask>, dead: &HashSet<String>) {
+    pub(crate) fn apply(
+        self,
+        pending: &mut Vec<AgentTask>,
+        dead: &HashSet<String>,
+        finished: &mut HashSet<String>,
+    ) {
+        for id in self.stopped {
+            finished.insert(id.clone());
+            pending.retain(|task| task.id != id);
+        }
         for task in self.started {
-            if !dead.contains(&task.id) && !pending.iter().any(|existing| existing.id == task.id) {
+            if !dead.contains(&task.id)
+                && !finished.contains(&task.id)
+                && !pending.iter().any(|existing| existing.id == task.id)
+            {
                 pending.push(task);
             }
-        }
-        for id in self.stopped {
-            pending.retain(|task| task.id != id);
         }
     }
 }
@@ -62,6 +74,7 @@ impl ClaudeTaskTail {
             path: Some(path.to_path_buf()),
             offset,
             tool_labels: HashMap::new(),
+            finished: HashSet::new(),
         }
     }
 
@@ -71,11 +84,13 @@ impl ClaudeTaskTail {
             self.path = Some(path.to_path_buf());
             self.offset = 0;
             self.tool_labels.clear();
+            self.finished.clear();
         }
         let mut file = std::fs::File::open(path)?;
         if file.metadata()?.len() < self.offset {
             self.offset = 0;
             self.tool_labels.clear();
+            self.finished.clear();
         }
         file.seek(SeekFrom::Start(self.offset))?;
         let mut reader = BufReader::new(file);
@@ -110,7 +125,7 @@ impl ClaudeTaskTail {
                     .and_then(|m| m.get("content"))
                     .and_then(Value::as_str)
                 {
-                    fold_task_notification(text, delta);
+                    self.fold_task_notification(text, delta);
                 }
             }
             Some("queue-operation")
@@ -120,7 +135,7 @@ impl ClaudeTaskTail {
                 ) =>
             {
                 if let Some(text) = value.get("content").and_then(Value::as_str) {
-                    fold_task_notification(text, delta);
+                    self.fold_task_notification(text, delta);
                 }
             }
             _ => {}
@@ -183,7 +198,7 @@ impl ClaudeTaskTail {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
-            record_started(
+            self.record_started(
                 delta,
                 AgentTask {
                     id: id.to_string(),
@@ -203,7 +218,7 @@ impl ClaudeTaskTail {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                record_started(
+                self.record_started(
                     delta,
                     AgentTask {
                         id: id.to_string(),
@@ -226,7 +241,47 @@ impl ClaudeTaskTail {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                record_stopped(delta, id);
+                self.record_stopped(delta, id);
+            }
+        }
+    }
+
+    fn record_started(&self, delta: &mut ClaudeTaskDelta, task: AgentTask) {
+        if self.finished.contains(&task.id) {
+            return;
+        }
+        if !delta.started.iter().any(|t| t.id == task.id) {
+            delta.started.push(task);
+        }
+    }
+
+    fn record_stopped(&mut self, delta: &mut ClaudeTaskDelta, id: &str) {
+        self.finished.insert(id.to_string());
+        delta.started.retain(|t| t.id != id);
+        if !delta.stopped.iter().any(|existing| existing == id) {
+            delta.stopped.push(id.to_string());
+        }
+    }
+
+    fn fold_task_notification(&mut self, text: &str, delta: &mut ClaudeTaskDelta) {
+        if !text.contains("<task-notification>") {
+            return;
+        }
+        let terminal_status = xml_tag(text, "status")
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("running"));
+        let terminal_monitor = xml_tag(text, "event").is_some_and(|ev| {
+            ev.contains("[Monitor expired")
+                || ev.contains("[Monitor ended")
+                || ev.contains("[Monitor stopped")
+        });
+        if !(terminal_status || terminal_monitor) {
+            return;
+        }
+        for id in xml_tags(text, "task-id") {
+            let id = id.trim();
+            if !id.is_empty() && !id.starts_with("__orphan_summary__") {
+                self.record_stopped(delta, id);
             }
         }
     }
@@ -247,43 +302,6 @@ pub fn task_label(tool_name: &str, input: Option<&Value>) -> String {
         ("Monitor", None) => "Monitor".to_string(),
         (_, Some(desc)) => desc,
         (_, None) => "background command".to_string(),
-    }
-}
-
-fn record_started(delta: &mut ClaudeTaskDelta, task: AgentTask) {
-    delta.stopped.retain(|id| id != &task.id);
-    if !delta.started.iter().any(|t| t.id == task.id) {
-        delta.started.push(task);
-    }
-}
-
-fn record_stopped(delta: &mut ClaudeTaskDelta, id: &str) {
-    delta.started.retain(|t| t.id != id);
-    if !delta.stopped.iter().any(|existing| existing == id) {
-        delta.stopped.push(id.to_string());
-    }
-}
-
-fn fold_task_notification(text: &str, delta: &mut ClaudeTaskDelta) {
-    if !text.contains("<task-notification>") {
-        return;
-    }
-    let terminal_status = xml_tag(text, "status")
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("running"));
-    let terminal_monitor = xml_tag(text, "event").is_some_and(|ev| {
-        ev.contains("[Monitor expired")
-            || ev.contains("[Monitor ended")
-            || ev.contains("[Monitor stopped")
-    });
-    if !(terminal_status || terminal_monitor) {
-        return;
-    }
-    for id in xml_tags(text, "task-id") {
-        let id = id.trim();
-        if !id.is_empty() && !id.starts_with("__orphan_summary__") {
-            record_stopped(delta, id);
-        }
     }
 }
 
@@ -358,7 +376,10 @@ mod tests {
         let mut tail = ClaudeTaskTail::default();
         let mut pending = Vec::new();
         let dead = HashSet::new();
-        tail.read(&path).unwrap().apply(&mut pending, &dead);
+        let mut finished = HashSet::new();
+        tail.read(&path)
+            .unwrap()
+            .apply(&mut pending, &dead, &mut finished);
         assert_eq!(
             pending,
             vec![
@@ -379,7 +400,9 @@ mod tests {
             "operation": "enqueue",
             "content": "<task-notification>\n<task-id>m222</task-id>\n<summary>Monitor event</summary>\n<event>build started</event>\n</task-notification>"
         })]);
-        tail.read(&path).unwrap().apply(&mut pending, &dead);
+        tail.read(&path)
+            .unwrap()
+            .apply(&mut pending, &dead, &mut finished);
         assert_eq!(pending.len(), 2);
 
         // Bash completion removes b111; Monitor expiry removes m222.
@@ -394,7 +417,9 @@ mod tests {
                 "message": { "content": "<task-notification>\n<task-id>m222</task-id>\n<event>[Monitor expired after 30m with 1 event delivered. Re-arm it if you still need the watch.]</event>\n</task-notification>" }
             }),
         ]);
-        tail.read(&path).unwrap().apply(&mut pending, &dead);
+        tail.read(&path)
+            .unwrap()
+            .apply(&mut pending, &dead, &mut finished);
         assert!(pending.is_empty(), "{pending:?}");
 
         // TaskStop removes a started task immediately.
@@ -410,8 +435,79 @@ mod tests {
                 "message": { "content": [] }
             }),
         ]);
-        tail.read(&path).unwrap().apply(&mut pending, &dead);
+        tail.read(&path)
+            .unwrap()
+            .apply(&mut pending, &dead, &mut finished);
         assert!(pending.is_empty(), "{pending:?}");
+    }
+
+    #[test]
+    fn completion_before_start_does_not_readd_finished_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let append = |lines: &[serde_json::Value]| {
+            let body = lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            std::io::Write::write_all(&mut file, body.as_bytes()).unwrap();
+        };
+
+        // Case 1: fast-finishing task writes <task-notification> before tool_result in the same read.
+        append(&[
+            serde_json::json!({
+                "type": "queue-operation",
+                "operation": "enqueue",
+                "content": "<task-notification>\n<task-id>fast-1</task-id>\n<status>completed</status>\n</task-notification>"
+            }),
+            serde_json::json!({
+                "type": "user",
+                "toolUseResult": { "backgroundTaskId": "fast-1" },
+                "message": { "content": [] }
+            }),
+        ]);
+        let mut tail = ClaudeTaskTail::default();
+        let mut pending = Vec::new();
+        let dead = HashSet::new();
+        let mut finished = HashSet::new();
+        tail.read(&path)
+            .unwrap()
+            .apply(&mut pending, &dead, &mut finished);
+        assert!(
+            pending.is_empty(),
+            "same-read fast task stayed pending: {pending:?}"
+        );
+        assert!(finished.contains("fast-1"));
+
+        // Case 2: completion lands in read 1, then tool_result arrives in read 2.
+        append(&[serde_json::json!({
+            "type": "queue-operation",
+            "operation": "enqueue",
+            "content": "<task-notification>\n<task-id>fast-2</task-id>\n<status>completed</status>\n</task-notification>"
+        })]);
+        tail.read(&path)
+            .unwrap()
+            .apply(&mut pending, &dead, &mut finished);
+        append(&[serde_json::json!({
+            "type": "user",
+            "toolUseResult": { "backgroundTaskId": "fast-2" },
+            "message": { "content": [] }
+        })]);
+        tail.read(&path)
+            .unwrap()
+            .apply(&mut pending, &dead, &mut finished);
+        assert!(
+            pending.is_empty(),
+            "cross-read fast task stayed pending: {pending:?}"
+        );
+        assert!(finished.contains("fast-2"));
     }
 
     #[test]
@@ -427,9 +523,10 @@ mod tests {
 
         let mut tail = ClaudeTaskTail::from_existing(&path);
         let mut pending = Vec::new();
+        let mut finished = HashSet::new();
         tail.read(&path)
             .unwrap()
-            .apply(&mut pending, &HashSet::new());
+            .apply(&mut pending, &HashSet::new(), &mut finished);
         assert!(pending.is_empty());
 
         let fresh = serde_json::json!({
@@ -444,7 +541,7 @@ mod tests {
         std::io::Write::write_all(&mut file, format!("{fresh}\n").as_bytes()).unwrap();
         tail.read(&path)
             .unwrap()
-            .apply(&mut pending, &HashSet::new());
+            .apply(&mut pending, &HashSet::new(), &mut finished);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, "new-task");
     }
