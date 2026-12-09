@@ -1098,7 +1098,11 @@ mod tests {
                 .collect(),
             ..h.file.clone()
         });
-        assert_eq!(second.hosts.len(), 2, "second edit must see optimistic first edit");
+        assert_eq!(
+            second.hosts.len(),
+            2,
+            "second edit must see optimistic first edit"
+        );
         let save2 = hosts.update(&mut cx, |h, cx| h.save(second.clone(), cx));
 
         let both_ok = Arc::new(AtomicBool::new(false));

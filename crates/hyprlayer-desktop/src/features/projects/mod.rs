@@ -1496,9 +1496,8 @@ mod tests {
                 ptys,
                 settings,
             );
-            let nav = cx.new(|cx| {
-                Navigation::new(services, workstreams, sessions, store, updates, cx)
-            });
+            let nav =
+                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
             let host = cx.new(|_| ProjectsHost(nav.clone()));
             (nav, host)
         });

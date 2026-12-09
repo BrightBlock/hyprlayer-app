@@ -492,7 +492,8 @@ mod tests {
                     cx,
                 )
             });
-            let settings = cx.new(|cx| Settings::new(bootstrap.clone(), conn.clone(), io.clone(), cx));
+            let settings =
+                cx.new(|cx| Settings::new(bootstrap.clone(), conn.clone(), io.clone(), cx));
             Services::new(
                 conn.clone(),
                 io.clone(),

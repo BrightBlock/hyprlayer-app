@@ -154,7 +154,7 @@ impl Desktop {
             cx,
         );
         let ptys = list(
-            &[Topic::PtyAgents],
+            &[Topic::PtyAgents, Topic::Workstreams],
             fetch(|c, ()| async move { c.list_pty_agents(None).await }),
             &connection,
             &io,

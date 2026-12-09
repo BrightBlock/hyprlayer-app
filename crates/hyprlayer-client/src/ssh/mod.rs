@@ -259,16 +259,20 @@ impl Ssh {
 
     /// `ssh -G`: the config as ssh will apply it, without connecting.
     async fn resolve(&self, host: &Host) -> Option<Resolved> {
-        if let Some(cached) = self
-            .shared
-            .resolved
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&host.destination)
-            .filter(|(at, _)| at.elapsed() < RESOLVE_TTL)
-            .map(|(_, resolved)| resolved.clone())
-        {
-            return Some(cached);
+        // User-initiated runs (Test, Sign in) bypass the cache so ~/.ssh/config edits apply right
+        // away; background/batch runs reuse the short-TTL entry.
+        if !self.ask {
+            if let Some(cached) = self
+                .shared
+                .resolved
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&host.destination)
+                .filter(|(at, _)| at.elapsed() < RESOLVE_TTL)
+                .map(|(_, resolved)| resolved.clone())
+            {
+                return Some(cached);
+            }
         }
         let mut cmd = tokio::process::Command::new(&self.shared.program);
         hide_console(&mut cmd);
@@ -388,11 +392,25 @@ mod tests {
             label: "Buildbox".into(),
         };
 
-        let _ = ssh.command(&host).await;
         let _ = ssh.batch().command(&host).await;
-        let _ = ssh.command(&host).await;
+        let _ = ssh.batch().command(&host).await;
+        let calls_after_batch = std::fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(
+            calls_after_batch, 1,
+            "expected batch ssh -G to run once and hit cache"
+        );
 
-        let calls = std::fs::read_to_string(&counter).unwrap().lines().count();
-        assert_eq!(calls, 1, "expected ssh -G to run once and hit cache");
+        // User-initiated runs (`ask == true`, e.g. Test / Sign in) bypass the cache and refresh it.
+        let _ = ssh.command(&host).await;
+        let calls_after_ask = std::fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(
+            calls_after_ask, 2,
+            "expected interactive ssh -G to bypass cache"
+        );
+
+        // Subsequent batch call reuses the refreshed cache entry.
+        let _ = ssh.batch().command(&host).await;
+        let calls_after_recheck = std::fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(calls_after_recheck, 2);
     }
 }

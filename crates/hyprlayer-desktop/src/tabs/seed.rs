@@ -22,8 +22,10 @@ pub struct Seeds {
     reading: HashSet<String>,
     /// Spawned into while its read was out, so the read may predate them.
     missed: HashSet<String>,
-    reconcile_sessions: bool,
-    reconcile_ptys: bool,
+    /// Wait for a settled read strictly newer than this `value_read()`, so reconciliation does not
+    /// depend on whether `Query` or `Navigation` received `Connected`/`EventsMissed` first.
+    reconcile_sessions_after: Option<u64>,
+    reconcile_ptys_after: Option<u64>,
 }
 
 struct Running {
@@ -325,21 +327,20 @@ impl Navigation {
         }
     }
 
-    /// Arms spawned-agent reconciliation to run as soon as the shared `sessions` and `ptys`
-    /// queries settle on the live connection (avoiding duplicate RPCs at boot and reconnect).
+    /// Arms spawned-agent reconciliation to run once the shared `sessions` and `ptys` queries
+    /// settle on a read strictly newer than what they currently hold (avoiding duplicate RPCs at
+    /// boot/reconnect regardless of subscription order).
     pub fn arm_spawned_reconcile(&mut self, cx: &mut Context<Self>) {
-        self.seeds.reconcile_sessions = true;
-        self.seeds.reconcile_ptys = true;
-        self.reconcile_spawned_sessions(cx);
-        self.reconcile_spawned_ptys(cx);
+        self.seeds.reconcile_sessions_after = Some(self.sessions.read(cx).value_read());
+        self.seeds.reconcile_ptys_after = Some(self.services.ptys.read(cx).value_read());
     }
 
     pub fn reconcile_spawned_sessions(&mut self, cx: &mut Context<Self>) {
-        if !self.seeds.reconcile_sessions {
+        let Some(after) = self.seeds.reconcile_sessions_after else {
             return;
-        }
+        };
         let query = self.sessions.read(cx);
-        if !query.settled() {
+        if !query.settled() || query.value_read() <= after {
             return;
         }
         let Some(rows) = query.current(cx) else {
@@ -353,7 +354,7 @@ impl Navigation {
                 (s.workstream_id.clone(), spawned_session(&s.id, Some(s)))
             })
             .collect();
-        self.seeds.reconcile_sessions = false;
+        self.seeds.reconcile_sessions_after = None;
         let adopted = specs
             .into_iter()
             .fold(false, |any, (ws, spec)| self.adopt(&ws, spec, false) || any);
@@ -364,11 +365,11 @@ impl Navigation {
     }
 
     pub fn reconcile_spawned_ptys(&mut self, cx: &mut Context<Self>) {
-        if !self.seeds.reconcile_ptys {
+        let Some(after) = self.seeds.reconcile_ptys_after else {
             return;
-        }
+        };
         let query = self.services.ptys.read(cx);
-        if !query.settled() {
+        if !query.settled() || query.value_read() <= after {
             return;
         }
         let Some(ptys) = query.current(cx) else {
@@ -389,7 +390,7 @@ impl Navigation {
             .filter(|p| p.spawned_by.is_some())
             .map(|p| (p.workstream_id.clone(), pty_tab(p.clone())))
             .collect();
-        self.seeds.reconcile_ptys = false;
+        self.seeds.reconcile_ptys_after = None;
         let adopted = spawned
             .into_iter()
             .fold(false, |any, (ws, spec)| self.adopt(&ws, spec, false) || any);
