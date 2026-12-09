@@ -164,6 +164,8 @@ pub struct LibraryPage {
     pub(super) gutters: [bool; 2],
     /// The arrow keys went to the list once rows first showed after arriving.
     pub(super) arrived: bool,
+    /// True while `Route::Library` is shown; off-route observers must not re-attach sync or steal focus.
+    pub(super) active: bool,
     /// While dragging the list's edge: the press's x and the width then.
     drag: Option<(Pixels, f32)>,
     pub memory: Memory,
@@ -236,7 +238,9 @@ impl LibraryPage {
             .map(|s| s.bootstrap.clone())
             .map(|b| {
                 cx.observe(&b, |this, _, cx| {
-                    this.sync_thoughts(false, cx);
+                    if this.active {
+                        this.sync_thoughts(false, cx);
+                    }
                     cx.notify();
                 })
             });
@@ -310,6 +314,7 @@ impl LibraryPage {
             nav_scroll: ScrollHandle::new(),
             gutters: [false; 2],
             arrived: false,
+            active: true,
             drag: None,
             memory,
             sync: cx.new(|_| ThoughtsSync::new()),
@@ -327,8 +332,30 @@ impl LibraryPage {
         this
     }
 
+    pub(super) fn pause(&mut self, cx: &mut Context<Self>) {
+        self.active = false;
+        self.sync.update(cx, |s, cx| s.follow(None, cx));
+    }
+
+    pub(super) fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = true;
+        self.arrived = false;
+        self.sync_thoughts(true, cx);
+        self.focus_on_arrival(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_query(&self) -> Option<ListQuery> {
+        self.list.as_ref().map(|(_, _, q)| q.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_focus_handle(&self) -> FocusHandle {
+        self.list_focus.clone()
+    }
+
     fn focus_on_arrival(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.arrived || self.result(cx).is_none_or(|r| r.items.is_empty()) {
+        if !self.active || self.arrived || self.result(cx).is_none_or(|r| r.items.is_empty()) {
             return;
         }
         self.arrived = true;
@@ -336,12 +363,27 @@ impl LibraryPage {
             .iter()
             .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
         if !typing {
-            let focus = self.list_focus.clone();
-            window.defer(cx, move |window, cx| focus.focus(window, cx));
+            let this = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if !this.active {
+                        return;
+                    }
+                    let typing = [&this.search_input, &this.picker_input, &this.tag_input]
+                        .iter()
+                        .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
+                    if !typing {
+                        this.list_focus.focus(window, cx);
+                    }
+                });
+            });
         }
     }
 
     fn sync_thoughts(&mut self, revisit: bool, cx: &mut Context<Self>) {
+        if !self.active {
+            return;
+        }
         let path = self.sync_path(cx);
         self.sync.update(cx, |s, cx| {
             s.follow(path, cx);
@@ -365,6 +407,7 @@ impl LibraryPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.active = true;
         self.memory = memory;
         self.from = from;
         self.popup = Popup::None;
@@ -757,7 +800,10 @@ impl LibraryPage {
                 cx,
             );
             cx.observe(&read, |this, _, cx| {
-                if !this.arrived && this.result(cx).is_some_and(|r| !r.items.is_empty()) {
+                if this.active
+                    && !this.arrived
+                    && this.result(cx).is_some_and(|r| !r.items.is_empty())
+                {
                     this.arrival_signal.update(cx, |_, cx| cx.notify());
                 }
             })
@@ -852,11 +898,6 @@ impl LibraryPage {
         cx.try_global::<crate::services::Services>()
             .and_then(|s| s.projects(cx))
             .map(<[_]>::to_vec)
-            .or_else(|| {
-                self.nav
-                    .upgrade()
-                    .and_then(|n| n.read(cx).projects(cx).map(<[_]>::to_vec))
-            })
             .unwrap_or_default()
     }
 

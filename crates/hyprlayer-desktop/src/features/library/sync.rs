@@ -130,6 +130,11 @@ impl ThoughtsSync {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
     /// The project whose thoughts repo this follows; a change re-reads, and may auto-sync.
     pub fn follow(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         if path == self.path {

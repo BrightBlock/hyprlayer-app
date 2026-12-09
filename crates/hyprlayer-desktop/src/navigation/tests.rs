@@ -162,6 +162,16 @@ fn setup_shell(
     leads_data: Vec<LeadView>,
     cx: &mut gpui::TestAppContext,
 ) -> (ShellHarness, &mut VisualTestContext) {
+    setup_shell_inner(Some(projects_data), workstreams_data, pty_agents, leads_data, cx)
+}
+
+fn setup_shell_inner(
+    projects_data: Option<Vec<ProjectView>>,
+    workstreams_data: Vec<WorkstreamView>,
+    pty_agents: Vec<PtyAgent>,
+    leads_data: Vec<LeadView>,
+    cx: &mut gpui::TestAppContext,
+) -> (ShellHarness, &mut VisualTestContext) {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "hl-nav-shell-test-{}-{}",
@@ -197,21 +207,23 @@ fn setup_shell(
                 io.clone(),
                 cx,
             );
-            q.seed(
-                BootstrapResult {
-                    config: ConfigSummary::Ready {
-                        path: "/tmp/config.json".into(),
-                        user: "tester".into(),
-                        backend_kind: "git".into(),
-                        configured: true,
+            if let Some(projects_data) = projects_data {
+                q.seed(
+                    BootstrapResult {
+                        config: ConfigSummary::Ready {
+                            path: "/tmp/config.json".into(),
+                            user: "tester".into(),
+                            backend_kind: "git".into(),
+                            configured: true,
+                        },
+                        projects: projects_data,
+                        binaries: Vec::new(),
+                        settings: AppSettings::default(),
+                        default_repos_root: "/tmp".into(),
                     },
-                    projects: projects_data,
-                    binaries: Vec::new(),
-                    settings: AppSettings::default(),
-                    default_repos_root: "/tmp".into(),
-                },
-                cx,
-            );
+                    cx,
+                );
+            }
             q
         });
         let workstreams = cx.new(|cx| {
@@ -1158,5 +1170,112 @@ fn board_card_queries_and_model_observers_run_outside_render(cx: &mut gpui::Test
         board.read_with(vcx, |b, _| b.sync_runs),
         syncs_before,
         "rendering BoardView must not re-run card query / model observer sync"
+    );
+}
+
+#[gpui::test]
+fn library_open_before_bootstrap_does_not_reenter_navigation_and_respects_pause_and_focus(
+    cx: &mut gpui::TestAppContext,
+) {
+    // B2: opening Library while bootstrap has not landed (bootstrap.last() == None) must not
+    // double-lease Navigation inside sync_library.
+    let (h, vcx) = setup_shell_inner(None, Vec::new(), Vec::new(), Vec::new(), cx);
+    h.nav.update(vcx, |n, cx| n.go(Route::Library, cx));
+    draw(vcx);
+    let page = h
+        .nav
+        .read_with(vcx, |n, _| n.library.page.clone())
+        .expect("LibraryPage must construct cleanly with unseeded bootstrap");
+    assert_eq!(page.read_with(vcx, |p, cx| p.sync.read(cx).path().map(str::to_string)), None);
+
+    // M3: leave Library before the list query loads; when rows land later, focus must not jump
+    // to the unrendered list_focus.
+    let list_query = page
+        .read_with(vcx, |p, _| p.list_query())
+        .expect("LibraryPage must have a list query");
+    let list_focus = page.read_with(vcx, |p, _| p.list_focus_handle());
+    h.nav.update(vcx, |n, cx| n.go(Route::Home, cx));
+    draw(vcx);
+
+    let sample_doc = hyprlayer_core::index::indexer::DocMeta {
+        id: "doc-1".into(),
+        rel_path: "thoughts/shared/doc-1.md".into(),
+        project: Some("proj-a".into()),
+        area: hyprlayer_core::index::indexer::Area::Shared,
+        scope: "shared".into(),
+        profile: None,
+        backend: "git".into(),
+        fm: hyprlayer_core::docs::frontmatter::Frontmatter {
+            title: Some("Doc 1".into()),
+            ..Default::default()
+        },
+        fm_warnings: Vec::new(),
+        excerpt: "hello".into(),
+        mtime_ms: 1_760_000_000_000.0,
+        size_bytes: 128.0,
+        unread: false,
+        agent: None,
+    };
+    let result = hyprlayer_core::index::indexer::QueryResult {
+        total: 1,
+        items: vec![sample_doc],
+        projects: 1,
+        unread: 0,
+    };
+    list_query.update(vcx, |q, cx| q.seed(result.clone(), cx));
+    vcx.run_until_parked();
+    draw(vcx);
+    let focused_off_library = vcx.update(|window, _| list_focus.is_focused(window));
+    assert!(
+        !focused_off_library,
+        "M3: list query landing after leaving Library must not steal focus"
+    );
+
+    // M1: while off Library, a bootstrap refetch must NOT re-attach LibraryPage.sync.
+    let proj_a = "/tmp/proj-a";
+    let bootstrap = h.nav.read_with(vcx, |n, _| n.services.bootstrap.clone());
+    let syncs_while_away = page.read_with(vcx, |p, _| p.sync_updates);
+    bootstrap.update(vcx, |q, cx| {
+        q.seed(
+            BootstrapResult {
+                config: ConfigSummary::Ready {
+                    path: "/tmp/config.json".into(),
+                    user: "tester".into(),
+                    backend_kind: "git".into(),
+                    configured: true,
+                },
+                projects: vec![sample_project(proj_a, "proj-a")],
+                binaries: Vec::new(),
+                settings: AppSettings::default(),
+                default_repos_root: "/tmp".into(),
+            },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        page.read_with(vcx, |p, _| p.sync_updates),
+        syncs_while_away,
+        "M1: bootstrap refetch while off Library must not call sync_thoughts"
+    );
+    assert_eq!(
+        page.read_with(vcx, |p, cx| p.sync.read(cx).path().map(str::to_string)),
+        None,
+        "M1: LibraryPage.sync must remain paused off Library"
+    );
+
+    // M2: returning to Library (with rows already loaded) must focus list_focus and keep focus
+    // after Navigation::render runs (shell refocus must not overwrite it).
+    h.nav.update(vcx, |n, cx| n.go(Route::Library, cx));
+    draw(vcx);
+    assert_eq!(
+        page.read_with(vcx, |p, cx| p.sync.read(cx).path().map(str::to_string)),
+        Some(proj_a.to_string()),
+        "returning to Library must resume LibraryPage.sync"
+    );
+    let focused_on_return = vcx.update(|window, _| list_focus.is_focused(window));
+    assert!(
+        focused_on_return,
+        "M2: returning to Library must focus list_focus after Navigation::render"
     );
 }

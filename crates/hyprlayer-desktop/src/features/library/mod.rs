@@ -486,11 +486,10 @@ impl Navigation {
     /// only there: an off-page read that recovers would auto-sync a project nobody is looking at.
     /// The status bar's form keeps following the shown project, which is Tauri's app-wide hook.
     pub(crate) fn pause_library_sync(&mut self, cx: &mut Context<Self>) {
-        let sync = (self.route != Route::Library)
-            .then(|| self.library.page.as_ref().map(|p| p.read(cx).sync.clone()))
-            .flatten();
-        if let Some(sync) = sync {
-            sync.update(cx, |s, cx| s.follow(None, cx));
+        if self.route != Route::Library {
+            if let Some(page) = self.library.page.clone() {
+                page.update(cx, |p, cx| p.pause(cx));
+            }
         }
     }
 
@@ -556,6 +555,13 @@ impl Navigation {
             page.update(cx, |p, cx| {
                 p.arrive(search, from, doc, memory, window, cx);
             });
+        } else if self.route == Route::Library && !page.read(cx).active {
+            page.update(cx, |p, cx| p.resume(window, cx));
+        }
+        // If Library took arrival focus on the list, don't let Navigation's next render
+        // refocus the shell over it.
+        if self.route == Route::Library && page.read(cx).arrived {
+            self.refocus = false;
         }
         self.sync_library_page(&page, cx);
         if let Some(leave) = self.library.leaving.take() {
