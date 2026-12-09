@@ -957,13 +957,17 @@ impl HyprlayerCard {
             .items_center()
             .gap(zpx(6.0))
             .when(v.pending, |el| {
-                el.child(ui::icon_button(
-                    "settings:general:bundle-install",
-                    Key::Download,
-                    busy,
-                    Self::act(move |this, cx| this.install(Some(value.clone()), cx), cx),
-                    cx,
-                ))
+                let tooltip = format!("Install {value}");
+                el.child(
+                    ui::icon_button(
+                        "settings:general:bundle-install",
+                        Key::Download,
+                        busy,
+                        Self::act(move |this, cx| this.install(Some(value.clone()), cx), cx),
+                        cx,
+                    )
+                    .tooltip(hyprlayer_ui::track::tip(tooltip)),
+                )
             })
             .when_some(v.behind.clone(), |el, b| {
                 let target = b.clone();
