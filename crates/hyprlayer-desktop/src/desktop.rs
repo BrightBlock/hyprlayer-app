@@ -133,7 +133,7 @@ impl Desktop {
         let kept = cx.new(|_| Kept::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
         let bootstrap = list(
-            &[Topic::Bootstrap],
+            &[Topic::Bootstrap, Topic::Settings],
             fetch(|c, ()| async move { c.get_bootstrap().await }),
             &connection,
             &io,
