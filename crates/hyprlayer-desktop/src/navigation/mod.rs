@@ -521,7 +521,7 @@ impl Navigation {
         };
         let lead_dock = {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
-            cx.new(|cx| LeadDockView::new(nav, services, leads, cx))
+            cx.new(|cx| LeadDockView::new(nav, services, leads, window, cx))
         };
         let lead_overlay = {
             let dock = lead_dock.clone();
@@ -1130,8 +1130,11 @@ impl Navigation {
         self.scripts
             .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));
         let project = self.route.project_path().map(str::to_string);
-        self.lead_dock
-            .update(cx, |d, cx| d.follow_project(project.as_deref(), cx));
+        let dock_props = self.lead_dock_props();
+        self.lead_dock.update(cx, |d, cx| {
+            d.follow_project(project.as_deref(), cx);
+            d.sync(dock_props, cx);
+        });
         let on_board = self.route.project_path().is_some() && self.route.item().is_none();
         self.board.update(cx, |b, _| {
             b.set_project(project.as_deref());
@@ -1758,6 +1761,8 @@ impl Navigation {
     ) {
         self.state.lead_panel_hidden = !self.state.lead_panel_hidden;
         self.save();
+        let dock_props = self.lead_dock_props();
+        self.lead_dock.update(cx, |d, cx| d.sync(dock_props, cx));
         cx.notify();
     }
 

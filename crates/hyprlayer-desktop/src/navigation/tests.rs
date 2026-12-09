@@ -1067,3 +1067,65 @@ fn dashboard_and_knowledge_graph_install_observers_outside_render(cx: &mut gpui:
         syncs_after_return
     );
 }
+
+#[gpui::test]
+fn lead_dock_ask_and_host_poll_created_outside_render(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![sample_workstream(
+            proj_a,
+            "ws-lead",
+            "Lead",
+            Stage::General,
+            None,
+            None,
+        )],
+        Vec::new(),
+        vec![sample_lead(proj_a)],
+        cx,
+    );
+
+    let lead_dock = h.nav.read_with(vcx, |n, _| n.lead_dock.clone());
+    assert_eq!(lead_dock.read_with(vcx, |d, _| d.ask_builds), 0);
+    assert_eq!(lead_dock.read_with(vcx, |d, _| d.host_poll_starts), 0);
+
+    // Navigating to the project creates LeadAsk via the route/sync observer before any draw().
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    assert_eq!(lead_dock.read_with(vcx, |d, _| d.ask_builds), 1);
+    assert!(h.nav.read_with(vcx, |n, cx| n.lead_ask(cx).is_some()));
+
+    let syncs_before = lead_dock.read_with(vcx, |d, _| d.sync_runs);
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        lead_dock.read_with(vcx, |d, _| d.ask_builds),
+        1,
+        "rendering LeadDockView must not rebuild LeadAsk"
+    );
+    assert_eq!(
+        lead_dock.read_with(vcx, |d, _| d.sync_runs),
+        syncs_before,
+        "rendering LeadDockView must not trigger sync_lead_state"
+    );
+
+    // Expanding and settling starts HostPoll in lead_go(), before draw().
+    vcx.update(|window, cx| {
+        lead_dock.update(cx, |d, cx| {
+            d.lead_go(DockEvent::Expand, window, cx);
+            d.lead_go(DockEvent::Settled, window, cx);
+        });
+    });
+    assert_eq!(lead_dock.read_with(vcx, |d, _| d.host_poll_starts), 1);
+    assert!(lead_dock.read_with(vcx, |d, _| d.host_poll_query().is_some()));
+
+    for _ in 0..5 {
+        draw(vcx);
+    }
+    assert_eq!(
+        lead_dock.read_with(vcx, |d, _| d.host_poll_starts),
+        1,
+        "rendering expanded LeadDockView must not restart HostPoll"
+    );
+}

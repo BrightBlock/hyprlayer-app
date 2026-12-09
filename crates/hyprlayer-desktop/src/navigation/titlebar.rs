@@ -427,6 +427,8 @@ impl Navigation {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.lead_panel_hidden = !this.state.lead_panel_hidden;
                             this.save();
+                            let dock_props = this.lead_dock_props();
+                            this.lead_dock.update(cx, |d, cx| d.sync(dock_props, cx));
                             cx.notify();
                         }))
                         .child(icon(Key::Panels, Size::Md)),
