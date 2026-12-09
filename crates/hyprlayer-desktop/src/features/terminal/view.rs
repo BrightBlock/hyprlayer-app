@@ -20,10 +20,9 @@ use gpui::{
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::terminal::{drop, FrameScreen};
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_core::models::TerminalEvent;
 use hyprlayer_models::{PtyAgentState, PtyLaunchSession, ScriptKind, TerminalTheme};
 use hyprlayer_proto::WireError;
-use hyprlayer_server::client::{RpcClient, TerminalStream};
+use hyprlayer_server::client::{RawTerminalEvent, RpcClient, TerminalStream};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::terminal::{
@@ -170,7 +169,7 @@ enum Msg {
         session: Option<String>,
         hooked: bool,
     },
-    Event(u64, TerminalEvent),
+    Event(u64, RawTerminalEvent),
     Ended(u64),
     Failed(u64, String),
 }
@@ -575,7 +574,10 @@ impl TerminalView {
                     .await;
                 }
                 Ok(None) => {
-                    let _ = tx.send(Msg::Event(generation, TerminalEvent::Exited { code: None }));
+                    let _ = tx.send(Msg::Event(
+                        generation,
+                        RawTerminalEvent::Exited { code: None },
+                    ));
                 }
                 Err(e) => {
                     let _ = tx.send(Msg::Failed(generation, e.message));
@@ -652,15 +654,15 @@ impl TerminalView {
         }
     }
 
-    fn apply(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
+    fn apply(&mut self, event: RawTerminalEvent, cx: &mut Context<Self>) {
         match event {
-            TerminalEvent::Resized { cols, rows, owner } => {
+            RawTerminalEvent::Resized { cols, rows, owner } => {
                 if owner.is_some() {
                     self.owner = owner;
                 }
                 let _ = self.screen.resize(cols, rows);
             }
-            TerminalEvent::Output {
+            RawTerminalEvent::Output {
                 data,
                 offset,
                 frame,
@@ -670,12 +672,11 @@ impl TerminalView {
                     crate::perf::EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     crate::perf::handled();
                 }
-                let bytes = probe!(NS_DECODE, B64.decode(data).unwrap_or_default());
-                probe!(NS_WRITE, self.screen.write(&bytes));
+                probe!(NS_WRITE, self.screen.write(&data));
                 self.frames += 1;
                 #[cfg(feature = "perf-probe")]
-                crate::perf::terminal_frame(&bytes);
-                probe!(NS_STATE, self.read_state(&bytes, cx));
+                crate::perf::terminal_frame(&data);
+                probe!(NS_STATE, self.read_state(&data, cx));
                 if let Some(seq) = frame {
                     self.link.history = offset;
                     if let (Some(stream), Some(client)) = (self.link.stream, self.client(cx)) {
@@ -688,7 +689,7 @@ impl TerminalView {
                     }
                 }
             }
-            TerminalEvent::Clipboard { data } => {
+            RawTerminalEvent::Clipboard { data } => {
                 let text = B64
                     .decode(data)
                     .ok()
@@ -699,7 +700,7 @@ impl TerminalView {
                     self.copies.push(text);
                 }
             }
-            TerminalEvent::Exited { code } => {
+            RawTerminalEvent::Exited { code } => {
                 self.exited = Some(code);
                 self.quiet = None;
                 if let Some(tail) = self.tail.as_mut() {
@@ -1639,9 +1640,9 @@ async fn open(
 }
 
 async fn relay(tx: &UnboundedSender<Msg>, generation: u64, mut events: TerminalStream) {
-    while let Some(event) = events.recv().await {
+    while let Some(event) = events.recv_raw().await {
         #[cfg(feature = "perf-probe")]
-        if matches!(event, TerminalEvent::Output { .. }) {
+        if matches!(event, RawTerminalEvent::Output { .. }) {
             crate::perf::arrived();
         }
         if tx.send(Msg::Event(generation, event)).is_err() {
