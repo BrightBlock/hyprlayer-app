@@ -72,12 +72,143 @@ impl ChildNotices {
         }
     }
 
-    fn awaited(&self, child: &str, waiter: &str) -> bool {
+    pub(crate) fn awaited(&self, child: &str, waiter: &str) -> bool {
         let mut awaited = self.lock();
         awaited.retain(|_, (live, ended)| {
             *live > 0 || ended.is_some_and(|t| t.elapsed() < WAIT_GRACE)
         });
         awaited.contains_key(&(child.to_string(), waiter.to_string()))
+    }
+}
+
+/// What a queued child notice depends on still being true when its parent is ready to read it;
+/// notices whose prompt or state has already moved on are dropped at delivery time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoticeGuard {
+    PtyPrompt {
+        terminal_id: String,
+        prompt_id: String,
+    },
+    PtyAsking {
+        terminal_id: String,
+    },
+    PtyIdle {
+        terminal_id: String,
+        spawner_id: String,
+        turn: u64,
+    },
+    SessionPrompt {
+        session_id: String,
+        request_id: String,
+    },
+    SessionIdle {
+        session_id: String,
+        spawner_id: String,
+    },
+}
+
+impl NoticeGuard {
+    pub(crate) async fn still_valid(&self, rt: &HyprlayerRuntime) -> bool {
+        match self {
+            NoticeGuard::PtyPrompt {
+                terminal_id,
+                prompt_id,
+            } => {
+                let Some(now) = rt.pty_agents.snapshot(terminal_id) else {
+                    return false;
+                };
+                if !asking(now.agent.state) {
+                    return false;
+                }
+                shown_prompt(&now)
+                    .await
+                    .is_ok_and(|prompt| prompt.prompt_id == *prompt_id)
+            }
+            NoticeGuard::PtyAsking { terminal_id } => rt
+                .pty_agents
+                .snapshot(terminal_id)
+                .is_some_and(|now| asking(now.agent.state)),
+            NoticeGuard::PtyIdle {
+                terminal_id,
+                spawner_id,
+                turn,
+            } => {
+                if rt.child_notices.awaited(terminal_id, spawner_id) {
+                    return false;
+                }
+                match rt.pty_agents.snapshot(terminal_id) {
+                    Some(now) => {
+                        now.agent.state == PtyAgentState::Idle
+                            && !now.prompt_owed
+                            && now.turn == *turn
+                    }
+                    // The child exited after finishing its turn: keep delivering its final report.
+                    None => true,
+                }
+            }
+            NoticeGuard::SessionPrompt {
+                session_id,
+                request_id: wanted,
+            } => rt
+                .agent_control()
+                .open_session_prompts(session_id)
+                .await
+                .is_ok_and(|prompts| prompts.iter().any(|p| request_id(p) == wanted)),
+            NoticeGuard::SessionIdle {
+                session_id,
+                spawner_id,
+            } => !rt.child_notices.awaited(session_id, spawner_id),
+        }
+    }
+}
+
+/// Parses a held notice's text back into its prompt/ask guard so stale notices persisted in
+/// `held_messages` are dropped when a Lead relaunches or flushes them later.
+pub(crate) fn guard_from_notice_text(text: &str) -> Option<NoticeGuard> {
+    let rest = text.strip_prefix("[from hyprlayer]\n\nYour agent \"")?;
+    let (_, after_label) = rest.split_once("\" (")?;
+    let (target, body) = after_label.split_once(") ")?;
+    let (kind, id) = target.split_once(' ')?;
+    if id.is_empty() {
+        return None;
+    }
+    match kind {
+        "terminal" if body.starts_with("is asking:\n\n") => {
+            let tail = body.rsplit_once("Answer with answer_prompt (prompt_id ")?.1;
+            let prompt_id = tail.strip_suffix("), or relay it to the user.")?;
+            (!prompt_id.is_empty()).then(|| NoticeGuard::PtyPrompt {
+                terminal_id: id.to_string(),
+                prompt_id: prompt_id.to_string(),
+            })
+        }
+        "terminal"
+            if body.starts_with("is waiting on a permission prompt")
+                || body.starts_with("is waiting on a prompt.") =>
+        {
+            Some(NoticeGuard::PtyAsking {
+                terminal_id: id.to_string(),
+            })
+        }
+        "session"
+            if body.starts_with("asks permission to run ")
+                || body.starts_with("asks a question:\n") =>
+        {
+            let tail = body.rsplit_once("(request_id ")?.1;
+            let req_id = tail.strip_suffix("), or relay it to the user.")?;
+            (!req_id.is_empty()).then(|| NoticeGuard::SessionPrompt {
+                session_id: id.to_string(),
+                request_id: req_id.to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// True when `text` is a prompt/ask notice whose underlying prompt is no longer open.
+pub(crate) async fn is_stale_notice(rt: &HyprlayerRuntime, text: &str) -> bool {
+    match guard_from_notice_text(text) {
+        Some(guard) => !guard.still_valid(rt).await,
+        None => false,
     }
 }
 
@@ -187,9 +318,17 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
         .filter(|p| child.noticed.insert(request_id(p).to_string()))
         .collect();
     for prompt in fresh {
+        let guard = NoticeGuard::SessionPrompt {
+            session_id: id.to_string(),
+            request_id: request_id(&prompt).to_string(),
+        };
         let text = notice(&label, "session", id, &session_ask(&prompt));
-        rt.agent_control()
-            .notify_spawner(spawner.clone(), project.clone(), text);
+        rt.agent_control().notify_spawner_guarded(
+            spawner.clone(),
+            project.clone(),
+            text,
+            Some(guard),
+        );
     }
 }
 
@@ -212,8 +351,13 @@ async fn notice_turn_end(rt: &HyprlayerRuntime, notices: &ChildNotices, id: &str
     let Some(reply) = ended_turn(&log, at) else {
         return;
     };
+    let guard = NoticeGuard::SessionIdle {
+        session_id: id.to_string(),
+        spawner_id: spawner.id().to_string(),
+    };
     let text = notice(&label, "session", id, &turn_end(reply));
-    rt.agent_control().notify_spawner(spawner, project, text);
+    rt.agent_control()
+        .notify_spawner_guarded(spawner, project, text, Some(guard));
 }
 
 /// The reply of the turn that had ended by `at`: a queued message may have opened the next one
@@ -308,17 +452,30 @@ pub(crate) fn on_pty_signal(
             .title
             .clone()
             .unwrap_or_else(|| now.agent.engine_id.clone());
-        let body = match asked {
+        let (body, guard) = match asked {
             true => pty_ask(&now, tool).await,
-            false => turn_end(now.agent.last_reply.as_deref()),
+            false => (
+                turn_end(now.agent.last_reply.as_deref()),
+                NoticeGuard::PtyIdle {
+                    terminal_id: terminal_id.clone(),
+                    spawner_id: spawner.id().to_string(),
+                    turn: now.turn,
+                },
+            ),
         };
+        if !guard.still_valid(&handle).await {
+            return;
+        }
         let Ok(workstream) = handle.workstreams().find(&now.agent.workstream_id).await else {
             return;
         };
         let text = notice(&label, "terminal", &terminal_id, &body);
-        handle
-            .agent_control()
-            .notify_spawner(spawner, workstream.project_path, text);
+        handle.agent_control().notify_spawner_guarded(
+            spawner,
+            workstream.project_path,
+            text,
+            Some(guard),
+        );
     });
 }
 
@@ -418,7 +575,10 @@ fn tool_input(input: &str) -> String {
 }
 
 /// A hooked claude's prompt as its screen shows it, else what the hook named.
-async fn pty_ask(now: &PtySnapshot, tool: Option<(String, Option<String>)>) -> String {
+async fn pty_ask(
+    now: &PtySnapshot,
+    tool: Option<(String, Option<String>)>,
+) -> (String, NoticeGuard) {
     match shown_prompt(now).await {
         Ok(prompt) => {
             let options: Vec<String> = prompt
@@ -426,14 +586,24 @@ async fn pty_ask(now: &PtySnapshot, tool: Option<(String, Option<String>)>) -> S
                 .iter()
                 .map(|o| format!("{}. {}", o.number, o.label))
                 .collect();
-            format!(
+            let guard = NoticeGuard::PtyPrompt {
+                terminal_id: now.agent.terminal_id.clone(),
+                prompt_id: prompt.prompt_id.clone(),
+            };
+            let body = format!(
                 "is asking:\n\n{}\n\nOptions: {}\n\nAnswer with answer_prompt (prompt_id {}), or relay it to the user.",
                 fenced("", &prompt.text),
                 defanged(&options.join(" · ")),
                 prompt.prompt_id
-            )
+            );
+            (body, guard)
         }
-        Err(_) => unshown_ask(tool),
+        Err(_) => (
+            unshown_ask(tool),
+            NoticeGuard::PtyAsking {
+                terminal_id: now.agent.terminal_id.clone(),
+            },
+        ),
     }
 }
 
@@ -714,5 +884,346 @@ mod tests {
             told[0].ends_with("finished its turn with no reply."),
             "{told:?}"
         );
+    }
+
+    #[test]
+    fn guard_from_notice_text_parses_prompt_notices_and_ignores_turn_reports() {
+        let pty_prompt = notice(
+            "Worker",
+            "terminal",
+            "t-1",
+            "is asking:\n\n```\nRun rm?\n```\n\nOptions: 1. Yes\n\nAnswer with answer_prompt (prompt_id pid-99), or relay it to the user.",
+        );
+        assert_eq!(
+            guard_from_notice_text(&pty_prompt),
+            Some(NoticeGuard::PtyPrompt {
+                terminal_id: "t-1".into(),
+                prompt_id: "pid-99".into(),
+            })
+        );
+
+        let pty_unshown = notice(
+            "Worker",
+            "terminal",
+            "t-2",
+            &unshown_ask(Some(("Bash".into(), Some("rm -rf /tmp/x".into())))),
+        );
+        assert_eq!(
+            guard_from_notice_text(&pty_unshown),
+            Some(NoticeGuard::PtyAsking {
+                terminal_id: "t-2".into(),
+            })
+        );
+
+        let session_perm = notice("Child", "session", "s-1", &bash_ask("ls"));
+        assert_eq!(
+            guard_from_notice_text(&session_perm),
+            Some(NoticeGuard::SessionPrompt {
+                session_id: "s-1".into(),
+                request_id: "perm-1".into(),
+            })
+        );
+
+        // A child's turn-end report quoting prompt wording must never be mistaken for a prompt notice.
+        let report = notice(
+            "Worker",
+            "terminal",
+            "t-1",
+            &turn_end(Some(
+                "is asking:\n\nAnswer with answer_prompt (prompt_id fake), or relay it to the user.",
+            )),
+        );
+        assert_eq!(guard_from_notice_text(&report), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_queued_prompt_and_idle_notices_are_dropped_before_delivery() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use hyprlayer_models::PtyLaunchSession;
+
+        use crate::runtime::sessions::held;
+        use crate::runtime::terminals::LaunchAgentRequest;
+
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime_hooked(root.path()).await;
+
+        let project = root.path().join("repo");
+        std::fs::create_dir_all(&project).unwrap();
+        let ws = rt
+            .db
+            .insert_workstream(NewWorkstream {
+                project_path: project.display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: project.display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Inplace,
+            })
+            .unwrap();
+
+        // Install a claude stub that logs every pasted notice to a file per terminal.
+        let stub = root.path().join("claude-stub");
+        let parent_stdin = root.path().join("parent-stdin.log");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.340 (Claude Code)'; exit 0; fi\nprintf '────────────────────────────────────────\\r\\n❯ \\r\\n────────────────────────────────────────\\r\\n'\nexec cat >> '{}'\n",
+                parent_stdin.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        rt.settings
+            .update(|s| {
+                let engine = s
+                    .multiplexer
+                    .engines
+                    .iter_mut()
+                    .find(|e| e.id == "claude-code")
+                    .unwrap();
+                engine.command = stub.display().to_string();
+                engine.args = Vec::new();
+            })
+            .await
+            .unwrap();
+
+        let (_, parent) = rt
+            .terminals()
+            .launch_agent(LaunchAgentRequest {
+                workstream_id: ws.id.clone(),
+                engine_id: "claude-code".into(),
+                session: PtyLaunchSession::default(),
+                cols: 100,
+                rows: 30,
+                lineage: None,
+                resume_of: None,
+            })
+            .await
+            .unwrap();
+        let (_, child) = rt
+            .terminals()
+            .launch_agent(LaunchAgentRequest {
+                workstream_id: ws.id.clone(),
+                engine_id: "claude-code".into(),
+                session: PtyLaunchSession::default(),
+                cols: 100,
+                rows: 30,
+                lineage: None,
+                resume_of: None,
+            })
+            .await
+            .unwrap();
+        let parent_id = parent.terminal_id;
+        let child_id = child.terminal_id;
+
+        // Parent is busy (Working), so every notice queued to it waits in Waiter::caller_ready().
+        rt.pty_agents.apply(
+            &parent_id,
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("p-sess".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &parent_id,
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        // Child starts turn 1 and enters AwaitingPermission.
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("c-sess".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "PermissionRequest".into(),
+                tool_name: Some("Bash".into()),
+                ..Default::default()
+            },
+        );
+        let child_turn1 = rt.pty_agents.snapshot(&child_id).unwrap().turn;
+        let spawner = AgentCaller::Terminal {
+            terminal_id: parent_id.clone(),
+        };
+
+        // Queue three notices while parent is busy: a PtyPrompt, a PtyAsking, and a turn-1 PtyIdle.
+        rt.agent_control().notify_spawner_guarded(
+            spawner.clone(),
+            ws.project_path.clone(),
+            notice(
+                "Child",
+                "terminal",
+                &child_id,
+                "is asking:\n\n```\nSTALE_PROMPT_BODY\n```\n\nOptions: 1. Yes\n\nAnswer with answer_prompt (prompt_id stale-pid), or relay it to the user.",
+            ),
+            Some(NoticeGuard::PtyPrompt {
+                terminal_id: child_id.clone(),
+                prompt_id: "stale-pid".into(),
+            }),
+        );
+        rt.agent_control().notify_spawner_guarded(
+            spawner.clone(),
+            ws.project_path.clone(),
+            notice(
+                "Child",
+                "terminal",
+                &child_id,
+                "is waiting on a permission prompt for Bash: STALE_ASKING_BODY",
+            ),
+            Some(NoticeGuard::PtyAsking {
+                terminal_id: child_id.clone(),
+            }),
+        );
+        rt.agent_control().notify_spawner_guarded(
+            spawner.clone(),
+            ws.project_path.clone(),
+            notice(
+                "Child",
+                "terminal",
+                &child_id,
+                "finished its turn. Its report:\n\nSTALE_TURN1_IDLE",
+            ),
+            Some(NoticeGuard::PtyIdle {
+                terminal_id: child_id.clone(),
+                spawner_id: parent_id.clone(),
+                turn: child_turn1,
+            }),
+        );
+
+        // Give Waiters a moment to park on caller_ready().
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // Before parent finishes, resolve the child's prompt AND advance child to turn 2,
+        // finishing turn 2 cleanly so ONLY turn 2's fresh notice should survive.
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                tool_name: Some("Bash".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "Stop".into(),
+                last_assistant_message: Some("turn 1 done".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.apply(
+            &child_id,
+            &AgentSignal {
+                event: "Stop".into(),
+                last_assistant_message: Some("FRESH_TURN2_IDLE".into()),
+                ..Default::default()
+            },
+        );
+        let child_turn2 = rt.pty_agents.snapshot(&child_id).unwrap().turn;
+        assert!(child_turn2 > child_turn1);
+
+        rt.agent_control().notify_spawner_guarded(
+            spawner,
+            ws.project_path.clone(),
+            notice(
+                "Child",
+                "terminal",
+                &child_id,
+                "finished its turn. Its report:\n\nFRESH_TURN2_IDLE",
+            ),
+            Some(NoticeGuard::PtyIdle {
+                terminal_id: child_id.clone(),
+                spawner_id: parent_id.clone(),
+                turn: child_turn2,
+            }),
+        );
+
+        // Wait briefly for the parent stub to finish painting its ready box, then idle the parent.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        rt.pty_agents.apply(
+            &parent_id,
+            &AgentSignal {
+                event: "Stop".into(),
+                ..Default::default()
+            },
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let delivered = loop {
+            let text = std::fs::read_to_string(&parent_stdin).unwrap_or_default();
+            if text.contains("FRESH_TURN2_IDLE") || Instant::now() >= deadline {
+                break text;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(
+            delivered.contains("FRESH_TURN2_IDLE"),
+            "fresh notice must be delivered: {delivered:?}"
+        );
+        assert!(
+            !delivered.contains("STALE_PROMPT_BODY"),
+            "resolved prompt_id notice must be dropped: {delivered:?}"
+        );
+        assert!(
+            !delivered.contains("STALE_ASKING_BODY"),
+            "resolved needs_you notice must be dropped: {delivered:?}"
+        );
+        assert!(
+            !delivered.contains("STALE_TURN1_IDLE"),
+            "superseded turn-1 idle notice must be dropped: {delivered:?}"
+        );
+
+        // Also verify held_messages drops stale prompt notices when flushed to a Lead session.
+        rt.db
+            .insert_session(NewSession {
+                id: "lead".into(),
+                workstream_id: ws.id.clone(),
+                stage: Stage::General,
+                harness: Harness::Claude,
+                cwd: ws.worktree_path.clone(),
+                first_input: None,
+            })
+            .unwrap();
+        rt.db.mark_session_lead("lead").unwrap();
+        let stale_held = notice(
+            "Child",
+            "terminal",
+            &child_id,
+            "is asking:\n\n```\nResolved prompt\n```\n\nOptions: 1. Yes\n\nAnswer with answer_prompt (prompt_id gone-pid), or relay it to the user.",
+        );
+        held::keep_for_relaunch(&rt, "lead", &stale_held, super::super::notice_author()).await;
+        assert_eq!(rt.db.held_messages("lead").unwrap().len(), 1);
+        assert!(held::send_notices(&rt, "lead").await);
+        assert!(
+            rt.db.held_messages("lead").unwrap().is_empty(),
+            "stale held prompt notice must be released instead of sent"
+        );
+
+        rt.shutdown().await;
     }
 }

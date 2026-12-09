@@ -71,6 +71,8 @@ struct Entry {
     session: Arc<PtySession>,
     /// Every signal bumps it, so a settle can tell one arrived after the input that armed it.
     signals: u64,
+    /// Bumps when a new turn starts, so a queued turn-end notice can tell the child moved on.
+    turn: u64,
     /// The tools whose asks are open, so only one of their own `PostToolUse`s ends an ask.
     asks: Vec<ToolKey>,
     /// `Some` while a settle task runs; each input re-arms it rather than spawning another.
@@ -146,6 +148,8 @@ pub(crate) struct PtySnapshot {
     pub agent: PtyAgent,
     /// Bumps on every hook signal, so a wait can tell a quiet agent from one still reporting.
     pub signals: u64,
+    /// Bumps when a new turn starts.
+    pub turn: u64,
     pub prompt_owed: bool,
     /// The tools whose asks are open, oldest first.
     pub asks: Vec<String>,
@@ -307,6 +311,7 @@ impl PtyAgents {
                 agent,
                 session,
                 signals: 0,
+                turn: 0,
                 asks: Vec::new(),
                 settle: None,
                 emitted_at: None,
@@ -398,6 +403,7 @@ impl PtyAgents {
             PtySnapshot {
                 agent,
                 signals: e.signals,
+                turn: e.turn,
                 prompt_owed,
                 asks: e.asks.iter().map(|(tool, _)| tool.clone()).collect(),
                 session: e.session.clone(),
@@ -644,6 +650,11 @@ impl PtyAgents {
             &entry.dead_task_ids,
             signal,
         );
+        if signal.event == "UserPromptSubmit"
+            || (!mid_turn(before.state) && mid_turn(entry.agent.state))
+        {
+            entry.turn += 1;
+        }
         let hook_mode = remote.as_ref().is_none_or(|r| !r.mode_reported());
         fold_status(&mut entry.agent, signal, hook_mode);
         let rollout = signal
