@@ -14,7 +14,7 @@ const FILE: &str = "native-unsent.json";
 pub struct Kept {
     /// By `drafts::key`.
     unsent: BTreeMap<String, Unsent>,
-    file: Saved,
+    file: Saved<BTreeMap<String, Unsent>>,
 }
 
 impl Kept {
@@ -34,7 +34,7 @@ impl Kept {
             false => self.unsent.insert(key.into(), unsent.clone()).as_ref() != Some(&unsent),
         };
         if changed {
-            self.file.save(&self.unsent);
+            self.file.save(self.unsent.clone());
         }
     }
 

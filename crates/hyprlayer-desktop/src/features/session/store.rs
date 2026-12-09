@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use hyprlayer_client::session::sync::merge_entries;
 use hyprlayer_client::session::transcript::{
-    add_user_message, cancel_pending_prompts, has_pending_permission, is_terminal, parked_state,
-    reduce_event, resolve_permission, resolve_question, restored_view, settle_unwaited_asks,
-    Attachment, ItemKind, PermissionDecision, SessionView, TranscriptItem,
+    add_user_message, cancel_pending_prompts, close_open_assistant, has_pending_permission,
+    is_terminal, parked_state, reduce_event, resolve_permission, resolve_question, restored_view,
+    settle_unwaited_asks, Attachment, ItemKind, PermissionDecision, SessionView, TranscriptItem,
 };
 use hyprlayer_core::models::{
     ClientRef, ExitOutcome, LogCursor, QuestionAnswers, RevisedTurn, SessionLogEntry, SessionRev,
@@ -507,20 +507,6 @@ fn truthy(s: &Option<String>) -> bool {
     s.as_deref().is_some_and(|s| !s.is_empty())
 }
 
-fn close_open_assistant(items: &mut [TranscriptItem]) {
-    let open = items.iter_mut().rev().find_map(|it| match &mut it.kind {
-        ItemKind::Assistant {
-            streaming: streaming @ true,
-            parent_id,
-            ..
-        } if !truthy(parent_id) => Some(streaming),
-        _ => None,
-    });
-    if let Some(streaming) = open {
-        *streaming = false;
-    }
-}
-
 fn epoch_advanced(error: &WireError) -> bool {
     error.code == "session_epoch_advanced"
 }
@@ -598,7 +584,7 @@ pub fn fold_onto(entry: &SessionEntry, read: &Read, self_id: Option<&str>) -> Op
     let before = entry.applied_seq;
     let mut view = entry.view.clone();
     // An attach seeds a live turn's text again, and a dead turn's never reaches the log.
-    view.items.retain(|it| {
+    view.retain_items(|it| {
         !matches!(&it.kind, ItemKind::Assistant { streaming: true, parent_id, .. } if !truthy(parent_id))
     });
     view.compacting = false;
@@ -800,7 +786,7 @@ pub fn attached(
     let delivering = entry.deferred.iter().any(|d| d.until == Until::Resumed);
     // A quiet claude resume emits no init event.
     if !is_terminal(entry.view.state) && !entry.view.streaming {
-        close_open_assistant(&mut entry.view.items);
+        close_open_assistant(&mut entry.view);
         entry.view.streaming = false;
         entry.view.state = parked_state(&entry.view);
         // A resume for a send must not flush a queued message ahead of it.
@@ -1182,7 +1168,7 @@ fn take_unechoed(entry: &mut SessionEntry, which: &HandBack) -> Vec<QueuedMessag
         .iter()
         .filter_map(|m| m.client_message_id.as_deref())
         .collect();
-    entry.view.items.retain(|it| match &it.kind {
+    entry.view.retain_items(|it| match &it.kind {
         ItemKind::User {
             client_message_id: Some(id),
             ..
@@ -1490,7 +1476,7 @@ pub fn send_failed(
                 // The watch's reply that finds the session flushes it; asked now, not after its backoff.
                 return vec![Effect::Watch];
             }
-            entry.view.items.retain(|it| it.id != item_id);
+            entry.view.retain_items(|it| it.id != item_id);
             entry.unechoed.retain(|m| !m.is(&id));
             if stale.is_some() {
                 unsent_turn(entry, base, ctx.self_id);
@@ -2521,7 +2507,7 @@ pub fn rewound(
         .filter(|(_, it)| matches!(it.kind, ItemKind::User { .. }))
         .nth((user_turn as usize).saturating_sub(1))
         .map_or(entry.view.items.len(), |(i, _)| i);
-    entry.view.items.truncate(cut);
+    entry.view.truncate_items(cut);
     entry.applied_seq = (entry.view.items.iter().rev())
         .find_map(|it| it.seq)
         .unwrap_or(-1);

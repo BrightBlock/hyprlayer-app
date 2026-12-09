@@ -2,7 +2,8 @@
 //! transcript (claude, and codex's and OpenCode's mapped onto it), and the agents it spawned
 //! through hyprlayer. GPUI-free.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_models::{AgentCaller, PtyAgent, PtyAgentState, SessionState};
@@ -69,19 +70,18 @@ pub struct Run {
 const STEPS: usize = 5;
 
 fn title(input: &str) -> String {
+    let obj = tools::parse_input(input);
     ["description", "subagent_type", "title", "prompt"]
         .iter()
-        .find_map(|key| field(input, key))
+        .find_map(|key| {
+            obj.as_ref()?
+                .get(*key)
+                .and_then(Value::as_str)
+                .and_then(|s| s.trim().lines().next())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "Subagent".into())
-}
-
-fn field(input: &str, key: &str) -> Option<String> {
-    tools::parse_input(input)?
-        .get(key)
-        .and_then(Value::as_str)
-        .and_then(|s| s.trim().lines().next())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 fn step_line(name: &str, input: &str, naming: Naming) -> String {
@@ -261,7 +261,28 @@ fn line(title: &str, outcome: &str, ms: Option<f64>) -> Left {
 
 pub fn lines(entry: &SessionEntry, spawned: &Spawned) -> Lines {
     let view = &entry.view;
-    let running: Vec<Run> = runs(entry, Naming::default());
+    let running: HashSet<String> = runs(entry, Naming::default())
+        .into_iter()
+        .map(|r| r.tool_use_id)
+        .collect();
+    let open_tasks: LazyCell<HashSet<String>, _> = LazyCell::new(|| {
+        background::tasks(&view.items)
+            .into_iter()
+            .map(|t| t.tool_use_id)
+            .collect()
+    });
+    let updates: HashMap<&str, &str> = view
+        .items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::TaskUpdate {
+                tool_use_id: Some(of),
+                status,
+                ..
+            } if status != "running" => Some((of.as_str(), status.as_str())),
+            _ => None,
+        })
+        .collect();
     let cut = cut_off(&view.items);
     view.items
         .iter()
@@ -294,24 +315,13 @@ pub fn lines(entry: &SessionEntry, spawned: &Spawned) -> Lines {
             if !matches!(name.as_str(), "Agent" | "Task") {
                 return None;
             }
-            if running.iter().any(|r| &r.tool_use_id == id) {
+            if running.contains(id) {
                 return Some((id.clone(), None));
             }
-            let update = view.items.iter().rev().find_map(|it| match &it.kind {
-                ItemKind::TaskUpdate {
-                    tool_use_id: Some(of),
-                    status,
-                    ..
-                } if of == id && status != "running" => Some(status.as_str()),
-                _ => None,
-            });
+            let update = updates.get(id.as_str()).copied();
             let background = background::is_spawn(name, input);
-            let dropped = cut.contains(id)
-                || (background
-                    && update.is_none()
-                    && background::tasks(&view.items)
-                        .iter()
-                        .any(|t| &t.tool_use_id == id));
+            let dropped =
+                cut.contains(id) || (background && update.is_none() && open_tasks.contains(id));
             let outcome = match (update, result) {
                 (Some("failed" | "errored"), _) => "failed",
                 (Some("completed"), _) => "done",

@@ -125,10 +125,10 @@ pub(crate) fn apply(
     tool_use_id: &str,
     clears: bool,
 ) {
-    let parsed: Option<Map<String, Value>> = serde_json::from_str(input).ok();
-    let input = parsed.as_ref();
     match name {
         "TaskCreate" => {
+            let parsed: Option<Map<String, Value>> = serde_json::from_str(input).ok();
+            let input = parsed.as_ref();
             let all_done = tasks.0.iter().all(|(_, t)| t.status == Status::Completed);
             if clears && !tasks.0.is_empty() && all_done {
                 tasks.0.clear();
@@ -151,6 +151,8 @@ pub(crate) fn apply(
             );
         }
         "TaskUpdate" => {
+            let parsed: Option<Map<String, Value>> = serde_json::from_str(input).ok();
+            let input = parsed.as_ref();
             let id = text(input, "taskId");
             if id.is_empty() {
                 return;
@@ -196,6 +198,8 @@ pub(crate) fn apply(
             }
         }
         "TodoWrite" => {
+            let parsed: Option<Map<String, Value>> = serde_json::from_str(input).ok();
+            let input = parsed.as_ref();
             tasks.0.clear();
             let todos = input.and_then(|i| i.get("todos")).and_then(Value::as_array);
             for (i, todo) in todos.into_iter().flatten().enumerate() {

@@ -15,7 +15,7 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 pub struct Drafts {
     /// By `key`.
     texts: BTreeMap<String, String>,
-    file: Saved,
+    file: Saved<BTreeMap<String, String>>,
 }
 
 /// By host as well as session, so two hosts' sessions never share one.
@@ -51,7 +51,7 @@ impl Drafts {
             self.texts.insert(key.into(), text.into()).as_deref() != Some(text)
         };
         if changed {
-            self.file.save(&self.texts);
+            self.file.save(self.texts.clone());
         }
     }
 

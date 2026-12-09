@@ -152,10 +152,15 @@ impl Ready {
                 cx,
             )
         });
+        let mut last_rev = model.read(cx).structural_rev();
         let mut subscriptions = vec![
-            cx.observe(&model, |this, _, cx| {
-                this.check(cx);
-                this.follow(cx);
+            cx.observe(&model, move |this, model, cx| {
+                let rev = model.read(cx).structural_rev();
+                if rev != last_rev {
+                    last_rev = rev;
+                    this.check(cx);
+                    this.follow(cx);
+                }
             }),
             // TS refetches the review on `reviewChanged` and with the worktree.
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
