@@ -243,6 +243,7 @@ impl Dashboard {
                 let on_home = nav.read(cx).route == Route::Home;
                 this.away |= !on_home;
                 this.sync_tick(on_home, cx);
+                this.knowledge.update(cx, |k, _| k.set_active(on_home));
             }));
         }
         let models = open_models(nav.read(cx), cx);
