@@ -298,3 +298,44 @@ impl RenderOnce for Textarea {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{div, AppContext as _, Context, ParentElement as _, Render, TestAppContext};
+
+    use super::*;
+    use crate::theme::{self, Tokens};
+
+    struct FieldView(Entity<InputState>);
+
+    impl Render for FieldView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Input::new(&self.0).focus_ring(false))
+        }
+    }
+
+    #[gpui::test]
+    fn input_records_placeholder_ink_and_focus_ring(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(theme::Mode::Dark, Tokens::dark(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| InputState::new(window, cx).placeholder("type here"));
+            FieldView(state)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.read(|cx| {
+            assert_eq!(
+                placeholder_ink("type here", cx),
+                Some(tokens(cx).ink_dim.opacity(PLACEHOLDER_ALPHA))
+            );
+            assert_eq!(focus_ring("type here", cx), Some(false));
+        });
+    }
+}

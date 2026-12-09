@@ -1158,3 +1158,89 @@ pub fn number(
                 .child(arrows),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use hyprlayer_ui::theme::{self, Tokens};
+
+    use super::*;
+
+    struct SelectHost {
+        menus: Entity<Menus>,
+        value: String,
+    }
+
+    impl Render for SelectHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let host = cx.entity();
+            let on = pick(move |v, _, cx| {
+                let v = v.to_string();
+                host.update(cx, |this, cx| {
+                    this.value = v;
+                    cx.notify();
+                });
+            });
+            div().size_full().p(zpx(24.0)).child(
+                select(
+                    "demo-select",
+                    &self.value,
+                    vec![Choice::new("a", "Alpha"), Choice::new("b", "Beta")],
+                    false,
+                    &self.menus,
+                    on,
+                    cx,
+                )
+                .w(zpx(180.0)),
+            )
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            Tracker::clear(cx);
+            let _ = window.draw(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn select_opens_and_closes_without_tracker(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(theme::Mode::Dark, Tokens::dark(), cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| SelectHost {
+            menus: cx.new(|_| Menus::default()),
+            value: "a".into(),
+        });
+        draw(cx);
+        let trigger = cx
+            .read(|cx| Tracker::find(cx, "demo-select"))
+            .expect("trigger painted in debug/test");
+
+        // Clear Tracker before clicking so select_as must rely solely on its local anchor bounds.
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.simulate_click(trigger.center(), Modifiers::default());
+        draw(cx);
+
+        let menus = host.read_with(cx, |h, _| h.menus.clone());
+        let (open, has_placement, dump) = menus.read_with(cx, |m, cx| {
+            (
+                m.open.clone(),
+                m.place.min_w.is_some() && m.place.max_h.is_some(),
+                m.dump(cx),
+            )
+        });
+        assert_eq!(open.as_deref(), Some("demo-select"));
+        assert!(has_placement);
+        assert_eq!(dump["open"], json!("demo-select"));
+        assert!(dump["bounds"].is_array());
+
+        // Clicking the trigger again with Tracker cleared toggles closed instead of reopening.
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.simulate_click(trigger.center(), Modifiers::default());
+        draw(cx);
+        assert_eq!(menus.read_with(cx, |m, _| m.open.clone()), None);
+    }
+}

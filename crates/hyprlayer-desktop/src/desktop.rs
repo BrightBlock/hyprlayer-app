@@ -596,3 +596,71 @@ impl Render for Desktop {
             .children(tour)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use gpui_component::Root;
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+
+    use super::*;
+
+    #[test]
+    fn desktop_dump_reports_painted_ids_in_debug_builds() {
+        let dir = std::env::temp_dir().join(format!(
+            "hyprlayer-desktop-dump-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new(
+            "ai.brightblock.hyprlayer.unit".into(),
+            paths,
+            Some(Target::LocalProfile(dir.join("absent"))),
+        )
+        .expect("prepare test profile");
+        let io = Io::start();
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        cx.update(crate::shell::init);
+        let mut desktop = None;
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+            desktop = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let desktop = desktop.expect("window built desktop");
+        cx.run_until_parked();
+        let _ = cx.update_window(window.into(), |_, window, cx| window.draw(cx));
+
+        let dump = cx.read(|cx| desktop.read(cx).dump(cx));
+        let painted: Vec<&str> = dump["painted"]
+            .as_array()
+            .expect("painted is an array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            dump["renders"].as_u64().unwrap_or(0) >= 1,
+            "expected at least one render: {dump}"
+        );
+        assert!(
+            !painted.is_empty(),
+            "expected tracked elements in Desktop::dump painted list"
+        );
+        assert!(
+            painted.contains(&"status"),
+            "expected status bar button in painted ids: {painted:?}"
+        );
+        cx.read(|cx| {
+            assert!(Tracker::find(cx, "status").is_some());
+            assert!(!Anchors::active(cx));
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
