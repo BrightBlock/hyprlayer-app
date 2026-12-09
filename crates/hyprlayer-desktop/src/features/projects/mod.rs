@@ -1293,95 +1293,232 @@ pub fn pr_items(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
 
     use super::*;
-    use gpui::{canvas, point, px, size, AppContext as _, Pixels, Render};
+    use gpui::{point, px, size, AppContext as _, Entity, Render};
+    use hyprlayer_client::client::RpcClient;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+    use hyprlayer_ui::track::Tracker;
+    use serde_json::json;
 
-    struct Panel(Rc<Cell<Pixels>>);
+    use crate::connection::Connection;
+    use crate::events::Topic;
+    use crate::io::Io;
+    use crate::query::{fetch, Query};
+    use crate::services::Services;
 
-    impl Render for Panel {
+    struct EmptyRoot;
+    impl Render for EmptyRoot {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let seen = self.0.clone();
             div()
-                .id("rows")
-                .size_full()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .child(
-                    head_frame("head".into())
-                        .child(div().py(px(8.)).child("producer"))
-                        .child(
-                            canvas(
-                                move |bounds, _, _| seen.set(bounds.size.height),
-                                |_, _: (), _, _| {},
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                )
-                .children((0..30).map(|_| div().relative().child(div().h(px(36.)))))
         }
+    }
+
+    struct ProjectsHost(Entity<Navigation>);
+    impl Render for ProjectsHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let panel = self.0.update(cx, |n, cx| n.render_panel(240., cx));
+            div().size_full().flex().child(panel)
+        }
+    }
+
+    fn sample_project(path: &str, name: &str) -> ProjectView {
+        serde_json::from_value(json!({
+            "path": path,
+            "mapped_name": name,
+            "thoughts_project": name,
+            "profile": null,
+            "backend_kind": "git",
+            "exists_on_disk": true,
+            "origin_url": null,
+            "source": "disk",
+        }))
+        .expect("project view json")
+    }
+
+    fn sample_workstreams(project_path: &str, n: usize) -> Vec<WorkstreamView> {
+        (0..n)
+            .map(|i| {
+                serde_json::from_value(json!({
+                    "item": {
+                        "id": format!("ws-{i:03}"),
+                        "projectPath": project_path,
+                        "title": format!("Workstream {i}"),
+                        "slug": format!("workstream-{i:03}"),
+                        "branch": format!("feat/ws-{i:03}"),
+                        "worktreePath": format!("/tmp/wt/{i:03}"),
+                        "baseBranch": "main",
+                        "worktreeMode": "isolated",
+                        "stage": "implement",
+                        "status": "active",
+                        "prNumber": null,
+                        "createdAt": 1_760_000_000_000.0,
+                        "updatedAt": 1_760_000_000_000.0,
+                        "archivedAt": null,
+                    },
+                    "git": {
+                        "exists": true,
+                        "branch": format!("feat/ws-{i:03}"),
+                        "dirty": 0,
+                        "additions": 0,
+                        "deletions": 0,
+                        "untracked": 0,
+                        "base": { "ahead": 0, "behind": 0 },
+                        "upstream": null,
+                        "unpushed": 0,
+                        "thoughts": "ok",
+                        "unreadable": null,
+                    },
+                    "seed": null,
+                    "setup_refused": null,
+                }))
+                .expect("workstream view json")
+            })
+            .collect()
+    }
+
+    fn setup_sidebar(
+        projects_data: Vec<ProjectView>,
+        workstreams_data: Vec<WorkstreamView>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<Navigation>,
+        Entity<ProjectsHost>,
+        &mut gpui::VisualTestContext,
+    ) {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hl-projects-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let (_, vcx) = cx.add_window_view(|_, _| EmptyRoot);
+        let (nav, host) = vcx.update(|_, cx| {
+            let host_id = config.target.profile_id();
+            let store = crate::state::ClientState::load(&paths.config, &host_id, io.clone());
+            let updates = {
+                let (cfg, memory, io) = (config.updates.clone(), store.updates(), io.clone());
+                cx.new(|cx| crate::update::Updates::new(cfg, &paths, memory, io, cx))
+            };
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let projects = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::Bootstrap],
+                    fetch(|c: Arc<RpcClient>, ()| async move {
+                        c.get_bootstrap().await.map(|b| b.projects)
+                    }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(projects_data, cx);
+                q
+            });
+            let workstreams = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::Workstreams],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_all_workstreams().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(workstreams_data, cx);
+                q
+            });
+            let sessions = cx.new(|cx| {
+                let mut q = Query::new(
+                    (),
+                    &[Topic::ActiveSessions],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await }),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                );
+                q.seed(Vec::new(), cx);
+                q
+            });
+            let settings = cx.new(|cx| {
+                crate::features::settings::store::Settings::new(connection.clone(), io.clone(), cx)
+            });
+            let services = Services {
+                connection: connection.clone(),
+                io: io.clone(),
+                workstreams: workstreams.clone(),
+                sessions: sessions.clone(),
+                settings,
+            };
+            let nav = cx.new(|cx| {
+                Navigation::new(services, projects, workstreams, sessions, store, updates, cx)
+            });
+            let host = cx.new(|_| ProjectsHost(nav.clone()));
+            (nav, host)
+        });
+        (nav, host, vcx)
     }
 
     #[gpui::test]
     fn a_project_header_keeps_its_height_when_the_rows_overflow(cx: &mut gpui::TestAppContext) {
-        let height = Rc::new(Cell::new(px(-1.)));
-        let (panel, cx) = cx.add_window_view(|_, _| Panel(height.clone()));
+        let project_path = "/tmp/producer";
+        let (_nav, host, cx) = setup_sidebar(
+            vec![sample_project(project_path, "producer")],
+            sample_workstreams(project_path, 30),
+            cx,
+        );
+        cx.update(|_, cx| Tracker::clear(cx));
         cx.draw(point(px(0.), px(0.)), size(px(240.), px(200.)), |_, _| {
-            div().size_full().child(panel)
+            div().size_full().flex().child(host.clone())
         });
+        let bounds = cx
+            .update(|_, cx| Tracker::find(cx, "projects:/tmp/producer"))
+            .expect("project header must be tracked in the virtualized sidebar");
         assert!(
-            height.get() >= px(16.),
+            bounds.size.height >= px(16.),
             "the header collapsed to {:?}",
-            height.get()
+            bounds.size.height
         );
     }
 
     #[gpui::test]
     fn projects_list_virtualizes_500_sidebar_rows(cx: &mut gpui::TestAppContext) {
-        struct VirtualPanel {
-            list: ProjectsList,
-        }
-        impl Render for VirtualPanel {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let keys: Vec<String> = (0..500).map(|i| format!("ws:{i:03}")).collect();
-                if let Some((range, count)) = changed_span(&self.list.keys, &keys) {
-                    self.list.state.splice(range, count);
-                    self.list.keys = keys;
-                }
-                let built = self.list.built_rows.clone();
-                list(self.list.state.clone(), move |ix, _, _| {
-                    built.set(built.get() + 1);
-                    let id = format!("workstreams:ws-{ix:03}");
-                    tracked(id, div().relative().h(px(36.)).child(format!("ws-{ix:03}")))
-                        .into_any_element()
-                })
-                .size_full()
-            }
-        }
-
-        let (_, cx) = cx.add_window_view(|_, _| Panel(Rc::new(Cell::new(px(0.)))));
-        let panel = cx.update(|_, cx| {
-            cx.new(|_| VirtualPanel {
-                list: ProjectsList::default(),
-            })
-        });
-        cx.update(|_, cx| hyprlayer_ui::track::Tracker::clear(cx));
+        let project_path = "/tmp/producer";
+        let (nav, host, cx) = setup_sidebar(
+            vec![sample_project(project_path, "producer")],
+            sample_workstreams(project_path, 500),
+            cx,
+        );
+        cx.update(|_, cx| Tracker::clear(cx));
+        nav.update(cx, |n, _| n.projects_list.built_rows.set(0));
         cx.draw(point(px(0.), px(0.)), size(px(240.), px(600.)), |_, _| {
-            div().size_full().flex().child(panel.clone())
+            div().size_full().flex().child(host.clone())
         });
 
-        let built = panel.read_with(cx, |p, _| p.list.built_rows.get());
+        let built = nav.read_with(cx, |n, _| n.projects_list.built_rows.get());
         assert!(
             built > 0 && built < 40,
             "expected only visible + overdraw rows for 500 sidebar rows, got {built}"
         );
         cx.update(|_, cx| {
-            assert!(hyprlayer_ui::track::Tracker::find(cx, "workstreams:ws-000").is_some());
-            assert!(hyprlayer_ui::track::Tracker::find(cx, "workstreams:ws-499").is_none());
+            assert!(Tracker::find(cx, "projects:/tmp/producer").is_some());
+            assert!(Tracker::find(cx, "workstreams:ws-000").is_some());
+            assert!(Tracker::find(cx, "workstreams:ws-499").is_none());
         });
     }
 }
