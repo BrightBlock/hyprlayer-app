@@ -89,6 +89,21 @@ fn tree<'a>(
     out
 }
 
+/// A project's header row. `overflow_hidden` drops its minimum height to zero, so without
+/// `flex_none` it shrinks away once the rows overflow the scrolling list.
+fn head_frame(id: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .rounded(zpx(8.0))
+        .pr(zpx(4.0))
+        .cursor_pointer()
+}
+
 /// `RAIL_ICON_BASE`; `railNavClass` marks the active item with a bar, never a fill.
 fn rail_tile(id: &'static str, key: Key) -> Stateful<Div> {
     div()
@@ -629,15 +644,7 @@ impl Navigation {
         let menu_path = path.clone();
         let row_group = SharedString::from(format!("project-row:{path}"));
         let add_id = SharedString::from(format!("projects-new:{path}"));
-        let head = div()
-            .id(SharedString::from(key.clone()))
-            .relative()
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .rounded(zpx(8.0))
-            .pr(zpx(4.0))
-            .cursor_pointer()
+        let head = head_frame(SharedString::from(key.clone()))
             .group(row_group.clone())
             .typed(Type::Body)
             .when_else(
@@ -1102,4 +1109,54 @@ pub fn pr_items(
             ),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+    use gpui::{canvas, point, px, size, Pixels, Render};
+
+    struct Panel(Rc<Cell<Pixels>>);
+
+    impl Render for Panel {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let seen = self.0.clone();
+            div()
+                .id("rows")
+                .size_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .child(
+                    head_frame("head".into())
+                        .child(div().py(px(8.)).child("producer"))
+                        .child(
+                            canvas(
+                                move |bounds, _, _| seen.set(bounds.size.height),
+                                |_, _: (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                )
+                .children((0..30).map(|_| div().relative().child(div().h(px(36.)))))
+        }
+    }
+
+    #[gpui::test]
+    fn a_project_header_keeps_its_height_when_the_rows_overflow(cx: &mut gpui::TestAppContext) {
+        let height = Rc::new(Cell::new(px(-1.)));
+        let (panel, cx) = cx.add_window_view(|_, _| Panel(height.clone()));
+        cx.draw(point(px(0.), px(0.)), size(px(240.), px(200.)), |_, _| {
+            div().size_full().child(panel)
+        });
+        assert!(
+            height.get() >= px(16.),
+            "the header collapsed to {:?}",
+            height.get()
+        );
+    }
 }
