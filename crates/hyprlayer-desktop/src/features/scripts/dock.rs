@@ -1798,7 +1798,10 @@ mod tests {
             let setup_q = view.read(cx).setup_output.clone();
             setup_q.update(cx, |q, cx| q.seed(Some("setup ok\n".into()), cx));
         });
-        assert_eq!(view.read_with(vcx, |v, _| v.view_creations), after_shell_views);
+        assert_eq!(
+            view.read_with(vcx, |v, _| v.view_creations),
+            after_shell_views
+        );
 
         // Selecting the Setup tab creates its output TerminalView outside render.
         vcx.update(|window, cx| {

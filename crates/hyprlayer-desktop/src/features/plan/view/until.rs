@@ -222,6 +222,9 @@ impl PlanView {
         let Some(tracked) = self.tracked(cx) else {
             return;
         };
+        if tracked.mode != crate::plan_doc::Mode::Draft {
+            return;
+        }
         let Some(settings) = self.services.app_settings(cx) else {
             return;
         };

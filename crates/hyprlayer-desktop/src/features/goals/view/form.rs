@@ -191,13 +191,7 @@ impl GoalView {
         cx.notify();
     }
 
-    fn apply(
-        &mut self,
-        field: &Field,
-        value: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply(&mut self, field: &Field, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.form else {
             return;
         };
@@ -290,13 +284,16 @@ impl GoalView {
                     .placeholder(placeholder)
                     .default_value(value)
             });
-            let sub =
-                cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, window, cx| {
+            let sub = cx.subscribe_in(
+                &state,
+                window,
+                move |this, state, e: &InputEvent, window, cx| {
                     if matches!(e, InputEvent::Change) {
                         let value = state.read(cx).value().to_string();
                         this.apply(&key, value, window, cx);
                     }
-                });
+                },
+            );
             (Editor::Area(state), sub)
         } else {
             let state = cx.new(|cx| {
@@ -304,13 +301,16 @@ impl GoalView {
                     .placeholder(placeholder)
                     .default_value(value)
             });
-            let sub =
-                cx.subscribe_in(&state, window, move |this, state, e: &InputEvent, window, cx| {
+            let sub = cx.subscribe_in(
+                &state,
+                window,
+                move |this, state, e: &InputEvent, window, cx| {
                     if matches!(e, InputEvent::Change) {
                         let value = state.read(cx).value().to_string();
                         this.apply(&key, value, window, cx);
                     }
-                });
+                },
+            );
             (Editor::Line(state), sub)
         };
         self.editors.insert(field, editor);

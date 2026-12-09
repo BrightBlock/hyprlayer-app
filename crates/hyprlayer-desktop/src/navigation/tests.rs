@@ -162,7 +162,13 @@ fn setup_shell(
     leads_data: Vec<LeadView>,
     cx: &mut gpui::TestAppContext,
 ) -> (ShellHarness, &mut VisualTestContext) {
-    setup_shell_inner(Some(projects_data), workstreams_data, pty_agents, leads_data, cx)
+    setup_shell_inner(
+        Some(projects_data),
+        workstreams_data,
+        pty_agents,
+        leads_data,
+        cx,
+    )
 }
 
 fn setup_shell_inner(
@@ -1193,7 +1199,10 @@ fn library_open_before_bootstrap_does_not_reenter_navigation_and_respects_pause_
         .nav
         .read_with(vcx, |n, _| n.library.page.clone())
         .expect("LibraryPage must construct cleanly with unseeded bootstrap");
-    assert_eq!(page.read_with(vcx, |p, cx| p.sync.read(cx).path().map(str::to_string)), None);
+    assert_eq!(
+        page.read_with(vcx, |p, cx| p.sync.read(cx).path().map(str::to_string)),
+        None
+    );
 
     // M3: leave Library before the list query loads; when rows land later, focus must not jump
     // to the unrendered list_focus.
@@ -1303,8 +1312,14 @@ fn aside_lead_panel_restarts_host_poll_after_segment_switch_and_library_roundtri
 
     // Attach a session tab holding the Lead's session + a written plan so the aside switcher
     // shows both Plan and Lead segments.
-    let (model, _tab_id) =
-        open_working_session_tab(&h, vcx, proj_a, &ws_lead, "sess-lead", SessionState::Running);
+    let (model, _tab_id) = open_working_session_tab(
+        &h,
+        vcx,
+        proj_a,
+        &ws_lead,
+        "sess-lead",
+        SessionState::Running,
+    );
     model.update(vcx, |m, cx| {
         m.drain_frames_for_test(
             vec![
@@ -1408,7 +1423,9 @@ fn sessions_button_follows_expanded_lead_workstream_on_board(cx: &mut gpui::Test
     h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
     draw(vcx);
     assert_eq!(
-        vcx.update(|_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()),
+        vcx.update(
+            |_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()
+        ),
         serde_json::Value::Null,
         "collapsed Lead on board should leave AgentSessions following None"
     );
@@ -1424,7 +1441,9 @@ fn sessions_button_follows_expanded_lead_workstream_on_board(cx: &mut gpui::Test
     vcx.run_until_parked();
     draw(vcx);
     assert_eq!(
-        vcx.update(|_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()),
+        vcx.update(
+            |_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()
+        ),
         json!("ws-lead"),
         "B5: expanding Lead on a project board must make AgentSessions follow the Lead workstream"
     );
@@ -1440,7 +1459,9 @@ fn sessions_button_follows_expanded_lead_workstream_on_board(cx: &mut gpui::Test
     vcx.run_until_parked();
     draw(vcx);
     assert_eq!(
-        vcx.update(|_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()),
+        vcx.update(
+            |_, cx| crate::features::session_extras::sessions::dump(cx)["workstream"].clone()
+        ),
         serde_json::Value::Null,
         "B5: collapsing Lead on a project board must stop AgentSessions from following ws-lead"
     );
