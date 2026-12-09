@@ -103,6 +103,7 @@ pub struct DockView {
     outputs: HashMap<ScriptKind, (String, Entity<TerminalView>)>,
     /// `scripts.run` waits for the scripts to load (`pendingRun`).
     pending: bool,
+    visible: bool,
     menu: Menu,
     tabs_scroll: ScrollHandle,
     /// (left, right) clipped, as last drawn.
@@ -190,22 +191,25 @@ impl DockView {
                 cx.notify();
             }),
             cx.observe_in(&setup_output, window, |this, _, window, cx| {
-                this.sync_output_view(ScriptKind::Setup, window, cx);
+                this.sync_views(window, cx);
                 cx.notify();
             }),
             cx.observe_in(&run_output, window, |this, _, window, cx| {
-                this.sync_output_view(ScriptKind::Run, window, cx);
+                this.sync_views(window, cx);
                 cx.notify();
             }),
         ];
         if let Some(scripts_entity) = scripts.upgrade() {
             subscriptions.push(
                 cx.observe_in(&scripts_entity, window, |this, _, window, cx| {
-                    this.sync_views(window, cx);
+                    if this.visible {
+                        this.sync_views(window, cx);
+                    }
                     cx.notify();
                 }),
             );
         }
+        let visible = initial_ws.open();
         let mut this = Self {
             ws,
             project,
@@ -224,6 +228,7 @@ impl DockView {
             shells: HashMap::new(),
             outputs: HashMap::new(),
             pending: false,
+            visible,
             menu: Menu::Closed(None),
             tabs_scroll: ScrollHandle::new(),
             tabs_overflow: (false, false),
@@ -332,6 +337,7 @@ impl DockView {
 
     /// Pauses or resumes background refetches when this workstream's scripts dock isn't showing.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.visible = visible;
         self.settings.update(cx, |q, cx| q.set_active(visible, cx));
         self.runtime.update(cx, |q, cx| q.set_active(visible, cx));
         self.setup_output
@@ -341,11 +347,18 @@ impl DockView {
     }
 
     /// The dock was shown or hidden; an exited run doesn't outlive it (`ScriptDock` unmounts).
-    pub fn shown(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_visible(open, cx);
+    pub fn shown(
+        &mut self,
+        ws: &WsDock,
+        position: Position,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = ws.open() && !ws.folded(position);
+        self.set_visible(ws.open(), cx);
         if open {
-            self.sync_views(window, cx);
-            self.focus_active(window, cx);
+            self.sync_views_for(ws, position, window, cx);
+            self.focus_active_for(ws, position, window, cx);
         } else {
             self.release_focus(window, cx);
             self.drop_exited(None);
@@ -363,15 +376,33 @@ impl DockView {
         }
     }
 
-    pub fn request_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn request_run(
+        &mut self,
+        ws: &WsDock,
+        position: Position,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pending = true;
-        self.drain(window, cx);
+        self.drain_for(ws, position, window, cx);
     }
 
     fn drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((ws, position)) = self.dock_state(cx) {
+            self.drain_for(&ws, position, window, cx);
+        }
+    }
+
+    fn drain_for(
+        &mut self,
+        ws: &WsDock,
+        position: Position,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending && self.settings.read(cx).last().is_some() {
             self.pending = false;
-            self.launch(ScriptKind::Run, window, cx);
+            self.launch_for(ScriptKind::Run, ws, position, window, cx);
         }
     }
 
@@ -379,11 +410,20 @@ impl DockView {
     fn start(&mut self, kind: ScriptKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_run(kind, cx) {
             self.update_ws(cx, |d| d.select(kind.into()));
-            self.launch(kind, window, cx);
+            if let Some((ws, position)) = self.dock_state(cx) {
+                self.launch_for(kind, &ws, position, window, cx);
+            }
         }
     }
 
-    fn launch(&mut self, kind: ScriptKind, window: &mut Window, cx: &mut Context<Self>) {
+    fn launch_for(
+        &mut self,
+        kind: ScriptKind,
+        ws: &WsDock,
+        position: Position,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_run(kind, cx) {
             return;
         }
@@ -392,7 +432,7 @@ impl DockView {
             old.view.update(cx, |v, cx| v.close(cx));
         }
         self.run = Some(self.script_view(kind, None, window, cx));
-        self.focus_active(window, cx);
+        self.focus_active_for(ws, position, window, cx);
         cx.notify();
     }
 
@@ -582,23 +622,33 @@ impl DockView {
         keymap::effective_chord(cmd, &overrides, MAC).map(|c| keymap::format_chord(&c, MAC))
     }
 
-    fn sync_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((ws, position)) = self.scripts.upgrade().map(|s| {
+    fn dock_state(&self, cx: &App) -> Option<(WsDock, Position)> {
+        self.scripts.upgrade().map(|s| {
             let s = s.read(cx);
             (s.dock.ws(&self.ws), s.dock.position)
-        }) else {
+        })
+    }
+
+    fn sync_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        let Some((ws, position)) = self.dock_state(cx) else {
             return;
         };
         self.sync_views_for(&ws, position, window, cx);
     }
 
-    fn sync_views_for(
+    pub(super) fn sync_views_for(
         &mut self,
         ws: &WsDock,
         position: Position,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.visible {
+            return;
+        }
         match self.body(ws, position, cx) {
             Body::Shell(n) => {
                 let terminal = ws
@@ -625,13 +675,20 @@ impl DockView {
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((ws, position)) = self.scripts.upgrade().map(|s| {
-            let s = s.read(cx);
-            (s.dock.ws(&self.ws), s.dock.position)
-        }) else {
+        let Some((ws, position)) = self.dock_state(cx) else {
             return;
         };
-        let target = match self.body(&ws, position, cx) {
+        self.focus_active_for(&ws, position, window, cx);
+    }
+
+    fn focus_active_for(
+        &mut self,
+        ws: &WsDock,
+        position: Position,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = match self.body(ws, position, cx) {
             Body::Shell(n) => self.shells.get(&n).map(|(v, _)| v.clone()),
             Body::Script => self.run.as_ref().map(|r| r.view.clone()),
             Body::Hidden | Body::Output | Body::Idle | Body::Setup => None,
@@ -954,7 +1011,6 @@ impl DockView {
                 (false, _) => "Minimize to sidebar",
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                let folding = right && !folded;
                 this.update_ws(cx, |d| {
                     if right {
                         d.toggle_fold()
@@ -963,7 +1019,9 @@ impl DockView {
                     }
                 });
                 // Hiding or folding unmounts the body in `ScriptDock`; unfolding remounts and focuses it.
-                this.shown(right && !folding, window, cx);
+                if let Some((ws, pos)) = this.dock_state(cx) {
+                    this.shown(&ws, pos, window, cx);
+                }
             })),
         );
         let position = tracked(
@@ -1735,10 +1793,16 @@ mod tests {
         assert!(after_shell_views >= 1);
         assert_eq!(after_shell_focus, 1);
 
-        // Seed setup output -> observer creates output TerminalView outside render.
+        // Seeding setup output while on a Shell tab must not eagerly create an off-body output view.
         vcx.update(|_, cx| {
             let setup_q = view.read(cx).setup_output.clone();
             setup_q.update(cx, |q, cx| q.seed(Some("setup ok\n".into()), cx));
+        });
+        assert_eq!(view.read_with(vcx, |v, _| v.view_creations), after_shell_views);
+
+        // Selecting the Setup tab creates its output TerminalView outside render.
+        vcx.update(|window, cx| {
+            view.update(cx, |v, cx| v.select(DockTab::Setup, window, cx));
         });
         let views_before_render = view.read_with(vcx, |v, _| v.view_creations);
         let focus_before_render = view.read_with(vcx, |v, _| v.focus_requests);
@@ -1759,6 +1823,84 @@ mod tests {
             view.read_with(vcx, |v, _| v.focus_requests),
             focus_before_render,
             "rendering DockView must not schedule focus calls"
+        );
+    }
+
+    #[gpui::test]
+    fn scripts_toggle_maximize_and_run_or_stop_do_not_double_lease_scripts(
+        cx: &mut TestAppContext,
+    ) {
+        let dir =
+            std::env::temp_dir().join(format!("hl-scripts-toggle-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+
+        let scripts = cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let shell_focus = cx.focus_handle();
+            cx.new(|cx| {
+                Scripts::new(
+                    Dock::default(),
+                    WeakEntity::new_invalid(),
+                    shell_focus,
+                    connection,
+                    io,
+                    cx,
+                )
+            })
+        });
+
+        let (_, vcx) = cx.add_window_view(|_, _| gpui::Empty);
+
+        // Real entry point: Scripts::toggle from closed -> open -> closed -> open.
+        vcx.update(|window, cx| {
+            scripts.update(cx, |s, cx| s.toggle("ws-1", "/tmp/proj", window, cx));
+        });
+        assert!(scripts.read_with(vcx, |s, _| s.dock.ws("ws-1").open()));
+        let view = scripts
+            .read_with(vcx, |s, _| s.views.get("ws-1").cloned())
+            .expect("toggle must create DockView");
+        assert!(
+            view.read_with(vcx, |v, _| v.view_creations >= 1 && v.focus_requests == 1),
+            "opening dock via Scripts::toggle must create shell view and focus it without double lease"
+        );
+
+        // Real entry point: close then toggle_maximized unfolds/opens without double lease.
+        vcx.update(|window, cx| {
+            scripts.update(cx, |s, cx| s.toggle("ws-1", "/tmp/proj", window, cx));
+            scripts.update(cx, |s, cx| {
+                s.toggle_maximized("ws-1", "/tmp/proj", window, cx)
+            });
+        });
+        assert!(scripts.read_with(vcx, |s, _| s.dock.ws("ws-1").open()));
+
+        // Real entry point: run_or_stop with settings already loaded launches Run without double lease.
+        vcx.update(|window, cx| {
+            let settings_q = view.read(cx).settings.clone();
+            settings_q.update(cx, |q, cx| {
+                q.seed(
+                    ScriptSettings {
+                        setup: String::new(),
+                        run: "echo hi".into(),
+                        archive: String::new(),
+                    },
+                    cx,
+                );
+            });
+            scripts.update(cx, |s, cx| s.run_or_stop("ws-1", "/tmp/proj", window, cx));
+        });
+        assert!(
+            view.read_with(vcx, |v, _| v.run.is_some()),
+            "Scripts::run_or_stop with loaded settings must launch Run view without double lease"
         );
     }
 }
