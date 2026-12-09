@@ -1489,3 +1489,66 @@ fn navigation_toggle_scripts_dock_opens_and_closes_without_double_lease(
         "B1: second on_terminal_open must close scripts dock cleanly"
     );
 }
+
+#[gpui::test]
+fn board_preserves_caches_and_folds_within_project_and_resyncs_cards_on_model_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let proj_a = "/tmp/proj-a";
+    let ws_a1 = sample_workstream(proj_a, "ws-a1", "PR Card", Stage::Validate, Some(42), None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_a1.clone()],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    let (model, _) =
+        open_working_session_tab(&h, vcx, proj_a, &ws_a1, "sess-1", SessionState::Running);
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    draw(vcx);
+
+    let board = h.nav.read_with(vcx, |n, _| n.board.clone());
+    assert_eq!(board.read_with(vcx, |b, _| b.cards.counts()), (1, 0));
+    board.update(vcx, |b, cx| b.toggle_fold("ws-a1", cx));
+    assert!(board.read_with(vcx, |b, _| b.cards.is_fold_open("ws-a1")));
+
+    // M4: navigating from board -> workstream in the SAME project -> back to board must keep
+    // PR card caches and open folds intact.
+    h.nav
+        .update(vcx, |n, cx| n.go(Route::workstream(proj_a, "ws-a1"), cx));
+    draw(vcx);
+    assert_eq!(
+        board.read_with(vcx, |b, _| b.cards.counts()),
+        (1, 0),
+        "M4: leaving board for a workstream in the same project must keep card caches"
+    );
+    assert!(
+        board.read_with(vcx, |b, _| b.cards.is_fold_open("ws-a1")),
+        "M4: leaving board for a workstream in the same project must keep open folds"
+    );
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj_a), cx));
+    draw(vcx);
+    assert_eq!(board.read_with(vcx, |b, _| b.cards.counts()), (1, 0));
+    assert!(board.read_with(vcx, |b, _| b.cards.is_fold_open("ws-a1")));
+
+    // M5: structural model updates (e.g. a session entering a pending question / needs_you)
+    // must re-run sync_subscriptions outside render so column-dependent card reads update.
+    let syncs_before = board.read_with(vcx, |b, _| b.sync_runs);
+    model.update(vcx, |m, cx| {
+        m.drain_frames_for_test(
+            vec![SessionFrame::Bare(SessionEvent::ToolUse {
+                id: "tool-1".into(),
+                name: "Bash".into(),
+                input: json!({ "command": "cargo test" }).to_string(),
+                parent_id: None,
+            })],
+            cx,
+        );
+    });
+    assert!(
+        board.read_with(vcx, |b, _| b.sync_runs) > syncs_before,
+        "M5: structural session model change must re-run BoardView::sync_subscriptions outside render"
+    );
+}

@@ -550,6 +550,10 @@ impl Navigation {
             cx.observe(&nav_entity, |this, _, cx| {
                 this.sync_lead_aside(cx);
                 this.sync_sessions_follow(cx);
+                if let Route::Project { path, item: None } = &this.route {
+                    let props = this.board_props(path);
+                    this.board.update(cx, |b, cx| b.sync(props, cx));
+                }
             }),
             // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
             cx.observe(&ptys, |this, _, cx| {
@@ -1156,10 +1160,8 @@ impl Navigation {
             let board_props = self.board_props(project.as_deref().unwrap_or_default());
             self.board.update(cx, |b, cx| b.sync(board_props, cx));
         } else {
-            self.board.update(cx, |b, _| {
-                b.set_project(None);
-                b.clear_model_observers();
-            });
+            self.board
+                .update(cx, |b, _| b.leave_board(project.as_deref()));
         }
     }
 
