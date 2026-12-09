@@ -705,6 +705,11 @@ impl Navigation {
                 }
             }
             self.scripts.update(cx, |s, _| s.retain(&live));
+            let live_plans: HashSet<String> = live
+                .iter()
+                .filter_map(|id| self.carried_plan(id))
+                .collect();
+            self.cards.retain_workstreams(&live, &live_plans);
         }
         self.prune_archiving(cx);
         cx.notify();
@@ -955,6 +960,7 @@ impl Navigation {
         self.scripts
             .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));
         self.lead.stop_host();
+        self.cards.set_project(self.route.project_path());
         let Some(path) = self.route.project_path().map(str::to_string) else {
             self.lead_queue = None;
             return;

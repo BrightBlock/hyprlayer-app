@@ -43,9 +43,31 @@ use crate::query::{fetch, Query};
 /// What the cards read beyond the lists the shell holds, and which folds are open.
 #[derive(Default)]
 pub struct Cards {
-    prs: HashMap<String, (PrQuery, Subscription)>,
-    plans: HashMap<String, Entity<Query<String, Document>>>,
+    project: Option<String>,
+    prs: HashMap<String, (PrQuery, Subscription, Subscription)>,
+    plans: HashMap<String, (Entity<Query<String, Document>>, Subscription)>,
     open_folds: HashSet<String>,
+}
+
+impl Cards {
+    pub fn set_project(&mut self, project: Option<&str>) {
+        if self.project.as_deref() != project {
+            self.prs.clear();
+            self.plans.clear();
+            self.project = project.map(str::to_string);
+        }
+    }
+
+    pub fn retain_workstreams(&mut self, live: &HashSet<String>, live_plans: &HashSet<String>) {
+        self.prs.retain(|id, _| live.contains(id));
+        self.plans.retain(|path, _| live_plans.contains(path));
+        self.open_folds.retain(|id| live.contains(id));
+    }
+
+    #[cfg(test)]
+    pub fn counts(&self) -> (usize, usize) {
+        (self.prs.len(), self.plans.len())
+    }
 }
 
 /// A card and the sub-workstreams folded under it.
@@ -221,6 +243,7 @@ impl Navigation {
 
     /// Reads each Review card's PR and each Implementing card's plan, once per board.
     pub(super) fn want_card_reads(&mut self, project: &str, cx: &mut Context<Self>) {
+        self.cards.set_project(Some(project));
         let wanted: Vec<(String, Column, bool, Option<String>)> = self
             .board_workstreams(project, cx)
             .iter()
@@ -231,11 +254,25 @@ impl Navigation {
                 (id, column, w.item.pr_number.is_some(), plan)
             })
             .collect();
+        let wanted_prs: HashSet<&str> = wanted
+            .iter()
+            .filter(|(_, column, attached, _)| *column == Column::Review && *attached)
+            .map(|(id, ..)| id.as_str())
+            .collect();
+        let wanted_plans: HashSet<&str> = wanted
+            .iter()
+            .filter(|(_, column, _, _)| *column == Column::Implementing)
+            .filter_map(|(_, _, _, plan)| plan.as_deref())
+            .collect();
+        self.cards.prs.retain(|id, _| wanted_prs.contains(id.as_str()));
+        self.cards
+            .plans
+            .retain(|path, _| wanted_plans.contains(path.as_str()));
         for (id, column, attached, plan) in wanted {
             if column == Column::Review && attached && !self.cards.prs.contains_key(&id) {
                 let (query, changed) = pr_query(&self.services, &id, cx);
-                cx.observe(&query, |_, _, cx| cx.notify()).detach();
-                self.cards.prs.insert(id, (query, changed));
+                let observed = cx.observe(&query, |_, _, cx| cx.notify());
+                self.cards.prs.insert(id, (query, changed, observed));
             }
             let Some(path) = plan.filter(|_| column == Column::Implementing) else {
                 continue;
@@ -244,8 +281,8 @@ impl Navigation {
                 let read =
                     fetch(|c: Arc<RpcClient>, path: String| async move { c.get_doc(path).await });
                 let query = self.services.query(path.clone(), &[Topic::Docs], read, cx);
-                cx.observe(&query, |_, _, cx| cx.notify()).detach();
-                self.cards.plans.insert(path, query);
+                let observed = cx.observe(&query, |_, _, cx| cx.notify());
+                self.cards.plans.insert(path, (query, observed));
             }
         }
     }
@@ -463,7 +500,7 @@ impl Navigation {
         let path = self
             .carried_plan(&w.item.id)
             .filter(|_| column == Column::Implementing)?;
-        let doc = self.cards.plans.get(&path)?.read(cx).last()?;
+        let doc = self.cards.plans.get(&path)?.0.read(cx).last()?;
         progress(&doc.content, &path)
     }
 
@@ -498,7 +535,7 @@ impl Navigation {
                 .then(|| pr_number(w))
                 .flatten()
                 .map(|n| {
-                    let lookup = self.cards.prs.get(id).and_then(|(q, _)| q.read(cx).last());
+                    let lookup = self.cards.prs.get(id).and_then(|(q, _, _)| q.read(cx).last());
                     pr_summary(
                         n,
                         known_pr(lookup).filter(|s| s.state != LookupState::Closed),

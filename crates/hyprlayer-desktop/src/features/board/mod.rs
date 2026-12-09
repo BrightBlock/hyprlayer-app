@@ -488,7 +488,7 @@ impl Navigation {
     }
 
     /// `usePlanPath`: the first plan doc one of the workstream's tabs carries.
-    fn carried_plan(&self, id: &str) -> Option<String> {
+    pub(crate) fn carried_plan(&self, id: &str) -> Option<String> {
         (self.state.tabs.get(id)?.tabs.iter())
             .flat_map(|tab| &tab.spec.docs)
             .find(|doc| doc.role == "plan")
