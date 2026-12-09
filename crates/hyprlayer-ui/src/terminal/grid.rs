@@ -4,12 +4,12 @@ use std::sync::OnceLock;
 
 use gpui::{
     canvas, fill, font, outline, point, px, size, App, Bounds, Font, FontStyle, FontWeight, Hsla,
-    IntoElement, Pixels, SharedString, Size, StrikethroughStyle, Styled as _, TextAlign, TextRun,
-    UnderlineStyle, Window,
+    IntoElement, Pixels, ShapedLine, SharedString, Size, StrikethroughStyle, Styled as _,
+    TextAlign, TextRun, UnderlineStyle, Window,
 };
 
 use super::boxdraw;
-use super::snapshot::{line_text, Colors, CursorShape, Run, Snapshot};
+use super::snapshot::{line_text, Colors, CursorShape, Row, Run, Snapshot};
 use crate::fonts;
 
 /// Installed monospace families in preference order, should the embedded ones not register.
@@ -92,6 +92,44 @@ impl Metrics {
     }
 }
 
+/// Per-row `ShapedLine` cache, invalidated per row by `Row::rev` and globally on metrics change.
+#[derive(Clone, Default)]
+pub struct ShapeCache(Rc<RefCell<ShapeCacheInner>>);
+
+#[derive(Default)]
+struct ShapeCacheInner {
+    font: Option<Font>,
+    font_size: Pixels,
+    cell_width: Pixels,
+    rows: Vec<Option<ShapedRow>>,
+    cursor: Option<CachedCursorGlyph>,
+    shape_calls: u64,
+}
+
+struct ShapedRow {
+    rev: u64,
+    line: Option<(u16, ShapedLine)>,
+    wide: Vec<(u16, ShapedLine)>,
+}
+
+struct CachedCursorGlyph {
+    text: String,
+    wide: bool,
+    color: Hsla,
+    line: ShapedLine,
+}
+
+impl ShapeCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Total `shape_line` calls issued through this cache.
+    pub fn shape_calls(&self) -> u64 {
+        self.0.borrow().shape_calls
+    }
+}
+
 /// Each painted row's text, laid by column: what the E2E tier and the drive bridge read back.
 pub type PaintLog = Rc<RefCell<Vec<String>>>;
 
@@ -101,6 +139,7 @@ pub fn grid(
     snapshot: Rc<Snapshot>,
     colors: Colors,
     metrics: Metrics,
+    cache: ShapeCache,
     log: PaintLog,
     on_paint: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -108,7 +147,9 @@ pub fn grid(
         |_, _, _| {},
         move |bounds, _, window, cx| {
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                paint(&snapshot, &colors, &metrics, bounds, &log, window, cx);
+                paint(
+                    &snapshot, &colors, &metrics, &cache, bounds, &log, window, cx,
+                );
             });
             on_paint(bounds, window, cx);
         },
@@ -143,53 +184,115 @@ fn text_font(m: &Metrics, run: &Run) -> Font {
     f
 }
 
-struct Glyphs<'a> {
-    text: &'a str,
-    font: Font,
-    color: Hsla,
-    underline: Option<UnderlineStyle>,
-    strike: bool,
-    /// Each glyph's forced advance; `None` lays the text out naturally.
-    advance: Option<Pixels>,
+fn is_visible(run: &Run) -> bool {
+    !run.text.trim().is_empty() || run.underline.is_some()
 }
 
-fn shape_and_paint(
-    g: Glyphs<'_>,
+fn underline_style(run: &Run) -> Option<UnderlineStyle> {
+    run.underline.map(|style| UnderlineStyle {
+        thickness: px(1.0),
+        color: Some(run.fg),
+        wavy: style == 3,
+    })
+}
+
+fn strike_style(run: &Run) -> Option<StrikethroughStyle> {
+    run.strike.then_some(StrikethroughStyle {
+        thickness: px(1.0),
+        color: Some(run.fg),
+    })
+}
+
+fn shape_row(
+    row: &Row,
+    colors: &Colors,
     m: &Metrics,
-    at: gpui::Point<Pixels>,
     window: &mut Window,
-    cx: &mut App,
-) {
-    let Glyphs {
-        text,
-        font,
-        color,
-        underline,
-        strike,
-        advance,
-    } = g;
-    let text: SharedString = text.to_string().into();
-    let run = TextRun {
-        len: text.len(),
-        font,
-        color,
-        background_color: None,
-        underline,
-        strikethrough: strike.then_some(StrikethroughStyle {
-            thickness: px(1.0),
-            color: Some(color),
-        }),
-    };
-    let line = window
-        .text_system()
-        .shape_line(text, m.font_size, &[run], advance);
-    let _ = line.paint(at, m.cell.height, TextAlign::Left, None, window, cx);
+    shape_calls: &mut u64,
+) -> ShapedRow {
+    let mut text = String::new();
+    let mut text_runs: Vec<TextRun> = Vec::new();
+    let mut start_col: Option<u16> = None;
+    let mut cursor_col = 0u16;
+    let mut wide = Vec::new();
+
+    for run in &row.runs {
+        if run.boxed || !is_visible(run) {
+            continue;
+        }
+        if run.wide {
+            let shaped_text: SharedString = run.text.clone().into();
+            let tr = TextRun {
+                len: shaped_text.len(),
+                font: text_font(m, run),
+                color: run.fg,
+                background_color: None,
+                underline: underline_style(run),
+                strikethrough: strike_style(run),
+            };
+            let shaped = window.text_system().shape_line(
+                shaped_text,
+                m.font_size,
+                &[tr],
+                Some(m.cell.width * 2.0),
+            );
+            *shape_calls += 1;
+            wide.push((run.col, shaped));
+            continue;
+        }
+        if start_col.is_none() {
+            start_col = Some(run.col);
+            cursor_col = run.col;
+        }
+        if run.col > cursor_col {
+            let gap = usize::from(run.col - cursor_col);
+            text.extend(std::iter::repeat_n(' ', gap));
+            text_runs.push(TextRun {
+                len: gap,
+                font: m.font.clone(),
+                color: colors.foreground,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+            cursor_col = run.col;
+        }
+        text.push_str(&run.text);
+        text_runs.push(TextRun {
+            len: run.text.len(),
+            font: text_font(m, run),
+            color: run.fg,
+            background_color: None,
+            underline: underline_style(run),
+            strikethrough: strike_style(run),
+        });
+        cursor_col += run.cells;
+    }
+
+    let line = start_col.map(|col| {
+        *shape_calls += 1;
+        let shaped = window.text_system().shape_line(
+            text.into(),
+            m.font_size,
+            &text_runs,
+            Some(m.cell.width),
+        );
+        (col, shaped)
+    });
+
+    ShapedRow {
+        rev: row.rev,
+        line,
+        wide,
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint(
     s: &Snapshot,
     colors: &Colors,
     m: &Metrics,
+    cache: &ShapeCache,
     bounds: Bounds<Pixels>,
     log: &PaintLog,
     window: &mut Window,
@@ -214,36 +317,48 @@ fn paint(
             colors.selection,
         ));
     }
+
+    let mut cache = cache.0.borrow_mut();
+    if cache.font.as_ref() != Some(&m.font)
+        || cache.font_size != m.font_size
+        || cache.cell_width != m.cell.width
+    {
+        cache.font = Some(m.font.clone());
+        cache.font_size = m.font_size;
+        cache.cell_width = m.cell.width;
+        cache.rows.clear();
+        cache.cursor = None;
+    }
+    cache.rows.resize_with(s.lines.len(), || None);
+
     for (y, row) in s.lines.iter().enumerate() {
-        let y = y as u16;
+        let y_u16 = y as u16;
         for run in &row.runs {
-            let cell = cell_bounds(m, origin, run.col, y, run.cells);
             if run.boxed {
+                let cell = cell_bounds(m, origin, run.col, y_u16, run.cells);
                 boxdraw::paint(&run.text, cell, run.fg, window);
-            } else if !run.text.trim().is_empty() || run.underline.is_some() {
-                let underline = run.underline.map(|style| UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(run.fg),
-                    wavy: style == 3,
-                });
-                let advance = m.cell.width * if run.wide { 2.0 } else { 1.0 };
-                shape_and_paint(
-                    Glyphs {
-                        text: &run.text,
-                        font: text_font(m, run),
-                        color: run.fg,
-                        underline,
-                        strike: run.strike,
-                        advance: Some(advance),
-                    },
-                    m,
-                    cell.origin,
-                    window,
-                    cx,
-                );
+            }
+        }
+        let stale = cache.rows[y]
+            .as_ref()
+            .is_none_or(|cached| cached.rev != row.rev);
+        if stale {
+            let shaped = shape_row(row, colors, m, window, &mut cache.shape_calls);
+            cache.rows[y] = Some(shaped);
+        }
+        if let Some(shaped) = &cache.rows[y] {
+            let row_y = origin.y + m.cell.height * f32::from(y_u16);
+            if let Some((col, line)) = &shaped.line {
+                let at = point(origin.x + m.cell.width * f32::from(*col), row_y);
+                let _ = line.paint(at, m.cell.height, TextAlign::Left, None, window, cx);
+            }
+            for (col, line) in &shaped.wide {
+                let at = point(origin.x + m.cell.width * f32::from(*col), row_y);
+                let _ = line.paint(at, m.cell.height, TextAlign::Left, None, window, cx);
             }
         }
     }
+
     let painted: Vec<String> = s.lines.iter().map(|row| line_text(&row.runs)).collect();
     if let Some(link) = s.link {
         let cells = link.end.saturating_sub(link.start) + 1;
@@ -261,20 +376,45 @@ fn paint(
             (CursorShape::Block, true) => {
                 window.paint_quad(fill(cell, colors.cursor));
                 if !c.text.is_empty() {
-                    shape_and_paint(
-                        Glyphs {
-                            text: &c.text,
+                    let hit = cache.cursor.as_ref().is_some_and(|cached| {
+                        cached.text == c.text
+                            && cached.wide == c.wide
+                            && cached.color == colors.background
+                    });
+                    if !hit {
+                        let text: SharedString = c.text.clone().into();
+                        let run = TextRun {
+                            len: text.len(),
                             font: m.font.clone(),
                             color: colors.background,
+                            background_color: None,
                             underline: None,
-                            strike: false,
-                            advance: Some(cell.size.width),
-                        },
-                        m,
-                        cell.origin,
-                        window,
-                        cx,
-                    );
+                            strikethrough: None,
+                        };
+                        let line = window.text_system().shape_line(
+                            text,
+                            m.font_size,
+                            &[run],
+                            Some(cell.size.width),
+                        );
+                        cache.shape_calls += 1;
+                        cache.cursor = Some(CachedCursorGlyph {
+                            text: c.text.clone(),
+                            wide: c.wide,
+                            color: colors.background,
+                            line,
+                        });
+                    }
+                    if let Some(cached) = &cache.cursor {
+                        let _ = cached.line.paint(
+                            cell.origin,
+                            m.cell.height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
                 }
             }
             (CursorShape::Block, false) => {
@@ -298,39 +438,173 @@ fn paint(
                 font: m.font.clone(),
                 color: colors.foreground,
                 background_color: None,
-                underline: None,
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(colors.foreground),
+                    wavy: false,
+                }),
                 strikethrough: None,
             };
-            let width = window
-                .text_system()
-                .shape_line(preedit.to_string().into(), m.font_size, &[run], None)
-                .width;
+            let line = window.text_system().shape_line(
+                preedit.to_string().into(),
+                m.font_size,
+                &[run],
+                None,
+            );
+            cache.shape_calls += 1;
             window.paint_quad(fill(
                 Bounds::new(
                     cell.origin,
-                    size(width.max(cell.size.width), cell.size.height),
+                    size(line.width.max(cell.size.width), cell.size.height),
                 ),
                 colors.background,
             ));
-            shape_and_paint(
-                Glyphs {
-                    text: preedit,
-                    font: m.font.clone(),
-                    color: colors.foreground,
-                    underline: Some(UnderlineStyle {
-                        thickness: px(1.0),
-                        color: Some(colors.foreground),
-                        wavy: false,
-                    }),
-                    strike: false,
-                    advance: None,
-                },
-                m,
+            let _ = line.paint(
                 cell.origin,
+                m.cell.height,
+                TextAlign::Left,
+                None,
                 window,
                 cx,
             );
         }
     }
     *log.borrow_mut() = painted;
+}
+
+#[cfg(test)]
+mod tests {
+    use ghostty_vt::Terminal;
+    use gpui::{Hsla, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::terminal::{Point, SnapshotCache, Span};
+
+    fn test_colors() -> Colors {
+        Colors {
+            foreground: Hsla::white(),
+            background: Hsla::black(),
+            cursor: Hsla::white(),
+            ansi: [Hsla::white(); 16],
+            selection: Hsla {
+                h: 0.6,
+                s: 0.6,
+                l: 0.5,
+                a: 0.3,
+            },
+        }
+    }
+
+    fn draw_snapshot(
+        cx: &mut VisualTestContext,
+        snapshot: Rc<Snapshot>,
+        colors: Colors,
+        cache: &ShapeCache,
+        log: &PaintLog,
+    ) {
+        let cache = cache.clone();
+        let log = log.clone();
+        cx.draw(
+            point(px(0.0), px(0.0)),
+            size(px(1200.0), px(800.0)),
+            move |window, _| {
+                let metrics = Metrics::new(px(13.0), window);
+                grid(
+                    snapshot.clone(),
+                    colors,
+                    metrics,
+                    cache.clone(),
+                    log.clone(),
+                    |_, _, _| {},
+                )
+                .into_any_element()
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn colored_output_shapes_once_per_row_and_caches_unchanged_frames(cx: &mut TestAppContext) {
+        let mut term = Terminal::new(120, 40, 100).unwrap();
+        // 40 rows x 20 distinct ANSI color segments = 800 Runs (what the old per-run loop shaped).
+        for row in 0..40u8 {
+            if row > 0 {
+                term.write(b"\r\n");
+            }
+            for seg in 0..20u8 {
+                let color = 16 + ((row as u16 * 20 + seg as u16) % 216);
+                let chunk = format!("\x1b[38;5;{color}ms{seg:02} ");
+                term.write(chunk.as_bytes());
+            }
+        }
+        // Hide cursor so shape count reflects only the grid rows.
+        term.write(b"\x1b[?25l");
+
+        let colors = test_colors();
+        let mut snaps = SnapshotCache::new();
+        let initial = Rc::new(snaps.read(&term, &colors, None, None, None, true));
+        let total_runs: usize = initial.lines.iter().map(|r| r.runs.len()).sum();
+        assert_eq!(
+            total_runs, 800,
+            "fixture must produce 800 distinct styled runs"
+        );
+
+        let cache = ShapeCache::new();
+        let log = PaintLog::default();
+        let cx_win = cx.add_empty_window();
+
+        // Frame 1: 40 rows shaped (1 per row instead of 800 per-run calls).
+        draw_snapshot(cx_win, initial, colors, &cache, &log);
+        let after_first = cache.shape_calls();
+        assert_eq!(after_first, 40);
+
+        // Frame 2: unchanged grid (selection + focus change) -> 0 new shapes, 0 rows re-read.
+        let sel = Span {
+            start: Point { row: 0, col: 0 },
+            end: Point { row: 2, col: 10 },
+        };
+        let rows_before = snaps.rows_read();
+        let unchanged = Rc::new(snaps.read(&term, &colors, Some(sel), None, None, false));
+        assert_eq!(snaps.rows_read(), rows_before);
+        draw_snapshot(cx_win, unchanged, colors, &cache, &log);
+        assert_eq!(cache.shape_calls(), after_first);
+
+        // Frame 3: edit 1 row in place -> only that 1 row re-shapes.
+        term.write(b"\x1b[1;1H\x1b[31mchanged");
+        let updated = Rc::new(snaps.read(&term, &colors, None, None, None, true));
+        draw_snapshot(cx_win, updated, colors, &cache, &log);
+        assert_eq!(cache.shape_calls(), after_first + 1);
+    }
+
+    #[gpui::test]
+    fn ime_preedit_shapes_once_and_wide_combining_boxdraw_paint_intact(cx: &mut TestAppContext) {
+        let mut term = Terminal::new(40, 4, 100).unwrap();
+        term.write("界e\u{301}─\x1b[3Cend\r\nplain".as_bytes());
+        // Place focused block cursor on the 'p' of "plain".
+        term.write(b"\x1b[2;1H");
+        let colors = test_colors();
+        let mut snaps = SnapshotCache::new();
+        let first = Rc::new(snaps.read(&term, &colors, None, None, None, true));
+
+        let cache = ShapeCache::new();
+        let log = PaintLog::default();
+        let cx_win = cx.add_empty_window();
+
+        draw_snapshot(cx_win, first, colors, &cache, &log);
+        // Row 0: 1 narrow line + 1 wide run ('界'); row 1: 1 narrow line; focused block cursor: 1 ('p').
+        let base_shapes = cache.shape_calls();
+        assert_eq!(base_shapes, 4);
+        assert_eq!(log.borrow()[0], "界e\u{301}─   end");
+        assert_eq!(log.borrow()[1], "plain");
+
+        // Redrawing unchanged with focused block cursor must hit both row and cursor caches (0 new shapes).
+        let again = Rc::new(snaps.read(&term, &colors, None, None, None, true));
+        draw_snapshot(cx_win, again, colors, &cache, &log);
+        assert_eq!(cache.shape_calls(), base_shapes);
+
+        // Adding IME preedit must add exactly 1 shape_line call (not 2).
+        let with_preedit =
+            Rc::new(snaps.read(&term, &colors, None, None, Some("にほんご".into()), true));
+        draw_snapshot(cx_win, with_preedit, colors, &cache, &log);
+        assert_eq!(cache.shape_calls(), base_shapes + 1);
+    }
 }

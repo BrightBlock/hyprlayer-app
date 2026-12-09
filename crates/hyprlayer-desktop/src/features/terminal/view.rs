@@ -26,7 +26,7 @@ use hyprlayer_server::client::{RawTerminalEvent, RpcClient, TerminalStream};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::terminal::{
-    grid, keys, select, Colors, Highlight, Metrics, PaintLog, Point, SnapshotCache,
+    grid, keys, select, Colors, Highlight, Metrics, PaintLog, Point, ShapeCache, SnapshotCache,
 };
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -239,6 +239,7 @@ pub struct TerminalView {
     terminal: Option<String>,
     screen: FrameScreen,
     snapshot: SnapshotCache,
+    shapes: ShapeCache,
     link: Link,
     tx: UnboundedSender<Msg>,
     closed: watch::Sender<bool>,
@@ -373,6 +374,7 @@ impl TerminalView {
             terminal,
             screen: FrameScreen::new(80, 24).expect("a frame screen"),
             snapshot: SnapshotCache::new(),
+            shapes: ShapeCache::new(),
             link: Link::default(),
             tx,
             closed: watch::Sender::new(false),
@@ -1915,6 +1917,7 @@ impl Render for TerminalView {
                             Rc::new(snapshot),
                             colors,
                             metrics,
+                            self.shapes.clone(),
                             self.painted.clone(),
                             laid_out,
                         )),

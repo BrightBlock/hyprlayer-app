@@ -250,10 +250,12 @@ impl SnapshotCache {
                         if want_cursor.is_some() {
                             cursor_row_updated = true;
                         }
-                        let rev = self.next_rev;
-                        self.next_rev += 1;
                         if let Some(slot) = self.lines.get_mut(usize::from(row_y)) {
-                            *slot = Rc::new(Row { rev, runs });
+                            if slot.runs != runs {
+                                let rev = self.next_rev;
+                                self.next_rev += 1;
+                                *slot = Rc::new(Row { rev, runs });
+                            }
                         }
                         self.rows_read += 1;
                     }
