@@ -163,9 +163,7 @@ impl Services {
         cache
             .workstream_sessions
             .retain(|_, weak| weak.upgrade().is_some());
-        cache
-            .workstream_sessions
-            .insert(ws_key, query.downgrade());
+        cache.workstream_sessions.insert(ws_key, query.downgrade());
         query
     }
 

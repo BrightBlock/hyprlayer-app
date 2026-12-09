@@ -997,9 +997,9 @@ impl Composer {
                 this.rpc(
                     cx,
                     move |c| {
-                        Box::pin(async move {
-                            c.worktree_search_files(id, query, FILE_LIMIT).await
-                        })
+                        Box::pin(
+                            async move { c.worktree_search_files(id, query, FILE_LIMIT).await },
+                        )
                     },
                     move |this, result, cx| {
                         if this.menu.files_for.as_deref() != Some(asked.as_str()) {

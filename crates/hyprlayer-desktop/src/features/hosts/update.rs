@@ -175,9 +175,7 @@ impl Hosts {
                     }
                 }
                 this.tick(cx);
-                let refused = this
-                    .link(cx)
-                    .is_some_and(|l| l.state == LinkState::Failed);
+                let refused = this.link(cx).is_some_and(|l| l.state == LinkState::Failed);
                 Some(if refused { REFUSED_POLL } else { POLL })
             }) {
                 Ok(Some(wait)) => wait,

@@ -239,11 +239,7 @@ impl Tour {
         if !self.decided || self.suspended || !self.store.state.first_run_owed {
             return;
         }
-        let listed = self
-            .nav
-            .read(cx)
-            .projects(cx)
-            .map(|p| !p.is_empty());
+        let listed = self.nav.read(cx).projects(cx).map(|p| !p.is_empty());
         let has_projects = listed.unwrap_or_else(|| {
             self.bootstrap
                 .read(cx)

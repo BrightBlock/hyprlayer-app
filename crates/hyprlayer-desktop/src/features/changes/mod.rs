@@ -1449,13 +1449,11 @@ impl ChangesPanel {
             .map(|s| s.id.clone());
         if let Some(session) = live {
             let _ = nav.update(cx, |n, cx| n.select_agent_tab(&ws, &session, "Ship", cx));
-            let timeout = SEND_TICK * SEND_TICKS as u32;
+            let timeout = SEND_TICK * SEND_TICKS;
             cx.spawn(async move |_, cx| {
                 if let Some(model) = live::wait_ready(&session, timeout, cx).await {
                     cx.update(|cx| {
-                        model.update(cx, |m, cx| {
-                            m.send_message(text, vec![], None, false, cx)
-                        });
+                        model.update(cx, |m, cx| m.send_message(text, vec![], None, false, cx));
                     });
                     return;
                 }

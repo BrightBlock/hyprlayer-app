@@ -810,11 +810,31 @@ mod tests {
         let snapshot = counts.lock().unwrap().clone();
         assert_eq!(snapshot.len(), 2, "expected boot + reconnect: {snapshot:?}");
         for (idx, map) in snapshot.iter().enumerate() {
-            assert_eq!(map.get("get_bootstrap").copied(), Some(1), "conn {idx}: {map:?}");
-            assert_eq!(map.get("get_app_settings").copied(), None, "conn {idx}: {map:?}");
-            assert_eq!(map.get("list_all_workstreams").copied(), Some(1), "conn {idx}: {map:?}");
-            assert_eq!(map.get("list_active_sessions").copied(), Some(1), "conn {idx}: {map:?}");
-            assert_eq!(map.get("list_pty_agents").copied(), Some(1), "conn {idx}: {map:?}");
+            assert_eq!(
+                map.get("get_bootstrap").copied(),
+                Some(1),
+                "conn {idx}: {map:?}"
+            );
+            assert_eq!(
+                map.get("get_app_settings").copied(),
+                None,
+                "conn {idx}: {map:?}"
+            );
+            assert_eq!(
+                map.get("list_all_workstreams").copied(),
+                Some(1),
+                "conn {idx}: {map:?}"
+            );
+            assert_eq!(
+                map.get("list_active_sessions").copied(),
+                Some(1),
+                "conn {idx}: {map:?}"
+            );
+            assert_eq!(
+                map.get("list_pty_agents").copied(),
+                Some(1),
+                "conn {idx}: {map:?}"
+            );
         }
 
         // Shared probes and WeakEntity-keyed workstream sessions deduplicate across callers.

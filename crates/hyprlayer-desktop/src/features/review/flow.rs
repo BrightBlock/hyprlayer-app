@@ -989,7 +989,7 @@ impl ValidateFlow {
             Busy::Agent | Busy::Inline => "Validation didn't start",
         };
         let landing = self.landing(cx);
-        let timeout = SEND_TICK * SEND_TICKS as u32;
+        let timeout = SEND_TICK * SEND_TICKS;
         // On the app, not the flow, so a plan tab closed meanwhile still lands the send.
         cx.spawn(async move |_, cx| {
             // Only the wait for the model counts down: a resume and a send always settle.

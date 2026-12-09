@@ -379,9 +379,7 @@ impl AgentSessions {
             .last()
             .map(|rows| rows.iter().map(|a| a.session.id.clone()).collect())
             .unwrap_or_default();
-        let multiplexer = nav
-            .app_settings(cx)
-            .is_some_and(|s| s.multiplexer.enabled);
+        let multiplexer = nav.app_settings(cx).is_some_and(|s| s.multiplexer.enabled);
         let bound = |terminal: &str| {
             keys.iter()
                 .any(|k| k.rsplit_once('@').is_some_and(|(_, id)| id == terminal))

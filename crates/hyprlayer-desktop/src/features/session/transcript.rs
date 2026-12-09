@@ -2954,12 +2954,14 @@ fn card_title(key: Key, title: &str, cx: &App) -> impl IntoElement {
 /// synchronously stating the disk in render.
 pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
     let t = tokens(cx);
-    let local = cx.try_global::<crate::services::Services>().is_none_or(|s| {
-        !matches!(
-            s.connection.read(cx).target(),
-            hyprlayer_client::hosts::Target::Remote(_)
-        )
-    });
+    let local = cx
+        .try_global::<crate::services::Services>()
+        .is_none_or(|s| {
+            !matches!(
+                s.connection.read(cx).target(),
+                hyprlayer_client::hosts::Target::Remote(_)
+            )
+        });
     div()
         .flex()
         .flex_wrap()

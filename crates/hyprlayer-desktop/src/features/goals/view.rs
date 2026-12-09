@@ -448,7 +448,10 @@ impl GoalView {
                             Harness::Claude => form.model.as_deref().and_then(claude_flag),
                             _ => form.model.clone(),
                         },
-                        effort: default_effort(self.services.app_settings(cx).as_ref(), form.harness),
+                        effort: default_effort(
+                            self.services.app_settings(cx).as_ref(),
+                            form.harness,
+                        ),
                         permission_mode: form.permission,
                         attached_docs: match target {
                             Target::NewSession { attached, .. } => attached.clone(),

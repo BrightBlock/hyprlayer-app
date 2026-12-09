@@ -305,8 +305,10 @@ impl Connection {
         self.io.handle().spawn(async move {
             if flipped {
                 let overlay = [colorfgbg(terminal.dark)].into();
-                let (overlay_res, ()) =
-                    tokio::join!(client.set_env_overlay(overlay), send_theme(&client, terminal));
+                let (overlay_res, ()) = tokio::join!(
+                    client.set_env_overlay(overlay),
+                    send_theme(&client, terminal)
+                );
                 if let Err(e) = overlay_res {
                     log::warn!("could not send the colour scheme: {}", e.message);
                 }

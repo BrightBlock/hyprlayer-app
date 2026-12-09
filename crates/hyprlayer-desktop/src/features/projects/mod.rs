@@ -323,8 +323,7 @@ impl Navigation {
                             } else {
                                 n.state.sidebar_collapsed = false;
                                 n.save();
-                                let first =
-                                    n.projects(cx).and_then(|p| p.first().cloned());
+                                let first = n.projects(cx).and_then(|p| p.first().cloned());
                                 if let Some(p) = first {
                                     n.go(Route::project(&p.path), cx);
                                     // Compact, the panel is a drawer, so the button opens that.

@@ -225,7 +225,9 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         self.read = Read::InFlight { again: false };
         self.fetches += 1;
         let read = self.fetches;
-        let (landed, abort) = self.io.spawn_abortable((self.fetch)(client, self.key.clone()));
+        let (landed, abort) = self
+            .io
+            .spawn_abortable((self.fetch)(client, self.key.clone()));
         self.in_flight = Some(abort);
         cx.spawn(async move |this, cx| {
             let result = landed.await;
@@ -276,10 +278,8 @@ mod tests {
         cx: &mut TestAppContext,
         io: &Io,
     ) -> (std::path::PathBuf, Entity<Connection>) {
-        let dir = std::env::temp_dir().join(format!(
-            "hyprlayer-query-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("hyprlayer-query-test-{}", uuid::Uuid::new_v4()));
         let server_dir = dir.join("server");
         std::fs::create_dir_all(&server_dir).unwrap();
         let server_dir_bg = server_dir.clone();
@@ -304,7 +304,9 @@ mod tests {
             while let Ok(Some(Frame::Control(line))) = reader.next_frame().await {
                 if let Ok(Control::Request { id, body }) = parse_control(&line) {
                     let outcome = match body {
-                        Request::WorktreeRoot {} => Outcome::Ok(Response::WorktreeRoot("/tmp".into())),
+                        Request::WorktreeRoot {} => {
+                            Outcome::Ok(Response::WorktreeRoot("/tmp".into()))
+                        }
                         Request::SetEnvOverlay { .. } => Outcome::Ok(Response::SetEnvOverlay(())),
                         Request::TerminalTheme { .. } => Outcome::Ok(Response::TerminalTheme(())),
                         Request::AnnounceClient { .. } => {

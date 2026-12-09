@@ -608,7 +608,14 @@ impl Loop {
             return;
         }
         inbox.queued.fetch_add(len, Ordering::Relaxed);
-        if inbox.tx.send(StreamBuf { buf: payload, offset }).is_err() {
+        if inbox
+            .tx
+            .send(StreamBuf {
+                buf: payload,
+                offset,
+            })
+            .is_err()
+        {
             self.stream_senders.remove(&stream_id);
             tracing::debug!("data frame for a closed stream {stream_id}");
         }

@@ -977,7 +977,10 @@ mod tests {
             cx.run_until_parked();
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(result.load(Ordering::SeqCst), "expected async save to succeed once lock released");
+        assert!(
+            result.load(Ordering::SeqCst),
+            "expected async save to succeed once lock released"
+        );
         assert_eq!(hosts::load(&paths.config), target_file);
         assert_eq!(hosts.read_with(&cx, |h, _| h.file.clone()), target_file);
 

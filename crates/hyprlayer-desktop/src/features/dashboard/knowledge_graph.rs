@@ -379,7 +379,11 @@ impl KnowledgeGraph {
                 return Some(image.clone());
             }
         }
-        if self.backdrop_pending.as_ref().is_none_or(|(k, _)| *k != key) {
+        if self
+            .backdrop_pending
+            .as_ref()
+            .is_none_or(|(k, _)| *k != key)
+        {
             let built = cx
                 .background_executor()
                 .spawn(async move { Arc::new(backdrop_image(key)) });
