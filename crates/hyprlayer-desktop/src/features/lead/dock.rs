@@ -1290,12 +1290,7 @@ impl LeadDockView {
     }
 
     /// `LeadDockSplit`: the chat, and right of it behind a splitter, the Lead panel.
-    fn render_split(
-        &self,
-        project: &str,
-        lead: &LeadView,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_split(&self, project: &str, lead: &LeadView, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let row = self.dock.split.get();
         let width = self

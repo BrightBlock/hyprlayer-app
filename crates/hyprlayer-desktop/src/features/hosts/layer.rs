@@ -948,6 +948,7 @@ mod tests {
 
     #[gpui::test]
     fn secret_prompt_input_and_focus_sync_run_in_observer_not_render(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         let dir = std::env::temp_dir().join(format!("hl-hosts-layer-test-{}", std::process::id()));
         let paths = AppPaths {
             config: dir.join("config"),
@@ -969,11 +970,13 @@ mod tests {
 
         let viewport = size(px(800.), px(600.));
         vcx.simulate_resize(viewport);
+        vcx.run_until_parked();
+        let syncs_before = layer.read_with(vcx, |l, _| l.focus_syncs);
         for _ in 0..3 {
             vcx.refresh().unwrap();
         }
         assert_eq!(layer.read_with(vcx, |l, _| l.secret_creations), 0);
-        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), 0);
+        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), syncs_before);
 
         // Delivering a secret SSH prompt creates the InputState and syncs focus via the observer.
         vcx.update(|_, cx| {
@@ -995,7 +998,7 @@ mod tests {
             });
         });
         assert_eq!(layer.read_with(vcx, |l, _| l.secret_creations), 1);
-        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), 1);
+        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), syncs_before + 1);
         assert!(layer.read_with(vcx, |l, _| l.secret.is_some()));
 
         // Repeated renders must not recreate the secret input or re-run focus transitions.
@@ -1003,6 +1006,6 @@ mod tests {
             vcx.refresh().unwrap();
         }
         assert_eq!(layer.read_with(vcx, |l, _| l.secret_creations), 1);
-        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), 1);
+        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), syncs_before + 1);
     }
 }

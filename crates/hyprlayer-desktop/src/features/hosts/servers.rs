@@ -856,6 +856,7 @@ mod tests {
 
     #[gpui::test]
     fn edit_fields_and_focus_run_in_click_handler_not_render(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let dir = std::env::temp_dir().join(format!("hl-servers-page-test-{}", std::process::id()));
         let paths = AppPaths {
             config: dir.join("config"),
@@ -872,9 +873,8 @@ mod tests {
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
         let hosts = cx.new(|cx| Hosts::new(connection, io, cx));
 
-        let (page, vcx) = cx.add_window_view(|window, cx| {
-            ServersPage::new(hosts.clone(), |_| None, window, cx)
-        });
+        let (page, vcx) =
+            cx.add_window_view(|window, cx| ServersPage::new(hosts.clone(), |_| None, window, cx));
         vcx.run_until_parked();
         hosts.update(vcx, |h, cx| {
             h.file = HostsFile {

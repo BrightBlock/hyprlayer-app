@@ -115,11 +115,7 @@ pub struct KnowledgeGraph {
 }
 
 impl KnowledgeGraph {
-    pub fn new(
-        nav: WeakEntity<Navigation>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(nav: WeakEntity<Navigation>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             this.activation(window.is_window_active(), cx)
         });

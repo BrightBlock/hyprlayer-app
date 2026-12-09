@@ -658,9 +658,7 @@ impl Render for HostList {
                 self.adding.is_none(),
                 Box::new({
                     let this = cx.entity();
-                    move |_, window, cx| {
-                        this.update(cx, |this, cx| this.start_add(window, cx))
-                    }
+                    move |_, window, cx| this.update(cx, |this, cx| this.start_add(window, cx))
                 }),
                 cx,
             ));
@@ -884,6 +882,7 @@ mod tests {
 
     #[gpui::test]
     fn host_list_editors_created_in_handlers_not_render(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let dir = std::env::temp_dir().join(format!("hl-host-list-test-{}", std::process::id()));
         let paths = AppPaths {
             config: dir.join("config"),

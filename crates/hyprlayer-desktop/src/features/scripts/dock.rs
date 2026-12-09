@@ -1703,8 +1703,10 @@ mod tests {
         });
 
         let (view, vcx) = cx.add_window_view(|window, cx| {
-            let mut ws = WsDock::default();
-            ws.shown = crate::state::scripts::Shown::Open;
+            let ws = WsDock {
+                shown: crate::state::scripts::Shown::Open,
+                ..Default::default()
+            };
             DockView::new(
                 "ws-1".into(),
                 "/tmp/proj".into(),

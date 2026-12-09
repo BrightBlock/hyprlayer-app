@@ -254,11 +254,7 @@ impl System {
         }
     }
 
-    pub(super) fn render_quit(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_quit(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.quit.open {
             return div().into_any_element();
         }
@@ -530,6 +526,7 @@ mod tests {
 
     #[gpui::test]
     fn quit_dialog_focus_sync_runs_on_transitions_not_render(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let dir = std::env::temp_dir().join(format!("hl-quit-dialog-test-{}", std::process::id()));
         let paths = AppPaths {
             config: dir.join("config"),
@@ -554,8 +551,7 @@ mod tests {
                 cx,
             )
         });
-        let settings =
-            cx.new(|cx| Settings::new(bootstrap, connection.clone(), io.clone(), cx));
+        let settings = cx.new(|cx| Settings::new(bootstrap, connection.clone(), io.clone(), cx));
 
         let (system, vcx) = cx.add_window_view(|window, cx| {
             System::new(
