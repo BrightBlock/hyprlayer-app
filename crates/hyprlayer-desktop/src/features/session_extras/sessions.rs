@@ -2,16 +2,18 @@
 //! status bar's sessions button for the shown workstream, its current and archived lists, and
 //! `view.toggleArchivedAgents`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
-    Window,
+    canvas, div, list, uniform_list, AnyElement, App, AppContext as _, Bounds, Context, Entity,
+    FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ListAlignment, ListOffset, ListSizingBehavior, ListState, ParentElement as _, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, WeakEntity, Window,
 };
 use gpui::{Anchor, Focusable as _};
 use gpui_component::input::MoveDown;
@@ -86,6 +88,7 @@ impl Status {
 }
 
 /// One row of the current list: a session, or a running PTY agent with no tab here.
+#[derive(Clone)]
 enum Current {
     Session {
         session: Session,
@@ -125,6 +128,7 @@ impl Current {
 }
 
 /// `ArchivedRow`: the server's archived session, this device's archived tab, or both.
+#[derive(Clone)]
 struct Archived {
     key: String,
     title: String,
@@ -198,6 +202,17 @@ pub struct AgentSessions {
     /// `active`: the row Down from the filter goes back to, kept across a filter change.
     active: usize,
     rows_focus: FocusHandle,
+    current_list: ListState,
+    current_keys: RefCell<Vec<String>>,
+    archived_scroll: UniformListScrollHandle,
+    #[cfg(test)]
+    built_current: Rc<Cell<usize>>,
+    #[cfg(test)]
+    built_archived: Rc<Cell<usize>>,
+    #[cfg(test)]
+    test_current: Option<Vec<Current>>,
+    #[cfg(test)]
+    test_archived: Option<Vec<Archived>>,
     _filter: Option<Subscription>,
     _follow: Vec<Subscription>,
 }
@@ -228,6 +243,17 @@ impl AgentSessions {
             cursor: None,
             active: 0,
             rows_focus: cx.focus_handle(),
+            current_list: ListState::new(0, ListAlignment::Top, gpui::px(600.)),
+            current_keys: RefCell::new(Vec::new()),
+            archived_scroll: UniformListScrollHandle::new(),
+            #[cfg(test)]
+            built_current: Rc::default(),
+            #[cfg(test)]
+            built_archived: Rc::default(),
+            #[cfg(test)]
+            test_current: None,
+            #[cfg(test)]
+            test_archived: None,
             _filter: None,
             _follow: follow,
         }
@@ -351,6 +377,10 @@ impl AgentSessions {
     }
 
     fn current(&self, cx: &App) -> Vec<Current> {
+        #[cfg(test)]
+        if let Some(rows) = &self.test_current {
+            return rows.clone();
+        }
         let Some((ws, nav)) = self.workstream.as_deref().zip(self.nav.upgrade()) else {
             return Vec::new();
         };
@@ -404,6 +434,10 @@ impl AgentSessions {
 
     /// A tab still archived here shows even when the server never heard of its archive.
     fn archived(&self, cx: &App) -> Vec<Archived> {
+        #[cfg(test)]
+        if let Some(rows) = &self.test_archived {
+            return rows.clone();
+        }
         let Some((ws, nav)) = self.workstream.as_deref().zip(self.nav.upgrade()) else {
             return Vec::new();
         };
@@ -605,6 +639,7 @@ impl AgentSessions {
         };
         self.active = at;
         self.cursor = Some(rows[at].key());
+        reveal(&self.current_list, at);
         self.rows_focus.focus(window, cx);
         cx.notify();
         true
@@ -629,6 +664,7 @@ impl AgentSessions {
                 Some(to) => {
                     self.active = to;
                     self.cursor = Some(rows[to].key());
+                    reveal(&self.current_list, to);
                 }
                 None => return false,
             },
@@ -915,14 +951,34 @@ impl AgentSessions {
         if visible.is_empty() {
             return no_matches(&self.query(cx), me, t).into_any_element();
         }
-        let items = visible.into_iter().map(|row| {
+        let keys: Vec<String> = visible.iter().map(Current::key).collect();
+        {
+            let mut prev = self.current_keys.borrow_mut();
+            if let Some((range, count)) = changed_span(&prev, &keys) {
+                self.current_list.splice(range, count);
+                *prev = keys;
+            }
+        }
+        let visible = Rc::new(visible);
+        let cursor = self.cursor.clone();
+        let row_me = me.clone();
+        #[cfg(test)]
+        let built = self.built_current.clone();
+        let max_h = window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size());
+        let rows = list(self.current_list.clone(), move |ix, _window, cx| {
+            let t = tokens(cx);
+            let Some(row) = visible.get(ix) else {
+                return div().into_any_element();
+            };
+            #[cfg(test)]
+            built.set(built.get() + 1);
             let key = row.key();
-            let me_open = me.clone();
+            let me_open = row_me.clone();
             let id = format!("sessions:{key}");
-            let focused = self.cursor.as_ref() == Some(&key);
+            let focused = cursor.as_ref() == Some(&key);
             let el =
                 (row_shell(id.clone(), t).cursor_pointer()).when(focused, |el| el.bg(t.panel_2));
-            let el = match &row {
+            let el = match row {
                 Current::Session {
                     session,
                     title,
@@ -940,7 +996,7 @@ impl AgentSessions {
                     .join(" · ");
                     let archivable = !local && !session.working;
                     let archive = archivable.then(|| {
-                        let (me, sid) = (me.clone(), session.id.clone());
+                        let (me, sid) = (row_me.clone(), session.id.clone());
                         row_action(
                             format!("sessions-archive:{}", session.id),
                             "Archive",
@@ -975,14 +1031,18 @@ impl AgentSessions {
                         .child(titled(title.clone(), None, t))
                 }
             };
+            let click_row = row.clone();
             tracked(
                 id,
                 el.on_click(move |_, _, cx| {
-                    let _ = me_open.update(cx, |s, cx| s.open_current(&row, cx));
+                    let _ = me_open.update(cx, |s, cx| s.open_current(&click_row, cx));
                 }),
             )
             .into_any_element()
-        });
+        })
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .w_full()
+        .max_h(max_h);
         let keys = me.clone();
         div()
             .id("sessions-list")
@@ -997,9 +1057,7 @@ impl AgentSessions {
                     cx.stop_propagation();
                 }
             })
-            .max_h(window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size()))
-            .overflow_y_scroll()
-            .children(items.collect::<Vec<_>>())
+            .child(rows)
             .into_any_element()
     }
 
@@ -1021,52 +1079,70 @@ impl AgentSessions {
         if visible.is_empty() {
             return no_matches(&q, me, t).into_any_element();
         }
-        let items = visible.into_iter().map(|row| {
-            let row = Rc::new(row);
-            let meta = [
-                row.model.clone(),
-                row.archived_at.map(compact_age).unwrap_or_default(),
-            ]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-            let (restore_me, restore_row) = (me.clone(), row.clone());
-            let restore = row_action(
-                format!("archived-restore:{}", row.key),
-                "Restore",
-                false,
-                cx,
-            )
-            .on_click(move |_, _, cx| {
-                let _ = restore_me.update(cx, |s, cx| s.restore(&restore_row, cx));
-            })
-            .into_any_element();
-            let (delete_me, delete_row) = (me.clone(), row.clone());
-            let delete = row_action(format!("archived-delete:{}", row.key), "Delete", true, cx)
-                .on_click(move |_, window, cx| {
-                    let (me, row) = (delete_me.clone(), delete_row.clone());
-                    confirm_delete(row.title.clone(), window, cx, move |_, cx| {
-                        let _ = me.update(cx, |s, cx| s.delete(&row, cx));
-                    });
-                })
-                .into_any_element();
-            let id = format!("archived:{}", row.key);
-            tracked(
-                id.clone(),
-                row_shell(id, t)
-                    .child(dot(row.status.dot(t)))
-                    .child(titled(row.title.clone(), Some(meta), t))
-                    .child(hover_actions(vec![restore, delete], t)),
-            )
-            .into_any_element()
-        });
-        div()
-            .id("archived-list")
-            .max_h(window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size()))
-            .overflow_y_scroll()
-            .children(items.collect::<Vec<_>>())
-            .into_any_element()
+        let count = visible.len();
+        let visible = Rc::new(visible);
+        let row_me = me.clone();
+        #[cfg(test)]
+        let built = self.built_archived.clone();
+        let max_h = window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size());
+        uniform_list(
+            "archived-list",
+            count,
+            move |range: Range<usize>, _window, cx| {
+                let t = tokens(cx);
+                #[cfg(test)]
+                built.set(built.get() + range.len());
+                range
+                    .filter_map(|ix| visible.get(ix))
+                    .map(|row| {
+                        let row = Rc::new(row.clone());
+                        let meta = [
+                            row.model.clone(),
+                            row.archived_at.map(compact_age).unwrap_or_default(),
+                        ]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                        let (restore_me, restore_row) = (row_me.clone(), row.clone());
+                        let restore = row_action(
+                            format!("archived-restore:{}", row.key),
+                            "Restore",
+                            false,
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = restore_me.update(cx, |s, cx| s.restore(&restore_row, cx));
+                        })
+                        .into_any_element();
+                        let (delete_me, delete_row) = (row_me.clone(), row.clone());
+                        let delete =
+                            row_action(format!("archived-delete:{}", row.key), "Delete", true, cx)
+                                .on_click(move |_, window, cx| {
+                                    let (me, row) = (delete_me.clone(), delete_row.clone());
+                                    confirm_delete(row.title.clone(), window, cx, move |_, cx| {
+                                        let _ = me.update(cx, |s, cx| s.delete(&row, cx));
+                                    });
+                                })
+                                .into_any_element();
+                        let id = format!("archived:{}", row.key);
+                        tracked(
+                            id.clone(),
+                            row_shell(id, t)
+                                .child(dot(row.status.dot(t)))
+                                .child(titled(row.title.clone(), Some(meta), t))
+                                .child(hover_actions(vec![restore, delete], t)),
+                        )
+                        .into_any_element()
+                    })
+                    .collect()
+            },
+        )
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .w_full()
+        .max_h(max_h)
+        .track_scroll(&self.archived_scroll)
+        .into_any_element()
     }
 
     fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1247,4 +1323,174 @@ pub fn dump(cx: &App) -> Value {
         fields.insert("cursor".into(), cursor.clone().into());
     }
     dump
+}
+
+fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(Range<usize>, usize)> {
+    if old == new {
+        return None;
+    }
+    let lead = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = old[lead..]
+        .iter()
+        .rev()
+        .zip(new[lead..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some((lead..old.len() - tail, new.len() - lead - tail))
+}
+
+fn reveal(state: &ListState, ix: usize) {
+    if state.bounds_for_item(ix).is_some() {
+        state.scroll_to_reveal_item(ix);
+    } else {
+        state.scroll_to(ListOffset {
+            item_ix: ix,
+            offset_in_item: gpui::px(0.0),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size, Render, TestAppContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+    use hyprlayer_ui::track::Tracker;
+
+    struct EmptyRoot;
+    impl Render for EmptyRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    struct PanelHost(Entity<AgentSessions>);
+    impl Render for PanelHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let body = self.0.update(cx, |s, cx| s.panel(window, cx));
+            div().size_full().flex().child(body)
+        }
+    }
+
+    fn make_current(n: usize) -> Vec<Current> {
+        (0..n)
+            .map(|i| Current::Session {
+                session: Session {
+                    id: format!("sess-{i:03}"),
+                    workstream_id: "ws-1".into(),
+                    stage: Stage::Implement,
+                    harness: Harness::Claude,
+                    provider_session_id: None,
+                    cwd: "/tmp".into(),
+                    state: SessionState::Completed,
+                    model: Some("claude-sonnet".into()),
+                    cost_usd: None,
+                    started_at: 1_760_000_000_000.0 - (i as f64) * 60_000.0,
+                    ended_at: None,
+                    exit_summary: None,
+                    title: Some(format!("Session {i}")),
+                    preview: None,
+                    archived_at: None,
+                    working: false,
+                    last_active_at: None,
+                    goal: None,
+                    origin: Default::default(),
+                    parent_session_id: None,
+                    effort: None,
+                    requested_permission_mode: None,
+                    permission_mode: None,
+                    lead: false,
+                },
+                title: format!("Session {i}"),
+                live: i < 3,
+                local: i == 0,
+            })
+            .collect()
+    }
+
+    fn make_archived(n: usize) -> Vec<Archived> {
+        (0..n)
+            .map(|i| Archived {
+                key: format!("arch-{i:03}"),
+                title: format!("Archived {i}"),
+                model: "claude-sonnet".into(),
+                status: Status::Done,
+                archived_at: Some(1_760_000_000_000.0 - (i as f64) * 60_000.0),
+                session: Some(format!("arch-{i:03}")),
+                tab: None,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn active_and_archived_sessions_virtualize_500_rows(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hl-sessions-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| EmptyRoot);
+        let (entity, host) = cx.update(|_, cx| {
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let s = cx.new(|cx| {
+                let mut s = AgentSessions::new(connection, io, WeakEntity::new_invalid(), cx);
+                s.test_current = Some(make_current(500));
+                s.test_archived = Some(make_archived(500));
+                s
+            });
+            let host = cx.new(|_| PanelHost(s.clone()));
+            (s, host)
+        });
+
+        // Active sessions (ListState)
+        cx.update(|_, cx| Tracker::clear(cx));
+        entity.update(cx, |s, _| s.built_current.set(0));
+        cx.draw(point(px(0.), px(0.)), size(px(500.), px(700.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        let built_cur = entity.read_with(cx, |s, _| s.built_current.get());
+        assert!(
+            built_cur > 0 && built_cur < 60,
+            "expected only visible + overdraw rows for 500 active sessions, got {built_cur}"
+        );
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "sessions:sess-000").is_some());
+            assert!(Tracker::find(cx, "sessions:sess-499").is_none());
+        });
+
+        // Archived sessions (uniform_list)
+        entity.update(cx, |s, _| {
+            s.view = View::Archived;
+            s.built_archived.set(0);
+        });
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), size(px(500.), px(700.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        let built_arch = entity.read_with(cx, |s, _| s.built_archived.get());
+        assert!(
+            built_arch > 0 && built_arch < 30,
+            "expected only visible rows for 500 archived sessions, got {built_arch}"
+        );
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "archived:arch-000").is_some());
+            assert!(Tracker::find(cx, "archived:arch-499").is_none());
+        });
+    }
 }
