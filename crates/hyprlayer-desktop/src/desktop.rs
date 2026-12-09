@@ -12,7 +12,7 @@ use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary, ProjectV
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
-use hyprlayer_ui::track::Tracker;
+use hyprlayer_ui::track::{Anchors, Tracker};
 use hyprlayer_ui::type_scale::{set_text_scale, Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -546,6 +546,7 @@ impl Render for Desktop {
         // The shell draws its own title bar; the type specimen gets a bare one.
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
         if self.specimen {
+            Anchors::begin(cx, false);
             return root(t)
                 .child(
                     gpui_component::TitleBar::new()
@@ -564,6 +565,8 @@ impl Render for Desktop {
         let blocked = matches!(self.connection.read(cx).status(), Status::Blocked { .. });
         // Setup replaces the shell: none of its commands, and no tour, while it shows.
         let shell = !blocked && matches!(self.setup, Setup::Hidden);
+        let tour_active = shell && self.tour.read(cx).active_step();
+        Anchors::begin(cx, tour_active);
         let tour = shell.then(|| self.tour.clone());
         let body = match &self.setup {
             Setup::Shown(wizard, _) => wizard.clone().into_any_element(),

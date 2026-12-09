@@ -13,7 +13,7 @@ use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{anchor, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -230,40 +230,44 @@ impl Navigation {
             .then(|| div().flex_none().h(zpx(16.0)).w(zpx(1.0)).bg(t.edge));
         let server = tracked(
             "status",
-            bar_button("status")
-                .px(zpx(6.0))
-                .gap(zpx(6.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    // Disconnected, the server dialog says why and what to do.
-                    if this.connection.read(cx).client().is_none() {
-                        this.hosts.update(cx, |h, cx| h.open_dialog(cx));
-                        this.status_open = false;
-                    } else {
-                        this.status_open = !this.status_open;
-                        if this.status_open {
-                            this.hosts.update(cx, |h, cx| h.reload(cx));
+            anchor(
+                "status",
+                bar_button("status")
+                    .px(zpx(6.0))
+                    .gap(zpx(6.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        // Disconnected, the server dialog says why and what to do.
+                        if this.connection.read(cx).client().is_none() {
+                            this.hosts.update(cx, |h, cx| h.open_dialog(cx));
+                            this.status_open = false;
+                        } else {
+                            this.status_open = !this.status_open;
+                            if this.status_open {
+                                this.hosts.update(cx, |h, cx| h.reload(cx));
+                            }
                         }
-                    }
-                    crate::features::session_extras::sessions::close(cx);
-                    cx.notify();
-                }))
-                .map(|el| {
-                    if updating {
-                        el.child(Spinner::new().xsmall().color(t.ink_dim))
-                    } else {
-                        el.child(
-                            div()
-                                .text_color(match tone {
-                                    Tone::Ok => t.ink_dim,
-                                    Tone::Warn => t.warn,
-                                    Tone::Bad => t.bad_ink,
-                                })
-                                .child(icon(Key::Server, Size::Xs)),
-                        )
-                    }
-                })
-                .when(server_label, |el| el.child(label))
-                .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t))),
+                        crate::features::session_extras::sessions::close(cx);
+                        cx.notify();
+                    }))
+                    .map(|el| {
+                        if updating {
+                            el.child(Spinner::new().xsmall().color(t.ink_dim))
+                        } else {
+                            el.child(
+                                div()
+                                    .text_color(match tone {
+                                        Tone::Ok => t.ink_dim,
+                                        Tone::Warn => t.warn,
+                                        Tone::Bad => t.bad_ink,
+                                    })
+                                    .child(icon(Key::Server, Size::Xs)),
+                            )
+                        }
+                    })
+                    .when(server_label, |el| el.child(label))
+                    .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t))),
+                cx,
+            ),
         );
         // A pending update runs to the bar's right edge.
         let update = outdated.then(|| {

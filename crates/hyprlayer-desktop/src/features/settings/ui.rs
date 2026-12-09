@@ -6,10 +6,10 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, Anchor, AnyElement, App, AppContext as _, Bounds, Context, Div, Edges,
-    ElementId, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    anchored, canvas, deferred, div, Anchor, AnyElement, App, AppContext as _, Bounds, Context,
+    Div, Edges, ElementId, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -707,10 +707,11 @@ pub fn select_as(
     let t = tokens(cx);
     let id: SharedString = id.into();
     let open = !disabled && menus.read(cx).open.as_ref() == Some(&id);
+    let trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
     let toggle = {
-        let (menus, id) = (menus.clone(), id.clone());
+        let (menus, id, trigger_bounds) = (menus.clone(), id.clone(), trigger_bounds.clone());
         move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-            let place = placement(Tracker::find(cx, &id), window);
+            let place = placement(trigger_bounds.get(), window);
             menus.update(cx, |m, cx| {
                 m.open = (m.open.as_ref() != Some(&id)).then(|| id.clone());
                 // A fresh offset per open, as each `DropdownSelect` mounts its own list.
@@ -798,7 +799,7 @@ pub fn select_as(
             m.scroll.scroll_to_top_of_item(ix);
         }
         let scroll = m.scroll.clone();
-        let (menus, trigger) = (menus.clone(), id.clone());
+        let (menus, trigger_bounds) = (menus.clone(), trigger_bounds.clone());
         let max_h = max_h.unwrap_or(len(288.0));
         let margin = len(8.0);
         // index.css's 8px track and 4px thumb, as the page's scrollbar draws them.
@@ -842,8 +843,9 @@ pub fn select_as(
                 .shadow_lg()
                 // A press on the trigger is its own toggle, which closes the list.
                 .on_mouse_down_out(move |e, _, cx| {
-                    let on_trigger =
-                        Tracker::find(cx, &trigger).is_some_and(|b| b.contains(&e.position));
+                    let on_trigger = trigger_bounds
+                        .get()
+                        .is_some_and(|b| b.contains(&e.position));
                     if !on_trigger {
                         menus.update(cx, |m, cx| {
                             m.open = None;
@@ -917,7 +919,19 @@ pub fn select_as(
                     .text_color(t.ink_dim)
                     .child(icon(Key::ChevronDown, Size::Xs)),
             )
-            .when(!disabled, |el| el.cursor_pointer().on_click(toggle))
+            .when(!disabled, |el| {
+                el.cursor_pointer().on_click(toggle).child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let visible = bounds.intersect(&window.content_mask().bounds);
+                            trigger_bounds.set((!visible.is_empty()).then_some(visible));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .children(list),
     )
 }

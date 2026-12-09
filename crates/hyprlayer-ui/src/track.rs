@@ -16,6 +16,61 @@ use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
 
+/// Runtime bounds for the few production targets a tour step can point at. Inactive frames attach
+/// no canvases and leave the map empty.
+#[derive(Default)]
+pub struct Anchors {
+    active: bool,
+    bounds: BTreeMap<SharedString, Bounds<Pixels>>,
+}
+
+impl Global for Anchors {}
+
+impl Anchors {
+    /// Called by the root view at the top of its render: clears the map and toggles recording.
+    pub fn begin(cx: &mut App, active: bool) {
+        if active {
+            let anchors = cx.default_global::<Self>();
+            anchors.active = true;
+            anchors.bounds.clear();
+        } else if cx.has_global::<Self>() {
+            let anchors = cx.global_mut::<Self>();
+            anchors.active = false;
+            anchors.bounds.clear();
+        }
+    }
+
+    pub fn active(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|a| a.active)
+    }
+
+    pub fn find(cx: &App, id: &str) -> Option<Bounds<Pixels>> {
+        cx.try_global::<Self>()?.bounds.get(id).copied()
+    }
+}
+
+/// Records `el`'s visible bounds in `Anchors` while `Anchors::active(cx)` is true; otherwise
+/// returns `el` unchanged. `el` must be positioned (`relative` or `absolute`).
+pub fn anchor<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E, cx: &App) -> E {
+    if !Anchors::active(cx) {
+        return el;
+    }
+    let id = id.into();
+    el.child(
+        canvas(
+            move |bounds, window, cx| {
+                let visible = bounds.intersect(&window.content_mask().bounds);
+                if !visible.is_empty() {
+                    cx.default_global::<Anchors>().bounds.insert(id, visible);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
 /// Bounds by id, and the ids in the order this frame recorded them.
 #[derive(Default)]
 pub struct Tracker(BTreeMap<SharedString, Bounds<Pixels>>, Vec<SharedString>);
