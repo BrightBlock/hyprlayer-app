@@ -104,10 +104,13 @@ pub struct DockView {
     /// `scripts.run` waits for the scripts to load (`pendingRun`).
     pending: bool,
     menu: Menu,
-    focus_next: bool,
     tabs_scroll: ScrollHandle,
     /// (left, right) clipped, as last drawn.
     tabs_overflow: (bool, bool),
+    #[cfg(test)]
+    view_creations: usize,
+    #[cfg(test)]
+    focus_requests: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -142,6 +145,8 @@ impl DockView {
         shell_focus: FocusHandle,
         connection: Entity<Connection>,
         io: Io,
+        initial_ws: WsDock,
+        initial_position: Position,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -174,19 +179,34 @@ impl DockView {
         };
         let setup_output = output_query(&ws, ScriptKind::Setup, &connection, &io, cx);
         let run_output = output_query(&ws, ScriptKind::Run, &connection, &io, cx);
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe_in(&runtime, window, |this, _, window, cx| {
                 this.follow_live(window, cx);
+                this.sync_views(window, cx);
                 cx.notify();
             }),
             cx.observe_in(&settings, window, |this, _, window, cx| {
                 this.drain(window, cx);
                 cx.notify();
             }),
-            cx.observe(&setup_output, |_, _, cx| cx.notify()),
-            cx.observe(&run_output, |_, _, cx| cx.notify()),
+            cx.observe_in(&setup_output, window, |this, _, window, cx| {
+                this.sync_output_view(ScriptKind::Setup, window, cx);
+                cx.notify();
+            }),
+            cx.observe_in(&run_output, window, |this, _, window, cx| {
+                this.sync_output_view(ScriptKind::Run, window, cx);
+                cx.notify();
+            }),
         ];
-        Self {
+        if let Some(scripts_entity) = scripts.upgrade() {
+            subscriptions.push(
+                cx.observe_in(&scripts_entity, window, |this, _, window, cx| {
+                    this.sync_views(window, cx);
+                    cx.notify();
+                }),
+            );
+        }
+        let mut this = Self {
             ws,
             project,
             scripts,
@@ -205,11 +225,16 @@ impl DockView {
             outputs: HashMap::new(),
             pending: false,
             menu: Menu::Closed(None),
-            focus_next: false,
             tabs_scroll: ScrollHandle::new(),
             tabs_overflow: (false, false),
+            #[cfg(test)]
+            view_creations: 0,
+            #[cfg(test)]
+            focus_requests: 0,
             _subscriptions: subscriptions,
-        }
+        };
+        this.sync_views_for(&initial_ws, initial_position, window, cx);
+        this
     }
 
     fn command(&self, kind: ScriptKind, cx: &App) -> String {
@@ -319,7 +344,8 @@ impl DockView {
     pub fn shown(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.set_visible(open, cx);
         if open {
-            self.focus_next = true;
+            self.sync_views(window, cx);
+            self.focus_active(window, cx);
         } else {
             self.release_focus(window, cx);
             self.drop_exited(None);
@@ -366,7 +392,7 @@ impl DockView {
             old.view.update(cx, |v, cx| v.close(cx));
         }
         self.run = Some(self.script_view(kind, None, window, cx));
-        self.focus_next = true;
+        self.focus_active(window, cx);
         cx.notify();
     }
 
@@ -452,22 +478,26 @@ impl DockView {
     fn select(&mut self, tab: DockTab, window: &mut Window, cx: &mut Context<Self>) {
         self.update_ws(cx, |d| d.select(tab));
         self.drop_exited(Some(tab));
-        self.focus_next = matches!(tab, DockTab::Terminal(_))
+        self.sync_views(window, cx);
+        let wants_focus = matches!(tab, DockTab::Terminal(_))
             || self
                 .run
                 .as_ref()
                 .is_some_and(|r| DockTab::from(r.kind) == tab);
-        if !self.focus_next {
+        if wants_focus {
+            self.focus_active(window, cx);
+        } else {
             self.release_focus(window, cx);
         }
         cx.notify();
     }
 
-    fn add_shell(&mut self, cx: &mut Context<Self>) {
+    fn add_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_ws(cx, |d| {
             d.add_shell();
         });
-        self.focus_next = true;
+        self.sync_views(window, cx);
+        self.focus_active(window, cx);
         cx.notify();
     }
 
@@ -552,6 +582,70 @@ impl DockView {
         keymap::effective_chord(cmd, &overrides, MAC).map(|c| keymap::format_chord(&c, MAC))
     }
 
+    fn sync_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ws, position)) = self.scripts.upgrade().map(|s| {
+            let s = s.read(cx);
+            (s.dock.ws(&self.ws), s.dock.position)
+        }) else {
+            return;
+        };
+        self.sync_views_for(&ws, position, window, cx);
+    }
+
+    fn sync_views_for(
+        &mut self,
+        ws: &WsDock,
+        position: Position,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.body(ws, position, cx) {
+            Body::Shell(n) => {
+                let terminal = ws
+                    .shells
+                    .iter()
+                    .find(|s| s.n == n)
+                    .and_then(|s| s.terminal.clone());
+                self.shell_view(n, terminal, window, cx);
+            }
+            Body::Output => {
+                self.sync_output_view(ScriptKind::Run, window, cx);
+            }
+            Body::Setup => {
+                self.sync_output_view(ScriptKind::Setup, window, cx);
+            }
+            Body::Hidden | Body::Script | Body::Idle => {}
+        }
+    }
+
+    fn sync_output_view(&mut self, kind: ScriptKind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.output(kind, cx) {
+            self.output_view(kind, text, window, cx);
+        }
+    }
+
+    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ws, position)) = self.scripts.upgrade().map(|s| {
+            let s = s.read(cx);
+            (s.dock.ws(&self.ws), s.dock.position)
+        }) else {
+            return;
+        };
+        let target = match self.body(&ws, position, cx) {
+            Body::Shell(n) => self.shells.get(&n).map(|(v, _)| v.clone()),
+            Body::Script => self.run.as_ref().map(|r| r.view.clone()),
+            Body::Hidden | Body::Output | Body::Idle | Body::Setup => None,
+        };
+        if let Some(view) = target {
+            let focus = view.focus_handle(cx);
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+            #[cfg(test)]
+            {
+                self.focus_requests += 1;
+            }
+        }
+    }
+
     fn shell_view(
         &mut self,
         n: u32,
@@ -575,6 +669,10 @@ impl DockView {
             }
         });
         self.shells.insert(n, (view.clone(), life));
+        #[cfg(test)]
+        {
+            self.view_creations += 1;
+        }
         view
     }
 
@@ -592,6 +690,10 @@ impl DockView {
         let (connection, io) = (self.connection.clone(), self.io.clone());
         let view = cx.new(|cx| TerminalView::new(output, None, None, connection, io, window, cx));
         self.outputs.insert(kind, (text, view.clone()));
+        #[cfg(test)]
+        {
+            self.view_creations += 1;
+        }
         view
     }
 
@@ -955,7 +1057,7 @@ impl DockView {
             "scripts-dock:new-terminal",
             icon_button("scripts-dock:new-terminal", Key::Add, t)
                 .tooltip(tip("New terminal"))
-                .on_click(cx.listener(|this, _, _, cx| this.add_shell(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.add_shell(window, cx))),
         );
         let tabs = div()
             .flex_1()
@@ -1341,13 +1443,7 @@ impl DockView {
         .into_any_element()
     }
 
-    fn render_setup(
-        &mut self,
-        bg: gpui::Hsla,
-        t: Tokens,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_setup(&self, bg: gpui::Hsla, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
         let status = self.status(ScriptKind::Setup, cx);
         let text = match &status {
             None => "Runs once when this workstream is created.".to_string(),
@@ -1371,9 +1467,11 @@ impl DockView {
             RunPhase::Running => None,
         });
         let loading = self.setup_output.read(cx).last().is_none();
-        let output = self
-            .output(ScriptKind::Setup, cx)
-            .map(|text| terminal_box(self.output_view(ScriptKind::Setup, text, window, cx), t));
+        let output = self.output(ScriptKind::Setup, cx).and_then(|_| {
+            self.outputs
+                .get(&ScriptKind::Setup)
+                .map(|(_, view)| terminal_box(view.clone(), t))
+        });
         div()
             .flex_1()
             .min_h_0()
@@ -1432,7 +1530,7 @@ impl DockView {
 }
 
 impl Render for DockView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(shared) = self.scripts.upgrade().map(|s| {
             let s = s.read(cx);
             Shared {
@@ -1456,47 +1554,26 @@ impl Render for DockView {
         };
         let body = self.body(&ws, shared.dock.position, cx);
         let run_key = self.run_key(cx);
-        let (body_el, focus) = match body {
-            Body::Hidden => (None, None),
-            Body::Shell(n) => {
-                let terminal = ws
-                    .shells
-                    .iter()
-                    .find(|s| s.n == n)
-                    .and_then(|s| s.terminal.clone());
-                let view = self.shell_view(n, terminal, window, cx);
-                (
-                    Some(terminal_box(view.clone(), t).into_any_element()),
-                    Some(view),
-                )
-            }
-            Body::Script => {
-                let view = self.run.as_ref().map(|r| r.view.clone());
-                (
-                    view.clone().map(|v| terminal_box(v, t).into_any_element()),
-                    view,
-                )
-            }
-            Body::Output => {
-                let text = self.output(ScriptKind::Run, cx).unwrap_or_default();
-                let view = self.output_view(ScriptKind::Run, text, window, cx);
-                (Some(terminal_box(view, t).into_any_element()), None)
-            }
+        let body_el = match body {
+            Body::Hidden => None,
+            Body::Shell(n) => self
+                .shells
+                .get(&n)
+                .map(|(view, _)| terminal_box(view.clone(), t).into_any_element()),
+            Body::Script => self
+                .run
+                .as_ref()
+                .map(|r| terminal_box(r.view.clone(), t).into_any_element()),
+            Body::Output => self
+                .outputs
+                .get(&ScriptKind::Run)
+                .map(|(_, view)| terminal_box(view.clone(), t).into_any_element()),
             Body::Idle => {
                 let empty = !self.can_run(ScriptKind::Run, cx);
-                (Some(self.render_idle(empty, bg, run_key, t, cx)), None)
+                Some(self.render_idle(empty, bg, run_key, t, cx))
             }
-            Body::Setup => (Some(self.render_setup(bg, t, window, cx)), None),
+            Body::Setup => Some(self.render_setup(bg, t, cx)),
         };
-        if self.focus_next {
-            if let Some(view) = focus {
-                self.focus_next = false;
-                let focus = view.focus_handle(cx);
-                window.defer(cx, move |window, cx| focus.focus(window, cx));
-            } else if body != Body::Hidden {
-                self.focus_next = false;
-            }
-        }
         let header_height = if right { 36.0 } else { 42.0 };
         let header = self.render_header(&shared, &ws, right, t, cx);
         let resize = (!folded).then(|| {
@@ -1581,5 +1658,105 @@ impl Render for DockView {
                 .children(resize),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{px, size, TestAppContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+
+    use super::*;
+    use crate::connection::Connection;
+    use crate::io::Io;
+
+    #[gpui::test]
+    fn shell_and_output_views_and_focus_run_outside_render(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("hl-scripts-dock-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+
+        let (connection, scripts, shell_focus) = cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let shell_focus = cx.focus_handle();
+            let scripts = cx.new(|cx| {
+                Scripts::new(
+                    Dock::default(),
+                    WeakEntity::new_invalid(),
+                    shell_focus.clone(),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            (connection, scripts, shell_focus)
+        });
+
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let mut ws = WsDock::default();
+            ws.shown = crate::state::scripts::Shown::Open;
+            DockView::new(
+                "ws-1".into(),
+                "/tmp/proj".into(),
+                scripts.downgrade(),
+                WeakEntity::new_invalid(),
+                shell_focus,
+                connection,
+                io,
+                ws,
+                Position::Bottom,
+                window,
+                cx,
+            )
+        });
+
+        // Open the dock in Scripts state and add a shell tab via event handler.
+        vcx.update(|window, cx| {
+            scripts.update(cx, |s, cx| {
+                s.dock.ws_mut("ws-1").shown = crate::state::scripts::Shown::Open;
+                cx.notify();
+            });
+            view.update(cx, |v, cx| v.add_shell(window, cx));
+        });
+        let after_shell_views = view.read_with(vcx, |v, _| v.view_creations);
+        let after_shell_focus = view.read_with(vcx, |v, _| v.focus_requests);
+        assert!(after_shell_views >= 1);
+        assert_eq!(after_shell_focus, 1);
+
+        // Seed setup output -> observer creates output TerminalView outside render.
+        vcx.update(|_, cx| {
+            let setup_q = view.read(cx).setup_output.clone();
+            setup_q.update(cx, |q, cx| q.seed(Some("setup ok\n".into()), cx));
+        });
+        let views_before_render = view.read_with(vcx, |v, _| v.view_creations);
+        let focus_before_render = view.read_with(vcx, |v, _| v.focus_requests);
+        assert_eq!(views_before_render, after_shell_views + 1);
+
+        // Repeated renders must not create any TerminalView or request focus.
+        let viewport = size(px(800.), px(400.));
+        vcx.simulate_resize(viewport);
+        for _ in 0..5 {
+            vcx.refresh().unwrap();
+        }
+        assert_eq!(
+            view.read_with(vcx, |v, _| v.view_creations),
+            views_before_render,
+            "rendering DockView must not create shell or output TerminalView entities"
+        );
+        assert_eq!(
+            view.read_with(vcx, |v, _| v.focus_requests),
+            focus_before_render,
+            "rendering DockView must not schedule focus calls"
+        );
     }
 }

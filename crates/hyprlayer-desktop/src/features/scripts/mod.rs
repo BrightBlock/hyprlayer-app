@@ -163,6 +163,8 @@ impl Scripts {
             project.to_string(),
             self.shell_focus.clone(),
         );
+        let initial_ws = self.dock.ws(&ws);
+        let initial_position = self.dock.position;
         let view = cx.new(|cx| {
             DockView::new(
                 ws.clone(),
@@ -172,6 +174,8 @@ impl Scripts {
                 focus,
                 connection,
                 io,
+                initial_ws,
+                initial_position,
                 window,
                 cx,
             )
