@@ -95,10 +95,9 @@ pub fn item(
             root,
             outdated,
             context,
-        } => model::group_threads(&review.comments)
-            .iter()
-            .find(|t| t.root.id == *root)
-            .map(|thread| thread_card(tab, weak, thread, *outdated, *context, false, window, cx))
+        } => tab
+            .thread_by_root(review, root, cx)
+            .map(|thread| thread_card(tab, weak, &thread, *outdated, *context, false, window, cx))
             .unwrap_or_else(|| div().into_any_element()),
         Item::Composer(c) => composer(tab, weak, c, cx),
     }
@@ -515,12 +514,11 @@ fn note_conversation(
     cx: &App,
 ) -> AnyElement {
     let t = tokens(cx);
-    let threads = model::group_threads(&review.comments);
-    let answers: Vec<&Thread> = threads
+    let answers: Vec<Thread> = replies
         .iter()
-        .filter(|th| replies.contains(&th.root.id))
+        .filter_map(|id| tab.thread_by_root(review, id, cx))
         .collect();
-    let reply_count: usize = answers.iter().map(|th| th.size()).sum();
+    let reply_count: usize = answers.iter().map(Thread::size).sum();
     let compose = Compose::Note(note.id.clone());
     let composing = tab.composers.contains_key(&compose);
     let folds = note.resolved || outdated;
