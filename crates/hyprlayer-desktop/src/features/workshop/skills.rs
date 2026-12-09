@@ -7,15 +7,18 @@ mod detail;
 mod install;
 mod widgets;
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    div, list, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement,
+    ListAlignment, ListState, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
@@ -564,6 +567,10 @@ pub struct SkillLibrary {
     restore: Option<Restore>,
     /// `skillDetailWide`, shared by every detail; not persisted.
     wide: Entity<bool>,
+    list_state: ListState,
+    list_keys: Vec<String>,
+    #[cfg(test)]
+    built_rows: Rc<Cell<usize>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -637,6 +644,10 @@ impl SkillLibrary {
             review: None,
             restore: None,
             wide,
+            list_state: ListState::new(0, ListAlignment::Top, gpui::px(200.0)),
+            list_keys: Vec::new(),
+            #[cfg(test)]
+            built_rows: Rc::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -1215,33 +1226,102 @@ impl SkillLibrary {
             }),
             cx,
         );
-        let notes: Vec<AnyElement> = [
-            self.scope
-                .skills
-                .read(cx)
-                .error()
-                .map(|e| error_note("skills-list-error", e, None, cx)),
-            match &self.updates {
-                Updates::Failed(e) => Some(error_note("skills-updates-error", e, None, cx)),
-                _ => None,
-            },
-            self.error.as_ref().map(|e| {
-                let dismiss = cx.listener(|this, _, _, cx| {
-                    this.error = None;
-                    cx.notify();
-                });
-                error_note("skills-error", e, Some(Box::new(dismiss)), cx)
-            }),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let rows: Vec<AnyElement> = visible.iter().map(|s| self.render_row(s, cx)).collect();
+        let list_error = self.scope.skills.read(cx).error().cloned();
+        let updates_error = match &self.updates {
+            Updates::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        let own_error = self.error.clone();
         let empty = visible.is_empty()
             && self.scope.skills.read(cx).error().is_none()
             && self.scope.skills.read(cx).settled();
         let query = self.search.read(cx).value().trim().to_string();
         let _ = window;
+
+        enum SkillItem {
+            ListError(UiError),
+            UpdatesError(UiError),
+            OwnError(UiError),
+            Skill(usize),
+            Empty(String),
+        }
+
+        let mut items: Vec<SkillItem> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        if let Some(e) = list_error {
+            keys.push(format!("err:list:{}", e.message));
+            items.push(SkillItem::ListError(e));
+        }
+        if let Some(e) = updates_error {
+            keys.push(format!("err:updates:{}", e.message));
+            items.push(SkillItem::UpdatesError(e));
+        }
+        if let Some(e) = own_error {
+            keys.push(format!("err:own:{}", e.message));
+            items.push(SkillItem::OwnError(e));
+        }
+        for (i, s) in visible.iter().enumerate() {
+            keys.push(format!(
+                "s:{}:{}:{}",
+                s.path,
+                s.description.len(),
+                s.targets.len()
+            ));
+            items.push(SkillItem::Skill(i));
+        }
+        if empty {
+            let msg = if query.is_empty() {
+                "No skills".to_string()
+            } else {
+                format!("No skills match “{query}”")
+            };
+            keys.push(format!("empty:{msg}"));
+            items.push(SkillItem::Empty(msg));
+        }
+        if let Some((range, count)) = changed_span(&self.list_keys, &keys) {
+            self.list_state.splice(range, count);
+            self.list_keys = keys;
+        }
+        let items = Rc::new(items);
+        let visible = Rc::new(visible);
+        let weak = cx.weak_entity();
+        #[cfg(test)]
+        let built = self.built_rows.clone();
+        let scroller = list(self.list_state.clone(), move |ix, _window, cx| {
+            let Some(item) = items.get(ix) else {
+                return div().into_any_element();
+            };
+            #[cfg(test)]
+            built.set(built.get() + 1);
+            let child = match item {
+                SkillItem::ListError(e) => error_note("skills-list-error", e, None, cx),
+                SkillItem::UpdatesError(e) => error_note("skills-updates-error", e, None, cx),
+                SkillItem::OwnError(e) => {
+                    let dismiss_weak = weak.clone();
+                    let dismiss = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = dismiss_weak.update(cx, |this, cx| {
+                            this.error = None;
+                            cx.notify();
+                        });
+                    };
+                    error_note("skills-error", e, Some(Box::new(dismiss)), cx)
+                }
+                SkillItem::Skill(idx) => {
+                    let (Some(lib), Some(s)) = (weak.upgrade(), visible.get(*idx)) else {
+                        return div().into_any_element();
+                    };
+                    lib.read(cx).render_row(s, &weak, cx)
+                }
+                SkillItem::Empty(msg) => empty_note(msg.clone(), cx).into_any_element(),
+            };
+            div().pb(zpx(2.0)).child(child).into_any_element()
+        })
+        .flex_1()
+        .min_h_0()
+        .px(zpx(8.0))
+        .pt(zpx(8.0))
+        .pb(zpx(12.0));
+
         div()
             .size_full()
             .min_h_0()
@@ -1259,35 +1339,11 @@ impl SkillLibrary {
                         div().relative().child(text_input(&self.search, cx)),
                     )),
             )
-            .child(
-                div()
-                    .id("skills-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(zpx(8.0))
-                    .pt(zpx(8.0))
-                    .pb(zpx(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(2.0))
-                    .children(notes)
-                    .children(rows)
-                    .when(empty, |el| {
-                        el.child(empty_note(
-                            if query.is_empty() {
-                                "No skills".to_string()
-                            } else {
-                                format!("No skills match “{query}”")
-                            },
-                            cx,
-                        ))
-                    }),
-            )
+            .child(scroller)
             .into_any_element()
     }
 
-    fn render_row(&self, s: &SkillFile, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, s: &SkillFile, weak: &WeakEntity<Self>, cx: &App) -> AnyElement {
         let id = format!("skill-row:{}", s.path);
         let targets = s.installed.then_some(&s.targets).into_iter().flatten();
         let badges = std::iter::once(badge(source_label(s), Tone::Dim, cx))
@@ -1315,6 +1371,7 @@ impl SkillLibrary {
             ..Default::default()
         };
         let path = s.path.clone();
+        let weak = weak.clone();
         tracked(
             id.clone(),
             list_card_row(
@@ -1323,7 +1380,9 @@ impl SkillLibrary {
                 self.selected.as_deref() == Some(&s.path),
                 cx,
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.select(Some(path.clone()), cx))),
+            .on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.select(Some(path.clone()), cx));
+            }),
         )
         .into_any_element()
     }
@@ -1557,5 +1616,207 @@ impl Render for SkillLibrary {
             "skill-library",
             div().relative().size_full().child(frame(list, detail, cx)),
         )
+    }
+}
+
+fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(Range<usize>, usize)> {
+    if old == new {
+        return None;
+    }
+    let lead = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = old[lead..]
+        .iter()
+        .rev()
+        .zip(new[lead..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some((lead..old.len() - tail, new.len() - lead - tail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size, TestAppContext};
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+    use hyprlayer_ui::track::Tracker;
+
+    use crate::connection::Connection;
+    use crate::io::Io;
+
+    struct EmptyRoot;
+    impl Render for EmptyRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    struct SkillsHost {
+        lib: Entity<SkillLibrary>,
+        skills: Vec<SkillFile>,
+    }
+
+    impl Render for SkillsHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let body = self
+                .lib
+                .update(cx, |lib, cx| lib.render_list(&self.skills, window, cx));
+            div().size_full().flex().child(body)
+        }
+    }
+
+    fn sample_skills(n: usize) -> Vec<SkillFile> {
+        (0..n)
+            .map(|i| SkillFile {
+                path: format!("/skills/skill-{i:03}/SKILL.md"),
+                dir: format!("/skills/skill-{i:03}"),
+                source: "user".into(),
+                plugin: None,
+                rank: 0,
+                managed: false,
+                name: format!("skill-{i:03}"),
+                slash_name: format!("skill-{i:03}"),
+                agent_ref: format!("skill-{i:03}"),
+                description: if i % 2 == 0 {
+                    format!("Skill description number {i}")
+                } else {
+                    String::new()
+                },
+                user_only: false,
+                chars: 120,
+                bytes: 120.0,
+                frontmatter: Vec::new(),
+                assets: Vec::new(),
+                targets: Vec::new(),
+                installed: false,
+                origin: None,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn skills_list_virtualizes_500_skills(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hl-skills-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| EmptyRoot);
+        let (lib, host) = cx.update(|window, cx| {
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let services = Services {
+                connection: connection.clone(),
+                io: io.clone(),
+                workstreams: cx.new(|cx| {
+                    Query::new(
+                        (),
+                        &[],
+                        fetch(|c: Arc<RpcClient>, ()| async move {
+                            c.list_workstreams(String::new(), false).await
+                        }),
+                        connection.clone(),
+                        io.clone(),
+                        cx,
+                    )
+                }),
+                sessions: cx.new(|cx| {
+                    Query::new(
+                        (),
+                        &[],
+                        fetch(
+                            |c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await },
+                        ),
+                        connection.clone(),
+                        io.clone(),
+                        cx,
+                    )
+                }),
+                settings: cx.new(|cx| {
+                    crate::features::settings::store::Settings::new(
+                        connection.clone(),
+                        io.clone(),
+                        cx,
+                    )
+                }),
+            };
+            let toast = cx.new(|_| Toast::default());
+            let scope = Scope {
+                project: None,
+                agents: cx.new(|cx| {
+                    Query::new(
+                        None,
+                        &[],
+                        fetch(|c: Arc<RpcClient>, p: Option<String>| async move {
+                            c.list_agent_files(p).await
+                        }),
+                        connection.clone(),
+                        io.clone(),
+                        cx,
+                    )
+                }),
+                skills: cx.new(|cx| {
+                    Query::new(
+                        None,
+                        &[],
+                        fetch(|c: Arc<RpcClient>, p: Option<String>| async move {
+                            c.list_skill_files(p).await
+                        }),
+                        connection.clone(),
+                        io.clone(),
+                        cx,
+                    )
+                }),
+                agent_skills: cx.new(|cx| {
+                    Query::new(
+                        None,
+                        &[],
+                        fetch(|c: Arc<RpcClient>, p: Option<String>| async move {
+                            c.agent_skills(p).await
+                        }),
+                        connection,
+                        io,
+                        cx,
+                    )
+                }),
+                toast,
+            };
+            let lib = cx.new(|cx| SkillLibrary::new(services, scope, window, cx));
+            let host = cx.new(|_| SkillsHost {
+                lib: lib.clone(),
+                skills: sample_skills(500),
+            });
+            (lib, host)
+        });
+
+        cx.update(|_, cx| Tracker::clear(cx));
+        lib.update(cx, |l, _| l.built_rows.set(0));
+        cx.draw(point(px(0.), px(0.)), size(px(360.), px(600.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+
+        let built = lib.read_with(cx, |l, _| l.built_rows.get());
+        assert!(
+            built > 0 && built < 40,
+            "expected only visible + overdraw rows for 500 skills, got {built}"
+        );
+        cx.update(|_, cx| {
+            assert!(Tracker::find(cx, "skill-row:/skills/skill-000/SKILL.md").is_some());
+            assert!(Tracker::find(cx, "skill-row:/skills/skill-499/SKILL.md").is_none());
+        });
     }
 }
