@@ -311,8 +311,16 @@ impl TerminalView {
                     .and_then(|b| String::from_utf8(b).ok());
                 let acted = self.last_gesture.is_some_and(fresh);
                 if let Some(text) = text.filter(|_| acted) {
-                    effects::run(Effect::Copy { text: text.clone() }, cx);
-                    self.copies.push(text);
+                    #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+                    {
+                        effects::run(Effect::Copy { text: text.clone() }, cx);
+                        if self.copies.len() >= 64 {
+                            self.copies.pop_front();
+                        }
+                        self.copies.push_back(text);
+                    }
+                    #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+                    effects::run(Effect::Copy { text }, cx);
                 }
             }
             RawTerminalEvent::Exited { code } => {

@@ -1061,7 +1061,7 @@ mod tests {
         point, px, AppContext as _, Entity, Modifiers, Render, ScrollDelta, ScrollEvent,
         TestAppContext,
     };
-    use hyprlayer_client::paths::AppPaths;
+
     use hyprlayer_core::docs::frontmatter::Frontmatter;
     use hyprlayer_core::index::Area;
     use hyprlayer_ui::theme;
@@ -1121,18 +1121,8 @@ mod tests {
     fn library_list_virtualizes_500_docs_and_scroll_does_not_rerender_above_threshold(
         cx: &mut TestAppContext,
     ) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "hl-library-test-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-library-test");
+        let paths = _dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =
@@ -1243,22 +1233,13 @@ mod tests {
         docs: QueryResult,
         cx: &mut TestAppContext,
     ) -> (
+        crate::test_support::TempDir,
         Entity<LibraryPage>,
         Entity<ListHost>,
         &mut gpui::VisualTestContext,
     ) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(100);
-        let dir = std::env::temp_dir().join(format!(
-            "hl-library-key-test-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let dir = crate::test_support::TempDir::new("hl-library-key-test");
+        let paths = dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =
@@ -1285,12 +1266,12 @@ mod tests {
         let page = host.read_with(vcx, |h, _| h.0.clone());
         host.update(vcx, |_, cx| cx.notify());
         vcx.run_until_parked();
-        (page, host, vcx)
+        (dir, page, host, vcx)
     }
 
     #[gpui::test]
     fn keyboard_end_loads_next_page(cx: &mut TestAppContext) {
-        let (page, _host, cx) = setup_library(make_docs(500), cx);
+        let (_dir, page, _host, cx) = setup_library(make_docs(500), cx);
         assert_eq!(page.read_with(cx, |p, _| p.pages()), 1);
 
         cx.update(|window, cx| {
@@ -1309,7 +1290,7 @@ mod tests {
 
     #[gpui::test]
     fn keyboard_arrow_down_loads_next_page(cx: &mut TestAppContext) {
-        let (page, _host, cx) = setup_library(make_docs(500), cx);
+        let (_dir, page, _host, cx) = setup_library(make_docs(500), cx);
         cx.update(|window, cx| {
             page.update(cx, |p, cx| {
                 p.selected = Some("doc-495".into());
@@ -1334,7 +1315,7 @@ mod tests {
 
     #[gpui::test]
     fn keyboard_page_down_loads_next_page(cx: &mut TestAppContext) {
-        let (page, _host, cx) = setup_library(make_docs(500), cx);
+        let (_dir, page, _host, cx) = setup_library(make_docs(500), cx);
         cx.update(|window, cx| {
             page.update(cx, |p, cx| {
                 p.selected = Some("doc-493".into());

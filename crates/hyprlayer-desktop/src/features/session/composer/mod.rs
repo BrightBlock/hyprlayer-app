@@ -362,6 +362,11 @@ impl Composer {
         .detach();
     }
 
+    #[cfg(test)]
+    pub(crate) fn question_for_test(&self) -> Option<Entity<Question>> {
+        self.question.clone()
+    }
+
     /// A question opens its own card; the composer waits until it is answered.
     fn follow_model(&mut self, cx: &mut Context<Self>) {
         let pending = self.entry(cx).and_then(|e| e.view.pending_question.clone());

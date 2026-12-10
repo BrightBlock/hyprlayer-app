@@ -1429,7 +1429,7 @@ pub fn dump(cx: &App) -> Value {
 mod tests {
     use super::*;
     use gpui::{point, px, size, Render, TestAppContext};
-    use hyprlayer_client::paths::AppPaths;
+
     use hyprlayer_core::Stage;
     use hyprlayer_ui::theme;
     use hyprlayer_ui::track::Tracker;
@@ -1505,22 +1505,13 @@ mod tests {
         archived: usize,
         cx: &mut TestAppContext,
     ) -> (
+        crate::test_support::TempDir,
         Entity<AgentSessions>,
         Entity<PanelHost>,
         &mut gpui::VisualTestContext,
     ) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "hl-sessions-test-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let dir = crate::test_support::TempDir::new("hl-sessions-test");
+        let paths = dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =
@@ -1542,12 +1533,12 @@ mod tests {
             let host = cx.new(|_| PanelHost(s.clone()));
             (s, host)
         });
-        (entity, host, cx)
+        (dir, entity, host, cx)
     }
 
     #[gpui::test]
     fn active_and_archived_sessions_virtualize_500_rows(cx: &mut TestAppContext) {
-        let (entity, host, cx) = setup_sessions(500, 500, cx);
+        let (_dir, entity, host, cx) = setup_sessions(500, 500, cx);
         cx.simulate_resize(size(px(500.), px(700.)));
 
         // Active sessions (ListState)
@@ -1588,7 +1579,7 @@ mod tests {
 
     #[gpui::test]
     fn tall_viewport_first_frame_fills_max_h(cx: &mut TestAppContext) {
-        let (entity, host, cx) = setup_sessions(200, 0, cx);
+        let (_dir, entity, host, cx) = setup_sessions(200, 0, cx);
         let viewport = size(px(500.), px(1500.));
         cx.simulate_resize(viewport);
         let expected_max_h = cx.update(|window, _| {
@@ -1623,7 +1614,7 @@ mod tests {
 
     #[gpui::test]
     fn reopening_popover_resets_scroll_to_top(cx: &mut TestAppContext) {
-        let (entity, host, cx) = setup_sessions(200, 200, cx);
+        let (_dir, entity, host, cx) = setup_sessions(200, 200, cx);
         let viewport = size(px(500.), px(700.));
         cx.simulate_resize(viewport);
 
@@ -1695,7 +1686,7 @@ mod tests {
 
     #[gpui::test]
     fn panel_render_never_resets_placeholder_or_creates_filter(cx: &mut TestAppContext) {
-        let (entity, host, cx) = setup_sessions(5, 5, cx);
+        let (_dir, entity, host, cx) = setup_sessions(5, 5, cx);
         let viewport = size(px(500.), px(700.));
         cx.simulate_resize(viewport);
 
@@ -1739,7 +1730,7 @@ mod tests {
 
     #[gpui::test]
     fn closing_from_archived_and_reopening_restores_current_placeholder(cx: &mut TestAppContext) {
-        let (entity, host, cx) = setup_sessions(5, 5, cx);
+        let (_dir, entity, host, cx) = setup_sessions(5, 5, cx);
         let viewport = size(px(500.), px(700.));
         cx.simulate_resize(viewport);
 

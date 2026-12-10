@@ -3,7 +3,7 @@
 //! Linux.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, App, ClipboardItem, Entity, IntoElement, ParentElement as _, Styled as _};
+use gpui::{div, App, Entity, IntoElement, ParentElement as _, Styled as _};
 use hyprlayer_client::update::{Action, InstallSource, ReleaseChannel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -12,6 +12,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::ui::{self, click, pick};
+use crate::effects::{self, Effect};
 use crate::format::relative_time;
 use crate::update::{Install, Updates};
 
@@ -53,7 +54,9 @@ fn copy_button(id: String, line: String, cx: &App) -> impl IntoElement {
         id,
         "Copy",
         false,
-        click(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(line.clone()))),
+        click(move |_, cx| {
+            effects::run(Effect::Copy { text: line.clone() }, cx);
+        }),
         cx,
     )
 }

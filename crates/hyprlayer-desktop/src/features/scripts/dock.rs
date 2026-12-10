@@ -355,7 +355,7 @@ impl DockView {
         cx: &mut Context<Self>,
     ) {
         let open = ws.open() && !ws.folded(position);
-        self.set_visible(ws.open(), cx);
+        self.set_visible(open, cx);
         if open {
             self.sync_views_for(ws, position, window, cx);
             self.focus_active_for(ws, position, window, cx);
@@ -1722,7 +1722,7 @@ impl Render for DockView {
 #[cfg(test)]
 mod tests {
     use gpui::{px, size, TestAppContext};
-    use hyprlayer_client::paths::AppPaths;
+
     use hyprlayer_ui::theme;
 
     use super::*;
@@ -1731,12 +1731,8 @@ mod tests {
 
     #[gpui::test]
     fn shell_and_output_views_and_focus_run_outside_render(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("hl-scripts-dock-test-{}", std::process::id()));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-scripts-dock-test");
+        let paths = _dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =
@@ -1833,13 +1829,8 @@ mod tests {
     fn scripts_toggle_maximize_and_run_or_stop_do_not_double_lease_scripts(
         cx: &mut TestAppContext,
     ) {
-        let dir =
-            std::env::temp_dir().join(format!("hl-scripts-toggle-test-{}", std::process::id()));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-scripts-toggle-test");
+        let paths = _dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =

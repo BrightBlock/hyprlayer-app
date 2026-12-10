@@ -49,6 +49,23 @@ impl Question {
         &self.pending.request_id
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_other_for_test(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        self.toggle_other(window, cx);
+        let key = &self.pending.questions[self.step].question;
+        let input = self.other.get(key).expect("other input opened").clone();
+        input.update(cx, |s, cx| {
+            s.set_value(value, window, cx);
+            s.focus(window, cx);
+        });
+        input
+    }
+
     pub fn dump(&self, cx: &gpui::App) -> Value {
         json!({
             "requestId": self.pending.request_id,

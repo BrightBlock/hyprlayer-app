@@ -1,6 +1,5 @@
 use super::*;
 use gpui::{point, px, size, TestAppContext, WeakEntity};
-use hyprlayer_client::paths::AppPaths;
 use hyprlayer_ui::theme;
 use hyprlayer_ui::track::Tracker;
 
@@ -14,19 +13,15 @@ impl Render for EmptyRoot {
     }
 }
 
-fn setup_panel(cx: &mut TestAppContext) -> (Entity<ChangesPanel>, &mut gpui::VisualTestContext) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "hl-changes-test-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let paths = AppPaths {
-        config: dir.join("config"),
-        data: dir.join("data"),
-        log: dir.join("logs"),
-    };
+fn setup_panel(
+    cx: &mut TestAppContext,
+) -> (
+    crate::test_support::TempDir,
+    Entity<ChangesPanel>,
+    &mut gpui::VisualTestContext,
+) {
+    let dir = crate::test_support::TempDir::new("hl-changes-test");
+    let paths = dir.app_paths();
     let config = crate::config::Config::new("test".into(), paths, None).expect("config");
     let io = Io::start();
     let look = crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
@@ -85,7 +80,7 @@ fn setup_panel(cx: &mut TestAppContext) -> (Entity<ChangesPanel>, &mut gpui::Vis
             )
         })
     });
-    (panel, vcx)
+    (dir, panel, vcx)
 }
 
 fn sample_status(n: usize) -> WorktreeGitStatus {
@@ -115,7 +110,7 @@ fn sample_commits(n: usize) -> Vec<CommitEntry> {
 
 #[gpui::test]
 fn changes_and_commits_virtualize_500_rows(cx: &mut TestAppContext) {
-    let (panel, cx) = setup_panel(cx);
+    let (_dir, panel, cx) = setup_panel(cx);
     panel.update(cx, |p, _| {
         p.test_status = Some(sample_status(500));
         p.test_commits = Some(sample_commits(500));
@@ -166,7 +161,7 @@ fn changes_and_commits_virtualize_500_rows(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn tree_is_memoized_across_folder_toggles_and_renders(cx: &mut TestAppContext) {
-    let (panel, cx) = setup_panel(cx);
+    let (_dir, panel, cx) = setup_panel(cx);
     panel.update(cx, |p, _| {
         p.test_status = Some(sample_status(200));
         p.layout = Layout::Tree;
@@ -206,7 +201,7 @@ fn gate_moved_fires_only_on_real_gate_change(cx: &mut TestAppContext) {
         }
     }
 
-    let (panel, cx) = setup_panel(cx);
+    let (_dir, panel, cx) = setup_panel(cx);
     let fires = Rc::new(Cell::new(0usize));
     let initial = ship::Gate {
         live_pr: false,
@@ -273,7 +268,7 @@ fn gate_moved_fires_only_on_real_gate_change(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn worktree_changed_refetches_only_currently_open_dirs(cx: &mut TestAppContext) {
-    let (panel, cx) = setup_panel(cx);
+    let (_dir, panel, cx) = setup_panel(cx);
     panel.update(cx, |p, cx| {
         p.open_dir("src".into(), cx);
         p.open_dir("tests".into(), cx);
@@ -297,4 +292,37 @@ fn worktree_changed_refetches_only_currently_open_dirs(cx: &mut TestAppContext) 
     panel.read_with(cx, |p, _| {
         assert_eq!(p.dir_seen_gen.get("tests"), Some(&p.dir_gen));
     });
+}
+
+#[gpui::test]
+fn workstreams_update_notifies_changes_panel_and_emits_gate_moved(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = setup_panel(cx);
+    let fires = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let fires_obs = fires.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.observe_global::<GateMoved>(move |_| {
+            fires_obs.set(fires_obs.get() + 1);
+        })
+    });
+    cx.run_until_parked();
+    fires.set(0);
+
+    let ready = ship::Gate {
+        live_pr: false,
+        blocked: None,
+        ready: true,
+        shipping: false,
+    };
+    let workstreams = panel.update(cx, |p, _| {
+        p.test_gate = Some(Some(ready));
+        p.workstreams.clone()
+    });
+    // Notify only `workstreams` (not `panel`); observing `workstreams` must wake `ChangesPanel`.
+    workstreams.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        fires.get(),
+        1,
+        "ChangesPanel must observe workstreams so GateMoved fires when workstream metadata changes"
+    );
 }

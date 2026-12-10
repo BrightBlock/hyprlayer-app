@@ -218,7 +218,9 @@ impl SnapshotCache {
         let full = colors_changed || size_changed || dirty == Dirty::Full;
 
         if full || dirty == Dirty::Partial {
+            let mut all_ok = false;
             if let Ok(mut iter) = self.state.populate_row_iterator(&mut self.row_iter) {
+                all_ok = true;
                 let mut y = 0u16;
                 loop {
                     let row_y = if full {
@@ -258,10 +260,14 @@ impl SnapshotCache {
                             }
                         }
                         self.rows_read += 1;
+                    } else {
+                        all_ok = false;
                     }
                 }
             }
-            let _ = self.state.clean();
+            if all_ok {
+                let _ = self.state.clean();
+            }
         }
 
         if self.last_cursor != rc || cursor_row_updated || full {
@@ -302,12 +308,6 @@ impl SnapshotCache {
             preedit,
             focused,
         }
-    }
-}
-
-impl Snapshot {
-    pub fn read(t: &Terminal, colors: &Colors, selection: Option<Span>, focused: bool) -> Self {
-        SnapshotCache::new().read(t, colors, selection, None, None, focused)
     }
 }
 
