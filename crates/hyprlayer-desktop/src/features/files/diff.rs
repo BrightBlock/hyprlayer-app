@@ -143,17 +143,13 @@ impl DiffTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let notices = cx.subscribe_in(&services.connection, window, Self::on_notice);
-        let (mode, nav) = match services.nav.upgrade() {
-            Some(nav) => {
+        // A tab opened inside the shell's render can't read `nav` until `adopt` or an observe tick.
+        let nav = services.nav.upgrade().map(|nav| {
+            cx.observe(&nav, |this, nav, cx| {
                 let mode = nav.read(cx).state.diff_mode;
-                let sub = cx.observe(&nav, |this, nav, cx| {
-                    let mode = nav.read(cx).state.diff_mode;
-                    this.sync_mode(mode, cx);
-                });
-                (mode, Some(sub))
-            }
-            None => (DiffMode::default(), None),
-        };
+                this.sync_mode(mode, cx);
+            })
+        });
         let mut this = Self {
             services,
             workstream: place.workstream.clone(),
@@ -161,7 +157,7 @@ impl DiffTab {
             sides: None,
             view: None,
             error: None,
-            mode,
+            mode: DiffMode::default(),
             reading: false,
             again: false,
             _notices: notices,
@@ -261,11 +257,12 @@ impl DiffTab {
         if !self.sides.as_ref().is_some_and(|s| Arc::ptr_eq(s, sides)) {
             return;
         }
+        self.mode = self.wanted(cx);
         match &self.view {
             // A watcher tick with new text keeps the file's view; only its opened regions reset.
             Some(view) => view.update(cx, |v, cx| v.set_prepared(built, cx)),
             None => {
-                let mode = self.wanted(cx).into();
+                let mode = self.mode.into();
                 self.view = Some(cx.new(|cx| DiffView::from_prepared(built, mode, cx)));
             }
         }
