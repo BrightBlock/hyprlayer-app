@@ -19,12 +19,13 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::{plural, PlanView};
+use super::PlanView;
 use crate::error::UiError;
 use crate::features::goals::sheet::Unit;
 use crate::features::goals::{harness_label, permission_label, stage_permission, Launch};
 use crate::features::plan::doc::{CheckGroup, RowKind};
 use crate::features::plan::tracker::{PhaseState, Tracked, TrackedPhase};
+use crate::format::plural;
 use crate::query::{fetch, Query};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

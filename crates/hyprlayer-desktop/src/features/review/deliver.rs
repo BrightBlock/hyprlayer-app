@@ -506,7 +506,10 @@ pub fn deliver(
                 match &outcome.error {
                     None => n.show_toast(
                         Toast::new(
-                            format!("{} sent to {agent}", model::plural(comments, "comment")),
+                            format!(
+                                "{} sent to {agent}",
+                                crate::format::plural(comments, "comment")
+                            ),
                             Tone::Ok,
                         )
                         .action("Back to chat", move |_, cx| {

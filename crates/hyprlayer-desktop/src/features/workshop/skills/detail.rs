@@ -29,13 +29,14 @@ use serde_json::{json, Value};
 
 use super::widgets::spinner;
 use super::{
-    call_in, file_rows, format_bytes, frontmatter_value, location, plural, preapproved_tools,
-    short_sha, skill_body, skill_folder, skill_scope, source_label, target_badge, token_line,
-    Place, Refresh, SkillTab, MAX_SKILL_ASSETS,
+    call_in, file_rows, format_bytes, frontmatter_value, location, preapproved_tools, short_sha,
+    skill_body, skill_folder, skill_scope, source_label, target_badge, token_line, Place, Refresh,
+    SkillTab, MAX_SKILL_ASSETS,
 };
 use crate::error::UiError;
 use crate::features::agents::AgentTab;
 use crate::features::workshop::chrome::{detail_width, error_note, menu_item, strip_tab, Btn};
+use crate::format::plural;
 use crate::query::{fetch, Query};
 use crate::services::Services;
 

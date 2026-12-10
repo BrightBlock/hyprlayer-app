@@ -106,9 +106,7 @@ pub fn opener(to: Destination, cx: &App) -> Option<Go> {
     cx.try_global::<Destinations>()?.0.get(&to).cloned()
 }
 
-fn plural(n: usize, noun: &str) -> String {
-    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 /// `workshopMeta`.
 pub fn workshop_meta(agents: Option<usize>, skills: Option<usize>) -> String {

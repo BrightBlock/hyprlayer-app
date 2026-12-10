@@ -23,9 +23,7 @@ use super::seams::Seams;
 use super::widgets::{self, Btn};
 use crate::plan_doc::basename;
 
-pub fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 #[derive(Clone, Debug)]
 pub struct ChangedFile {

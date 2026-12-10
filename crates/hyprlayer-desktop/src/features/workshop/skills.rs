@@ -345,9 +345,7 @@ pub fn file_rows(s: &SkillFile) -> Vec<FileRow> {
 
 pub const MAX_SKILL_ASSETS: usize = 200;
 
-pub fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 pub fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)

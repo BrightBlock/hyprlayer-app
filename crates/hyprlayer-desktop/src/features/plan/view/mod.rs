@@ -124,10 +124,6 @@ pub struct PlanView {
     _subscriptions: Vec<Subscription>,
 }
 
-pub(super) fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
-
 impl PlanView {
     pub(in crate::features::plan) fn new(
         services: Services,

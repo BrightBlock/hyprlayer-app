@@ -953,9 +953,7 @@ pub struct ResultLine {
     pub more: usize,
 }
 
-fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 // claude appends pagination and truncation notes in brackets or parens after the matches.
 fn is_listing(line: &str) -> bool {

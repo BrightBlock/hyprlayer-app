@@ -162,9 +162,7 @@ pub fn is_draft(agent: &AgentFile, overlay: &AgentOverlay) -> bool {
     !is_system(agent) && overlay.status == "draft"
 }
 
-pub fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 const DESCRIPTION_MAX: usize = 90;
 

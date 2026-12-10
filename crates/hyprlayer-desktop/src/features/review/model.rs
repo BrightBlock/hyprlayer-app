@@ -340,13 +340,7 @@ pub fn review_side(side: Side) -> ReviewSide {
     }
 }
 
-pub fn plural(n: usize, word: &str) -> String {
-    if n == 1 {
-        format!("1 {word}")
-    } else {
-        format!("{n} {word}s")
-    }
-}
+use crate::format::plural;
 
 /// An open text box: a new thread on a line, a reply, a note's first reply, or an edit.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

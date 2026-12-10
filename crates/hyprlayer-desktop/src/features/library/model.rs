@@ -268,10 +268,6 @@ pub fn initials(handle: &str) -> Option<String> {
     Some(letters.to_uppercase())
 }
 
-pub fn plural(n: u32, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
-
 /// A row's stamp: `(epoch ms, date only)`.
 pub type Stamp = (f64, bool);
 

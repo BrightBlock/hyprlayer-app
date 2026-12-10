@@ -246,7 +246,10 @@ impl Submit {
         });
         let primary = match self.verdict {
             ReviewVerdict::RequestChanges if unsent > 0 => {
-                format!("Send {} to {agent}", model::plural(unsent, "comment"))
+                format!(
+                    "Send {} to {agent}",
+                    crate::format::plural(unsent, "comment")
+                )
             }
             ReviewVerdict::RequestChanges => "Request changes".into(),
             ReviewVerdict::Approve => "Approve".into(),
@@ -273,7 +276,7 @@ impl Submit {
                 .when(unsent > 0, |d| {
                     d.child(div().typed(Type::Ui).text_color(t.ink_2).child(format!(
                         "{} {} waiting for a verdict.",
-                        model::plural(unsent, "comment"),
+                        crate::format::plural(unsent, "comment"),
                         if unsent == 1 { "is" } else { "are" }
                     )))
                 })

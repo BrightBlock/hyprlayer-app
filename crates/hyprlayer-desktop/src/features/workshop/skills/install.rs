@@ -31,13 +31,14 @@ use serde_json::{json, Value};
 
 use super::widgets::{dim_label, preview_file_row, step_list, step_row};
 use super::{
-    call_in, format_elapsed, plural, scope_key, source_line, target_label, Place, Refresh,
-    SkillLibrary, TARGETS,
+    call_in, format_elapsed, scope_key, source_line, target_label, Place, Refresh, SkillLibrary,
+    TARGETS,
 };
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
     callout, card, error_note, segmented, text_input, toggle_row, Btn, Segment,
 };
+use crate::format::plural;
 use crate::query::{fetch, Query};
 use crate::services::Services;
 

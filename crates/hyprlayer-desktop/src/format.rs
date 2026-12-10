@@ -7,6 +7,16 @@ use chrono::{DateTime, Local, Locale, TimeZone, Utc};
 use hyprlayer_models::Harness;
 use regex::Regex;
 
+/// Formats a count with a regular English plural (`1 file`, `3 files`).
+pub fn plural(n: impl TryInto<u64> + std::fmt::Display + Copy, word: &str) -> String {
+    let suffix = if n.try_into().ok() == Some(1) {
+        ""
+    } else {
+        "s"
+    };
+    format!("{n} {word}{suffix}")
+}
+
 /// `Date.now()`.
 pub fn now_ms() -> f64 {
     SystemTime::now()

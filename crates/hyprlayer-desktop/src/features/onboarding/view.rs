@@ -59,13 +59,7 @@ fn inline(parts: &[(&str, bool)]) -> StyledText {
         .with_font_family_overrides(mono.into_iter().map(|r| (r, fonts::MONO.into())))
 }
 
-fn plural(n: u32, word: &str) -> String {
-    if n == 1 {
-        format!("1 {word}")
-    } else {
-        format!("{n} {word}s")
-    }
-}
+use crate::format::plural;
 
 /// In CSS pixels at zoom 1; callers size with `zpx`, so a width follows zoom as the text does.
 fn text_width(text: &str, token: Type, weight: FontWeight, cx: &App) -> f32 {

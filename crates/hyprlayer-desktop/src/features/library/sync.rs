@@ -112,9 +112,7 @@ struct View {
     tone: Hsla,
 }
 
-fn plural(n: u32, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 impl ThoughtsSync {
     pub fn new() -> Self {
