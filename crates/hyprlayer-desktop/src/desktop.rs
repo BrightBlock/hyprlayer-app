@@ -147,7 +147,7 @@ impl Desktop {
             cx,
         );
         let sessions = list(
-            &[Topic::ActiveSessions],
+            &[Topic::ActiveSessions, Topic::Workstreams],
             fetch(|c, ()| async move { c.list_active_sessions().await }),
             &connection,
             &io,
