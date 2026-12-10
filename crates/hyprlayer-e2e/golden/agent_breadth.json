@@ -66,6 +66,7 @@
           "evidence": {
             "outcome": {
               "lastReply": "done: work",
+              "lastReplyStale": false,
               "stalled": false,
               "state": "idle",
               "timedOut": false
@@ -93,6 +94,7 @@
           "evidence": {
             "outcome": {
               "lastReply": "done: work",
+              "lastReplyStale": true,
               "stalled": false,
               "state": "idle",
               "timedOut": false

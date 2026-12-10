@@ -57,6 +57,7 @@
           "evidence": {
             "outcome": {
               "lastReply": "<the session's latest reply>",
+              "lastReplyStale": false,
               "stalled": false,
               "state": "idle",
               "timedOut": false
@@ -74,6 +75,7 @@
           "evidence": {
             "outcome": {
               "lastReply": "<the session's latest reply>",
+              "lastReplyStale": false,
               "stalled": false,
               "state": "idle",
               "timedOut": false
@@ -101,6 +103,7 @@
             "beforeTheDeadline": true,
             "outcome": {
               "lastReply": "<the session's latest reply>",
+              "lastReplyStale": false,
               "stalled": true,
               "state": "idle",
               "timedOut": false
@@ -113,6 +116,7 @@
           "evidence": {
             "outcome": {
               "lastReply": null,
+              "lastReplyStale": false,
               "stalled": false,
               "state": "working",
               "timedOut": true
@@ -126,6 +130,7 @@
           "evidence": {
             "outcome": {
               "lastReply": "<the session's latest reply>",
+              "lastReplyStale": false,
               "stalled": false,
               "state": "idle",
               "timedOut": false
@@ -282,6 +287,7 @@
             "oneResumedLaunch": true,
             "outcome": {
               "lastReply": "<the session's latest reply>",
+              "lastReplyStale": false,
               "stalled": false,
               "state": "idle",
               "timedOut": false
