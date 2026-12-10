@@ -5,14 +5,16 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use hyprlayer_models::{Stage, TaskProgress};
+use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::meter::{meter, segments, Fill, Palette};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
@@ -24,27 +26,35 @@ use super::row::{agent_rows, workstream_rows, ContextUse, Inputs, RowState, Tabl
 use super::{BoardFrame, BoardView, TableRows};
 use crate::format::{clock_time, now_ms, running_elapsed, Hour};
 
-/// Column widths in px, in the order the table shows them.
+/// Column widths in px, in the order the table shows them. Each fixed column fits its widest
+/// realistic value or its heading, whichever is wider: mono glyphs are 0.6em, headings add +70
+/// tracking.
 mod width {
-    pub const STATE: f32 = 96.0;
-    pub const TIME: f32 = 58.0;
-    pub const WORKSTREAM: f32 = 200.0;
-    pub const AGENT: f32 = 196.0;
-    pub const TASKS: f32 = 52.0;
-    pub const CONTEXT: f32 = 56.0;
-    /// Shown only while the detail column is closed, with Now taking the rest.
-    pub const HARNESS: f32 = 60.0;
+    /// The dot and "Needs you".
+    pub const STATE: f32 = 80.0;
+    /// "59m 59s"; an hour reads "1h 03m".
+    pub const TIME: f32 = 50.0;
+    /// Free text: grows from the min to the max, sharing what's left with Now.
+    pub const WORKSTREAM: (f32, f32) = (120.0, 240.0);
+    /// The min fits the Workstreams view's "AGENT (MOST URGENT)" heading.
+    pub const AGENT: (f32, f32) = (132.0, 280.0);
+    /// The task meter and "12/12".
+    pub const TASKS: f32 = 96.0;
+    /// The meter, and the "CONTEXT" heading.
+    pub const CONTEXT: f32 = 48.0;
+    /// Shown only while the detail column is closed, with Now taking the rest. The cell shows
+    /// only the vendor's mark; the "HARNESS" heading sets the width.
+    pub const HARNESS: f32 = 48.0;
     pub const DETAIL: f32 = 280.0;
     pub const DETAIL_KEY: f32 = 84.0;
 }
 
 const GAP: f32 = 16.0;
 const DOT: f32 = 7.0;
-const PILL: (f32, f32) = (46.0, 18.0);
-const METER: (f32, f32) = (48.0, 6.0);
-/// Context use reads amber from this percent, red from the next.
-const CONTEXT_WARN: u32 = 70;
-const CONTEXT_FULL: u32 = 90;
+/// One segment per task up to this many; a longer list falls back to a ticked proportional fill.
+const MAX_SEGMENTS: u32 = 12;
+const TASK_METER_W: f32 = 56.0;
+const CONTEXT_METER_W: f32 = 48.0;
 
 /// `1m 09s` since the turn began; `None` between turns.
 fn time_text(turn_started_at: Option<f64>, now: f64) -> Option<String> {
@@ -57,6 +67,11 @@ fn tasks_text(tasks: &TaskProgress) -> String {
 
 fn task_share(tasks: &TaskProgress) -> f32 {
     (tasks.done as f32 / tasks.total.max(1) as f32).min(1.0)
+}
+
+/// Whether each task gets its own segment.
+fn whole_segments(tasks: &TaskProgress) -> bool {
+    (1..=MAX_SEGMENTS).contains(&tasks.total)
 }
 
 /// `259,059`.
@@ -86,21 +101,6 @@ fn context_exact(context: ContextUse) -> String {
 
 fn context_tip(context: ContextUse) -> String {
     format!("{}% of the context window used", context.percent)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fill {
-    Calm,
-    Warn,
-    Full,
-}
-
-fn fill(percent: u32) -> Fill {
-    match percent {
-        p if p >= CONTEXT_FULL => Fill::Full,
-        p if p >= CONTEXT_WARN => Fill::Warn,
-        _ => Fill::Calm,
-    }
 }
 
 /// `claude · opus 5.5`.
@@ -148,6 +148,21 @@ fn cell(width: f32) -> Div {
         .overflow_hidden()
 }
 
+/// A free-text column: shares the row's spare width between `min` and `max`, truncating below.
+fn free_cell((min, max): (f32, f32)) -> Div {
+    div()
+        .flex_1()
+        .min_w(zpx(min))
+        .max_w(zpx(max))
+        .flex()
+        .items_center()
+        .overflow_hidden()
+}
+
+fn free_text_cell(width: (f32, f32), text: impl Into<SharedString>) -> Div {
+    free_cell(width).child(div().min_w_0().truncate().child(text.into()))
+}
+
 fn text_cell(width: f32, text: impl Into<SharedString>) -> Div {
     cell(width).child(div().min_w_0().truncate().child(text.into()))
 }
@@ -174,7 +189,7 @@ fn agent_cell(row: &TableRow, t: &Tokens) -> Div {
         .agent
         .as_ref()
         .map(|a| a.title.clone().unwrap_or_else(|| a.harness.clone()));
-    cell(width::AGENT)
+    free_cell(width::AGENT)
         .gap(zpx(6.0))
         .text_color(t.ink_2)
         .children(title.map(|title| div().min_w_0().truncate().child(title)))
@@ -185,59 +200,55 @@ fn agent_cell(row: &TableRow, t: &Tokens) -> Div {
         }))
 }
 
-fn tasks_cell(tasks: Option<&TaskProgress>, t: &Tokens) -> Div {
+fn tasks_cell(tasks: Option<&TaskProgress>, p: Palette, t: &Tokens) -> Div {
     cell(width::TASKS).children(tasks.map(|tasks| {
+        let bar = if whole_segments(tasks) {
+            segments(tasks.done.min(tasks.total), tasks.total, p.ok, p)
+        } else {
+            meter(task_share(tasks) * 100.0, None, Fill::Solid(p.ok), p)
+        };
         div()
-            .relative()
-            .flex_none()
-            .w(zpx(PILL.0))
-            .h(zpx(PILL.1))
-            .rounded(zpx(3.0))
-            .overflow_hidden()
-            .bg(t.edge)
             .flex()
             .items_center()
-            .justify_center()
+            .gap(zpx(6.0))
+            .child(bar.w(zpx(TASK_METER_W)).flex_none())
             .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(relative(task_share(tasks)))
-                    .bg(t.ok.opacity(0.32)),
-            )
-            .child(
-                mono(div().relative())
+                mono(div().flex_none())
                     .text_color(t.ink)
                     .child(tasks_text(tasks)),
             )
     }))
 }
 
-fn context_cell(key: &str, context: Option<ContextUse>, t: &Tokens) -> Div {
+fn context_cell(key: &str, context: Option<ContextUse>, p: Palette) -> Div {
     cell(width::CONTEXT).children(context.map(|context| {
-        let bar = match fill(context.percent) {
-            Fill::Calm => t.ink_dim,
-            Fill::Warn => t.warn,
-            Fill::Full => t.bad,
-        };
         div()
             .id(SharedString::from(format!("table-context:{key}")))
             .flex_none()
-            .w(zpx(METER.0))
-            .h(zpx(METER.1))
-            .rounded(zpx(METER.1 / 2.0))
-            .overflow_hidden()
-            .bg(t.edge)
+            .w(zpx(CONTEXT_METER_W))
             .tooltip(tip(context_tip(context)))
-            .child(
-                div()
-                    .h_full()
-                    .w(relative(context.percent.min(100) as f32 / 100.0))
-                    .bg(bar),
-            )
+            .child(meter(context.percent as f32, None, Fill::Gradient, p).w_full())
     }))
+}
+
+/// The vendor's mark, named in full by its tooltip; the harness's name when it has no mark.
+fn harness_cell(row: &TableRow, t: &Tokens) -> Div {
+    let agent = row.agent.as_ref();
+    match (agent.and_then(|a| a.brand), harness_line(row)) {
+        (Some(brand), Some(line)) => cell(width::HARNESS).child(
+            div()
+                .id(SharedString::from(format!("table-harness:{}", row.key)))
+                .flex_none()
+                .text_color(t.ink_2)
+                .tooltip(tip(line))
+                .child(mark(brand, Size::Sm)),
+        ),
+        _ => mono(text_cell(
+            width::HARNESS,
+            agent.map(|a| a.harness.clone()).unwrap_or_default(),
+        ))
+        .text_color(t.info),
+    }
 }
 
 fn head_row(wide: bool, rows: TableRows, t: &Tokens) -> Div {
@@ -257,8 +268,8 @@ fn head_row(wide: bool, rows: TableRows, t: &Tokens) -> Div {
         .text_color(t.ink_4)
         .child(head(width::STATE, "STATE"))
         .child(head(width::TIME, "TIME"))
-        .child(head(width::WORKSTREAM, "WORKSTREAM"))
-        .child(head(width::AGENT, agent))
+        .child(free_text_cell(width::WORKSTREAM, "WORKSTREAM"))
+        .child(free_text_cell(width::AGENT, agent))
         .child(head(width::TASKS, "TASKS"))
         .child(head(width::CONTEXT, "CONTEXT"))
         .when(wide, |el| {
@@ -321,6 +332,7 @@ impl BoardView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
+        let meters = Palette::current(cx);
         let now = now_ms();
         let rows = self.table_rows(project, frame, cx);
         let ticking = (rows.iter()).any(|r| {
@@ -380,22 +392,15 @@ impl BoardView {
                                 .children(time),
                         )
                         .child(
-                            text_cell(width::WORKSTREAM, r.workstream.clone())
+                            free_text_cell(width::WORKSTREAM, r.workstream.clone())
                                 .text_color(t.ink)
                                 .when(r.lead, |el| el.font_weight(FontWeight::SEMIBOLD)),
                         )
                         .child(agent_cell(r, &t))
-                        .child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), &t))
-                        .child(context_cell(&r.key, agent.and_then(|a| a.context), &t))
+                        .child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), meters, &t))
+                        .child(context_cell(&r.key, agent.and_then(|a| a.context), meters))
                         .when(wide, |el| {
-                            el.child(
-                                mono(text_cell(
-                                    width::HARNESS,
-                                    agent.map(|a| a.harness.clone()).unwrap_or_default(),
-                                ))
-                                .text_color(t.info),
-                            )
-                            .child(
+                            el.child(harness_cell(r, &t)).child(
                                 mono(div().flex_1().min_w_0().truncate())
                                     .text_color(t.ink_dim)
                                     .child(r.now().unwrap_or_default().to_string()),
@@ -484,7 +489,18 @@ impl BoardView {
                         &t,
                     ))
                     .children(detail("TIME", time.map(mono_text), &t))
-                    .children(detail("HARNESS", harness_line(row).map(mono_text), &t))
+                    .children(detail(
+                        "HARNESS",
+                        harness_line(row).map(|line| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(zpx(6.0))
+                                .children(agent.and_then(|a| a.brand).map(|b| mark(b, Size::Sm)))
+                                .child(mono_text(line))
+                        }),
+                        &t,
+                    ))
                     .children(detail("WORKSTREAM", Some(workstream), &t))
                     .children(detail(
                         "TASKS",
@@ -514,22 +530,26 @@ impl BoardView {
     /// The Workstreams/Agents switch and the Details toggle.
     pub(super) fn render_table_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         let by = self.props.table_rows;
-        let option =
-            |id: &'static str, label: &'static str, this: TableRows, cx: &mut Context<Self>| {
-                tracked(
-                    id,
-                    segment(id, by == this, cx)
-                        .on_click(cx.listener(move |board, _: &ClickEvent, _, cx| {
-                            board.props.table_rows = this;
-                            let _ = board.nav.update(cx, |n, _| {
-                                n.state.table_rows = this;
-                                n.save();
-                            });
-                            cx.notify();
-                        }))
-                        .child(label),
-                )
-            };
+        let option = |id: &'static str,
+                      glyph: Key,
+                      name: &'static str,
+                      this: TableRows,
+                      cx: &mut Context<Self>| {
+            tracked(
+                id,
+                segment(id, by == this, cx)
+                    .tooltip(tip(name))
+                    .on_click(cx.listener(move |board, _: &ClickEvent, _, cx| {
+                        board.props.table_rows = this;
+                        let _ = board.nav.update(cx, |n, _| {
+                            n.state.table_rows = this;
+                            n.save();
+                        });
+                        cx.notify();
+                    }))
+                    .child(icon(glyph, Size::Sm)),
+            )
+        };
         let open = !self.props.details_hidden;
         div()
             .flex()
@@ -540,11 +560,18 @@ impl BoardView {
                 bordered(cx)
                     .child(option(
                         "table-rows-workstreams",
+                        Key::Branch,
                         "Workstreams",
                         TableRows::Workstreams,
                         cx,
                     ))
-                    .child(option("table-rows-agents", "Agents", TableRows::Agents, cx)),
+                    .child(option(
+                        "table-rows-agents",
+                        Key::Agents,
+                        "Agents",
+                        TableRows::Agents,
+                        cx,
+                    )),
             )
             .child(
                 bordered(cx).child(tracked(
@@ -650,6 +677,9 @@ mod tests {
         assert_eq!(tasks_text(&tasks(1, 4, None)), "1/4");
         assert_eq!(task_share(&tasks(1, 4, None)), 0.25);
         assert_eq!(task_share(&tasks(0, 0, None)), 0.0);
+        assert!(whole_segments(&tasks(3, 12, None)));
+        assert!(!whole_segments(&tasks(3, 13, None)));
+        assert!(!whole_segments(&tasks(0, 0, None)));
         assert_eq!(tasks_line(&tasks(9, 14, None)), "9/14");
         assert_eq!(
             tasks_line(&tasks(1, 4, Some("Wire the glance"))),
@@ -671,10 +701,6 @@ mod tests {
             context_tip(context(1, 1, 26)),
             "26% of the context window used"
         );
-        assert_eq!(fill(69), Fill::Calm);
-        assert_eq!(fill(CONTEXT_WARN), Fill::Warn);
-        assert_eq!(fill(89), Fill::Warn);
-        assert_eq!(fill(CONTEXT_FULL), Fill::Full);
     }
 
     #[test]

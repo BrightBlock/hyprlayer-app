@@ -178,6 +178,10 @@ pub enum Key {
     Widen,
     /// Icon.tsx's `wake`.
     Wake,
+    /// The board's view switch: the triage inbox, the stage columns, the table.
+    ViewTriage,
+    ViewBoard,
+    ViewTable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,6 +325,8 @@ const FOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/fold-horizontal.s
 const UNFOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/unfold-horizontal.svg");
 const ALARM_CLOCK: &[u8] = include_bytes!("../assets/icons/alarm-clock.svg");
 const BAN: &[u8] = include_bytes!("../assets/icons/ban.svg");
+const SQUARE_KANBAN: &[u8] = include_bytes!("../assets/icons/square-kanban.svg");
+const TABLE_2: &[u8] = include_bytes!("../assets/icons/table-2.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -449,6 +455,9 @@ impl Key {
             Self::Narrow => return Source::Data(FOLD_HORIZONTAL),
             Self::Widen => return Source::Data(UNFOLD_HORIZONTAL),
             Self::Wake => return Source::Data(ALARM_CLOCK),
+            Self::ViewTriage => return Source::Data(INBOX),
+            Self::ViewBoard => return Source::Data(SQUARE_KANBAN),
+            Self::ViewTable => return Source::Data(TABLE_2),
         };
         Source::Name(name)
     }

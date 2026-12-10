@@ -22,7 +22,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{menu_item, sized_menu, tracked, tracked_with, Anchors};
+use hyprlayer_ui::track::{menu_item, sized_menu, tip, tracked, tracked_with, Anchors};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -994,22 +994,26 @@ impl Render for BoardView {
             .map(|p| p.mapped_name)
             .unwrap_or_default();
         let view = self.props.view;
-        let option =
-            |id: &'static str, label: &'static str, this: BoardMode, cx: &mut Context<Self>| {
-                tracked(
-                    id,
-                    segment(id, view == this, cx)
-                        .on_click(cx.listener(move |board, _, _, cx| {
-                            board.props.view = this;
-                            let _ = board.nav.update(cx, |n, _| {
-                                n.state.board_view = this;
-                                n.save();
-                            });
-                            cx.notify();
-                        }))
-                        .child(label),
-                )
-            };
+        let option = |id: &'static str,
+                      glyph: Key,
+                      name: &'static str,
+                      this: BoardMode,
+                      cx: &mut Context<Self>| {
+            tracked(
+                id,
+                segment(id, view == this, cx)
+                    .tooltip(tip(name))
+                    .on_click(cx.listener(move |board, _, _, cx| {
+                        board.props.view = this;
+                        let _ = board.nav.update(cx, |n, _| {
+                            n.state.board_view = this;
+                            n.save();
+                        });
+                        cx.notify();
+                    }))
+                    .child(icon(glyph, Size::Sm)),
+            )
+        };
         let new_label = match frame.folder {
             true => button("board-new", "New session", Variant::Primary, cx),
             false => with_icon(
@@ -1043,9 +1047,27 @@ impl Render for BoardView {
             .children((view == BoardMode::Table).then(|| self.render_table_controls(cx)))
             .child(
                 bordered(cx)
-                    .child(option("board-view-triage", "Triage", BoardMode::Triage, cx))
-                    .child(option("board-view-board", "Board", BoardMode::Board, cx))
-                    .child(option("board-view-table", "Table", BoardMode::Table, cx)),
+                    .child(option(
+                        "board-view-triage",
+                        Key::ViewTriage,
+                        "Triage",
+                        BoardMode::Triage,
+                        cx,
+                    ))
+                    .child(option(
+                        "board-view-board",
+                        Key::ViewBoard,
+                        "Board",
+                        BoardMode::Board,
+                        cx,
+                    ))
+                    .child(option(
+                        "board-view-table",
+                        Key::ViewTable,
+                        "Table",
+                        BoardMode::Table,
+                        cx,
+                    )),
             )
             .child(tracked(
                 "board-new",

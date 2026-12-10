@@ -9,11 +9,10 @@ use hyprlayer_models::{PtyAgent, PtyAgentState, TaskProgress};
 
 use super::Live;
 use crate::features::agents::model::model_display_name;
-use crate::features::dashboard::fleet::{
-    context_window, pty_activity, registry_activity, Activity,
-};
+use crate::features::dashboard::fleet::{pty_activity, registry_activity, Activity};
 use crate::features::terminal::engine_label;
-use crate::format::harness_short_name;
+use crate::format::{harness_brand, harness_short_name, known_harness_brand};
+use hyprlayer_ui::brand::Brand;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Source<'a> {
@@ -230,6 +229,8 @@ pub(super) struct RowAgent {
     /// What the agent named its work: its first prompt's title.
     pub(super) title: Option<String>,
     pub(super) harness: String,
+    /// The vendor's mark; `None` for an engine that names no known vendor.
+    pub(super) brand: Option<Brand>,
     pub(super) model: Option<String>,
     /// `Tool target` while a turn runs.
     pub(super) activity: Option<String>,
@@ -245,6 +246,7 @@ impl RowAgent {
             Source::Pty(agent) => Self {
                 title: agent.title.clone(),
                 harness: engine_label(&agent.engine_id, settings),
+                brand: known_harness_brand(&agent.engine_id),
                 model: agent.status.model.clone(),
                 activity: (agent.activity.clone()).filter(|_| agent.turn_started_at.is_some()),
                 turn_started_at: agent.turn_started_at,
@@ -262,13 +264,15 @@ impl RowAgent {
                 Self {
                     title: session.title.clone().or_else(|| session.preview.clone()),
                     harness: harness_short_name(session.harness).to_string(),
+                    brand: Some(harness_brand(session.harness.as_str())),
                     model: model_display_name(model).or_else(|| model.map(str::to_string)),
                     activity: glance.and_then(|g| g.activity.clone()),
                     turn_started_at: glance.and_then(|g| g.turn_started_at),
                     tasks: glance.and_then(|g| g.tasks.clone()),
-                    context: glance
-                        .and_then(|g| g.context)
-                        .map(|c| ContextUse::new(c.tokens, context_window(c.window, model), None)),
+                    context: glance.and_then(|g| g.context).and_then(|c| {
+                        let window = c.window.filter(|w| *w > 0)?;
+                        Some(ContextUse::new(c.tokens, window, None))
+                    }),
                 }
             }
         }
@@ -525,13 +529,14 @@ mod tests {
     }
 
     #[test]
-    fn a_session_reads_its_glance_and_its_models_window() {
+    fn a_session_shows_context_only_against_a_reported_window() {
         let mut active = session("s1", 1.0, Some("claude-opus-4-7[1m]"));
         assert_eq!(
             RowAgent::of(Source::Session(&active), None),
             RowAgent {
                 title: None,
                 harness: "Claude".into(),
+                brand: Some(Brand::Claude),
                 model: RowAgent::of(Source::Session(&active), None).model,
                 activity: None,
                 turn_started_at: None,
@@ -558,7 +563,17 @@ mod tests {
         assert_eq!(row.activity.as_deref(), Some("Bash cargo test"));
         assert_eq!(row.tasks.map(|t| (t.done, t.total)), Some((1, 4)));
         assert_eq!(
-            row.context,
+            row.context, None,
+            "no reported window, no guess from the [1m] model id"
+        );
+        if let Some(g) = active.glance.as_mut() {
+            g.context = Some(SessionContext {
+                tokens: 259_000,
+                window: Some(1_000_000),
+            });
+        }
+        assert_eq!(
+            RowAgent::of(Source::Session(&active), None).context,
             Some(ContextUse {
                 tokens: 259_000,
                 window: 1_000_000,

@@ -23,6 +23,7 @@ pub mod input;
 pub mod kbd;
 pub mod list_frame;
 pub mod markdown;
+pub mod meter;
 pub mod note;
 pub mod picture;
 pub mod popover;

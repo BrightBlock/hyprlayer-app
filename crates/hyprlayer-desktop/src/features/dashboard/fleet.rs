@@ -70,7 +70,6 @@ pub struct Picked {
     pub session_id: String,
     pub line: String,
     pub tokens: Option<u32>,
-    pub model: Option<String>,
     pub window: Option<u32>,
     pub since: Option<f64>,
     pub queued: usize,
@@ -216,7 +215,6 @@ pub fn pick<'a>(
                 session_id: entry.id.clone(),
                 line,
                 tokens: entry.view.context_tokens.filter(|_| live),
-                model: entry.view.model.clone().filter(|_| live),
                 window: entry.view.context_window.filter(|_| live),
                 since: entry
                     .working_since
@@ -314,21 +312,10 @@ fn pty_fold(agents: &[PtyAgent]) -> HashMap<&str, (Activity, &str)> {
         })
 }
 
-const DEFAULT_WINDOW: u32 = 200_000;
-const LONG_WINDOW: u32 = 1_000_000;
-
-/// The window a harness named, else the one its model implies.
-pub fn context_window(window: Option<u32>, model: Option<&str>) -> u32 {
-    window.unwrap_or(if model.is_some_and(|m| m.contains("[1m]")) {
-        LONG_WINDOW
-    } else {
-        DEFAULT_WINDOW
-    })
-}
-
 fn meter(picked: &Picked) -> Option<Meter> {
     let tokens = picked.tokens?;
-    let window = context_window(picked.window, picked.model.as_deref());
+    // Only a window the harness reported: a guess shows a share that jumps once it reports one.
+    let window = picked.window.filter(|w| *w > 0)?;
     Some(Meter {
         tokens,
         fraction: (tokens as f32 / window as f32).min(1.0),
@@ -554,4 +541,34 @@ fn background_running(items: &[TranscriptItem]) -> bool {
         t
     });
     !tasks.open.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picked(tokens: Option<u32>, window: Option<u32>) -> Picked {
+        Picked {
+            activity: Activity::Working,
+            session_id: "s1".into(),
+            line: String::new(),
+            tokens,
+            window,
+            since: None,
+            queued: 0,
+        }
+    }
+
+    #[test]
+    fn the_meter_needs_a_window_the_harness_reported() {
+        assert_eq!(meter(&picked(Some(55_129), None)), None);
+        assert_eq!(meter(&picked(Some(55_129), Some(0))), None);
+        assert_eq!(
+            meter(&picked(Some(50_000), Some(200_000))),
+            Some(Meter {
+                tokens: 50_000,
+                fraction: 0.25
+            })
+        );
+    }
 }
