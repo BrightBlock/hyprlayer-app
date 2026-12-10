@@ -1158,21 +1158,21 @@ fn parse_review(text: &str) -> Option<Review> {
         while i >= 2 && items.len() < count as usize {
             let line = lines[i];
             if let Some(m) = REVIEW_ITEM.captures(line) {
-                let mut body = vec![m[4].to_string()];
-                body.extend(continuation.drain(..).map(str::to_string));
-                items.insert(
-                    0,
-                    ReviewItem {
-                        path: m[1].to_string(),
-                        line: m[2].parse().ok()?,
-                        body: body.join("\n"),
-                    },
-                );
+                let body = std::iter::once(&m[4])
+                    .chain(continuation.drain(..).rev())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                items.push(ReviewItem {
+                    path: m[1].to_string(),
+                    line: m[2].parse().ok()?,
+                    body,
+                });
             } else {
-                continuation.insert(0, line.strip_prefix("  ")?);
+                continuation.push(line.strip_prefix("  ")?);
             }
             i -= 1;
         }
+        items.reverse();
         if items.len() < count as usize || !continuation.is_empty() {
             return None;
         }
