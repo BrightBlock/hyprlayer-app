@@ -481,6 +481,12 @@ impl Shell {
         moved
     }
 
+    /// Advances GPUI's test clock and settles any timers or animations that wake.
+    pub fn advance_clock(&mut self, duration: Duration) {
+        self.cx.executor().advance_clock(duration);
+        self.cx.run_until_parked();
+    }
+
     /// Delivers `n` frames, as the display would, and counts the view redraws they asked for:
     /// an element animated with `with_animation` asks for one every frame.
     pub fn next_frames(&mut self, n: usize) -> usize {
