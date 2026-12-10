@@ -293,8 +293,10 @@ holds a secret, a Git credential or the signing key.
 | Windows | `windows/`: `rust:<version>-slim-trixie` with cargo-xwin (the MSVC CRT and Windows SDK baked in), LLVM, Debian's NSIS and Zig 0.16.0 | `target/windows-release/`: `Hyprlayer_<v>_x64-setup.exe`, `hyprlayer-server-x86_64-pc-windows-msvc.exe` |
 | Linux | `linux/`: `rust:<version>-slim-bookworm` with an amd64 bookworm sysroot and Zig 0.16.0 | `target/linux-release/`: the `.deb`, the `.rpm`, `hyprlayer-server-x86_64-unknown-linux-gnu`, `aur/` and `aur-server/` |
 
-`run.sh` passes the Mac's `rustc` version and `package.json`'s pnpm version as
-build args, so all three legs compile with the same toolchain. Zig, which builds
+`rust-toolchain.toml` pins Rust, so rustup fetches that toolchain on a host's first build
+and `run.sh`'s `rustc -V` reads it. `run.sh` passes that version and `package.json`'s pnpm
+version as build args, so all three legs compile with the same toolchain. Bump the toolchain
+file, and the Dockerfiles' default `RUST_VERSION`, when a new stable ships. Zig, which builds
 hyprlayer-core's libghostty-vt, is pinned twice: `mise.toml` for the Mac leg, and
 each Dockerfile by version and checksum, so bump them together. Each leg keeps
 named volumes for its cargo target dir, registry, pnpm store and `~/.cache`, so a

@@ -1,6 +1,6 @@
 # Builds the Linux deb/rpm against a bookworm amd64 sysroot, at native speed on either
 # host: arm64 cross-compiles with no Rosetta, and the binaries need only glibc 2.34.
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.1
 FROM rust:${RUST_VERSION}-slim-bookworm
 
 ARG NODE_VERSION=24.21.0
@@ -28,7 +28,8 @@ RUN arch="$(dpkg --print-architecture | sed 's/amd64/x64/')" \
  && tar -xJf "$file" -C /usr/local --strip-components=1 --no-same-owner \
  && rm "$file" \
  && npm install -g "pnpm@$PNPM_VERSION" \
- && rustup target add x86_64-unknown-linux-gnu
+ && rustup target add x86_64-unknown-linux-gnu \
+ && rustup component add clippy rustfmt
 
 # hyprlayer-core's libghostty-vt is built by Zig, pinned in the repo's mise.toml.
 RUN arch="$(uname -m)" \

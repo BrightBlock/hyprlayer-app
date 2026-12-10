@@ -1,2 +1,0 @@
-# fxc output, kept byte for byte (CRLF) so its SHA-256 matches HYPRLAYER.md.
-prebuilt/shaders_bytes.rs -text

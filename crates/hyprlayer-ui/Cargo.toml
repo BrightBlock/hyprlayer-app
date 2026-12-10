@@ -3,6 +3,8 @@ name = "hyprlayer-ui"
 description = "Hyprlayer GPUI primitives: theme tokens, type scale, row tiers, dialog, popover, icons, fonts, markdown, code, editor, diff"
 version = "0.1.0"
 edition.workspace = true
+# gpui-pre 0.3.16 calls `str::trim_prefix`, stable from 1.100.
+rust-version = "1.100"
 license.workspace = true
 repository.workspace = true
 publish = false
@@ -13,10 +15,10 @@ publish = false
 drive-bridge = []
 
 [dependencies]
-# Pinned together: gpui-component 0.11.0 is built against exactly gpui-pre 0.3.14 (ADR-0013).
-gpui = { package = "gpui-pre", version = "=0.3.14" }
+# Pinned together: gpui-component 0.13.0 is built against exactly gpui-pre 0.3.16 (ADR-0013).
+gpui = { package = "gpui-pre", version = "=0.3.16" }
 # The grammars a transcript's code fences use; json comes with `tree-sitter` itself.
-gpui-component = { version = "=0.11.0", features = [
+gpui-component = { version = "=0.13.0", features = [
     "tree-sitter-bash",
     "tree-sitter-css",
     "tree-sitter-diff",
@@ -32,15 +34,15 @@ gpui-component = { version = "=0.11.0", features = [
     "tree-sitter-yaml",
 ] }
 # gpui-component's own rich text core: its TextView takes whole heading styles and no row hover.
-gpui-base = "=0.11.0"
-gpui-kit-assets = "=0.11.0"
+gpui-base = "=0.13.0"
+gpui-kit-assets = "=0.13.0"
 ghostty-vt.workspace = true
 # Resampling `picture`'s raster sources; gpui-pre already builds it.
 image = { version = "0.25", default-features = false }
 serde_json.workspace = true
 similar = { version = "2", default-features = false }
 # `hint` redraws glyphs on the pixel grid; gpui-pre rasterizes with the same usvg.
-usvg = { version = "0.46", default-features = false }
+usvg = { version = "0.49", default-features = false }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }

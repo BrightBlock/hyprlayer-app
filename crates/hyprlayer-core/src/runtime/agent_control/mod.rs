@@ -912,7 +912,7 @@ pub(super) async fn launch_stub_claude(rt: &HyprlayerRuntime, root: &std::path::
 }
 
 /// A scratch runtime with an agent-control endpoint so claude launches hooked.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) async fn test_runtime_hooked(root: &std::path::Path) -> Arc<HyprlayerRuntime> {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();

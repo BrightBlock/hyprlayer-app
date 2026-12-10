@@ -1,7 +1,7 @@
 # Cross-builds the Windows NSIS installers at the host's native speed (arm64 or
 # amd64): cargo-xwin supplies the MSVC CRT and Windows SDK, and Debian's
 # makensis works where the macOS arm64 one crashes.
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.1
 FROM rust:${RUST_VERSION}-slim-trixie
 
 ARG LLVM_VERSION=19
@@ -37,7 +37,7 @@ RUN file="cargo-xwin-v$CARGO_XWIN_VERSION.$(uname -m)-unknown-linux-musl.tar.gz"
  && tar -xzf "$file" -C /usr/local/cargo/bin \
  && rm "$file" \
  && rustup target add x86_64-pc-windows-msvc \
- && rustup component add clippy
+ && rustup component add clippy rustfmt
 
 # Baked into the image so a release neither downloads the SDK nor silently
 # picks up a newer one. ghostty-vt's build.rs hands the same SDK to Zig.
