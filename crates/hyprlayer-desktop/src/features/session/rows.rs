@@ -928,11 +928,11 @@ impl<'a> Fold<'a> {
             // TS's `renderSingle` draws nothing for a task update; it still ends a folded run.
             ItemKind::TaskUpdate { .. } => return None,
             ItemKind::NativeContinuation { reason, native } => Body::NativeContinuation {
-                // `NativeKind` isn't exported; its wire name is.
-                lead: if serde_json::to_value(native).is_ok_and(|v| v == "goal") {
-                    "Native /goal not met:".into()
-                } else {
-                    "Stop hook continued the turn:".into()
+                lead: match native {
+                    hyprlayer_client::session::NativeKind::Goal => "Native /goal not met:".into(),
+                    hyprlayer_client::session::NativeKind::Hook => {
+                        "Stop hook continued the turn:".into()
+                    }
                 },
                 reason: reason.clone(),
             },

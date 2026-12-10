@@ -22,7 +22,7 @@ pub struct Merged {
     pub closed_turn: Option<LastTurn>,
 }
 
-fn is_commit(event: &SessionEvent) -> bool {
+pub fn is_commit(event: &SessionEvent) -> bool {
     matches!(
         event,
         SessionEvent::UserMessage { .. }
