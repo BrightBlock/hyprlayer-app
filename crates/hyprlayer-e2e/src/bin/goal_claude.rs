@@ -404,8 +404,15 @@ impl Session {
             ));
             true
         } else if self.ctl("ask-question") {
+            let custom = self.setting("questions");
+            let questions = match custom.trim() {
+                "" => {
+                    r#"[{"question":"Ship it?","header":"Ship","multiSelect":false,"options":[{"label":"Yes","description":"ship now"},{"label":"No","description":"hold"}]}]"#
+                }
+                json => json,
+            };
             emit(&format!(
-                r#"{{"type":"control_request","request_id":"q-{}","request":{{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{{"questions":[{{"question":"Ship it?","header":"Ship","multiSelect":false,"options":[{{"label":"Yes","description":"ship now"}},{{"label":"No","description":"hold"}}]}}]}}}}}}"#,
+                r#"{{"type":"control_request","request_id":"q-{}","request":{{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{{"questions":{questions}}}}}}}"#,
                 self.turn
             ));
             false

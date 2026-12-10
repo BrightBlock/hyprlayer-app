@@ -226,6 +226,11 @@ pub fn basename(path: &str) -> &str {
     }
 }
 
+/// Everything before the last `/` or `\` separator; empty for a bare name.
+pub fn dirname(path: &str) -> &str {
+    path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir)
+}
+
 /// Human-readable title derived from a thoughts doc path (`YYYY-MM-DD-foo-bar.md` -> `foo bar`).
 pub fn doc_title(path: &str) -> String {
     static DATE: LazyLock<Regex> =
@@ -340,6 +345,14 @@ mod tests {
         assert_eq!(basename(r"a/b\c.txt"), "c.txt");
         assert_eq!(basename("plain.rs"), "plain.rs");
         assert_eq!(basename("/"), "/");
+    }
+
+    #[test]
+    fn dirname_splits_unix_and_windows_separators() {
+        assert_eq!(dirname("a/b/c.rs"), "a/b");
+        assert_eq!(dirname(r"src\lib\main.rs"), r"src\lib");
+        assert_eq!(dirname(r"a/b\c.txt"), "a/b");
+        assert_eq!(dirname("plain.rs"), "");
     }
 
     #[test]

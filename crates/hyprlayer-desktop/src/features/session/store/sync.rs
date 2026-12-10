@@ -57,9 +57,7 @@ pub fn pull_once(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
         .iter()
         .rev()
         .find_map(|a| {
-            a.item
-                .author
-                .as_ref()
+            attributed(a.item.author.as_ref())
                 .filter(|au| Some(au.client_id.as_str()) != ctx.self_id)
         })
         .map(|au| au.device.clone());
@@ -410,4 +408,74 @@ pub fn polled(entry: &mut SessionEntry, reply: &SessionRev, ctx: &Ctx) -> Vec<Ef
 /// A watched session the server no longer has was deleted.
 pub fn gone(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     sync_input(entry, SyncInput::Gone, ctx)
+}
+
+#[cfg(test)]
+mod tests {
+    use hyprlayer_core::SessionEvent;
+
+    use super::super::tests::restored;
+    use super::*;
+    use crate::features::session::sync::{Arrival, SyncPhase};
+    use hyprlayer_core::models::SessionStreamItem;
+
+    fn agent() -> ClientRef {
+        ClientRef {
+            client_id: "agent:child-1".into(),
+            device: "hyprlayer".into(),
+        }
+    }
+
+    fn held_agent_turn(rev: u64) -> Arrival {
+        Arrival {
+            item: SessionStreamItem {
+                seq: Some(rev as i64),
+                created_at: None,
+                rev,
+                author: Some(agent()),
+                event: SessionEvent::UserMessage {
+                    text: "[from agent child] done".into(),
+                    stage: None,
+                    prompt_name: None,
+                    client_message_id: None,
+                    author: Some(agent()),
+                },
+            },
+            received_at: 0.0,
+        }
+    }
+
+    fn compacting_session() -> SessionEntry {
+        let mut entry = restored(Vec::new(), true);
+        entry.link = Link::Attached;
+        entry
+    }
+
+    #[test]
+    fn an_agents_revision_mid_compaction_is_never_a_load_strip() {
+        let mint = || "send".to_string();
+        let ctx = Ctx {
+            now: 0.0,
+            self_id: Some("desk"),
+            mint: &mint,
+        };
+        let mut entry = compacting_session();
+        let turns = [RevisedTurn {
+            seq: 5,
+            kind: hyprlayer_core::models::TurnKind::User,
+        }];
+        revised(&mut entry, 5, &turns, Some(&agent()), true, &ctx);
+
+        let sync = entry.sync.as_ref().expect("sync state");
+        assert!(!sync.behind());
+        assert_eq!(sync.phase, SyncPhase::InSync);
+        assert_eq!(sync.author_device, None);
+        assert_eq!(sync.working_device, None);
+    }
+
+    #[test]
+    fn a_held_agent_turn_names_no_device() {
+        let summary = held_summary(&[held_agent_turn(5)]);
+        assert_eq!(summary.device, None);
+    }
 }

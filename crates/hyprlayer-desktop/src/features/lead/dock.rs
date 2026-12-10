@@ -763,7 +763,7 @@ impl LeadDockView {
                     .map(|q| q.read(cx).request_id().to_string())
                     != Some(p.request_id.clone()) =>
             {
-                self.dock.question = Some(cx.new(|_| Question::new(model, p)));
+                self.dock.question = Some(cx.new(|cx| Question::new(model, p, cx)));
             }
             (None, _) => self.dock.question = None,
             _ => {}

@@ -146,11 +146,7 @@ pub fn scope_key(scope: SkillScope) -> &'static str {
     }
 }
 
-use crate::format::basename;
-
-fn dirname(path: &str) -> &str {
-    path.rfind(['/', '\\']).map_or("", |at| &path[..at])
-}
+use crate::format::{basename, dirname};
 
 /// `skillFolder`: the lock and remove/update key, which the frontmatter name can differ from.
 pub fn skill_folder(s: &SkillFile) -> &str {

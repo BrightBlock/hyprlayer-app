@@ -2270,6 +2270,37 @@ async fn list_turns_in_flight_excludes_the_callers_own_reservations() {
     );
 }
 
+/// An agent's turn applies live on every desktop, so its reservation is never another device's
+/// send to wait for: `in_flight` is what makes the composer's "Load" strip appear.
+#[tokio::test]
+async fn list_turns_in_flight_ignores_an_agents_reservation_for_an_identified_caller() {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    seed_session(&db, "s1");
+    let handle = SessionRuntimeHandle::new(db);
+    let agent = client_ref("agent:child-1");
+    let device = client_ref("client-b");
+
+    handle
+        .reserve_user_turn("s1", "g1".into(), None, Some(agent))
+        .await
+        .unwrap();
+    let as_desktop = handle
+        .list_turns("s1", LogCursor::Empty, 100, Some("client-a".into()))
+        .await
+        .unwrap();
+    assert_eq!(as_desktop.in_flight, 0, "an agent's send is not foreign");
+
+    handle
+        .reserve_user_turn("s1", "b1".into(), None, Some(device))
+        .await
+        .unwrap();
+    let as_desktop = handle
+        .list_turns("s1", LogCursor::Empty, 100, Some("client-a".into()))
+        .await
+        .unwrap();
+    assert_eq!(as_desktop.in_flight, 1, "another device's send still is");
+}
+
 /// 20. A nonce-less `UserMessage` right after an announced client's turn must
 /// not be attributed to that client: it must be author-less, raising the
 /// foreign floor so that same client's next send at its own older base is stale.

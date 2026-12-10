@@ -266,7 +266,7 @@ impl Composer {
                 .map(|path| Suggestion {
                     value: path.clone(),
                     label: base_name(path).to_string(),
-                    detail: path.rsplit_once('/').map_or("", |(d, _)| d).to_string(),
+                    detail: crate::format::dirname(path).to_string(),
                     badge: None,
                     sigil: "@".into(),
                 })
