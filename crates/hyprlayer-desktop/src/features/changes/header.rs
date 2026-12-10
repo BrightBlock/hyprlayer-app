@@ -540,7 +540,7 @@ impl ChangesPanel {
                 let title = match &ff {
                     Some(u) => fast_forward_label(&u.name, u.behind),
                     None => format!(
-                        "Update from {} , pulling {base_behind} new commit{} in",
+                        "Update from {}, pulling {base_behind} new commit{} in",
                         view.item.base_branch,
                         plural(base_behind as usize)
                     ),
@@ -644,7 +644,7 @@ impl ChangesPanel {
                         .line_height(Type::UiSm.leading(PROSE))
                         .text_color(t.bad)
                         .child(format!(
-                            "Merge conflicts in {n} file{} , resolve them in the Changes panel below, then commit.",
+                            "Merge conflicts in {n} file{}, resolve them in the Changes panel below, then commit.",
                             plural(n)
                         )),
                 )
@@ -673,7 +673,7 @@ impl ChangesPanel {
         let setting = self.calls.set_base.running();
         let chip_title = match (detached, branch == item.branch) {
             (true, _) => format!(
-                "{} , HEAD is detached (rebase or bisect in progress)",
+                "{}, HEAD is detached (rebase or bisect in progress)",
                 item.branch
             ),
             (false, true) => format!("{branch} → {base_short}"),
@@ -714,11 +714,11 @@ impl ChangesPanel {
             );
         let base_title = if retargeted {
             format!(
-                "The PR targets {pr_base}; this workstream targets {} , click to change",
+                "The PR targets {pr_base}; this workstream targets {}, click to change",
                 item.base_branch
             )
         } else {
-            format!("Merge target: {} , click to change", item.base_branch)
+            format!("Merge target: {}, click to change", item.base_branch)
         };
         let base_button = tracked(
             "changes-base",
