@@ -371,6 +371,7 @@ impl ChangesPanel {
         release_commits(&sessions, cx);
         let mut subscriptions = vec![
             cx.observe(&settings, |_, _, cx| cx.notify()),
+            cx.observe(&workstreams, |_, _, cx| cx.notify()),
             cx.subscribe(&services.connection, Self::on_notice),
             cx.observe(&sessions, |_, q, cx| release_commits(&q, cx)),
             cx.observe_global::<Commits>(|_, cx| cx.notify()),

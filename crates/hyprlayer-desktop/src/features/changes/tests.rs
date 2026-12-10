@@ -298,3 +298,36 @@ fn worktree_changed_refetches_only_currently_open_dirs(cx: &mut TestAppContext) 
         assert_eq!(p.dir_seen_gen.get("tests"), Some(&p.dir_gen));
     });
 }
+
+#[gpui::test]
+fn workstreams_update_notifies_changes_panel_and_emits_gate_moved(cx: &mut TestAppContext) {
+    let (panel, cx) = setup_panel(cx);
+    let fires = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let fires_obs = fires.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.observe_global::<GateMoved>(move |_| {
+            fires_obs.set(fires_obs.get() + 1);
+        })
+    });
+    cx.run_until_parked();
+    fires.set(0);
+
+    let ready = ship::Gate {
+        live_pr: false,
+        blocked: None,
+        ready: true,
+        shipping: false,
+    };
+    let workstreams = panel.update(cx, |p, _| {
+        p.test_gate = Some(Some(ready));
+        p.workstreams.clone()
+    });
+    // Notify only `workstreams` (not `panel`); observing `workstreams` must wake `ChangesPanel`.
+    workstreams.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        fires.get(),
+        1,
+        "ChangesPanel must observe workstreams so GateMoved fires when workstream metadata changes"
+    );
+}
