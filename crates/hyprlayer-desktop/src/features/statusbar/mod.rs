@@ -297,11 +297,15 @@ impl Navigation {
                     .child("Update server"),
             )
         });
+        // Rendered flat into the status bar so only `status:model` shrinks while `effort` stays
+        // `flex_none` and cannot spill onto `scripts-button`.
         let controls = {
             let props = self.session_controls_props(cx);
-            self.session_controls.update(cx, |c, cx| c.sync(props, cx));
-            self.has_session_controls(cx)
-                .then(|| self.session_controls.clone())
+            let entity = self.session_controls.clone();
+            entity.update(cx, |c, cx| {
+                c.sync_props(props);
+                c.render_items(self, cx)
+            })
         };
         let popover = self
             .status_open
@@ -330,7 +334,7 @@ impl Navigation {
                         .and_then(|t| crate::features::tour::Tour::resume_button(&t, cx)),
                 )
                 .child(div().flex_1())
-                .children(controls)
+                .children(controls.into_iter().flatten())
                 // The Scripts toggle trails the session controls by 4px.
                 .children(
                     self.scripts_button(cx)

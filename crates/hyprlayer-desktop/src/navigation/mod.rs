@@ -594,6 +594,7 @@ impl Navigation {
             cx.observe(&quick_settings, |this, _, cx| this.follow_popovers(cx)),
             cx.observe(&account, |this, _, cx| this.follow_popovers(cx)),
             cx.observe(&open_in, |this, _, cx| this.follow_popovers(cx)),
+            cx.observe(&session_controls, |_, _, cx| cx.notify()),
             Self::watch_prompt_chords(cx),
             cx.observe(&scripts, |this, scripts, cx| {
                 this.state.scripts = scripts.read(cx).dock.clone();

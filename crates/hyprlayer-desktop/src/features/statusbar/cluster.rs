@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, Anchor, AnyElement, App, Context, Div, Entity, EntityId, FocusHandle,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
-    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Subscription, WeakEntity, Window,
 };
 use gpui_component::popover::Popover;
@@ -610,7 +610,7 @@ impl SessionControls {
         self.renders
     }
 
-    pub(crate) fn sync(&mut self, props: SessionControlsProps, cx: &mut Context<Self>) {
+    pub(super) fn sync_props(&mut self, props: SessionControlsProps) {
         if self.props != props {
             let switched = self.props.route != props.route
                 || self.props.active_view != props.active_view
@@ -620,7 +620,6 @@ impl SessionControls {
                 self.controls.close();
             }
             self.props = props;
-            cx.notify();
         }
     }
 
@@ -775,6 +774,7 @@ impl SessionControls {
         }
     }
 
+    #[cfg(test)]
     fn target(&self, cx: &App) -> Option<(Target, String)> {
         let nav = self.nav.upgrade()?;
         Self::target_in(nav.read(cx), cx)
@@ -868,9 +868,14 @@ impl SessionControls {
         dump
     }
 
-    /// The cluster's items, arranged in a shrinking row so only the model's label truncates.
-    fn render_items(&mut self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
-        let Some((target, owner)) = self.target(cx) else {
+    /// The cluster's items, rendered flat in the status bar so only the model's label truncates.
+    pub(super) fn render_items(
+        &mut self,
+        nav: &Navigation,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<AnyElement>> {
+        self.renders += 1;
+        let Some((target, owner)) = Self::target_in(nav, cx) else {
             self.controls.owner = None;
             return None;
         };
@@ -890,21 +895,15 @@ impl SessionControls {
                 if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
                     self.wire_launch(tab, &composer, cx);
                 }
-                self.nav
-                    .upgrade()
-                    .and_then(|n| Self::goal_chip_in(n.read(cx), tab, cx))
+                Self::goal_chip_in(nav, tab, cx)
             }
             Target::Pty => {
-                let reporting = self
-                    .nav
-                    .upgrade()
-                    .and_then(|n| pty::focused(n.read(cx), cx))
-                    .and_then(|f| f.reporting());
+                let reporting = pty::focused(nav, cx).and_then(|f| f.reporting());
                 self.want_pty_catalog(reporting, cx);
                 None
             }
         };
-        let c = self.controls_for(&target, cx)?;
+        let c = self.controls_for_in(&target, nav, cx)?;
         // `useMenuOpen`: a menu whose button is disabled closes for good.
         let enabled = |m: Menu| match m {
             Menu::Context => true,
@@ -1499,19 +1498,6 @@ impl SessionControls {
     }
 }
 
-impl Render for SessionControls {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.renders += 1;
-        let items = self.render_items(cx).unwrap_or_default();
-        div()
-            .flex()
-            .items_center()
-            .gap(zpx(12.))
-            .flex_shrink_1()
-            .children(items)
-    }
-}
-
 impl Navigation {
     pub(crate) fn session_controls_props(&self, cx: &App) -> SessionControlsProps {
         SessionControlsProps {
@@ -1526,10 +1512,6 @@ impl Navigation {
             tab_activity_rev: self.tab_activity_rev,
             tabs_rev: self.tabs_rev,
         }
-    }
-
-    pub(crate) fn has_session_controls(&self, cx: &App) -> bool {
-        SessionControls::target_in(self, cx).is_some()
     }
 
     pub fn pty_controls(&self, f: &pty::Focused, cx: &App) -> Controls {
