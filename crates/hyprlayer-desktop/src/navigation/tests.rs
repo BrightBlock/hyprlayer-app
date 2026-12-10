@@ -982,6 +982,85 @@ fn closing_working_tab_clears_sidebar_dot(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn drop_view_and_tabs_rev_invalidate_sidebar(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let ws_a1 = sample_workstream(proj_a, "ws-a1", "Alpha", Stage::Implement, None, None);
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_a1],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+    draw(vcx);
+
+    let sidebar = h.nav.read_with(vcx, |n, _| n.sidebar.clone());
+
+    // 1. `select_agent_tab` while off the workstream route bumps only `tabs_rev` (neither route
+    //    nor `tab_activity_rev` changes), pinning `SidebarProps.tabs_rev` as the cache key.
+    let (tabs_before, act_before) = h.nav.read_with(vcx, |n, _| (n.tabs_rev, n.tab_activity_rev));
+    let renders_before = sidebar.read_with(vcx, |s, _| s.renders());
+    h.nav.update(vcx, |n, cx| {
+        n.select_agent_tab("ws-a1", "sess-other", "Other", cx);
+    });
+    draw(vcx);
+    let (tabs_after_select, act_after_select) =
+        h.nav.read_with(vcx, |n, _| (n.tabs_rev, n.tab_activity_rev));
+    assert_eq!(tabs_after_select, tabs_before + 1);
+    assert_eq!(act_after_select, act_before);
+    assert!(
+        sidebar.read_with(vcx, |s, _| s.renders()) > renders_before,
+        "tabs_rev change alone must invalidate cached Sidebar via SidebarProps.tabs_rev"
+    );
+
+    // 2. `drop_view` bumps both `tabs_rev` and `tab_activity_rev` directly (not only via
+    //    `with_tabs`), and invalidates cached `Sidebar`.
+    let spec = TabSpec {
+        kind: SESSION.into(),
+        key: None,
+        title: "New".into(),
+        ..Default::default()
+    };
+    let tab_id = h
+        .nav
+        .update(vcx, |n, cx| n.open_tab("ws-a1", spec.clone(), cx))
+        .expect("opened unstarted session tab");
+    draw(vcx);
+    let tab = h.nav.read_with(vcx, |n, _| {
+        n.state
+            .tabs
+            .get("ws-a1")
+            .and_then(|t| t.tabs.iter().find(|t| t.id == tab_id))
+            .cloned()
+            .expect("tab present")
+    });
+    let (tabs_before_drop, act_before_drop) =
+        h.nav.read_with(vcx, |n, _| (n.tabs_rev, n.tab_activity_rev));
+    let renders_before_drop = sidebar.read_with(vcx, |s, _| s.renders());
+    let (tabs_after_drop, act_after_drop) = h.nav.update(vcx, |n, cx| {
+        n.drop_view("ws-a1", tab, cx);
+        let revs = (n.tabs_rev, n.tab_activity_rev);
+        cx.notify();
+        revs
+    });
+    assert_eq!(
+        tabs_after_drop,
+        tabs_before_drop + 1,
+        "drop_view must bump tabs_rev outside with_tabs"
+    );
+    assert_eq!(
+        act_after_drop,
+        act_before_drop + 1,
+        "drop_view must bump tab_activity_rev outside with_tabs"
+    );
+    draw(vcx);
+    assert!(
+        sidebar.read_with(vcx, |s, _| s.renders()) > renders_before_drop,
+        "drop_view must invalidate cached Sidebar"
+    );
+}
+
+#[gpui::test]
 fn library_page_and_sync_run_on_route_change_not_render(cx: &mut gpui::TestAppContext) {
     let proj_a = "/tmp/proj-a";
     let (h, vcx) = setup_shell(
