@@ -152,20 +152,7 @@ fn harness_label(harness: Harness) -> &'static str {
 }
 
 /// `formatCompactAge`.
-fn compact_age(epoch_ms: f64) -> String {
-    let minutes = ((crate::format::now_ms() - epoch_ms) / 60_000.0)
-        .max(0.0)
-        .floor() as u64;
-    let (hours, days) = (minutes / 60, minutes / 1440);
-    match () {
-        _ if minutes < 60 => format!("{minutes}m"),
-        _ if hours < 24 => format!("{hours}h"),
-        _ if days < 7 => format!("{days}d"),
-        _ if days / 7 < 5 => format!("{}w", days / 7),
-        _ if days < 365 => format!("{}mo", days / 30),
-        _ => format!("{}y", days / 365),
-    }
-}
+use crate::format::compact_age;
 
 type Sessions = Entity<Query<String, Vec<Session>>>;
 type Ptys = Entity<Query<(), Vec<PtyAgent>>>;

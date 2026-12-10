@@ -555,39 +555,7 @@ fn start_target(views: &[WorkstreamView], projects: &[ProjectView]) -> Option<St
         .or_else(|| projects.first().map(|p| p.path.clone()))
 }
 
-fn age_token(minutes: u64) -> String {
-    let hours = minutes / 60;
-    let days = hours / 24;
-    let weeks = days / 7;
-    if minutes < 60 {
-        format!("{minutes}m")
-    } else if hours < 24 {
-        format!("{hours}h")
-    } else if days < 7 {
-        format!("{days}d")
-    } else if weeks < 5 {
-        format!("{weeks}w")
-    } else if days < 365 {
-        format!("{}mo", days / 30)
-    } else {
-        format!("{}y", days / 365)
-    }
-}
-
-/// `formatCompactAge`.
-pub fn compact_age(at: f64, now: f64) -> String {
-    age_token(((now - at) / 60_000.0).floor().max(0.0) as u64)
-}
-
-/// `formatRelativeTime`.
-pub fn relative_time(at: f64, now: f64) -> String {
-    let seconds = ((now - at) / 1000.0).floor().max(0.0) as u64;
-    match seconds {
-        0..10 => "just now".into(),
-        10..60 => format!("{seconds}s ago"),
-        _ => format!("{} ago", age_token(seconds / 60)),
-    }
-}
+pub use crate::format::{compact_age_at as compact_age, relative_time_at as relative_time};
 
 /// `formatElapsed`.
 pub fn format_elapsed(ms: f64) -> String {

@@ -233,20 +233,7 @@ fn ease_in(t: f32) -> f32 {
 }
 
 /// `formatCompactAge`.
-fn compact_age(epoch_ms: f64) -> String {
-    let minutes = ((crate::format::now_ms() - epoch_ms) / 60_000.0)
-        .max(0.0)
-        .floor() as u64;
-    let (hours, days) = (minutes / 60, minutes / 1440);
-    match () {
-        _ if minutes < 60 => format!("{minutes}m"),
-        _ if hours < 24 => format!("{hours}h"),
-        _ if days < 7 => format!("{days}d"),
-        _ if days / 7 < 5 => format!("{}w", days / 7),
-        _ if days < 365 => format!("{}mo", days / 30),
-        _ => format!("{}y", days / 365),
-    }
-}
+use crate::format::compact_age;
 
 /// `latestReply`: the newest top-level assistant text, on one line.
 fn latest_reply(model: &SessionModel) -> Option<String> {
