@@ -3,7 +3,9 @@
 //! `assets/icons`.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -214,19 +216,29 @@ pub fn svg_data(key: Key, size: Size) -> &'static [u8] {
 
 fn svg_data_with_stroke(key: Key, width: &'static str) -> &'static [u8] {
     type Glyphs = HashMap<(Key, &'static str), &'static [u8]>;
-    static CACHE: LazyLock<Mutex<Glyphs>> = LazyLock::new(Default::default);
-    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    cache.entry((key, width)).or_insert_with(|| {
-        let raw = match key.source() {
-            Source::Name(name) => gpui_kit_assets::Assets
-                .load(&name.path())
-                .ok()
-                .flatten()
-                .unwrap_or(Cow::Borrowed(&[])),
-            Source::Data(data) => Cow::Borrowed(data),
-        };
-        Box::leak(rewrite_stroke(raw, width).into_owned().into_boxed_slice())
-    })
+    thread_local! {
+        static LOCAL: RefCell<Glyphs> = RefCell::new(HashMap::new());
+    }
+    if let Some(bytes) = LOCAL.with(|c| c.borrow().get(&(key, width)).copied()) {
+        return bytes;
+    }
+    static SHARED: LazyLock<Mutex<Glyphs>> = LazyLock::new(Default::default);
+    let bytes = {
+        let mut cache = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        *cache.entry((key, width)).or_insert_with(|| {
+            let raw = match key.source() {
+                Source::Name(name) => gpui_kit_assets::Assets
+                    .load(&name.path())
+                    .ok()
+                    .flatten()
+                    .unwrap_or(Cow::Borrowed(&[])),
+                Source::Data(data) => Cow::Borrowed(data),
+            };
+            Box::leak(rewrite_stroke(raw, width).into_owned().into_boxed_slice())
+        })
+    };
+    LOCAL.with(|c| c.borrow_mut().insert((key, width), bytes));
+    bytes
 }
 
 /// Lucide glyphs the embedded subset lacks.
@@ -466,11 +478,26 @@ pub fn icon(key: Key, size: Size) -> Glyph {
     Glyph::new(svg_data(key, size), size)
 }
 
+#[derive(Clone)]
+enum GlyphData {
+    Static(&'static [u8]),
+    Owned(Rc<[u8]>),
+}
+
+impl GlyphData {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Static(s) => s,
+            Self::Owned(b) => b,
+        }
+    }
+}
+
 /// A still, square, one-colour glyph, redrawn on the pixel grid of the window that paints it
 /// (`hint`). Its box is a whole number of device pixels, so the raster is never resampled.
 #[derive(IntoElement)]
 pub struct Glyph {
-    data: &'static [u8],
+    data: GlyphData,
     style: StyleRefinement,
     transformation: Option<Transformation>,
     hinted: bool,
@@ -479,7 +506,7 @@ pub struct Glyph {
 impl Glyph {
     pub(crate) fn new(data: &'static [u8], size: Size) -> Self {
         let glyph = Self {
-            data,
+            data: GlyphData::Static(data),
             style: StyleRefinement::default(),
             transformation: None,
             hinted: true,
@@ -519,8 +546,10 @@ impl Glyph {
     /// control gives it in `window`, keeping this glyph's stroke.
     pub fn for_control(mut self, drawn: Size, window: &Window) -> Icon {
         if self.hinted {
-            let side = device_pixels(drawn.px().to_pixels(window.rem_size()), window);
-            self.data = hinted(self.data, side as u32);
+            if let GlyphData::Static(raw) = self.data {
+                let side = device_pixels(drawn.px().to_pixels(window.rem_size()), window);
+                self.data = hinted(raw, side as u32);
+            }
         }
         self.into()
     }
@@ -545,11 +574,13 @@ impl RenderOnce for Glyph {
         let element = element
             .flex_shrink_0()
             .text_color(color.unwrap_or_else(|| window.text_style().color));
-        let element = match device {
-            Some(device) => element
-                .size(px(device / scale))
-                .data(hinted(self.data, device as u32)),
-            None => element.data(self.data),
+        let element = match (device, &self.data) {
+            (Some(device), GlyphData::Static(raw)) => {
+                let bytes = hinted(raw, device as u32);
+                element.size(px(device / scale)).data(bytes.as_slice())
+            }
+            (Some(device), data) => element.size(px(device / scale)).data(data.as_slice()),
+            (None, data) => element.data(data.as_slice()),
         };
         match self.transformation {
             Some(transformation) => element.with_transformation(transformation),
@@ -563,7 +594,7 @@ impl RenderOnce for Glyph {
 impl From<Glyph> for Icon {
     fn from(glyph: Glyph) -> Self {
         let color = glyph.style.text.color;
-        let mut icon = Icon::default().data(glyph.data);
+        let mut icon = Icon::default().data(glyph.data.as_slice());
         *icon.style() = glyph.style;
         if let Some(transformation) = glyph.transformation {
             icon = icon.transform(transformation);
@@ -575,15 +606,38 @@ impl From<Glyph> for Icon {
     }
 }
 
-/// `data` hinted for a `side` device-pixel box. Memoised by the glyph's address, since every
-/// caller passes bytes that live for the program, and bounded by glyphs × the sizes drawn.
-fn hinted(data: &'static [u8], side: u32) -> &'static [u8] {
-    type Hinted = HashMap<(usize, u32), &'static [u8]>;
-    static CACHE: LazyLock<Mutex<Hinted>> = LazyLock::new(Default::default);
-    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    cache
-        .entry((data.as_ptr() as usize, side))
-        .or_insert_with(|| hint(data, side).map_or(data, |svg| Box::leak(svg.into_boxed_slice())))
+const MAX_HINTED: usize = 1024;
+
+#[derive(Default)]
+struct HintedCache {
+    map: HashMap<(usize, u32), GlyphData>,
+    order: VecDeque<(usize, u32)>,
+}
+
+/// `data` hinted for a `side` device-pixel box. Bounded thread-local cache keyed by the static
+/// slice address so repeated frames neither lock a global mutex nor leak memory across zoom levels.
+fn hinted(data: &'static [u8], side: u32) -> GlyphData {
+    thread_local! {
+        static CACHE: RefCell<HintedCache> = RefCell::new(HintedCache::default());
+    }
+    let key = (data.as_ptr() as usize, side);
+    CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        if let Some(found) = cache.map.get(&key) {
+            return found.clone();
+        }
+        let built = hint(data, side).map_or(GlyphData::Static(data), |svg| {
+            GlyphData::Owned(Rc::from(svg.into_boxed_slice()))
+        });
+        if cache.map.len() >= MAX_HINTED {
+            if let Some(old) = cache.order.pop_front() {
+                cache.map.remove(&old);
+            }
+        }
+        cache.order.push_back(key);
+        cache.map.insert(key, built.clone());
+        built
+    })
 }
 
 /// `<Spinner>`: the loading glyph turning once a second (`animate-spin`). The window turns it, so
