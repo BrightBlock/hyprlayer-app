@@ -152,6 +152,7 @@ pub struct Tour {
     release: Release,
     notes: ReleaseNotesStore,
     nav: Entity<Navigation>,
+    lead_dock: Entity<crate::features::lead::dock::LeadDockView>,
     connection: Entity<Connection>,
     bootstrap: Entity<Query<(), BootstrapResult>>,
     run: Option<Run>,
@@ -192,11 +193,13 @@ impl Tour {
             }),
             cx.subscribe(&nav, |this, _, event: &NavEvent, cx| this.on_nav(event, cx)),
         ];
+        let lead_dock = nav.read(cx).lead_dock.clone();
         let mut this = Self {
             store: TourStore::load(config_dir, &release.version, io),
             release,
             notes: ReleaseNotesStore::load(config_dir, io),
             nav,
+            lead_dock,
             connection,
             bootstrap,
             run: None,
@@ -217,7 +220,7 @@ impl Tour {
         match (self.active_step(), self.nav_observe.is_some()) {
             (true, false) => {
                 let nav = self.nav.clone();
-                let lead_dock = nav.read(cx).lead_dock.clone();
+                let lead_dock = self.lead_dock.clone();
                 self.nav_observe = Some(cx.observe(&nav, |_, _, cx| cx.notify()));
                 self.lead_observe = Some(cx.observe(&lead_dock, |_, _, cx| cx.notify()));
             }
