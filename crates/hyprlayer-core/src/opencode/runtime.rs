@@ -57,6 +57,8 @@ pub struct OpenCodeServerConfig {
     /// The attaching client's env overlay, baked in at spawn. First attach wins:
     /// this server is cached for the profile's lifetime (ADR-0009).
     pub overlay: Vec<(String, String)>,
+    /// The `OPENCODE_FLAGS` the user's environment already carries; the todo flag is added to it.
+    pub flags: Option<String>,
 }
 
 #[derive(Default)]
@@ -230,6 +232,40 @@ fn orphan_program(bin: &Path, args: &[String]) -> String {
     format!("{name} {}", args.join(" "))
 }
 
+fn serve_env(
+    cmd: &mut Command,
+    path: &OsString,
+    data_dir: &Path,
+    overlay: Vec<(String, String)>,
+    flags: Option<&str>,
+    password: &str,
+) {
+    cmd.env("PATH", path)
+        .env("XDG_DATA_HOME", data_dir)
+        .envs(overlay)
+        // OpenCode prefers `OPENCODE_PASSWORD`; one inherited from the user's shell would
+        // replace the password this server is reached with.
+        .env_remove("OPENCODE_PASSWORD")
+        .env("OPENCODE_SERVER_PASSWORD", password)
+        .env("OPENCODE_FLAGS", flags_with_todo(flags));
+}
+
+/// OpenCode's `todowrite` tool is off unless `OPENCODE_FLAGS` (comma-separated, `-name`
+/// disables) lists `todo`; the board's Tasks cell needs it. An explicit `todo` or `-todo`
+/// from the user is kept as written.
+pub(crate) fn flags_with_todo(existing: Option<&str>) -> String {
+    let existing = existing.map(str::trim).unwrap_or_default();
+    let names = || existing.split(',').map(str::trim);
+    match (
+        names().any(|n| n == "todo" || n == "-todo"),
+        existing.is_empty(),
+    ) {
+        (true, _) => existing.to_string(),
+        (false, true) => "todo".to_string(),
+        (false, false) => format!("{},todo", existing.trim_end_matches(',')),
+    }
+}
+
 fn generate_password() -> String {
     format!(
         "{}{}",
@@ -249,6 +285,7 @@ impl OpenCodeServer {
             sign_ins,
             pid_file,
             overlay,
+            flags,
         } = config;
         let port = free_port()?;
         let base_url = format!("http://127.0.0.1:{port}");
@@ -265,15 +302,16 @@ impl OpenCodeServer {
 
         let mut cmd = Command::new(&bin);
         crate::process::appimage::scrub_tokio(&mut cmd);
+        serve_env(
+            &mut cmd,
+            &path,
+            &data_dir,
+            overlay,
+            flags.as_deref(),
+            &password,
+        );
         cmd.args(&serve_args)
             .current_dir(&home)
-            .env("PATH", &path)
-            .env("XDG_DATA_HOME", &data_dir)
-            .envs(overlay)
-            // OpenCode prefers `OPENCODE_PASSWORD`; one inherited from the user's shell would
-            // replace the password this server is reached with.
-            .env_remove("OPENCODE_PASSWORD")
-            .env("OPENCODE_SERVER_PASSWORD", &password)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -1077,6 +1115,49 @@ fn parse_provider_model_names(models: &Value) -> HashMap<String, Vec<(String, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spawned_flags(existing: Option<&str>) -> Option<String> {
+        let mut cmd = Command::new("opencode");
+        serve_env(
+            &mut cmd,
+            &OsString::from("/bin"),
+            Path::new("/data"),
+            Vec::new(),
+            existing,
+            "pw",
+        );
+        cmd.as_std()
+            .get_envs()
+            .find(|(key, _)| *key == "OPENCODE_FLAGS")
+            .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn the_spawned_server_gets_the_todo_flag_set_fresh() {
+        assert_eq!(spawned_flags(None).as_deref(), Some("todo"));
+        assert_eq!(spawned_flags(Some("  ")).as_deref(), Some("todo"));
+    }
+
+    #[test]
+    fn the_spawned_server_merges_todo_into_the_users_flags() {
+        assert_eq!(
+            spawned_flags(Some("machines, sqlite_fts")).as_deref(),
+            Some("machines, sqlite_fts,todo")
+        );
+        assert_eq!(
+            spawned_flags(Some("machines,")).as_deref(),
+            Some("machines,todo")
+        );
+    }
+
+    #[test]
+    fn an_explicit_todo_choice_is_kept() {
+        assert_eq!(
+            spawned_flags(Some("machines,todo")).as_deref(),
+            Some("machines,todo")
+        );
+        assert_eq!(spawned_flags(Some("-todo")).as_deref(), Some("-todo"));
+    }
 
     #[test]
     fn the_model_list_indexes_context_and_names_by_provider() {
