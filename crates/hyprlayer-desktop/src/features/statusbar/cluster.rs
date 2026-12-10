@@ -1261,7 +1261,7 @@ impl SessionControls {
                 Menu::Permission,
                 "status:permission",
                 trigger,
-                panel.as_ref().map(|p| &p.focus),
+                self.controls.focus.as_ref(),
                 cx,
             )
             .min_w(zpx(176.));
@@ -1310,7 +1310,7 @@ impl SessionControls {
                 Menu::Model,
                 "status:model",
                 trigger,
-                panel.as_ref().map(|p| &p.focus),
+                self.controls.focus.as_ref(),
                 cx,
             )
             .trigger_style(shrinks())
@@ -1367,7 +1367,7 @@ impl SessionControls {
                 Menu::Effort,
                 "status:effort",
                 trigger,
-                panel.as_ref().map(|p| &p.focus),
+                self.controls.focus.as_ref(),
                 cx,
             )
             .min_w(zpx(160.));
