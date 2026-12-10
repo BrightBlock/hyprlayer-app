@@ -1,10 +1,7 @@
 //! The `components/ui.tsx` pieces only the prompt screens draw: `Kbd`, `ChordPill` and the code
 //! chips.
 
-use gpui::{
-    div, App, Div, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
-    Styled as _,
-};
+use gpui::{div, App, Div, Hsla, ParentElement as _, SharedString, Stateful, Styled as _};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -77,9 +74,7 @@ pub fn code_chip(text: impl Into<SharedString>, tint: Hsla) -> Div {
 
 /// The list header's 24px icon buttons.
 pub fn icon_button(id: &'static str, glyph: Key, cx: &App) -> Stateful<Div> {
-    let t = tokens(cx);
     hyprlayer_ui::button::small_icon_button(id, false, cx)
         .rounded(zpx(4.0))
-        .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
         .child(icon(glyph, Size::Sm))
 }
