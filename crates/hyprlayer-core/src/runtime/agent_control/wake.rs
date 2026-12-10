@@ -11,7 +11,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, oneshot, OwnedMutexGuard};
 use tokio::time::{Instant, MissedTickBehavior};
 
-use super::notices::NoticeGuard;
+use super::notices::{self, NoticeGuard, RelayedAsk};
 use super::pty_agents::asking;
 use super::spawn::{
     holds_mode, observe_pty, paste, paste_refusal, quiet_spell, session_label, Observed, PROMPT_ACK,
@@ -1240,15 +1240,17 @@ impl Waiter {
                         author: Some(author()),
                         sender: None,
                     };
-                    if let Err(e) = rt
+                    let relayed = self.relaying(&rt);
+                    let sent = rt
                         .sessions()
                         .send(session_id, text, &[], None, None, ctx)
-                        .await
-                    {
+                        .await;
+                    if let Err(e) = &sent {
                         if !self.is_stale().await {
-                            keep_notice(&rt, session_id, text, &e).await;
+                            keep_notice(&rt, session_id, text, e).await;
                         }
                     }
+                    self.relayed(&rt, relayed, sent.is_ok()).await;
                     return true;
                 }
                 let Ok(Some(session)) = rt.sessions().get(session_id).await else {
@@ -1300,13 +1302,14 @@ impl Waiter {
                 }
                 if self.notice {
                     rt.pty_agents.owe_prompt(terminal_id, PROMPT_ACK);
-                    if let Err(e) =
-                        paste(&rt.pty_agents, terminal_id, &snapshot.session, text).await
-                    {
+                    let relayed = self.relaying(&rt);
+                    let sent = paste(&rt.pty_agents, terminal_id, &snapshot.session, text).await;
+                    if let Err(e) = &sent {
                         tracing::warn!(
                             "a child's notice was not delivered to terminal {terminal_id}: {e}"
                         );
                     }
+                    self.relayed(&rt, relayed, sent.is_ok()).await;
                     return true;
                 }
                 if !rt.wakes.take(terminal_id, id) {
@@ -1334,6 +1337,27 @@ impl Waiter {
             }
         }
         true
+    }
+
+    /// Records the ask this notice relays before it is sent, so an answer racing the send is seen.
+    fn relaying(&self, rt: &HyprlayerRuntime) -> Option<RelayedAsk> {
+        let ask = self.notice_guard.as_ref()?.relayed_ask(rt)?;
+        rt.child_notices
+            .relay(ask.clone(), self.caller.clone(), self.project.clone());
+        Some(ask)
+    }
+
+    async fn relayed(&self, rt: &HyprlayerRuntime, relayed: Option<RelayedAsk>, sent: bool) {
+        match (relayed, sent) {
+            (Some(ask), true) => notices::settle_relays(rt, ask.child()).await,
+            (Some(ask), false) => {
+                rt.child_notices.take_relay(&ask);
+            }
+            (None, _) => {}
+        }
+        if let (true, Some(NoticeGuard::AskSettled { ask })) = (sent, &self.notice_guard) {
+            rt.child_notices.read_settle(ask);
+        }
     }
 
     /// A spawner session that went idle-exited is resumed to take its child's notice; a gone terminal can't be.

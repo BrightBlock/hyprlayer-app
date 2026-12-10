@@ -481,6 +481,12 @@ impl ClaudeDriver {
             .unwrap_or_default()
     }
 
+    pub fn question_source(&self, request_id: &str) -> Option<String> {
+        let pending = lock(&self.pending_permissions);
+        let ask = pending.get(request_id).filter(|ask| ask.question)?;
+        question_source(&ask.input)
+    }
+
     pub fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
         let pending = self
             .pending_permissions
@@ -1129,16 +1135,17 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
 }
 
 // Models send `metadata` as an object or as a JSON string of one.
-fn question_subject(input: &Value) -> Option<QuestionSubject> {
-    let decoded: Value;
+fn question_source(input: &Value) -> Option<String> {
     let metadata = match input.get("metadata")? {
-        Value::String(raw) => {
-            decoded = serde_json::from_str(raw).ok()?;
-            &decoded
-        }
-        other => other,
+        Value::String(raw) => serde_json::from_str(raw).ok()?,
+        other => other.clone(),
     };
-    let (kind, id) = metadata.get("source")?.as_str()?.split_once(':')?;
+    metadata.get("source")?.as_str().map(str::to_string)
+}
+
+fn question_subject(input: &Value) -> Option<QuestionSubject> {
+    let source = question_source(input)?;
+    let (kind, id) = source.split_once(':')?;
     let workstream_id = id.trim();
     (kind.trim() == "workstream" && !workstream_id.is_empty()).then(|| QuestionSubject {
         workstream_id: workstream_id.to_string(),

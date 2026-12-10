@@ -1092,6 +1092,7 @@ impl AgentControlService<'_> {
         self.require_full(identity).await?;
         let target = self.pty_target(identity, terminal_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
+        self.forget_relays(terminal_id);
         interrupt_turn(&self.runtime.pty_agents, terminal_id, &target.session).await
     }
 

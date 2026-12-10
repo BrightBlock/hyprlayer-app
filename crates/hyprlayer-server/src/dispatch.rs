@@ -1785,6 +1785,9 @@ impl Dispatch for Server {
     }
 
     async fn interrupt_session(&self, session_id: String) -> Result<(), WireError> {
+        if self.agent_token().is_some() {
+            self.runtime.agent_control().forget_relays(&session_id);
+        }
         self.runtime.sessions().interrupt(&session_id).await.wire()
     }
 

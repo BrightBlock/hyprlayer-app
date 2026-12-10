@@ -11,6 +11,7 @@ use hyprlayer_models::{
 use tokio::time::Instant;
 
 use super::antigravity;
+use super::notices::RelayedAsk;
 use super::pty_agents::{asking, PtySnapshot, ANTIGRAVITY_ENGINE};
 use super::pty_controls::{choose_with, numbered_prompt, NumberedPrompt};
 use super::spawn::author;
@@ -76,6 +77,12 @@ fn choice(engine_id: &str, label: &str) -> Choice {
             l if l.starts_with("No") => Choice::Deny,
             _ => Choice::Standing,
         },
+    }
+}
+
+fn screen_gone() -> CoreError {
+    CoreError::PromptAnswered {
+        detail: "the prompt you read is no longer showing: it was answered or withdrawn".into(),
     }
 }
 
@@ -290,12 +297,6 @@ impl AgentControlService<'_> {
         let gone = || CoreError::PromptAnswered {
             detail: format!("{request_id} was already answered or withdrawn"),
         };
-        let driver = self
-            .runtime
-            .sessions()
-            .live_driver(session_id)
-            .await
-            .ok_or_else(gone)?;
         let label = self.caller_label(identity).await;
         let by = author(identity, label.clone());
         let wanted = if reply.answers_question() {
@@ -303,17 +304,30 @@ impl AgentControlService<'_> {
         } else {
             "a question: answer it with answer_question"
         };
-        match driver.reply_as(request_id, reply, by)? {
-            AskTaken::Answered => {
-                tracing::info!(
-                    "session {session_id}: {request_id} answered by {label} ({})",
-                    identity.caller.id()
-                );
-                Ok(())
+        let ask = RelayedAsk::Session {
+            session_id: session_id.to_string(),
+            request_id: request_id.to_string(),
+        };
+        self.answering(ask, async {
+            let driver = self
+                .runtime
+                .sessions()
+                .live_driver(session_id)
+                .await
+                .ok_or_else(gone)?;
+            match driver.reply_as(request_id, reply, by)? {
+                AskTaken::Answered => {
+                    tracing::info!(
+                        "session {session_id}: {request_id} answered by {label} ({})",
+                        identity.caller.id()
+                    );
+                    Ok(())
+                }
+                AskTaken::NotPending => Err(gone()),
+                AskTaken::OtherKind => Err(not_found(format!("{request_id} is {wanted}"))),
             }
-            AskTaken::NotPending => Err(gone()),
-            AskTaken::OtherKind => Err(not_found(format!("{request_id} is {wanted}"))),
-        }
+        })
+        .await
     }
 
     async fn answer_screen(
@@ -327,19 +341,38 @@ impl AgentControlService<'_> {
         let target = self.pty_target(identity, terminal_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
         let screen = readable(&target)?;
-        let agents = &self.runtime.pty_agents;
         let _input = target.input.lock().await;
-        let gone = || CoreError::PromptAnswered {
-            detail: "the prompt you read is no longer showing: it was answered or withdrawn".into(),
+        let now = self
+            .runtime
+            .pty_agents
+            .snapshot(terminal_id)
+            .ok_or_else(screen_gone)?;
+        let ask = RelayedAsk::Pty {
+            terminal_id: terminal_id.to_string(),
+            ask: now.ask,
         };
-        let now = agents.snapshot(terminal_id).ok_or_else(gone)?;
+        let choose = self.choose_on_screen(identity, &screen, now, prompt_id, option);
+        self.answering(ask, choose).await
+    }
+
+    /// Picks `option` on the prompt `now` shows, never above the caller's own mode.
+    async fn choose_on_screen(
+        &self,
+        identity: &AgentIdentity,
+        screen: &std::sync::Arc<Screen>,
+        now: PtySnapshot,
+        prompt_id: &str,
+        option: u32,
+    ) -> Result<()> {
+        let terminal_id = now.agent.terminal_id.as_str();
+        let agents = &self.runtime.pty_agents;
         let engine_id = now.agent.engine_id.clone();
         let shown = asking(now.agent.state)
             .then(|| screen.rows())
             .flatten()
             .and_then(|rows| parse_prompt(&engine_id, &rows))
             .filter(|p| p.id() == prompt_id)
-            .ok_or_else(gone)?;
+            .ok_or_else(screen_gone)?;
         let label = shown
             .options
             .iter()
@@ -371,7 +404,7 @@ impl AgentControlService<'_> {
                 }
             }
         }
-        choose_with(&screen, &now.session, prompt_id, option, |rows| {
+        choose_with(screen, &now.session, prompt_id, option, |rows| {
             parse_prompt(&engine_id, rows)
         })
         .await?;
