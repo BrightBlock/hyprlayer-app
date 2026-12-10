@@ -902,7 +902,7 @@ impl Navigation {
             self.tabs_rev += 1;
             self.tab_activity_rev += 1;
             // Run after GPUI's effect flush drops the evicted views' SessionModels.
-            cx.defer(|cx| crate::features::session::live::released(cx));
+            cx.defer(crate::features::session::live::released);
         }
         self.scripts.update(cx, |s, _| s.retain(live));
         let live_plans: HashSet<String> =
