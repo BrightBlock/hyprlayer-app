@@ -14,6 +14,9 @@ const FRAME_HISTORY_BYTES: usize = 48 * 1024;
 /// `CATCH_UP_ROWS`. A slow link renders further apart than the gap, so it never waits.
 const FLOOD_ROWS: u64 = 1000;
 const FLOOD_GAP: Duration = Duration::from_millis(100);
+/// The longest a hold lasts. Then one frame sends history and the hold starts over, so the
+/// viewer's scrollback keeps up with a flood that never ends.
+const MAX_HOLD: Duration = Duration::from_millis(500);
 
 /// Modes xterm encodes keys, mouse, focus and paste by, and reverse video. All are off by default.
 const MODES: [u16; 12] = [
@@ -35,7 +38,8 @@ pub struct Frames {
     next: Option<Client>,
     /// The history count at the last render, and when that was.
     seen: Option<(u64, Instant)>,
-    holding: bool,
+    /// When the current hold began, while the latest render held history back.
+    held_since: Option<Instant>,
 }
 
 impl Frames {
@@ -55,7 +59,7 @@ impl Frames {
             client,
             next: None,
             seen: None,
-            holding: false,
+            held_since: None,
         };
         (frames, resumed)
     }
@@ -69,16 +73,20 @@ impl Frames {
     /// After the latest frame, history is still owed and the main screen is up to take it.
     pub fn catching_up(&self) -> bool {
         let client = self.next.as_ref().unwrap_or(&self.client);
-        self.holding || (client.backlog > 0 && client.alt == Some(false))
+        self.holding() || (client.backlog > 0 && client.alt == Some(false))
     }
 
     /// The latest render held history back for a flood: render again after a pause, output or
     /// not, so what is owed follows once the flood ends.
     pub fn holding(&self) -> bool {
-        self.holding
+        self.held_since.is_some()
     }
 
     pub fn render(&mut self, t: &Terminal) -> Option<Frame> {
+        self.render_at(t, Instant::now())
+    }
+
+    fn render_at(&mut self, t: &Terminal, now: Instant) -> Option<Frame> {
         let model = Model::read(t).ok()?;
         // A stream's first frame is the screen alone, so a slow link shows it before history.
         let history_bytes = match self.client.size {
@@ -87,13 +95,15 @@ impl Frames {
         };
         let flood = self
             .seen
-            .replace((model.pushed, Instant::now()))
+            .replace((model.pushed, now))
             .is_some_and(|(pushed, at)| {
-                model.pushed.saturating_sub(pushed) > FLOOD_ROWS && at.elapsed() < FLOOD_GAP
+                model.pushed.saturating_sub(pushed) > FLOOD_ROWS
+                    && now.duration_since(at) < FLOOD_GAP
             });
         let resized = self.client.size != Some((model.rows, model.cols));
         // A resize or a cleared history can't wait: both change which rows are still owed.
-        self.holding = flood && !model.alt && !resized && model.cleared == self.client.cleared;
+        let can_hold = flood && !model.alt && !resized && model.cleared == self.client.cleared;
+        self.held_since = can_hold.then(|| hold(self.held_since, now)).flatten();
         let mut out = Out {
             bytes: Vec::new(),
             client: self.client.clone(),
@@ -101,7 +111,7 @@ impl Frames {
             height: model.rows,
             changed: false,
             history_bytes,
-            hold_history: self.holding,
+            hold_history: self.holding(),
         };
         out.render(t, &model);
         let history = out.client.history.saturating_sub(out.client.backlog);
@@ -112,6 +122,13 @@ impl Frames {
             history,
         })
     }
+}
+
+/// When the hold a flood's render at `now` keeps up began, or `None` once the hold has lasted
+/// `MAX_HOLD`: that render sends history.
+fn hold(since: Option<Instant>, now: Instant) -> Option<Instant> {
+    let since = since.unwrap_or(now);
+    (now.duration_since(since) < MAX_HOLD).then_some(since)
 }
 
 fn held(t: &Terminal, alt: bool) -> u64 {
@@ -858,6 +875,99 @@ mod tests {
             held = show(&mut frames, &model);
         }
         assert_eq!(held, model.scrollback_rows().unwrap());
+    }
+
+    #[test]
+    fn a_hold_lasts_at_most_max_hold_then_starts_over() {
+        let start = Instant::now();
+        let end = start + MAX_HOLD;
+        let next = end + Duration::from_millis(16);
+        assert_eq!(hold(None, start), Some(start));
+        assert_eq!(
+            hold(Some(start), end - Duration::from_millis(1)),
+            Some(start)
+        );
+        assert_eq!(hold(Some(start), end), None);
+        assert_eq!(hold(None, next), Some(next));
+    }
+
+    #[test]
+    fn a_flood_that_never_ends_still_sends_history() {
+        let mut model = Terminal::new(40, 5, 4 * 1024 * 1024).unwrap();
+        let mut client = Terminal::new(40, 5, 4 * 1024 * 1024).unwrap();
+        let (mut frames, _) = Frames::new(&model, None);
+        let start = Instant::now();
+        let mut shown = Vec::new();
+        for n in 1..=(10 * 1000 / 16) {
+            model.write("y\r\n".repeat(2000).as_bytes());
+            if let Some(frame) = frames.render_at(&model, start + Duration::from_millis(16 * n)) {
+                client.write(&frame.bytes);
+                frames.commit();
+            }
+            shown.push(client.scrollback_rows().unwrap());
+        }
+        let first = shown.iter().position(|&rows| rows > 0);
+        assert!(
+            first.is_some_and(|frame| frame as u64 * 16 <= MAX_HOLD.as_millis() as u64 + 32),
+            "history first reached the client at frame {first:?} of a 10 s flood"
+        );
+    }
+
+    #[test]
+    fn a_flush_mid_flood_sends_each_history_row_once() {
+        const STEPS: usize = 60;
+        const LINES: usize = 1200;
+        let mut model = Terminal::new(40, 5, 4 * 1024 * 1024).unwrap();
+        let mut client = Terminal::new(40, 5, 64 * 1024 * 1024).unwrap();
+        let (mut frames, _) = Frames::new(&model, None);
+        let mut now = Instant::now();
+        let mut show = |frames: &mut Frames, model: &Terminal, now: Instant| {
+            if let Some(frame) = frames.render_at(model, now) {
+                client.write(&frame.bytes);
+                frames.commit();
+            }
+            client.scrollback_rows().unwrap()
+        };
+        show(&mut frames, &model, now);
+        let mut shown_mid_flood = 0;
+        for step in 0..STEPS {
+            let lines: String = (step * LINES..(step + 1) * LINES)
+                .map(|n| format!("line {n}\r\n"))
+                .collect();
+            model.write(lines.as_bytes());
+            now += Duration::from_millis(50);
+            shown_mid_flood = show(&mut frames, &model, now);
+        }
+        assert!(
+            shown_mid_flood > 0,
+            "no history reached the client mid-flood"
+        );
+        while {
+            now += FLOOD_GAP;
+            show(&mut frames, &model, now);
+            frames.catching_up()
+        } {}
+
+        let held = client.scrollback_rows().unwrap() as u32;
+        let rows = (0..held)
+            .map(RowAt::History)
+            .chain((0..5).map(RowAt::Viewport))
+            .map(|at| read_row(&client, at).unwrap().text.trim_end().to_string())
+            .filter(|row| !row.is_empty());
+        let mut next = 0;
+        for row in rows {
+            match row
+                .strip_prefix("[… ")
+                .and_then(|rest| rest.strip_suffix(" lines skipped]"))
+            {
+                Some(skipped) => next += skipped.parse::<usize>().unwrap(),
+                None => {
+                    assert_eq!(row, format!("line {next}"), "after {next} rows");
+                    next += 1;
+                }
+            }
+        }
+        assert_eq!(next, STEPS * LINES);
     }
 
     #[test]
