@@ -28,9 +28,10 @@ use super::{
     Slot, SEND_TICK, SEND_TICKS,
 };
 use crate::error::UiError;
-use crate::features::files::{basename, rpc};
+use crate::features::files::rpc;
 use crate::features::session::live;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
+use crate::format::basename;
 use crate::format::harness_label;
 use crate::query::fetch;
 

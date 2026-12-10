@@ -146,9 +146,7 @@ pub fn scope_key(scope: SkillScope) -> &'static str {
     }
 }
 
-fn basename(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
-}
+use crate::format::basename;
 
 fn dirname(path: &str) -> &str {
     path.rfind(['/', '\\']).map_or("", |at| &path[..at])

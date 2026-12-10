@@ -73,9 +73,7 @@ pub fn rpc<E: 'static, T, Err, Fut>(
     );
 }
 
-pub fn basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
+pub use crate::format::basename;
 
 /// `renamedLabel`.
 pub fn renamed_label(path: &str, old: Option<&str>, short: bool) -> String {

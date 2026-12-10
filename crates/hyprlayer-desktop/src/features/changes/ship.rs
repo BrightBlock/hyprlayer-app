@@ -29,7 +29,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
 use super::commit::{self, Started};
 use super::ChangesPanel;
-use crate::features::files::basename;
+use crate::format::basename;
 use crate::format::harness_label;
 use crate::keymap;
 use crate::seams::{request_open_review, ReviewGoto as Goto};

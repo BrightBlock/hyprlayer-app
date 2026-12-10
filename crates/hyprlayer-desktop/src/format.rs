@@ -169,13 +169,21 @@ pub fn format_tokens(n: u32) -> String {
     }
 }
 
+/// The last path segment on either `/` or `\` separator.
+pub fn basename(path: &str) -> &str {
+    match path.rsplit(['/', '\\']).next() {
+        Some(name) if !name.is_empty() => name,
+        _ => path,
+    }
+}
+
 /// Human-readable title derived from a thoughts doc path (`YYYY-MM-DD-foo-bar.md` -> `foo bar`).
 pub fn doc_title(path: &str) -> String {
     static DATE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}[-_]?").expect("a valid pattern"));
     static SEPARATORS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[-_]+").expect("a valid pattern"));
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let file = basename(path);
     let stem = file
         .strip_suffix(".md")
         .or_else(|| file.strip_suffix(".MD"))
@@ -245,6 +253,15 @@ mod tests {
             parse_locale(tag).unwrap_or(Locale::en_US),
             hour,
         )
+    }
+
+    #[test]
+    fn basename_splits_unix_and_windows_separators() {
+        assert_eq!(basename("a/b/c.rs"), "c.rs");
+        assert_eq!(basename(r"C:\repo\src\main.rs"), "main.rs");
+        assert_eq!(basename(r"a/b\c.txt"), "c.txt");
+        assert_eq!(basename("plain.rs"), "plain.rs");
+        assert_eq!(basename("/"), "/");
     }
 
     #[test]

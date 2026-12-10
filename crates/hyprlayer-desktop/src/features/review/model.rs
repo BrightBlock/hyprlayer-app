@@ -93,12 +93,10 @@ pub fn open_counts(threads: &[Thread], notes: &[ReviewNote]) -> HashMap<String, 
 }
 
 pub fn dirname(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+    path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir)
 }
 
-pub fn basename(path: &str) -> &str {
-    path.rsplit_once('/').map_or(path, |(_, name)| name)
-}
+pub use crate::format::basename;
 
 /// `localeCompare` without ICU: case folds first, then bytes break the tie.
 fn collate(a: &str, b: &str) -> Ordering {

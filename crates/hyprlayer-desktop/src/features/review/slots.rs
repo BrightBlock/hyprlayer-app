@@ -21,7 +21,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
-use super::model::{self, Compose, Item, Thread};
+use super::model::{Compose, Item, Thread};
 use super::ReviewTab;
 use hyprlayer_ui::diff::Side;
 
