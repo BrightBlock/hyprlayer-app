@@ -35,7 +35,6 @@ use super::{
 };
 use crate::catalog::unique;
 use crate::query::Query;
-use crate::settings_store as store;
 
 const DOCS_URL: &str = "https://developers.openai.com/codex";
 
@@ -172,7 +171,7 @@ impl CodexTab {
         if !self.logout.start() {
             return;
         }
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.codex_logout().await },
@@ -191,7 +190,7 @@ impl CodexTab {
         if !self.redetect.start() {
             return;
         }
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.redetect_binaries().await },

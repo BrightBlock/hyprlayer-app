@@ -16,7 +16,7 @@ use hyprlayer_core::pr::{PrLookup, PrLookupFailure, PrState};
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_models::review::ReviewCommentState as CommentState;
-use hyprlayer_models::{Session, Workstream};
+use hyprlayer_models::Workstream;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{bare, button, faded_primary, sm, with_icon, Variant};

@@ -41,7 +41,7 @@ use super::{probe, scroll_area, Anchors, Doc};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::files::editor::{self, save_status, Edited, Head, TextEditor};
-use crate::features::files::{rpc, Save};
+use crate::features::files::Save;
 use crate::navigation::ShellServices;
 use crate::query::{fetch, Query};
 
@@ -402,8 +402,7 @@ impl DocDetail {
             return;
         }
         let id = self.id.clone();
-        rpc(
-            &self.services,
+        self.services.call_in(
             move |c| async move { c.resolve_doc_path(id).await },
             |this, result, _, cx| {
                 match result {

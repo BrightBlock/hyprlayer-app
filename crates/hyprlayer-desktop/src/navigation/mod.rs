@@ -290,6 +290,36 @@ pub struct ShellServices {
 
 impl Global for ShellServices {}
 
+impl ShellServices {
+    /// Runs `call`'s future on the io thread with the live client, then `done` on the foreground.
+    pub fn call_in<E: 'static, T, Err, Fut>(
+        &self,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut,
+        done: impl FnOnce(&mut E, Result<T, UiError>, &mut Window, &mut Context<E>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<E>,
+    ) where
+        T: Send + 'static,
+        Err: Into<UiError> + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, Err>> + Send + 'static,
+    {
+        let fut = self.connection.read(cx).client().map(call);
+        crate::services::call_in_on(
+            &self.connection,
+            &self.io,
+            move |_| async move {
+                match fut {
+                    Some(fut) => fut.await.map_err(Into::into),
+                    None => Err(UiError::disconnected()),
+                }
+            },
+            done,
+            window,
+            cx,
+        );
+    }
+}
+
 pub struct Navigation {
     pub connection: Entity<Connection>,
     pub hosts: Entity<Hosts>,

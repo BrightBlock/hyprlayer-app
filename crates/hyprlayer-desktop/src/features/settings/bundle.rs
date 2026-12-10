@@ -40,7 +40,6 @@ use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::query::{fetch, Query};
-use crate::settings_store as store;
 use crate::workshop_state::Section as WorkshopSection;
 
 const VERSION_ID: &str = "settings:general:bundle-version";
@@ -442,7 +441,7 @@ impl HyprlayerCard {
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
         self.running = Some(op);
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             call,

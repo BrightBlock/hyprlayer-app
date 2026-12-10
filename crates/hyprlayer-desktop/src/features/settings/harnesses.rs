@@ -324,7 +324,7 @@ fn query_dump<T: Send + 'static>(q: &Query<(), T>, value: Value) -> Value {
     })
 }
 
-/// `store::call` for a reply that touches an input or a dialog, which need the window.
+/// `services::call_on` for a reply that touches an input or a dialog, which need the window.
 fn call_in<E, T, Fut>(
     ctx: &Ctx,
     call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,

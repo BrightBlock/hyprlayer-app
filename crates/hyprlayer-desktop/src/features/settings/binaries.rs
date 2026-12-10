@@ -306,7 +306,7 @@ impl Binaries {
         }
         self.redetecting = true;
         self.error = None;
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.redetect_binaries().await },

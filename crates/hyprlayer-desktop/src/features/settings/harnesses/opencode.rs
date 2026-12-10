@@ -231,7 +231,7 @@ impl OpenCodeTab {
             return;
         }
         self.refreshing = true;
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.opencode_catalog(true).await },
@@ -304,7 +304,7 @@ impl OpenCodeTab {
             return;
         }
         self.removing = Some(provider.clone());
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             move |c| async move { c.opencode_remove_provider(provider).await },
@@ -324,7 +324,7 @@ impl OpenCodeTab {
         if !self.install.start() {
             return;
         }
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.install_opencode().await },
@@ -343,7 +343,7 @@ impl OpenCodeTab {
         if !self.redetect.start() {
             return;
         }
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.redetect_binaries().await },

@@ -31,7 +31,6 @@ use super::page::query;
 use super::{anchor_point, probe};
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::features::files::rpc;
 use crate::features::search::fuzzy;
 use crate::query::{fetch, Query};
 
@@ -389,8 +388,7 @@ impl DocDetail {
         picker.error = None;
         let (id, want) = (self.id.clone(), meta.id.clone());
         let candidates = vec![stem(&meta), meta.rel_path.clone(), meta.id.clone()];
-        rpc(
-            &self.services,
+        self.services.call_in(
             move |c| async move { c.resolve_related_docs(id, candidates).await },
             move |this, result, _, cx| {
                 match result {

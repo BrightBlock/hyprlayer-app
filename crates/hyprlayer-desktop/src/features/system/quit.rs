@@ -145,7 +145,7 @@ fn tooltip() -> String {
 impl System {
     /// No client, or settings that can't be read, quit without asking.
     pub(super) fn request_quit(&mut self, cx: &mut Context<Self>) {
-        store::call(
+        crate::services::call_on(
             &self.connection,
             &self.io,
             |c| async move { c.get_app_settings().await },

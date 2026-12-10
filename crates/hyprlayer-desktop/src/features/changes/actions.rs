@@ -28,7 +28,6 @@ use super::{
     Slot, SEND_TICK, SEND_TICKS,
 };
 use crate::error::UiError;
-use crate::features::files::rpc;
 use crate::features::session::live;
 use crate::features::terminal::{launch_in_cli, ActionAgent};
 use crate::format::basename;
@@ -54,8 +53,7 @@ impl ChangesPanel {
         *slot(&mut self.calls) = Call::Running;
         cx.notify();
         let ws = self.workstream.clone();
-        rpc(
-            &self.services,
+        self.services.call_in(
             move |c| call(c, ws),
             move |this, result, _, cx| {
                 let ok = result.is_ok();
@@ -466,8 +464,7 @@ impl ChangesPanel {
             return;
         }
         let ws = self.workstream.clone();
-        rpc(
-            &self.services,
+        self.services.call_in(
             move |c| async move {
                 if stage {
                     c.worktree_stage(ws, paths).await
@@ -570,8 +567,7 @@ impl ChangesPanel {
         self.discarding = true;
         cx.notify();
         let ws = self.workstream.clone();
-        rpc(
-            &self.services,
+        self.services.call_in(
             move |c| async move { c.worktree_discard(ws, vec![path]).await },
             |this, result, window, cx| {
                 this.discarding = false;
