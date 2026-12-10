@@ -94,6 +94,11 @@ pub fn restore_with_stream(
 
 /// After a holder lets a model go, the server stops counting this client a viewer of it.
 pub fn released(cx: &mut App) {
+    if cx.has_global::<Live>() {
+        cx.global_mut::<Live>()
+            .0
+            .retain(|_, m| m.upgrade().is_some());
+    }
     if let Some(watch) = cx.try_global::<Restorer>().map(|r| r.watch.clone()) {
         watch.update(cx, |w, _| w.schedule());
     }

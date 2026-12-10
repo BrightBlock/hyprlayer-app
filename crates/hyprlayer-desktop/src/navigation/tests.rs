@@ -1672,3 +1672,84 @@ fn workshop_renders_prompts_skills_and_agents_without_panicking(cx: &mut gpui::T
         draw(vcx);
     }
 }
+
+#[gpui::test]
+fn archiving_workstream_drops_its_views_and_live_session_model(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let ws_keep = sample_workstream(proj_a, "ws-keep", "Keep", Stage::Implement, None, None);
+    let ws_archive = sample_workstream(
+        proj_a,
+        "ws-archive",
+        "Archiveme",
+        Stage::Implement,
+        None,
+        None,
+    );
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        vec![ws_keep.clone(), ws_archive.clone()],
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+
+    let (keep_model, keep_tab) = open_working_session_tab(
+        &h,
+        vcx,
+        proj_a,
+        &ws_keep,
+        "sess-keep",
+        SessionState::Running,
+    );
+    let (archive_model, archive_tab) = open_working_session_tab(
+        &h,
+        vcx,
+        proj_a,
+        &ws_archive,
+        "sess-archive",
+        SessionState::Running,
+    );
+    // Drop our local strong handles so only the mounted SessionTab views hold the models.
+    drop(keep_model);
+    drop(archive_model);
+
+    vcx.update(|_, cx| {
+        assert_eq!(
+            live::ids(cx),
+            vec!["sess-archive".to_string(), "sess-keep".to_string()]
+        );
+    });
+    assert!(h
+        .nav
+        .read_with(vcx, |n, _| n.built_view("ws-archive", archive_tab).is_some()));
+
+    // Archiving `ws-archive` leaves only `ws-keep` in the settled active workstreams list.
+    let live_ws: std::collections::HashSet<String> = ["ws-keep".to_string()].into_iter().collect();
+    h.nav.update(vcx, |n, cx| {
+        n.retain_live_workstreams(&live_ws, true, cx);
+    });
+    vcx.run_until_parked();
+
+    assert!(
+        h.nav
+            .read_with(vcx, |n, _| n.built_view("ws-archive", archive_tab).is_none()),
+        "archived workstream's mounted tab view must be dropped"
+    );
+    assert!(
+        h.nav
+            .read_with(vcx, |n, _| n.built_view("ws-keep", keep_tab).is_some()),
+        "active workstream's mounted tab view must stay alive"
+    );
+    assert_eq!(
+        h.nav.read_with(vcx, |n, _| n.route.clone()),
+        Route::project(proj_a),
+        "route must leave the archived workstream for its project board"
+    );
+    vcx.update(|_, cx| {
+        assert_eq!(
+            live::ids(cx),
+            vec!["sess-keep".to_string()],
+            "archived workstream's session model must leave live::ids"
+        );
+    });
+}
