@@ -107,6 +107,7 @@ pub struct SkillSourceBrowse {
     asked: u64,
     adding: Option<(Entity<InstallFlow>, Subscription)>,
     _debounce: Option<Task<()>>,
+    _skills_subscription: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -128,9 +129,9 @@ impl SkillSourceBrowse {
                     cx.notify();
                 }
             }),
-            cx.observe(&refresh.skills, |_, _, cx| cx.notify()),
             cx.observe(&wide, |_, _, cx| cx.notify()),
         ];
+        let skills_subscription = cx.observe(&refresh.skills, |_, _, cx| cx.notify());
         let mut this = Self {
             services,
             place,
@@ -146,6 +147,7 @@ impl SkillSourceBrowse {
             asked: 0,
             adding: None,
             _debounce: None,
+            _skills_subscription: skills_subscription,
             _subscriptions: subscriptions,
         };
         this.load_board(cx);
@@ -153,7 +155,7 @@ impl SkillSourceBrowse {
     }
 
     pub fn set_place(&mut self, place: Place, refresh: Refresh, cx: &mut Context<Self>) {
-        self._subscriptions[1] = cx.observe(&refresh.skills, |_, _, cx| cx.notify());
+        self._skills_subscription = cx.observe(&refresh.skills, |_, _, cx| cx.notify());
         self.place = place;
         self.refresh = refresh;
         // A pick's preview carries the old scope's conflicts.

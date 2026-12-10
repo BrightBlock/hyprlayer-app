@@ -154,6 +154,7 @@ pub struct AgentLibrary {
     fields: HashMap<Field, (FieldState, Subscription)>,
     folder_combo: Option<(Entity<FolderCombo>, Subscription)>,
     _agents: Subscription,
+    _read_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -214,6 +215,7 @@ impl AgentLibrary {
             fields: HashMap::new(),
             folder_combo: None,
             _agents: agents,
+            _read_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
         };
         this.observe_reads(cx);
@@ -221,12 +223,11 @@ impl AgentLibrary {
     }
 
     fn observe_reads(&mut self, cx: &mut Context<Self>) {
-        self._subscriptions.truncate(3);
-        self._subscriptions.extend([
+        self._read_subscriptions = vec![
             cx.observe(&self.reads.context, |_, _, cx| cx.notify()),
             cx.observe(&self.reads.mcp, |_, _, cx| cx.notify()),
             cx.observe(&self.scope.agent_skills, |_, _, cx| cx.notify()),
-        ]);
+        ];
     }
 
     /// The scope changed: `onProject` clears the selected agent and its editor tab.

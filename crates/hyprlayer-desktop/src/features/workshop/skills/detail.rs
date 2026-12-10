@@ -259,6 +259,7 @@ pub struct SkillDetail {
     reviewing: bool,
     preview_error: Option<UiError>,
     removing: Option<Removing>,
+    _asset_subscription: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -329,10 +330,10 @@ impl SkillDetail {
             }),
             cx.observe(&wide, |_, _, cx| cx.notify()),
             cx.observe(&text, |_, _, cx| cx.notify()),
-            cx.observe_in(&asset, window, |this, _, window, cx| {
-                this.show_file(window, cx)
-            }),
         ];
+        let asset_subscription = cx.observe_in(&asset, window, |this, _, window, cx| {
+            this.show_file(window, cx)
+        });
         Self {
             services,
             place,
@@ -353,6 +354,7 @@ impl SkillDetail {
             reviewing: false,
             preview_error: None,
             removing: None,
+            _asset_subscription: asset_subscription,
             _subscriptions: subscriptions,
         }
     }
@@ -389,11 +391,9 @@ impl SkillDetail {
             rel.clone(),
             cx,
         );
-        self._subscriptions.truncate(3);
-        self._subscriptions
-            .push(cx.observe_in(&self.asset, window, |this, _, window, cx| {
-                this.show_file(window, cx)
-            }));
+        self._asset_subscription = cx.observe_in(&self.asset, window, |this, _, window, cx| {
+            this.show_file(window, cx)
+        });
         self.picked = rel;
         cx.notify();
     }

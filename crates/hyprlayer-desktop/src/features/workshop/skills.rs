@@ -546,6 +546,7 @@ pub struct SkillLibrary {
     list_keys: Vec<String>,
     #[cfg(test)]
     built_rows: Rc<Cell<usize>>,
+    _scope_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -593,6 +594,8 @@ impl SkillLibrary {
                 this.updates = Updates::Unchecked;
                 cx.notify();
             }),
+        ];
+        let scope_subscriptions = vec![
             cx.observe(&scope.skills, |this, _, cx| this.select_added(cx)),
             cx.observe(&locks, |_, _, cx| cx.notify()),
             cx.observe(&scope.agents, |_, _, cx| cx.notify()),
@@ -623,6 +626,7 @@ impl SkillLibrary {
             list_keys: Vec::new(),
             #[cfg(test)]
             built_rows: Rc::default(),
+            _scope_subscriptions: scope_subscriptions,
             _subscriptions: subscriptions,
         }
     }
@@ -634,12 +638,11 @@ impl SkillLibrary {
         self.refresh.agent_skills = scope.agent_skills.clone();
         self.refresh.locks = self.locks.clone();
         self.place = place(&self.services, scope.project.clone(), cx);
-        self._subscriptions.truncate(2);
-        self._subscriptions.extend([
+        self._scope_subscriptions = vec![
             cx.observe(&scope.skills, |this, _, cx| this.select_added(cx)),
             cx.observe(&self.locks, |_, _, cx| cx.notify()),
             cx.observe(&scope.agents, |_, _, cx| cx.notify()),
-        ]);
+        ];
         self.scope = scope;
         self.updates = Updates::Unchecked;
         // A queue or restore for the old scope drops its result, so nothing would clear these.
