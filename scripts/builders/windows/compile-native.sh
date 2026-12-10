@@ -3,25 +3,19 @@
 # compiles its shaders with fxc.exe: sends <source.tgz>, runs compile-native.ps1 there, and brings
 # hyprlayer-native.exe and hyprlayer-server.exe back into <stage-dir> for package-desktop.sh.
 #   scripts/builders/windows/compile-native.sh <source.tgz> <stage-dir>
+# With --check it only confirms the host answers over ssh.
 # The host is HYPRLAYER_WIN_BUILD_HOST, default HL_WINDOWS_HOST (scripts/hosts.env.example). HYPRLAYER_DESKTOP_FEATURES
 # (default packaged) and CARGO_BUILD_JOBS pass through. With the host unreachable it fails: nothing cross-compiles instead.
 set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
 
-USAGE="usage: compile-native.sh <source.tgz> <stage-dir>"
-SRC_TGZ="${1:?$USAGE}"
-STAGE="${2:?$USAGE}"
+USAGE="usage: compile-native.sh <source.tgz> <stage-dir>, or compile-native.sh --check"
 FEATURES="${HYPRLAYER_DESKTOP_FEATURES-packaged}"
 JOBS="${CARGO_BUILD_JOBS:-}"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-[[ -f $SRC_TGZ ]] || die "no source tarball at $SRC_TGZ"
-[[ -d $STAGE ]] || die "no stage dir at $STAGE"
-# Both reach cmd.exe on the host unquoted.
-[[ $FEATURES =~ ^[A-Za-z0-9_,/-]*$ ]] || die "HYPRLAYER_DESKTOP_FEATURES has characters a feature list never has: $FEATURES"
-[[ $JOBS =~ ^[0-9]*$ ]] || die "CARGO_BUILD_JOBS is not a number: $JOBS"
 # shellcheck source=scripts/hosts.sh
 . scripts/hosts.sh
 HOST="${HYPRLAYER_WIN_BUILD_HOST:-${HL_WINDOWS_HOST:-}}"
@@ -34,6 +28,15 @@ SSH=(ssh -o BatchMode=yes -o ServerAliveInterval=30)
 
 "${SSH[@]}" -o ConnectTimeout=20 "$HOST" "echo ok" >/dev/null 2>&1 \
   || die "the Windows build host $HOST is unreachable over ssh. The Windows release compiles only there: start it, or point HYPRLAYER_WIN_BUILD_HOST at another (docs/RELEASING.md)"
+[[ ${1:-} != --check ]] || exit 0
+
+SRC_TGZ="${1:?$USAGE}"
+STAGE="${2:?$USAGE}"
+[[ -f $SRC_TGZ ]] || die "no source tarball at $SRC_TGZ"
+[[ -d $STAGE ]] || die "no stage dir at $STAGE"
+# Both reach cmd.exe on the host unquoted.
+[[ $FEATURES =~ ^[A-Za-z0-9_,/-]*$ ]] || die "HYPRLAYER_DESKTOP_FEATURES has characters a feature list never has: $FEATURES"
+[[ $JOBS =~ ^[0-9]*$ ]] || die "CARGO_BUILD_JOBS is not a number: $JOBS"
 
 echo "==> Sending the source to $HOST"
 "${SSH[@]}" "$HOST" "if not exist $REMOTE mkdir $REMOTE"
@@ -42,10 +45,23 @@ scp -q -o BatchMode=yes scripts/builders/windows/compile-native.ps1 "$HOST:$REMO
 
 ARGS=$([[ -n $FEATURES ]] && echo "-Features $FEATURES" || echo "-NoFeatures")
 [[ -z $JOBS ]] || ARGS+=" -Jobs $JOBS"
+RUN_ID="$(date +%s)-$$"
+ARGS+=" -RunId $RUN_ID"
 LOG="$(mktemp)"
-trap 'rm -f "$LOG"' EXIT
+BUILT=
+# Windows' sshd leaves the build running when this side stops, so an interrupted run kills its own build there;
+# a build that ended on its own has removed its pid file.
+stop_remote() {
+  rm -f "$LOG"
+  local pid_file="$REMOTE\\build-$RUN_ID.pid"
+  [[ -n $BUILT ]] || "${SSH[@]}" -o ConnectTimeout=20 "$HOST" \
+    "if exist $pid_file (for /f %p in ($pid_file) do taskkill /T /F /PID %p) & del $pid_file" >/dev/null 2>&1 || true
+}
+trap stop_remote EXIT
+trap 'exit 130' INT TERM
 "${SSH[@]}" "$HOST" "powershell -NoProfile -ExecutionPolicy Bypass -File $REMOTE\\compile-native.ps1 $ARGS" 2>&1 | tee "$LOG" \
   || die "the native Windows compile failed on $HOST (see above)"
+BUILT=1
 
 echo "==> Fetching the binaries from $HOST"
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }

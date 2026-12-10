@@ -1,7 +1,7 @@
 # Runs on the Windows build host, driven over ssh by compile-native.sh: compiles the GPUI desktop and
 # hyprlayer-server in release from the source tarball beside it, as scripts/desktop/compile.sh does elsewhere, and
 # leaves both exes in out\. A native build lets gpui's build script compile the HLSL with fxc.exe, as upstream does.
-param([string]$Features = 'packaged', [switch]$NoFeatures, [string]$Jobs = '')
+param([string]$Features = 'packaged', [switch]$NoFeatures, [string]$Jobs = '', [string]$RunId = 'manual')
 $ProgressPreference = 'SilentlyContinue'
 
 $work = $PSScriptRoot
@@ -14,7 +14,8 @@ if ($NoFeatures) { $Features = '' }
 if ($Jobs) { $env:CARGO_BUILD_JOBS = $Jobs }
 
 function Step($msg) { Write-Host "==> $msg" }
-function Die($msg) { Write-Host "error: $msg"; exit 1 }
+$pidFile = Join-Path $work "build-$RunId.pid"
+function Die($msg) { Write-Host "error: $msg"; Remove-Item $pidFile -ErrorAction SilentlyContinue; exit 1 }
 function Check($what) { if ($LASTEXITCODE) { Die "$what failed (exit $LASTEXITCODE)" } }
 
 # One build at a time in the target dir; the handle closes when this process exits.
@@ -25,6 +26,8 @@ while (-not $lock) {
   try { $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
   catch { Step 'Waiting for another build in the target dir'; Start-Sleep 15 }
 }
+# An ssh client that goes away leaves this process running: compile-native.sh kills the tree by this pid.
+Set-Content $pidFile $PID
 
 Step 'Extracting the source tarball'
 if (Test-Path $src) { Remove-Item -Recurse -Force $src }
@@ -79,3 +82,4 @@ Step "fxc: $header ($($fxcLine.Trim(' /')))"
 $bin = "$env:CARGO_TARGET_DIR\$triple\release"
 Copy-Item "$bin\hyprlayer-native.exe", "$bin\hyprlayer-server.exe" $out -ErrorAction Stop
 Get-ChildItem $out | ForEach-Object { "SHA256 $((Get-FileHash $_.FullName).Hash.ToLower()) $($_.Name)" }
+Remove-Item $pidFile

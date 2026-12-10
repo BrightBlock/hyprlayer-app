@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds one platform's release artifacts in its container, with --server-only just
-# the Linux hyprlayer-server, or with --desktop the GPUI desktop's packages:
+# the Linux hyprlayer-server, or with --desktop the GPUI desktop's packages (Windows compiles those on the
+# Windows build host, scripts/builders/windows/compile-native.sh):
 #   scripts/builders/run.sh <windows|linux> <source.tgz> <out-dir> [--server-only|--desktop]
 # Containers run on the Docker host's own architecture (HYPRLAYER_BUILDER_PLATFORM overrides).
 set -euo pipefail

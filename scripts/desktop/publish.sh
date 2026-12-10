@@ -205,6 +205,10 @@ leg() {
   "$@"
   echo "$source" >"$dir/.source"
 }
+# The Windows leg compiles on the Windows build host, so a stopped one fails here, before the Linux leg builds.
+if ! built "$WIN_OUT" "$SOURCE $WINDOWS_SIGNING"; then
+  scripts/builders/windows/compile-native.sh --check || die "the Windows leg cannot compile (see above)"
+fi
 leg Linux "$LINUX_OUT" "$SOURCE" scripts/desktop/build-linux.sh --features "$FEATURES" --out "$LINUX_OUT"
 leg Windows "$WIN_OUT" "$SOURCE $WINDOWS_SIGNING" scripts/desktop/build-windows.sh --features "$FEATURES" --out "$WIN_OUT"
 if [[ "$(uname -s)" == Darwin ]]; then
