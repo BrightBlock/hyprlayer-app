@@ -87,7 +87,7 @@ impl TerminalView {
             generation: self.link.generation,
             ..Link::default()
         };
-        self.clear();
+        self.clear(cx);
         self.tail = Some(Tail::default());
         self.quiet = None;
         self.reported = None;
@@ -423,7 +423,7 @@ impl TerminalView {
             generation: self.link.generation,
             ..Link::default()
         };
-        self.clear();
+        self.clear(cx);
         self.tail = watches(&self.kind).then(Tail::default);
         self.quiet = None;
         self.reported = None;

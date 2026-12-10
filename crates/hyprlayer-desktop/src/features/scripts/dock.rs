@@ -587,7 +587,7 @@ impl DockView {
         let live = shown.filter(|r| !r.exited).and_then(|r| r.terminal.clone());
         match shown {
             Some(r) if r.exited => self.run = None,
-            Some(r) => r.view.update(cx, |v, _| v.clear()),
+            Some(r) => r.view.update(cx, |v, cx| v.clear(cx)),
             None => {}
         }
         let query = self.output_query(kind).clone();

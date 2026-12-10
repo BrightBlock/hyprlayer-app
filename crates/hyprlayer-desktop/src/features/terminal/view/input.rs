@@ -210,6 +210,7 @@ impl TerminalView {
         let bytes = keys::paste(self.screen.terminal(), text);
         self.follow_output();
         self.send(bytes, cx);
+        cx.notify();
     }
 
     /// Pastes the dropped paths, once a remote server holds copies of the files.
@@ -329,7 +330,11 @@ impl TerminalView {
             return;
         }
         let Some(cell) = self.cell_at(e.position) else {
-            self.hover_cell = None;
+            let had_link = self.link_hover.is_some();
+            self.invalidate_hover();
+            if had_link {
+                cx.notify();
+            }
             return;
         };
         if self.dragging && e.pressed_button == Some(MouseButton::Left) {
