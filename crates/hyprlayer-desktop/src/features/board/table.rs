@@ -38,6 +38,11 @@ mod width {
     pub const WORKSTREAM: (f32, f32) = (120.0, 240.0);
     /// The min fits the Workstreams view's "AGENT (MOST URGENT)" heading.
     pub const AGENT: (f32, f32) = (132.0, 280.0);
+    /// With the detail column closed, Workstream and Agent size to their text up to these caps
+    /// and don't grow, so Now, which holds the longest strings, gets all the spare width.
+    pub const WORKSTREAM_WIDE: (f32, f32) = (120.0, 180.0);
+    pub const AGENT_WIDE: (f32, f32) = (132.0, 200.0);
+
     /// The task meter and "12/12".
     pub const TASKS: f32 = 96.0;
     /// The meter, and the "CONTEXT" heading.
@@ -148,19 +153,24 @@ fn cell(width: f32) -> Div {
         .overflow_hidden()
 }
 
-/// A free-text column: shares the row's spare width between `min` and `max`, truncating below.
-fn free_cell((min, max): (f32, f32)) -> Div {
-    div()
-        .flex_1()
-        .min_w(zpx(min))
+/// A free-text column: between `min` and `max`, truncating below. It shares the row's spare
+/// width, or with `fit` sizes to its text and leaves the spare width to Now.
+fn free_cell((min, max): (f32, f32), fit: bool) -> Div {
+    let base = div();
+    let base = if fit {
+        base.flex_initial()
+    } else {
+        base.flex_1()
+    };
+    base.min_w(zpx(min))
         .max_w(zpx(max))
         .flex()
         .items_center()
         .overflow_hidden()
 }
 
-fn free_text_cell(width: (f32, f32), text: impl Into<SharedString>) -> Div {
-    free_cell(width).child(div().min_w_0().truncate().child(text.into()))
+fn free_text_cell(width: (f32, f32), fit: bool, text: impl Into<SharedString>) -> Div {
+    free_cell(width, fit).child(div().min_w_0().truncate().child(text.into()))
 }
 
 fn text_cell(width: f32, text: impl Into<SharedString>) -> Div {
@@ -184,12 +194,12 @@ fn state_cell(state: RowState, t: &Tokens) -> Div {
         .child(state_label(state, t))
 }
 
-fn agent_cell(row: &TableRow, t: &Tokens) -> Div {
+fn agent_cell(row: &TableRow, wide: bool, t: &Tokens) -> Div {
     let title = row
         .agent
         .as_ref()
         .map(|a| a.title.clone().unwrap_or_else(|| a.harness.clone()));
-    free_cell(width::AGENT)
+    free_cell(agent_width(wide), wide)
         .gap(zpx(6.0))
         .text_color(t.ink_2)
         .children(title.map(|title| div().min_w_0().truncate().child(title)))
@@ -198,6 +208,33 @@ fn agent_cell(row: &TableRow, t: &Tokens) -> Div {
                 .text_color(t.ink_4)
                 .child(format!("+{}", row.others))
         }))
+}
+
+fn workstream_width(wide: bool) -> (f32, f32) {
+    if wide {
+        width::WORKSTREAM_WIDE
+    } else {
+        width::WORKSTREAM
+    }
+}
+
+fn agent_width(wide: bool) -> (f32, f32) {
+    if wide {
+        width::AGENT_WIDE
+    } else {
+        width::AGENT
+    }
+}
+
+/// The row to show in the detail column: the selected key's, else the first, else none.
+fn selected_index<'a>(
+    mut keys: impl Iterator<Item = &'a str> + Clone,
+    selected: Option<&str>,
+) -> Option<usize> {
+    let first = keys.clone().next().map(|_| 0);
+    selected
+        .and_then(|sel| keys.position(|k| k == sel))
+        .or(first)
 }
 
 fn tasks_cell(tasks: Option<&TaskProgress>, p: Palette, t: &Tokens) -> Div {
@@ -268,8 +305,8 @@ fn head_row(wide: bool, rows: TableRows, t: &Tokens) -> Div {
         .text_color(t.ink_4)
         .child(head(width::STATE, "STATE"))
         .child(head(width::TIME, "TIME"))
-        .child(free_text_cell(width::WORKSTREAM, "WORKSTREAM"))
-        .child(free_text_cell(width::AGENT, agent))
+        .child(free_text_cell(workstream_width(wide), wide, "WORKSTREAM"))
+        .child(free_text_cell(agent_width(wide), wide, agent))
         .child(head(width::TASKS, "TASKS"))
         .child(head(width::CONTEXT, "CONTEXT"))
         .when(wide, |el| {
@@ -342,13 +379,14 @@ impl BoardView {
         });
         self.retick_table(ticking, cx);
         let wide = self.props.details_hidden;
-        let selected = (self.table_selected.as_ref())
-            .and_then(|key| rows.iter().position(|r| &r.key == key))
-            .unwrap_or(0);
-        let inspector = (!wide)
-            .then(|| rows.get(selected))
-            .flatten()
-            .map(|row| self.render_detail(row, now, cx));
+        let selected = selected_index(
+            rows.iter().map(|r| r.key.as_str()),
+            self.table_selected.as_deref(),
+        );
+        let inspector = (!wide).then(|| match selected.and_then(|i| rows.get(i)) {
+            Some(row) => self.render_detail(row, now, cx),
+            None => self.render_empty_detail(cx),
+        });
         let table = div()
             .id("table")
             .flex_1()
@@ -373,7 +411,7 @@ impl BoardView {
                     row(SharedString::from(key), Tier::Standard, cx)
                         .gap(zpx(GAP))
                         .typed(Type::Ui)
-                        .when(i == selected && !wide, |el| {
+                        .when(Some(i) == selected && !wide, |el| {
                             el.bg(t.accent_soft).child(
                                 div()
                                     .absolute()
@@ -392,11 +430,11 @@ impl BoardView {
                                 .children(time),
                         )
                         .child(
-                            free_text_cell(width::WORKSTREAM, r.workstream.clone())
+                            free_text_cell(workstream_width(wide), wide, r.workstream.clone())
                                 .text_color(t.ink)
                                 .when(r.lead, |el| el.font_weight(FontWeight::SEMIBOLD)),
                         )
-                        .child(agent_cell(r, &t))
+                        .child(agent_cell(r, wide, &t))
                         .child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), meters, &t))
                         .child(context_cell(&r.key, agent.and_then(|a| a.context), meters))
                         .when(wide, |el| {
@@ -414,6 +452,22 @@ impl BoardView {
             .flex()
             .child(table)
             .children(inspector)
+            .into_any_element()
+    }
+
+    /// The detail column with no row to show: it stays open rather than vanishing with the rows.
+    fn render_empty_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        div()
+            .id("table-detail")
+            .w(zpx(width::DETAIL))
+            .flex_none()
+            .border_l_1()
+            .border_color(t.edge)
+            .bg(t.panel)
+            .p(zpx(18.0))
+            .text_color(t.ink_dim)
+            .child("No agent selected")
             .into_any_element()
     }
 
@@ -701,6 +755,31 @@ mod tests {
             context_tip(context(1, 1, 26)),
             "26% of the context window used"
         );
+    }
+
+    #[test]
+    fn selection_survives_rows_regrouping_and_never_empties_the_detail() {
+        let keys = ["a", "b", "c"];
+        let at = |sel| selected_index(keys.iter().copied(), sel);
+        assert_eq!(at(Some("c")), Some(2));
+        assert_eq!(
+            at(Some("gone")),
+            Some(0),
+            "a vanished row falls back to the first"
+        );
+        assert_eq!(at(None), Some(0));
+        assert_eq!(
+            selected_index(std::iter::empty(), Some("c")),
+            None,
+            "no rows: nothing to show, but the column is still drawn"
+        );
+    }
+
+    #[test]
+    fn closed_details_cap_the_free_columns_below_the_open_ones() {
+        assert!(width::WORKSTREAM_WIDE.1 < width::WORKSTREAM.1);
+        assert!(width::AGENT_WIDE.1 < width::AGENT.1);
+        assert_eq!(width::AGENT_WIDE.0, width::AGENT.0);
     }
 
     #[test]
