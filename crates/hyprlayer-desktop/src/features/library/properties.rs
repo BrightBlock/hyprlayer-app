@@ -85,7 +85,7 @@ fn id(field: Field) -> String {
     format!("fm-{}", field.key())
 }
 
-/// `CONTROL`: blends into the rail until hovered or focused (`feedback_subtle_blended_ui`).
+/// `CONTROL`: blends into the rail until hovered or focused.
 fn control(key: impl Into<SharedString>, t: Tokens) -> Stateful<Div> {
     div()
         .id(key.into())

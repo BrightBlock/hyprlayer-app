@@ -205,6 +205,9 @@ fn strike_style(run: &Run) -> Option<StrikethroughStyle> {
     })
 }
 
+// Shapes all visible non-boxed, non-wide runs on a row in a single `shape_line` call so colored
+// output stays at one shape call per row (intentionally trading away ligature splitting across
+// color boundaries when the font is unchanged).
 fn shape_row(
     row: &Row,
     colors: &Colors,

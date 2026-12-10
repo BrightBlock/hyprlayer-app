@@ -522,7 +522,6 @@ impl TerminalView {
     }
 }
 
-/// The PTY's id, its stream, and the provider session an agent's launch reported.
 /// The PTY, its stream, the provider session an agent launch reported, and whether hooks report it.
 type Opened = (String, u64, TerminalStream, Option<String>, bool);
 

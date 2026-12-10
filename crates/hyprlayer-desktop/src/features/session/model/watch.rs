@@ -56,7 +56,8 @@ pub struct Watch {
     /// The server replaces a connection's watched set, so an empty one goes out once to clear it.
     serving: bool,
     every: Duration,
-    // Drop `_drain` before `timer` so `ticks` closes on the UI thread before `clock` drops `tick`.
+    // Drop `_drain` before `timer` so production teardown closes `ticks` on the UI thread first;
+    // GPUI tests stay deterministic via `Watch::for_test`, which spawns no tokio clock.
     _drain: Task<()>,
     timer: UnboundedSender<Timer>,
     sends: u64,

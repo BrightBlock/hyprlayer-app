@@ -302,7 +302,6 @@ impl Row {
         }
     }
 
-    /// The sign-in card shows on this row.
     /// A tool, group or subagent still working, in a turn or in the background.
     pub fn running(&self) -> Option<bool> {
         match &self.body {
@@ -312,6 +311,7 @@ impl Row {
         }
     }
 
+    /// The sign-in card shows on this row.
     pub fn auth_prompt(&self) -> bool {
         matches!(
             self.body,
@@ -1048,7 +1048,7 @@ pub fn newest_plan(items: &[TranscriptItem]) -> Option<Plan> {
 }
 
 /// `planRevisions`: the last finished write or presentation of each plan in a user turn, by
-/// tool use id. Bash-written plans need the docs index this client doesn't read yet.
+/// tool use id.
 fn plan_revisions(items: &[TranscriptItem]) -> HashMap<String, Plan> {
     let mut ordered: Vec<(String, String)> = Vec::new();
     let mut turn: HashMap<String, usize> = HashMap::new();

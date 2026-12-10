@@ -336,8 +336,6 @@ impl Hosts {
         cx.notify();
     }
 
-    // hosts.json
-
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
@@ -509,8 +507,6 @@ impl Hosts {
         })
         .detach();
     }
-
-    // Tests and installs, one at a time each: an install pushes 16 MB over ssh.
 
     pub fn test(&mut self, host: Host, cx: &mut Context<Self>) -> Task<()> {
         if self.testing.is_some() {
@@ -713,8 +709,6 @@ impl Hosts {
         .detach();
     }
 
-    // Updates
-
     pub fn request_update(&mut self, bar: bool, cx: &mut Context<Self>) {
         self.menu_open = false;
         self.confirm = Some(if bar {
@@ -880,8 +874,6 @@ impl Hosts {
         self.sync_auto_poll(cx);
         cx.notify();
     }
-
-    // ssh prompts
 
     /// `None` cancels, which stops that ssh run. The question leaves the queue at once.
     pub fn answer(&mut self, id: &str, answer: Option<String>, cx: &mut Context<Self>) {
