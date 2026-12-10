@@ -187,14 +187,9 @@ fn summary_key(session: &str, item: &str) -> String {
 
 pub use crate::format::now_ms;
 
-/// `harnessLabel`.
+/// `harnessLabel` (lowercase fallback for mid-sentence copy).
 pub fn harness_label(harness: Option<Harness>) -> &'static str {
-    match harness {
-        Some(Harness::Claude) => "Claude Code",
-        Some(Harness::Codex) => "Codex",
-        Some(Harness::Opencode) => "OpenCode",
-        None => "the agent",
-    }
+    harness.map_or("the agent", crate::format::harness_name)
 }
 
 /// `newestImplementSession`.

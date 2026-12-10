@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::tooltip::Tooltip;
-use hyprlayer_models::{GoalCheck, GoalSource, Harness, Stage};
+use hyprlayer_models::{GoalCheck, GoalSource, Harness};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::rows::{row, Tier};
@@ -25,10 +25,7 @@ use crate::features::goals::{
 };
 use crate::plan_doc as doc;
 
-fn stage_label(stage: Stage) -> String {
-    let s = stage.as_str();
-    s[..1].to_uppercase() + &s[1..]
-}
+use crate::format::stage_label;
 
 impl GoalView {
     pub(super) fn section(&self, label: &str, content: impl IntoElement, cx: &App) -> AnyElement {
@@ -183,8 +180,8 @@ impl GoalView {
                 |a| {
                     [
                         Some(stage_label(a.session.stage)),
-                        Some(harness_label(a.session.harness).to_string()),
-                        a.session.model.clone(),
+                        Some(harness_label(a.session.harness)),
+                        a.session.model.as_deref(),
                     ]
                     .into_iter()
                     .flatten()

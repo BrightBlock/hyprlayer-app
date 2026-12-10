@@ -19,7 +19,7 @@ use gpui::{Anchor, Focusable as _};
 use gpui_component::input::MoveDown;
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::{Harness, SessionState};
+use hyprlayer_core::SessionState;
 use hyprlayer_models::{PtyAgent, PtyAgentState, Session};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::button::{button as ui_button, Variant};
@@ -143,16 +143,7 @@ struct Archived {
 pub(crate) use crate::format::{session_title, stage_label};
 
 /// `harnessOption(...).label`.
-fn harness_label(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Codex => "Codex",
-        Harness::Opencode => "OpenCode",
-        Harness::Claude => "Claude Code",
-    }
-}
-
-/// `formatCompactAge`.
-use crate::format::compact_age;
+use crate::format::{compact_age, harness_name as harness_label};
 
 type Sessions = Entity<Query<String, Vec<Session>>>;
 type Ptys = Entity<Query<(), Vec<PtyAgent>>>;
@@ -1417,7 +1408,7 @@ mod tests {
     use super::*;
     use gpui::{point, px, size, Render, TestAppContext};
 
-    use hyprlayer_core::Stage;
+    use hyprlayer_core::{Harness, Stage};
     use hyprlayer_ui::theme;
     use hyprlayer_ui::track::Tracker;
 

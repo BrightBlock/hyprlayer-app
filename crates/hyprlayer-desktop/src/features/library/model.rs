@@ -6,7 +6,6 @@ use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use hyprlayer_core::docs::vocab::{DocStatus, DocType};
 use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
 use hyprlayer_core::index::DocCounts;
-use hyprlayer_models::Harness;
 use hyprlayer_ui::icon::Key;
 
 pub use crate::state::library::{Filters, Memory, Search, Sort};
@@ -224,13 +223,7 @@ pub fn doc_title(doc: &DocMeta) -> String {
     })
 }
 
-pub fn harness_label(h: Harness) -> &'static str {
-    match h {
-        Harness::Claude => "Claude",
-        Harness::Codex => "Codex",
-        Harness::Opencode => "OpenCode",
-    }
-}
+pub use crate::format::harness_short_name as harness_label;
 
 /// `fromLabel`.
 pub fn from_label(doc: &DocMeta) -> Option<String> {

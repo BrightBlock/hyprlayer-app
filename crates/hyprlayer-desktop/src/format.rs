@@ -243,14 +243,27 @@ pub fn doc_title(path: &str) -> String {
     }
 }
 
-/// Display name for a harness in session/review/ship copy.
-pub fn harness_label(harness: Option<Harness>) -> &'static str {
+/// Full display name for a harness (`Claude Code`, `Codex`, `OpenCode`).
+pub fn harness_name(harness: Harness) -> &'static str {
     match harness {
-        Some(Harness::Codex) => "Codex",
-        Some(Harness::Opencode) => "OpenCode",
-        Some(Harness::Claude) => "Claude Code",
-        None => "The agent",
+        Harness::Codex => "Codex",
+        Harness::Opencode => "OpenCode",
+        Harness::Claude => "Claude Code",
     }
+}
+
+/// Short display name for a harness (`Claude`, `Codex`, `OpenCode`), used in compact chips.
+pub fn harness_short_name(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Codex => "Codex",
+        Harness::Opencode => "OpenCode",
+        Harness::Claude => "Claude",
+    }
+}
+
+/// Display name for a harness in sentence-start copy (`The agent` when unknown).
+pub fn harness_label(harness: Option<Harness>) -> &'static str {
+    harness.map_or("The agent", harness_name)
 }
 
 /// Maps a harness/provider key (`"codex"`, `"opencode"`, `"ollama"`, default Claude) to its brand mark.
