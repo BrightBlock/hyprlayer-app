@@ -1845,7 +1845,10 @@ export type PtyAgentStatus = {
 	/**  codex's Plan collaboration mode, which sits beside its permissions. */
 	planning: boolean,
 	context: PtyAgentContext | null,
-	/**  Whether the bar may change these on the running agent. */
+	/**
+	 *  Whether a desktop's status bar can change these by driving the agent's TUI or app-server;
+	 *  not whether an agent can control it.
+	 */
 	controllable: boolean,
 };
 

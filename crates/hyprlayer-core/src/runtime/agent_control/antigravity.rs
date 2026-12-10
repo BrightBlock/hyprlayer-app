@@ -10,7 +10,7 @@ use std::time::Duration;
 use hyprlayer_models::{AgentSignal, AgentTask, PtyAgentState};
 use regex::Regex;
 
-use super::pty_agents::{truncate_last_reply, ANTIGRAVITY_ENGINE, LAST_REPLY_BYTES};
+use super::pty_agents::ANTIGRAVITY_ENGINE;
 use super::pty_controls::NumberedPrompt;
 use crate::runtime::terminals::capture_antigravity;
 use crate::runtime::HyprlayerRuntime;
@@ -661,10 +661,7 @@ pub(crate) fn watch(
                                     } else {
                                         tasks
                                     };
-                                    (
-                                        reply.map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES)),
-                                        Some(tasks),
-                                    )
+                                    (reply, Some(tasks))
                                 }
                                 None => (None, Some(screen_tasks)),
                             }

@@ -87,7 +87,12 @@ impl ChildNotices {
 pub(crate) enum NoticeGuard {
     /// Any PTY prompt or ask notice; stays valid as long as the child is still asking, even if
     /// `prompt_id` changes from a PTY resize or a chained prompt while remaining in asking.
-    PtyAsking { terminal_id: String },
+    /// `ask` is the snapshot's ask it was raised for: once that one is answered, a later ask
+    /// sends its own notice. A notice read back from its text has none.
+    PtyAsking {
+        terminal_id: String,
+        ask: Option<u64>,
+    },
     PtyIdle {
         terminal_id: String,
         spawner_id: String,
@@ -106,10 +111,10 @@ pub(crate) enum NoticeGuard {
 impl NoticeGuard {
     pub(crate) async fn still_valid(&self, rt: &HyprlayerRuntime) -> bool {
         match self {
-            NoticeGuard::PtyAsking { terminal_id } => rt
+            NoticeGuard::PtyAsking { terminal_id, ask } => rt
                 .pty_agents
                 .snapshot(terminal_id)
-                .is_some_and(|now| asking(now.agent.state)),
+                .is_some_and(|now| asking(now.agent.state) && ask.is_none_or(|ask| ask == now.ask)),
             NoticeGuard::PtyIdle {
                 terminal_id,
                 spawner_id,
@@ -160,6 +165,7 @@ pub(crate) fn guard_from_notice_text(text: &str) -> Option<NoticeGuard> {
             let prompt_id = tail.strip_suffix("), or relay it to the user.")?;
             (!prompt_id.is_empty()).then(|| NoticeGuard::PtyAsking {
                 terminal_id: id.to_string(),
+                ask: None,
             })
         }
         "terminal"
@@ -168,6 +174,7 @@ pub(crate) fn guard_from_notice_text(text: &str) -> Option<NoticeGuard> {
         {
             Some(NoticeGuard::PtyAsking {
                 terminal_id: id.to_string(),
+                ask: None,
             })
         }
         "session"
@@ -569,6 +576,7 @@ async fn pty_ask(
                 .collect();
             let guard = NoticeGuard::PtyAsking {
                 terminal_id: now.agent.terminal_id.clone(),
+                ask: Some(now.ask),
             };
             let body = format!(
                 "is asking:\n\n{}\n\nOptions: {}\n\nAnswer with answer_prompt (prompt_id {}), or relay it to the user.",
@@ -582,6 +590,7 @@ async fn pty_ask(
             unshown_ask(tool),
             NoticeGuard::PtyAsking {
                 terminal_id: now.agent.terminal_id.clone(),
+                ask: Some(now.ask),
             },
         ),
     }
@@ -878,6 +887,7 @@ mod tests {
             guard_from_notice_text(&pty_prompt),
             Some(NoticeGuard::PtyAsking {
                 terminal_id: "t-1".into(),
+                ask: None,
             })
         );
 
@@ -891,6 +901,7 @@ mod tests {
             guard_from_notice_text(&pty_unshown),
             Some(NoticeGuard::PtyAsking {
                 terminal_id: "t-2".into(),
+                ask: None,
             })
         );
 
@@ -1055,6 +1066,7 @@ mod tests {
             ),
             Some(NoticeGuard::PtyAsking {
                 terminal_id: child_id.clone(),
+                ask: None,
             }),
         );
         rt.agent_control().notify_spawner_guarded(
@@ -1068,6 +1080,7 @@ mod tests {
             ),
             Some(NoticeGuard::PtyAsking {
                 terminal_id: child_id.clone(),
+                ask: None,
             }),
         );
         rt.agent_control().notify_spawner_guarded(
@@ -1207,6 +1220,51 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answered_prompts_notice_goes_stale_even_when_a_new_prompt_follows() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime_hooked(root.path()).await;
+        let child_id = super::super::launch_stub_claude(&rt, root.path()).await;
+        let signal = |event: &str| AgentSignal {
+            event: event.into(),
+            session_id: (event == "SessionStart").then(|| "c-sess".into()),
+            tool_name: (event == "PermissionRequest").then(|| "Bash".into()),
+            ..Default::default()
+        };
+        let guard_now = || NoticeGuard::PtyAsking {
+            terminal_id: child_id.clone(),
+            ask: Some(rt.pty_agents.snapshot(&child_id).unwrap().ask),
+        };
+        for event in ["SessionStart", "UserPromptSubmit", "PermissionRequest"] {
+            rt.pty_agents.apply(&child_id, &signal(event));
+        }
+        let first = guard_now();
+        assert!(
+            first.still_valid(&rt).await,
+            "the open prompt's notice is live"
+        );
+
+        // answer_prompt's own fold, then the agent's next prompt before the notice is delivered.
+        rt.pty_agents.answered(&child_id);
+        rt.pty_agents.apply(&child_id, &signal("PermissionRequest"));
+        let second = guard_now();
+        assert!(
+            !first.still_valid(&rt).await,
+            "a notice for the answered prompt must drop though the agent asks again"
+        );
+        assert!(
+            second.still_valid(&rt).await,
+            "the new prompt's notice is live"
+        );
+
+        rt.pty_agents.answered(&child_id);
+        rt.pty_agents.apply(&child_id, &signal("Stop"));
+        assert!(!second.still_valid(&rt).await, "an idle agent asks nothing");
+
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn prompt_notice_delivers_when_prompt_id_changes_while_still_asking_and_exited_idle_delivers(
     ) {
         use std::os::unix::fs::PermissionsExt;
@@ -1340,6 +1398,7 @@ mod tests {
             guard,
             NoticeGuard::PtyAsking {
                 terminal_id: child_id.clone(),
+                ask: None,
             }
         );
         assert!(

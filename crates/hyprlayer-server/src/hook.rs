@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
-use hyprlayer_core::runtime::agent_control::{truncate_last_reply, LAST_REPLY_BYTES};
+use hyprlayer_core::runtime::agent_control::truncate_last_reply;
 use hyprlayer_models::{
     AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope,
 };
@@ -21,6 +21,8 @@ const REPORT_BUDGET: Duration = Duration::from_millis(500);
 const CREATE_BUDGET: Duration = Duration::from_secs(90);
 const TOOL_TARGET_CHARS: usize = 80;
 const PROMPT_BYTES: usize = 2 * 1024;
+/// The server keeps a reply whole for `wait_agent` and cuts its own copy for lists and desktops.
+const HOOK_REPLY_BYTES: usize = 1024 * 1024;
 /// claude's answer that skips its "Switch model?" dialog.
 const ALLOW_SWITCH: &str =
     r#"{"hookSpecificOutput":{"hookEventName":"PreModelSwitch","permissionDecision":"allow"}}"#;
@@ -282,7 +284,7 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
         tool_target,
         notification_type: text("notification_type"),
         last_assistant_message: text("last_assistant_message")
-            .map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES)),
+            .map(|m| truncate_last_reply(&m, HOOK_REPLY_BYTES)),
         turn_id: text("turn_id"),
         prompt: text("prompt").map(|p| truncate(p, PROMPT_BYTES)),
         permission_mode: text("permission_mode"),
@@ -397,7 +399,7 @@ fn trim_antigravity(raw: &[u8], event: Option<String>) -> Option<AgentSignal> {
                         )
                         .map(|(reply, tasks)| {
                             (
-                                reply.map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES)),
+                                reply.map(|m| truncate_last_reply(&m, HOOK_REPLY_BYTES)),
                                 Some(tasks),
                             )
                         })
@@ -2333,12 +2335,12 @@ mod tests {
     }
 
     #[test]
-    fn long_last_reply_truncates_at_clean_boundary_for_every_engine() {
-        let long_reply = (0..120)
-            .map(|i| format!("paragraph {i:03}: ringing a bell (clean line boundary)"))
+    fn a_long_last_reply_reaches_the_server_whole_for_every_engine() {
+        let long_reply = (0..1200)
+            .map(|i| format!("paragraph {i:04}: a long essay keeps going past four KiB"))
             .collect::<Vec<_>>()
             .join("\n");
-        let expected_marker = format!("\n…(truncated, {} bytes total)", long_reply.len());
+        assert!(long_reply.len() > 16 * 1024);
 
         for engine in [HookEngine::Claude, HookEngine::Codex] {
             let payload = serde_json::json!({
@@ -2347,10 +2349,10 @@ mod tests {
                 "last_assistant_message": long_reply,
             });
             let sig = trim(payload.to_string().as_bytes(), engine, Some("Stop".into())).unwrap();
-            let reply = sig.last_assistant_message.unwrap();
-            assert!(reply.len() <= LAST_REPLY_BYTES);
-            let body = reply.strip_suffix(&expected_marker).expect("marker");
-            assert_eq!(long_reply.as_bytes()[body.len()], b'\n');
+            assert_eq!(
+                sig.last_assistant_message.as_deref(),
+                Some(long_reply.as_str())
+            );
         }
 
         let dir = tempfile::tempdir().unwrap();
@@ -2374,10 +2376,28 @@ mod tests {
             Some("Stop".into()),
         )
         .unwrap();
+        assert_eq!(
+            sig.last_assistant_message.as_deref(),
+            Some(long_reply.as_str())
+        );
+    }
+
+    #[test]
+    fn a_reply_past_the_hook_cap_is_cut_with_its_marker() {
+        let huge = "word ".repeat(HOOK_REPLY_BYTES / 4);
+        let payload = serde_json::json!({
+            "hook_event_name": "Stop",
+            "last_assistant_message": huge,
+        });
+        let sig = trim(
+            payload.to_string().as_bytes(),
+            HookEngine::Claude,
+            Some("Stop".into()),
+        )
+        .unwrap();
         let reply = sig.last_assistant_message.unwrap();
-        assert!(reply.len() <= LAST_REPLY_BYTES);
-        let body = reply.strip_suffix(&expected_marker).expect("marker");
-        assert_eq!(long_reply.as_bytes()[body.len()], b'\n');
+        assert!(reply.len() <= HOOK_REPLY_BYTES);
+        assert!(reply.ends_with(&format!("\n…(truncated, {} bytes total)", huge.len())));
     }
 
     #[test]

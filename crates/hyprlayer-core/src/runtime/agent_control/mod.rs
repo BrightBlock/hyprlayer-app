@@ -845,6 +845,66 @@ pub(super) async fn test_runtime(root: &std::path::Path) -> Arc<HyprlayerRuntime
     test_runtime_with_path(root, std::env::var_os("PATH")).await
 }
 
+/// A hooked claude-code PTY agent on a stub that swallows its input, in a fresh workstream.
+#[cfg(all(test, unix))]
+pub(super) async fn launch_stub_claude(rt: &HyprlayerRuntime, root: &std::path::Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    use hyprlayer_models::PtyLaunchSession;
+
+    use crate::runtime::terminals::LaunchAgentRequest;
+    use crate::store::{NewWorkstream, WorktreeMode};
+
+    let project = root.join("repo");
+    std::fs::create_dir_all(&project).unwrap();
+    let ws = rt
+        .db
+        .insert_workstream(NewWorkstream {
+            project_path: project.display().to_string(),
+            title: "main".into(),
+            slug: "main".into(),
+            branch: "main".into(),
+            worktree_path: project.display().to_string(),
+            base_branch: "origin/main".into(),
+            worktree_mode: WorktreeMode::Inplace,
+        })
+        .unwrap();
+    let stub = root.join("claude-stub");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.340 (Claude Code)'; exit 0; fi\nexec cat > /dev/null\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    rt.settings
+        .update(|s| {
+            let engine = s
+                .multiplexer
+                .engines
+                .iter_mut()
+                .find(|e| e.id == "claude-code")
+                .unwrap();
+            engine.command = stub.display().to_string();
+            engine.args = Vec::new();
+        })
+        .await
+        .unwrap();
+    let (_, launched) = rt
+        .terminals()
+        .launch_agent(LaunchAgentRequest {
+            workstream_id: ws.id,
+            engine_id: "claude-code".into(),
+            session: PtyLaunchSession::default(),
+            cols: 100,
+            rows: 30,
+            lineage: None,
+            resume_of: None,
+        })
+        .await
+        .unwrap();
+    launched.terminal_id
+}
+
 /// A scratch runtime with an agent-control endpoint so claude launches hooked.
 #[cfg(test)]
 pub(super) async fn test_runtime_hooked(root: &std::path::Path) -> Arc<HyprlayerRuntime> {
