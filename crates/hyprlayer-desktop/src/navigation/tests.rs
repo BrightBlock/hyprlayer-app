@@ -998,14 +998,17 @@ fn drop_view_and_tabs_rev_invalidate_sidebar(cx: &mut gpui::TestAppContext) {
 
     // 1. `select_agent_tab` while off the workstream route bumps only `tabs_rev` (neither route
     //    nor `tab_activity_rev` changes), pinning `SidebarProps.tabs_rev` as the cache key.
-    let (tabs_before, act_before) = h.nav.read_with(vcx, |n, _| (n.tabs_rev, n.tab_activity_rev));
+    let (tabs_before, act_before) = h
+        .nav
+        .read_with(vcx, |n, _| (n.tabs_rev, n.tab_activity_rev));
     let renders_before = sidebar.read_with(vcx, |s, _| s.renders());
     h.nav.update(vcx, |n, cx| {
         n.select_agent_tab("ws-a1", "sess-other", "Other", cx);
     });
     draw(vcx);
-    let (tabs_after_select, act_after_select) =
-        h.nav.read_with(vcx, |n, _| (n.tabs_rev, n.tab_activity_rev));
+    let (tabs_after_select, act_after_select) = h
+        .nav
+        .read_with(vcx, |n, _| (n.tabs_rev, n.tab_activity_rev));
     assert_eq!(tabs_after_select, tabs_before + 1);
     assert_eq!(act_after_select, act_before);
     assert!(
@@ -1034,8 +1037,9 @@ fn drop_view_and_tabs_rev_invalidate_sidebar(cx: &mut gpui::TestAppContext) {
             .cloned()
             .expect("tab present")
     });
-    let (tabs_before_drop, act_before_drop) =
-        h.nav.read_with(vcx, |n, _| (n.tabs_rev, n.tab_activity_rev));
+    let (tabs_before_drop, act_before_drop) = h
+        .nav
+        .read_with(vcx, |n, _| (n.tabs_rev, n.tab_activity_rev));
     let renders_before_drop = sidebar.read_with(vcx, |s, _| s.renders());
     let (tabs_after_drop, act_after_drop) = h.nav.update(vcx, |n, cx| {
         n.drop_view("ws-a1", tab, cx);

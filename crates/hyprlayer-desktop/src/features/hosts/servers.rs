@@ -851,7 +851,7 @@ mod tests {
     use crate::config::Config;
     use crate::connection::Connection;
     use crate::io::Io;
-    
+
     use hyprlayer_ui::theme;
 
     #[gpui::test]

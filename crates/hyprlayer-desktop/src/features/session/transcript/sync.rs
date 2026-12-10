@@ -849,13 +849,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn partial_text_rebuilds_when_mounted_assistant_is_not_last_row(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let root = std::env::temp_dir().join(format!(
-            "hl-stream-non-tail-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+    fn partial_text_rebuilds_when_mounted_assistant_is_not_last_row(cx: &mut gpui::TestAppContext) {
+        let root =
+            std::env::temp_dir().join(format!("hl-stream-non-tail-test-{}", uuid::Uuid::new_v4()));
         let _dir = TempDir(root.clone());
         let paths = AppPaths {
             config: root.join("config"),

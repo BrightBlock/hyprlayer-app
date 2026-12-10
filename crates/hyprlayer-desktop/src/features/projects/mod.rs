@@ -1581,13 +1581,13 @@ pub fn pr_items(
 
 #[cfg(test)]
 mod tests {
-    
+
     use std::sync::Arc;
 
     use super::*;
     use gpui::{point, px, size, Entity, Render};
     use hyprlayer_client::client::RpcClient;
-    
+
     use hyprlayer_ui::theme;
     use hyprlayer_ui::track::Tracker;
     use serde_json::json;

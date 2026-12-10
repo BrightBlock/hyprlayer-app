@@ -167,7 +167,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{AppContext as _, TestAppContext};
-    
+
     use hyprlayer_ui::theme;
 
     use super::*;

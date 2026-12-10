@@ -1061,7 +1061,7 @@ mod tests {
         point, px, AppContext as _, Entity, Modifiers, Render, ScrollDelta, ScrollEvent,
         TestAppContext,
     };
-    
+
     use hyprlayer_core::docs::frontmatter::Frontmatter;
     use hyprlayer_core::index::Area;
     use hyprlayer_ui::theme;

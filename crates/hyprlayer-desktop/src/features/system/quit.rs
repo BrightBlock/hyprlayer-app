@@ -512,7 +512,7 @@ mod tests {
 
     use gpui::AppContext as _;
     use hyprlayer_client::client::RpcClient;
-    
+
     use hyprlayer_ui::theme;
 
     use super::*;

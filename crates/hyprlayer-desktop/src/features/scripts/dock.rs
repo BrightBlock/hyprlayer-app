@@ -1722,7 +1722,7 @@ impl Render for DockView {
 #[cfg(test)]
 mod tests {
     use gpui::{px, size, TestAppContext};
-    
+
     use hyprlayer_ui::theme;
 
     use super::*;

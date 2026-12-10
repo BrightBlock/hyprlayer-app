@@ -597,7 +597,7 @@ impl PlanView {
 #[cfg(test)]
 mod tests {
     use gpui::{px, size, TestAppContext};
-    
+
     use hyprlayer_core::docs::frontmatter::Frontmatter;
     use hyprlayer_core::index::{Area, DocMeta};
     use hyprlayer_core::runtime::library::Document;

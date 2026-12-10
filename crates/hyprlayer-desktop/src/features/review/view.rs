@@ -1118,7 +1118,7 @@ fn back(nav: gpui::WeakEntity<crate::navigation::Navigation>, t: &Tokens) -> imp
 mod tests {
     use super::*;
     use gpui::{point, px, size, AppContext as _, Entity, TestAppContext};
-    
+
     use hyprlayer_core::review::diff::ReviewFileList;
     use hyprlayer_models::review::ReviewStatus;
     use hyprlayer_ui::theme;

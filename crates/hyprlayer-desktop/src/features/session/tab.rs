@@ -1833,7 +1833,10 @@ mod tests {
         let after_home = h.state();
         assert!((after_home.offset - initial.offset).abs() < 2.);
         assert!(after_home.following);
-        assert_eq!(input.read_with(h.vcx, |s, _| s.value().to_string()), "Xhello");
+        assert_eq!(
+            input.read_with(h.vcx, |s, _| s.value().to_string()),
+            "Xhello"
+        );
 
         h.press("end");
         h.vcx.simulate_input("Y");

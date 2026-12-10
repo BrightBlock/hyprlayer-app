@@ -939,7 +939,7 @@ impl Render for HostsLayer {
 #[cfg(test)]
 mod tests {
     use gpui::{px, size, TestAppContext};
-    
+
     use hyprlayer_ui::theme;
 
     use super::*;

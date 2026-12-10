@@ -1429,7 +1429,7 @@ pub fn dump(cx: &App) -> Value {
 mod tests {
     use super::*;
     use gpui::{point, px, size, Render, TestAppContext};
-    
+
     use hyprlayer_core::Stage;
     use hyprlayer_ui::theme;
     use hyprlayer_ui::track::Tracker;

@@ -962,7 +962,7 @@ fn signed_out(t: Tokens) -> AnyElement {
 mod tests {
     use super::*;
     use gpui::{point, px, size, TestAppContext};
-    
+
     use hyprlayer_ui::theme;
     use hyprlayer_ui::track::Tracker;
 

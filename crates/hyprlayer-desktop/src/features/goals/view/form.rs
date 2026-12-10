@@ -418,7 +418,7 @@ mod tests {
 
     use gpui::{px, size, TestAppContext};
     use hyprlayer_client::client::RpcClient;
-    
+
     use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
     use hyprlayer_core::settings::AppSettings;
     use hyprlayer_models::{GoalLimits, GoalSource, GoalSpec};
