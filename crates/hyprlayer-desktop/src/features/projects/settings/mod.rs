@@ -158,6 +158,7 @@ struct Health {
 
 pub struct ProjectSettings {
     path: String,
+    nav: WeakEntity<Navigation>,
     connection: Entity<Connection>,
     io: Io,
     this: WeakEntity<Self>,
@@ -203,9 +204,16 @@ fn is_git(detail: &Load<ProjectInspection>) -> bool {
 }
 
 impl ProjectSettings {
-    fn new(path: &str, nav: &Navigation, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        path: &str,
+        nav: &Navigation,
+        nav_weak: WeakEntity<Navigation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
             path: path.to_string(),
+            nav: nav_weak,
             connection: nav.connection.clone(),
             io: nav.io.clone(),
             this: cx.weak_entity(),
@@ -609,10 +617,21 @@ impl ProjectSettings {
         self.follow_types(cx);
     }
 
+    fn sync_dock_scripts(&self, scripts: ScriptSettings, cx: &mut App) {
+        let path = self.path.clone();
+        let _ = self.nav.update(cx, |nav, cx| {
+            nav.scripts
+                .update(cx, |s, cx| s.set_settings(&path, scripts, cx));
+        });
+    }
+
     fn load_scripts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.call(
             |c, path| async move { c.get_scripts(path).await },
             |this, result, window, cx| {
+                if let Ok(scripts) = &result {
+                    this.sync_dock_scripts(scripts.clone(), cx);
+                }
                 this.scripts.saved = result.into();
                 this.seed_scripts(window, cx);
                 cx.notify();
@@ -710,6 +729,7 @@ impl ProjectSettings {
                 let newest = seq == this.scripts.sent;
                 match result {
                     Ok(()) if newest => {
+                        this.sync_dock_scripts(next.clone(), cx);
                         this.scripts.saved = Load::Ready(next);
                         this.scripts.save = Save::Idle;
                     }
@@ -737,6 +757,7 @@ impl ProjectSettings {
             return;
         };
         let path = self.path.clone();
+        self.sync_dock_scripts(next.clone(), cx);
         // Detached: the send outlives the dialog.
         drop(
             self.io
@@ -895,7 +916,8 @@ impl Navigation {
         {
             return;
         }
-        let settings = cx.new(|cx| ProjectSettings::new(path, self, window, cx));
+        let nav_weak = cx.weak_entity();
+        let settings = cx.new(|cx| ProjectSettings::new(path, self, nav_weak, window, cx));
         self.project_settings_dialog = Some(settings.downgrade());
         window.open_dialog(cx, move |dialog, window, cx| {
             let t = tokens(cx);

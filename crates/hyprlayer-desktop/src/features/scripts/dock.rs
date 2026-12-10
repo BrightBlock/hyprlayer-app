@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -156,14 +157,18 @@ impl DockView {
             let read =
                 fetch(|c: Arc<RpcClient>, path: String| async move { c.get_scripts(path).await });
             cx.new(|cx| {
-                Query::new(
+                // `set_scripts` writes `.hyprlayer/settings.toml` into the repo, which raises
+                // `WorktreeChanged` on watched worktrees; focus also refreshes edits made elsewhere.
+                let mut q = Query::new(
                     project.clone(),
-                    &[Topic::Bootstrap],
+                    &[Topic::Bootstrap, Topic::Worktree],
                     read,
                     connection,
                     io,
                     cx,
-                )
+                );
+                q.reread_on_focus(|_| Duration::ZERO, cx);
+                q
             })
         };
         let runtime = {
@@ -240,6 +245,14 @@ impl DockView {
         };
         this.sync_views_for(&initial_ws, initial_position, window, cx);
         this
+    }
+
+    pub(super) fn project(&self) -> &str {
+        &self.project
+    }
+
+    pub(super) fn set_settings(&self, scripts: ScriptSettings, cx: &mut App) {
+        self.settings.update(cx, |q, cx| q.set(scripts, cx));
     }
 
     fn command(&self, kind: ScriptKind, cx: &App) -> String {
@@ -366,6 +379,8 @@ impl DockView {
         let open = ws.open() && !ws.folded(position);
         self.set_visible(open, cx);
         if open {
+            self.settings
+                .update(cx, |q, cx| q.refresh(Duration::ZERO, cx));
             self.sync_views_for(ws, position, window, cx);
             self.focus_active_for(ws, position, window, cx);
         } else {
@@ -393,6 +408,12 @@ impl DockView {
         cx: &mut Context<Self>,
     ) {
         self.pending = true;
+        if !self.can_run(ScriptKind::Run, cx)
+            && self.connection.read(cx).client().is_some()
+            && self.settings.read(cx).settled()
+        {
+            self.settings.update(cx, |q, cx| q.invalidate(cx));
+        }
         self.drain_for(ws, position, window, cx);
     }
 
@@ -409,7 +430,9 @@ impl DockView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending && self.settings.read(cx).last().is_some() {
+        let q = self.settings.read(cx);
+        let ready = q.last().is_some() && (self.can_run(ScriptKind::Run, cx) || q.settled());
+        if self.pending && ready {
             self.pending = false;
             self.launch_for(ScriptKind::Run, ws, position, window, cx);
         }
@@ -1897,6 +1920,107 @@ mod tests {
         assert!(
             view.read_with(vcx, |v, _| v.run.is_some()),
             "Scripts::run_or_stop with loaded settings must launch Run view without double lease"
+        );
+    }
+
+    #[gpui::test]
+    fn dock_settings_invalidates_on_worktree_change_focus_and_reopen(cx: &mut TestAppContext) {
+        use crate::connection::{Focused, Notice};
+        use hyprlayer_core::models::RuntimeEvent;
+
+        let _dir = crate::test_support::TempDir::new("hl-scripts-refresh-test");
+        let paths = _dir.app_paths();
+        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+
+        let (connection, scripts, shell_focus) = cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            let shell_focus = cx.focus_handle();
+            let scripts = cx.new(|cx| {
+                Scripts::new(
+                    Dock::default(),
+                    WeakEntity::new_invalid(),
+                    shell_focus.clone(),
+                    connection.clone(),
+                    io.clone(),
+                    cx,
+                )
+            });
+            (connection, scripts, shell_focus)
+        });
+
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let ws = WsDock {
+                shown: crate::state::scripts::Shown::Open,
+                ..Default::default()
+            };
+            DockView::new(
+                "ws-1".into(),
+                "/tmp/proj".into(),
+                scripts.downgrade(),
+                WeakEntity::new_invalid(),
+                shell_focus,
+                connection.clone(),
+                io,
+                ws,
+                Position::Bottom,
+                window,
+                cx,
+            )
+        });
+
+        let settings_q = view.read_with(vcx, |v, _| v.settings.clone());
+
+        // 1. WorktreeChanged (e.g. another client's set_scripts writing .hyprlayer/settings.toml)
+        //    must invalidate the cached settings query.
+        vcx.update(|_, cx| {
+            settings_q.update(cx, |q, cx| q.seed(ScriptSettings::default(), cx));
+        });
+        assert!(settings_q.read_with(vcx, |q, _| q.settled()));
+        vcx.update(|_, cx| {
+            connection.update(cx, |_, cx| {
+                cx.emit(Notice::Runtime(Arc::new(RuntimeEvent::WorktreeChanged {
+                    workstream_id: "ws-main".into(),
+                })));
+            });
+        });
+        assert!(
+            !settings_q.read_with(vcx, |q, _| q.settled()),
+            "WorktreeChanged must invalidate dock script settings"
+        );
+
+        // 2. Window focus must invalidate the cached settings query.
+        vcx.update(|_, cx| {
+            settings_q.update(cx, |q, cx| q.seed(ScriptSettings::default(), cx));
+        });
+        assert!(settings_q.read_with(vcx, |q, _| q.settled()));
+        vcx.update(|_, cx| {
+            connection.update(cx, |_, cx| cx.emit(Focused));
+        });
+        assert!(
+            !settings_q.read_with(vcx, |q, _| q.settled()),
+            "window focus must invalidate dock script settings"
+        );
+
+        // 3. Reopening the dock must refresh cached settings.
+        vcx.update(|_, cx| {
+            settings_q.update(cx, |q, cx| q.seed(ScriptSettings::default(), cx));
+        });
+        assert!(settings_q.read_with(vcx, |q, _| q.settled()));
+        vcx.update(|window, cx| {
+            let ws = WsDock {
+                shown: crate::state::scripts::Shown::Open,
+                ..Default::default()
+            };
+            view.update(cx, |v, cx| v.shown(&ws, Position::Bottom, window, cx));
+        });
+        assert!(
+            !settings_q.read_with(vcx, |q, _| q.settled()),
+            "opening the dock must refresh cached script settings"
         );
     }
 }
