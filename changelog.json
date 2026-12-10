@@ -1,6 +1,27 @@
 {
   "versions": [
     {
+      "version": "0.10.0-rc.3",
+      "date": "2026-12-10",
+      "summary": "A live agent table on the board, fixes for agent questions, relaunching and terminal scrollback, plus faster scrolling.",
+      "notes": [
+        "The board's Table view now lists every agent with its state, turn time, task progress and context use, grouped by agent or by workstream. Pick a row to see its details in a closable side column.",
+        "Task and context meters match the server health meters and follow your theme. Context shows only once the agent reports its context window.",
+        "OpenCode agents started by Hyprlayer now report their task lists.",
+        "When you answer an agent's question in its own tab, the Lead Engineer's copy clears and the Lead carries on instead of waiting.",
+        "Answers to a multi-question prompt are kept when you switch away and back, and stay in step between the Lead dock and the Lead's tab.",
+        "Fixed a crash when opening a workstream, and sidebar rows span the full width again.",
+        "Fixed switching hosts doing nothing after the app was updated or reinstalled on Linux. If the relaunch still fails, you now see a message.",
+        "Terminal history no longer stays empty while a command floods output, such as `yes` or a long `cat`. It now fills in about every half second.",
+        "You can scroll a session with Page Up, Page Down, Home and End, and the @ and / completion menus now scroll.",
+        "Long lists, session streaming and terminal output are faster, and the Changes pane no longer overlaps its rows.",
+        "Agents now return whole last replies, and a message to a closed terminal agent says why it can't resume. Agents' statuses and last replies are kept across restarts, and Antigravity agents start and resume more reliably.",
+        "The terminal opens from the Lead Engineer tab, and agents' questions keep their formatting, such as lists, bold and code.",
+        "A message from one of your agents no longer shows a Load prompt as if it came from another device.",
+        "On Windows, skill names, project names and file details in @ suggestions now show correctly."
+      ]
+    },
+    {
       "version": "0.10.0-rc.2",
       "date": "2026-12-09",
       "summary": "Reorganized settings, Project settings and Lead Engineer options, plus archive-on-merge and sidebar fixes.",
