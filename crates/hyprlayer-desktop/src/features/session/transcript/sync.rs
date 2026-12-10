@@ -350,7 +350,7 @@ impl Transcript {
     /// and its `TextViewState`, skipping `rows::build`, `subagents::lines`, `read_plans`,
     /// `place_ready` and `place_goal`.
     fn try_stream_tail(&mut self, cx: &mut Context<Self>) -> bool {
-        let (id, text) = {
+        let (id, text, top_idx) = {
             let model = self.model.read(cx);
             let Some(entry) = model.entry() else {
                 return false;
@@ -364,13 +364,20 @@ impl Transcript {
             let ItemKind::Assistant { text, .. } = &item.kind else {
                 return false;
             };
-            (item.id.clone(), text.clone())
+            if !rows::is_top_level(item) {
+                return false;
+            }
+            let top_idx = entry.view.items[..idx]
+                .iter()
+                .filter(|it| rows::is_top_level(it))
+                .count();
+            (item.id.clone(), text.clone(), top_idx)
         };
         let Some(last) = self.built.rows.last_mut() else {
-            return self.built.hidden();
+            return top_idx >= self.built.end;
         };
         if last.id != id {
-            return self.built.hidden();
+            return top_idx >= self.built.end;
         }
         let Body::Assistant {
             text: row_text,
@@ -838,6 +845,147 @@ mod tests {
                 .trim_end()
                 .to_string();
             assert_eq!(rendered, "Hello world!");
+        });
+    }
+
+    #[gpui::test]
+    fn partial_text_rebuilds_when_mounted_assistant_is_not_last_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = std::env::temp_dir().join(format!(
+            "hl-stream-non-tail-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _dir = TempDir(root.clone());
+        let paths = AppPaths {
+            config: root.join("config"),
+            data: root.join("data"),
+            log: root.join("log"),
+        };
+        let config =
+            Config::new("test.stream.nontail".into(), paths.clone(), None).expect("config");
+        let io = Io::start();
+        let theme = TerminalTheme {
+            foreground: Rgb(255, 255, 255),
+            background: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            ansi: [Rgb(0, 0, 0); 16],
+            dark: true,
+        };
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), theme, cx));
+        let watch = cx.new(|cx| Watch::for_test(connection.clone(), io.clone(), cx));
+        let kept = cx.new(|_| Kept::load(&paths.config, io.clone()));
+
+        let entry = restored(
+            vec![SessionEvent::UserMessage {
+                text: "hi".into(),
+                stage: None,
+                prompt_name: None,
+                client_message_id: None,
+                author: None,
+            }],
+            true,
+        );
+
+        let model = cx.new(|cx| {
+            SessionModel::for_test(entry, connection.clone(), io.clone(), watch, kept, cx)
+        });
+        let transcript = cx.new(|cx| {
+            Transcript::new(
+                model.clone(),
+                None,
+                None,
+                "/repo".into(),
+                (connection.clone(), io.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        // Mount an open streaming assistant followed by a ProtocolError so the assistant is mounted
+        // but no longer the last mounted row.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::PartialText {
+                    text: "Hello".into(),
+                    parent_id: None,
+                })],
+                cx,
+            );
+        });
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::ProtocolError {
+                    detail: "transient".into(),
+                    raw: "{}".into(),
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let (assistant_id, error_id) = cx.read(|cx| {
+            let rows = &transcript.read(cx).built.rows;
+            let assistant = rows
+                .iter()
+                .find(|r| matches!(r.body, Body::Assistant { .. }))
+                .expect("mounted assistant row")
+                .id
+                .clone();
+            let last = rows.last().expect("mounted protocol error row").id.clone();
+            assert_ne!(assistant, last);
+            (assistant, last)
+        });
+
+        // Hold the window at the ProtocolError and append a hidden BackgroundTaskUpdate so
+        // `built.hidden()` is true while the open assistant is still inside the mounted window.
+        transcript.update(cx, |t, _| {
+            t.stuck = false;
+            t.until = Some(error_id.clone());
+        });
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::BackgroundTaskUpdate {
+                    task_id: "bg-1".into(),
+                    tool_use_id: Some("tu-bg".into()),
+                    status: "completed".into(),
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let rebuilds_before = cx.read(|cx| {
+            let t = transcript.read(cx);
+            assert!(t.built.hidden());
+            t.built_at
+        });
+
+        // A later PartialText delta must rebuild instead of being dropped by `built.hidden()`.
+        model.update(cx, |m, cx| {
+            m.drain_frames_for_test(
+                vec![SessionFrame::Bare(SessionEvent::PartialText {
+                    text: " world".into(),
+                    parent_id: None,
+                })],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let t = transcript.read(cx);
+            assert_eq!(t.built_at, rebuilds_before + 1);
+            let row = t
+                .built
+                .rows
+                .iter()
+                .find(|r| r.id == assistant_id)
+                .expect("assistant row stays mounted");
+            match &row.body {
+                Body::Assistant { text, .. } => assert_eq!(text, "Hello world"),
+                other => panic!("expected assistant row, got {other:?}"),
+            }
         });
     }
 
