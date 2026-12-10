@@ -9,7 +9,7 @@ use crate::badge::Tone;
 use crate::icon::{icon, Key, Size};
 use crate::scale::zpx;
 use crate::theme::tokens;
-use crate::track::tracked;
+use crate::track::{tracked, tracked_with};
 use crate::type_scale::{Type, Typed};
 
 pub fn error_note(message: impl Into<SharedString>, remedy: Option<String>, cx: &App) -> Div {
@@ -103,8 +103,8 @@ pub fn inline_error(
             .text_color(t.bad_ink)
             .child(icon(Key::Warning, Size::Xs))
             .child(div().flex_1().min_w_0().child(text))
-            .child(tracked(
-                format!("{id}-dismiss"),
+            .child(tracked_with(
+                || format!("{id}-dismiss"),
                 div()
                     .id(SharedString::from(format!("{id}-dismiss")))
                     .relative()

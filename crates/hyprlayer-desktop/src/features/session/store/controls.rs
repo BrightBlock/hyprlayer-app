@@ -500,10 +500,9 @@ pub fn rewound(
 /// The usable logins a harness's sign-in check found: claude's or codex's one, OpenCode's providers.
 pub type Logins = std::collections::BTreeSet<String>;
 
-/// `signedInSinceCard` keyed on the check's outcome, since GPUI has no settings to count sign-ins:
-/// one retry per login gained while a card shows. The first check sets the baseline, so a card
-/// shown already signed in (a rejected key) waits for Retry, and a retry that fails again opens
-/// a new card on that baseline instead of looping.
+/// `signedInSinceCard` keyed on the check's outcome: one retry per login gained while a card shows.
+/// The first check sets the baseline, so a card shown already signed in (a rejected key) waits for
+/// Retry, and a retry that fails again opens a new card on that baseline instead of looping.
 #[derive(Debug, Default)]
 pub struct AuthWatch {
     seen: Option<(String, Logins)>,

@@ -27,7 +27,7 @@ use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value as Json};
 
@@ -556,8 +556,9 @@ impl DocDetail {
                     b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
                 }),
         );
-        let status = status
-            .map(|s| tracked(format!("{prefix}-status"), save_status(s, cx)).into_any_element());
+        let status = status.map(|s| {
+            tracked_with(|| format!("{prefix}-status"), save_status(s, cx)).into_any_element()
+        });
         (status, edit.into_any_element(), save.into_any_element())
     }
 

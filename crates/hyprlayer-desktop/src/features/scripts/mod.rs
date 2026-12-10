@@ -198,8 +198,10 @@ impl Scripts {
 
     /// Pauses queries for workstream script docks that aren't currently visible.
     pub fn sync_visibility(&mut self, active_ws: Option<&str>, cx: &mut Context<Self>) {
+        let position = self.dock.position;
         for (ws, view) in &self.views {
-            let visible = active_ws == Some(ws.as_str()) && self.dock.ws(ws).open();
+            let state = self.dock.ws(ws);
+            let visible = active_ws == Some(ws.as_str()) && state.open() && !state.folded(position);
             view.update(cx, |v, cx| v.set_visible(visible, cx));
         }
     }
@@ -233,8 +235,9 @@ impl Scripts {
             let position = self.dock.position;
             let view = self.view(ws, project, window, cx);
             if fresh {
+                let visible = state.open() && !state.folded(position);
                 view.update(cx, |v, cx| {
-                    v.set_visible(true, cx);
+                    v.set_visible(visible, cx);
                     v.sync_views_for(&state, position, window, cx);
                     v.restart_strip();
                 });

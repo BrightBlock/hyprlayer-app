@@ -30,7 +30,9 @@ use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{anchor, danger_menu_item, menu_item, sized_menu, tip, tracked};
+use hyprlayer_ui::track::{
+    anchor, danger_menu_item, menu_item, sized_menu, tip, tracked, tracked_with,
+};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::dashboard::{self, fleet::Activity};
@@ -374,16 +376,16 @@ fn avatar(
     t: Tokens,
 ) -> AnyElement {
     let Some(source) = source else {
-        return tracked(
-            format!("{kind}-avatar-letter:{key}"),
+        return tracked_with(
+            || format!("{kind}-avatar-letter:{key}"),
             letter_tile(name, size, radius, t),
         )
         .into_any_element();
     };
     let owned = name.to_string();
     let fallback = move || letter_tile(&owned, size, radius, t).into_any_element();
-    tracked(
-        format!("{kind}-avatar:{key}"),
+    tracked_with(
+        || format!("{kind}-avatar:{key}"),
         div()
             .relative()
             .flex_none()

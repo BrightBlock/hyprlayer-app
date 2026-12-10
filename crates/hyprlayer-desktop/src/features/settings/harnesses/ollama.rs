@@ -15,7 +15,7 @@ use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::tracked_with;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -218,8 +218,7 @@ impl OllamaTab {
                     .flex()
                     .items_center()
                     .gap(zpx(8.0))
-                    .child(tracked(
-                        format!("{ID}:url"),
+                    .child(tracked_with(|| format!("{ID}:url"),
                         div().relative().flex_1().child(ui::input(&self.url, window, cx)),
                     ))
                     .child(primary(

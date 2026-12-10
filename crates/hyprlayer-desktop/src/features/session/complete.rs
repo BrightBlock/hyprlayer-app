@@ -66,17 +66,14 @@ pub fn filter_commands<'a>(all: &'a [Command], query: &str) -> Vec<&'a Command> 
     if q.is_empty() {
         return all.iter().collect();
     }
-    let (mut prefix, mut substr) = (Vec::new(), Vec::new());
-    for c in all {
-        let name = c.name.to_lowercase();
-        if name.starts_with(&q) {
-            prefix.push(c);
-        } else if name.contains(&q) {
-            substr.push(c);
-        }
-    }
-    prefix.extend(substr);
-    prefix
+    let (prefix, substr): (Vec<_>, Vec<_>) = all
+        .iter()
+        .filter_map(|c| {
+            let name = c.name.to_lowercase();
+            name.contains(&q).then_some((name.starts_with(&q), c))
+        })
+        .partition(|(is_prefix, _)| *is_prefix);
+    prefix.into_iter().chain(substr).map(|(_, c)| c).collect()
 }
 
 /// A slash command or an offered custom prompt, as the dropdown lists them.
@@ -110,14 +107,17 @@ pub fn resolves_in_harness(command: &SlashCommand, harness: Option<Harness>) -> 
 }
 
 pub fn prompt_slug(name: &str) -> String {
-    let mut slug = String::new();
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            slug.push(c);
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
+    let slug =
+        name.to_lowercase()
+            .chars()
+            .fold(String::with_capacity(name.len()), |mut slug, c| {
+                if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                    slug.push(c);
+                } else if !slug.ends_with('-') {
+                    slug.push('-');
+                }
+                slug
+            });
     slug.trim_matches('-').to_string()
 }
 
@@ -134,19 +134,18 @@ pub fn offered<'a>(
     project: &str,
     taken: &[SlashCommand],
 ) -> Vec<(String, &'a CustomPrompt)> {
-    let mut out: Vec<(String, &CustomPrompt)> = Vec::new();
-    for p in prompts {
-        let slug = prompt_slug(&p.name);
-        if slug.is_empty()
-            || taken.iter().any(|c| c.name == slug)
-            || out.iter().any(|(s, _)| *s == slug)
-            || effective_body(p, project).trim().is_empty()
-        {
-            continue;
-        }
-        out.push((slug, p));
-    }
-    out
+    let mut seen = std::collections::HashSet::new();
+    prompts
+        .iter()
+        .filter_map(|p| {
+            let slug = prompt_slug(&p.name);
+            let eligible = !slug.is_empty()
+                && !taken.iter().any(|c| c.name == slug)
+                && !effective_body(p, project).trim().is_empty()
+                && seen.insert(slug.clone());
+            eligible.then_some((slug, p))
+        })
+        .collect()
 }
 
 /// Offered prompts first, then the harness's commands.
@@ -197,16 +196,17 @@ static INPUT: LazyLock<Regex> =
 
 /// `promptInputs`: each distinct `{{input}}` token with its label.
 pub fn prompt_inputs(body: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for m in INPUT.captures_iter(body) {
-        let token = m[0].to_string();
-        if out.iter().any(|(t, _)| *t == token) {
-            continue;
-        }
-        let label = m.get(1).map_or("", |l| l.as_str()).trim().to_string();
-        out.push((token, label));
-    }
-    out
+    let mut seen = std::collections::HashSet::new();
+    INPUT
+        .captures_iter(body)
+        .filter_map(|m| {
+            let token = m[0].to_string();
+            seen.insert(token.clone()).then(|| {
+                let label = m.get(1).map_or("", |l| l.as_str()).trim().to_string();
+                (token, label)
+            })
+        })
+        .collect()
 }
 
 /// `pendingComposerArg`: the label of the one argument a typed-less prompt still needs.

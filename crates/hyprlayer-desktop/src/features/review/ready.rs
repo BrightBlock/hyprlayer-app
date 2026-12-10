@@ -22,7 +22,7 @@ use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
 
@@ -597,7 +597,7 @@ impl Render for Ready {
             }
             Phase::Issues => {
                 let findings = card.findings.iter().enumerate().map(|(i, f)| {
-                    tracked(format!("ready-issue:{i}"), div().relative())
+                    tracked_with(|| format!("ready-issue:{i}"), div().relative())
                         .line_clamp(2)
                         .typed(Type::Ui)
                         .text_color(t.ink_2)

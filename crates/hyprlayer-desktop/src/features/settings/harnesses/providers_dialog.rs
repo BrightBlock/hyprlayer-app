@@ -17,7 +17,7 @@ use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -223,8 +223,8 @@ impl ProviderPicker {
             .flex()
             .flex_col()
             .gap(zpx(12.0))
-            .child(tracked(
-                format!("{ID}:search"),
+            .child(tracked_with(
+                || format!("{ID}:search"),
                 div().relative().child(
                     Input::new(&self.query).prefix(
                         div()
@@ -356,8 +356,7 @@ impl ProviderPicker {
                 ))
             })
             .child(ui::copy(format!("API key{env}"), cx))
-            .child(tracked(
-                format!("{ID}:key"),
+            .child(tracked_with(|| format!("{ID}:key"),
                 div().relative().child(ui::input(&self.key, window, cx)),
             ))
             .child(ui::copy(

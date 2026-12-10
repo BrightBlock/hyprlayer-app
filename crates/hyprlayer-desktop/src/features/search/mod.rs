@@ -236,25 +236,27 @@ impl SearchPalette {
             return Vec::new();
         };
         let nav = nav.read(cx);
-        let mut hits = Vec::new();
-        if !query.is_empty() {
+        let top = |mut group: Vec<Hit>| {
+            group.sort_by(|a, b| b.score.total_cmp(&a.score));
+            group.truncate(PER_GROUP);
+            group
+        };
+        let actions = if query.is_empty() {
+            Vec::new()
+        } else {
             let lead = nav
                 .route
                 .project_path()
                 .and_then(|p| nav.lead_for(p, cx))
                 .is_some_and(|l| l.session_id.is_some());
-            let commands = ["help.tour", "help.whatsNew"]
+            ["help.tour", "help.whatsNew"]
                 .into_iter()
-                .chain(lead.then_some("lead.open"));
-            for id in commands {
-                let Some(cmd) = keymap::command(id) else {
-                    continue;
-                };
-                let area = if id == "lead.open" { "Lead" } else { "Help" };
-                if let Some(score) =
-                    fuzzy(&query, &format!("{} {}", cmd.label, area.to_lowercase()))
-                {
-                    hits.push(Hit {
+                .chain(lead.then_some("lead.open"))
+                .filter_map(|id| {
+                    let cmd = keymap::command(id)?;
+                    let area = if id == "lead.open" { "Lead" } else { "Help" };
+                    let score = fuzzy(&query, &format!("{} {}", cmd.label, area.to_lowercase()))?;
+                    Some(Hit {
                         group: Group::Actions,
                         key: format!("search:command:{id}"),
                         title: cmd.label.into(),
@@ -262,19 +264,25 @@ impl SearchPalette {
                         tag: None,
                         score,
                         pick: Pick::Command(id),
-                    });
-                }
-            }
-        }
-        for w in nav.workstreams.read(cx).last().into_iter().flatten() {
-            let text = format!("{} {} {}", w.item.title, w.item.branch, w.item.project_path);
-            let score = if query.is_empty() {
-                Some(-w.item.updated_at / 1e13)
-            } else {
-                fuzzy(&query, &text)
-            };
-            if let Some(score) = score {
-                hits.push(Hit {
+                    })
+                })
+                .collect()
+        };
+        let workstreams = nav
+            .workstreams
+            .read(cx)
+            .last()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| {
+                let score = if query.is_empty() {
+                    Some(-w.item.updated_at / 1e13)
+                } else {
+                    let text =
+                        format!("{} {} {}", w.item.title, w.item.branch, w.item.project_path);
+                    fuzzy(&query, &text)
+                }?;
+                Some(Hit {
                     group: Group::Workstreams,
                     key: format!("search:workstream:{}", w.item.id),
                     title: w.item.title.clone(),
@@ -285,23 +293,31 @@ impl SearchPalette {
                         project: w.item.project_path.clone(),
                         id: w.item.id.clone(),
                     },
-                });
-            }
-        }
-        for a in nav.sessions.read(cx).last().into_iter().flatten() {
-            let model = a.session.model.clone().unwrap_or_default();
-            let text = format!(
-                "{} {} {model}",
-                a.workstream.title,
-                a.session.stage.as_str()
-            );
-            let score = if query.is_empty() {
-                Some(rank(a.session.state, a.session.working) * 100.0 - a.session.started_at / 1e13)
-            } else {
-                fuzzy(&query, &text)
-            };
-            if let Some(score) = score {
-                hits.push(Hit {
+                })
+            })
+            .collect();
+        let agents = nav
+            .sessions
+            .read(cx)
+            .last()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| {
+                let score = if query.is_empty() {
+                    Some(
+                        rank(a.session.state, a.session.working) * 100.0
+                            - a.session.started_at / 1e13,
+                    )
+                } else {
+                    let model = a.session.model.as_deref().unwrap_or("");
+                    let text = format!(
+                        "{} {} {model}",
+                        a.workstream.title,
+                        a.session.stage.as_str()
+                    );
+                    fuzzy(&query, &text)
+                }?;
+                Some(Hit {
                     group: Group::Agents,
                     key: format!("search:agent:{}", a.session.id),
                     title: a.workstream.title.clone(),
@@ -312,41 +328,39 @@ impl SearchPalette {
                         project: a.workstream.project_path.clone(),
                         session: Box::new(a.session.clone()),
                     },
-                });
-            }
-        }
-        for (i, doc) in self.docs.iter().enumerate() {
-            let kind = doc.fm.doc_type.clone();
-            let title = doc.fm.title.clone().unwrap_or_else(|| doc.rel_path.clone());
-            hits.push(Hit {
-                group: Group::Documents,
-                key: format!("search:doc:{}", doc.id),
-                title: title.clone(),
-                subtitle: [doc.project.clone(), kind.clone()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-                tag: kind,
-                score: 1000.0 - i as f64,
-                pick: Pick::Doc {
-                    id: doc.id.clone(),
-                    title,
-                },
-            });
-        }
-        let mut out = Vec::new();
-        for group in [
-            Group::Actions,
-            Group::Workstreams,
-            Group::Agents,
-            Group::Documents,
-        ] {
-            let mut mine: Vec<Hit> = hits.iter().filter(|h| h.group == group).cloned().collect();
-            mine.sort_by(|a, b| b.score.total_cmp(&a.score));
-            out.extend(mine.into_iter().take(PER_GROUP));
-        }
-        out
+                })
+            })
+            .collect();
+        let documents = self
+            .docs
+            .iter()
+            .take(PER_GROUP)
+            .enumerate()
+            .map(|(i, doc)| {
+                let kind = doc.fm.doc_type.clone();
+                let title = doc.fm.title.clone().unwrap_or_else(|| doc.rel_path.clone());
+                Hit {
+                    group: Group::Documents,
+                    key: format!("search:doc:{}", doc.id),
+                    title: title.clone(),
+                    subtitle: [doc.project.as_deref(), kind.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    tag: kind,
+                    score: 1000.0 - i as f64,
+                    pick: Pick::Doc {
+                        id: doc.id.clone(),
+                        title,
+                    },
+                }
+            })
+            .collect();
+        [top(actions), top(workstreams), top(agents), documents]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -360,10 +374,8 @@ impl SearchPalette {
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hits = self.hits(cx);
-        let Some(hit) = hits
-            .get(self.index.min(hits.len().saturating_sub(1)))
-            .cloned()
-        else {
+        let at = self.index.min(hits.len().saturating_sub(1));
+        let Some(hit) = hits.into_iter().nth(at) else {
             return;
         };
         self.pick(hit.pick, window, cx);

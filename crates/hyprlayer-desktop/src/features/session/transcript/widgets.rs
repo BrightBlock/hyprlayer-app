@@ -14,7 +14,7 @@ use hyprlayer_models::{GoalCheckOutcome, GoalIteration};
 use hyprlayer_ui::icon::{icon, shimmer, spinner, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{elevation, fonts};
 
@@ -477,7 +477,10 @@ pub(super) fn held_placeholder(t: Tokens, column: Option<Pixels>, rem: Pixels) -
         div()
             .flex()
             .gap(zpx(10.))
-            .child(tracked(format!("transcript:held:avatar:{i}"), avatar))
+            .child(tracked_with(
+                || format!("transcript:held:avatar:{i}"),
+                avatar,
+            ))
             .child(bars)
     };
     let bars = || div().min_w_0().flex_1().flex().flex_col().gap(zpx(6.));

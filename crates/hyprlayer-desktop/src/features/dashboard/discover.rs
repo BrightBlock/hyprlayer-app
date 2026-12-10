@@ -26,7 +26,7 @@ use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use regex::Regex;
 use serde::Serialize;
@@ -800,8 +800,8 @@ impl Discover {
             let (nav, url) = (self.nav.clone(), r.url.clone());
             let name = r.name_with_owner.clone();
             let trail = if self.hovered.as_deref() == Some(r.name_with_owner.as_str()) {
-                tracked(
-                    format!("{key}:clone"),
+                tracked_with(
+                    || format!("{key}:clone"),
                     div()
                         .relative()
                         .flex()
@@ -815,7 +815,7 @@ impl Discover {
                         .child("Clone…"),
                 )
             } else {
-                tracked(format!("{key}:age"), meta(r.age.clone()).relative())
+                tracked_with(|| format!("{key}:age"), meta(r.age.clone()).relative())
             };
             el.cursor_pointer()
                 .hover(move |s| s.bg(t.edge.opacity(0.5)))

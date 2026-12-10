@@ -1,5 +1,7 @@
 //! GPUI input as the bytes a program reads, through ghostty's encoders and the terminal's modes.
 
+use std::cell::RefCell;
+
 use ghostty_vt::ffi::{self, GhosttyKey};
 use ghostty_vt::{KeyEncoder, KeyEvent, MouseEncoder, MouseEvent, Terminal};
 use gpui::{Keystroke, Modifiers, MouseButton};
@@ -109,30 +111,60 @@ fn key_text(k: &Keystroke) -> Option<String> {
     })
 }
 
+struct KeyScratch {
+    event: KeyEvent,
+    encoder: KeyEncoder,
+}
+
 /// A key press as the program wants it, or `None` for a key the terminal has no encoding for.
 pub fn encode_key(t: &Terminal, k: &Keystroke, repeat: bool) -> Option<Vec<u8>> {
     let code = key_code(&k.key)?;
-    let mut event = KeyEvent::new().ok()?;
-    event.set_action(if repeat {
-        ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_REPEAT
-    } else {
-        ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS
-    });
-    event.set_key(code);
-    event.set_mods(mods(&k.modifiers));
-    if let Some(c) = k.key.chars().next().filter(|_| k.key.chars().count() == 1) {
-        event.set_unshifted_codepoint(c as u32);
+    thread_local! {
+        static SCRATCH: RefCell<Option<KeyScratch>> = const { RefCell::new(None) };
     }
-    if let Some(text) = key_text(k) {
-        event.set_utf8(&text);
-        if k.modifiers.shift && text != k.key {
-            event.set_consumed_mods(ffi::GHOSTTY_MODS_SHIFT as u16);
+    SCRATCH.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let scratch = match slot.as_mut() {
+            Some(s) => s,
+            None => slot.insert(KeyScratch {
+                event: KeyEvent::new().ok()?,
+                encoder: KeyEncoder::new().ok()?,
+            }),
+        };
+        let event = &mut scratch.event;
+        event.set_action(if repeat {
+            ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_REPEAT
+        } else {
+            ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS
+        });
+        event.set_key(code);
+        event.set_mods(mods(&k.modifiers));
+        let unshifted = k
+            .key
+            .chars()
+            .next()
+            .filter(|_| k.key.chars().count() == 1)
+            .map_or(0, |c| c as u32);
+        event.set_unshifted_codepoint(unshifted);
+        match key_text(k) {
+            Some(text) => {
+                event.set_utf8(&text);
+                let consumed = if k.modifiers.shift && text != k.key {
+                    ffi::GHOSTTY_MODS_SHIFT as u16
+                } else {
+                    0
+                };
+                event.set_consumed_mods(consumed);
+            }
+            None => {
+                event.set_utf8("");
+                event.set_consumed_mods(0);
+            }
         }
-    }
-    let mut encoder = KeyEncoder::new().ok()?;
-    encoder.set_from_terminal(t);
-    let bytes = encoder.encode(&event).ok()?;
-    (!bytes.is_empty()).then_some(bytes)
+        scratch.encoder.set_from_terminal(t);
+        let bytes = scratch.encoder.encode(event).ok()?;
+        (!bytes.is_empty()).then_some(bytes)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,35 +186,47 @@ pub fn encode_mouse(
     screen: (u32, u32),
     cell: (u32, u32),
 ) -> Option<Vec<u8>> {
-    let mut event = MouseEvent::new().ok()?;
-    event.set_action(match action {
-        MouseAction::Press => ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS,
-        MouseAction::Release => ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_RELEASE,
-        MouseAction::Motion => ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_MOTION,
-    });
-    let code = match (wheel, button) {
-        (Some(true), _) => Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FOUR),
-        (Some(false), _) => Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FIVE),
-        (None, Some(MouseButton::Left)) => Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT),
-        (None, Some(MouseButton::Right)) => {
-            Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_RIGHT)
-        }
-        (None, Some(MouseButton::Middle)) => {
-            Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_MIDDLE)
-        }
-        _ => None,
-    };
-    match code {
-        Some(code) => event.set_button(code),
-        None => event.clear_button(),
+    thread_local! {
+        static EVENT: RefCell<Option<MouseEvent>> = const { RefCell::new(None) };
     }
-    event.set_mods(mods(modifiers));
-    event.set_position(at.0, at.1);
-    let mut encoder = MouseEncoder::new().ok()?;
-    encoder.set_from_terminal(t);
-    encoder.set_size(screen.0, screen.1, cell.0, cell.1);
-    let bytes = encoder.encode(&event).ok()?;
-    (!bytes.is_empty()).then_some(bytes)
+    EVENT.with(|cell_slot| {
+        let mut slot = cell_slot.borrow_mut();
+        let event = match slot.as_mut() {
+            Some(e) => e,
+            None => slot.insert(MouseEvent::new().ok()?),
+        };
+        event.set_action(match action {
+            MouseAction::Press => ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS,
+            MouseAction::Release => ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_RELEASE,
+            MouseAction::Motion => ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_MOTION,
+        });
+        let code = match (wheel, button) {
+            (Some(true), _) => Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FOUR),
+            (Some(false), _) => Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FIVE),
+            (None, Some(MouseButton::Left)) => {
+                Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT)
+            }
+            (None, Some(MouseButton::Right)) => {
+                Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_RIGHT)
+            }
+            (None, Some(MouseButton::Middle)) => {
+                Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_MIDDLE)
+            }
+            _ => None,
+        };
+        match code {
+            Some(code) => event.set_button(code),
+            None => event.clear_button(),
+        }
+        event.set_mods(mods(modifiers));
+        event.set_position(at.0, at.1);
+        // Fresh per call: ghostty's MouseEncoder retains `last_cell` across calls.
+        let mut encoder = MouseEncoder::new().ok()?;
+        encoder.set_from_terminal(t);
+        encoder.set_size(screen.0, screen.1, cell.0, cell.1);
+        let bytes = encoder.encode(event).ok()?;
+        (!bytes.is_empty()).then_some(bytes)
+    })
 }
 
 /// Pasted text as the program takes it: bracketed when it asked, with every ESC dropped, since

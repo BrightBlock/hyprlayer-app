@@ -18,7 +18,7 @@ use hyprlayer_ui::field::input;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::error::UiError;
@@ -311,8 +311,8 @@ impl AttachPr {
                             cx.listener(move |this, _, window, cx| this.choose(number, window, cx)),
                         )
                 })
-                .child(tracked(
-                    format!("attach-pr-row-icon:{number}"),
+                .child(tracked_with(
+                    || format!("attach-pr-row-icon:{number}"),
                     div()
                         .relative()
                         .self_start()
@@ -323,16 +323,16 @@ impl AttachPr {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(tracked(
-                            format!("attach-pr-row-title:{number}"),
+                        .child(tracked_with(
+                            || format!("attach-pr-row-title:{number}"),
                             div()
                                 .relative()
                                 .truncate()
                                 .text_color(t.ink)
                                 .child(pr.title.clone()),
                         ))
-                        .child(tracked(
-                            format!("attach-pr-row-subtitle:{number}"),
+                        .child(tracked_with(
+                            || format!("attach-pr-row-subtitle:{number}"),
                             div()
                                 .relative()
                                 .truncate()

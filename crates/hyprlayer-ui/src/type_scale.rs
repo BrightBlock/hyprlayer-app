@@ -146,7 +146,9 @@ pub trait Typed: Styled + Sized {
 
     /// `tabular-nums`.
     fn tabular(self) -> Self {
-        self.font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+        static TNUM: std::sync::LazyLock<FontFeatures> =
+            std::sync::LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+        self.font_features(TNUM.clone())
     }
 }
 

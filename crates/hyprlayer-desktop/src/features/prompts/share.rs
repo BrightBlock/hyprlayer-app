@@ -21,7 +21,7 @@ use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use serde_json::{json, Value};
 
@@ -376,8 +376,7 @@ impl PromptLibrary {
                         .px(zpx(10.0))
                         .py(zpx(8.0))
                         .when(!checked, |el| el.opacity(0.5))
-                        .child(tracked(
-                            format!("prompt-export:check:{}", e.id),
+                        .child(tracked_with(|| format!("prompt-export:check:{}", e.id),
                             share_check(format!("prompt-export:check:{}", e.id), checked, cx)
                                 .on_click(flip),
                         ))

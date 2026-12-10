@@ -109,44 +109,49 @@ impl PlanView {
                     }),
             ))
             .children(action);
-        let mut body = div().pl(zpx(18.0)).flex().flex_col().gap(zpx(12.0));
-        if !collapsed {
-            for (label, rows) in row_groups(phase) {
-                let mut group = div().flex().flex_col().gap(zpx(8.0));
-                if let Some(label) = label {
-                    group = group.child(div().typed(Type::Meta).text_color(t.ink_4).child(label));
-                }
-                for row in rows {
-                    let done = row.state == TaskState::Done;
-                    let outcome = match row.kind {
-                        RowKind::Check(group) => criterion_outcome(
-                            &row.title,
-                            group == Some(CheckGroup::Manual),
-                            outcomes,
-                        ),
-                        RowKind::Task => None,
-                    };
-                    group = group.child(
+        let body =
+            div()
+                .pl(zpx(18.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(12.0))
+                .when(!collapsed, |body| {
+                    body.children(row_groups(phase).into_iter().map(|(label, rows)| {
                         div()
                             .flex()
-                            .items_start()
-                            .gap(zpx(9.0))
-                            .typed(Type::Body)
-                            .child(task_box(done, cx))
-                            .child(
+                            .flex_col()
+                            .gap(zpx(8.0))
+                            .children(label.map(|label| {
+                                div().typed(Type::Meta).text_color(t.ink_4).child(label)
+                            }))
+                            .children(rows.into_iter().map(|row| {
+                                let done = row.state == TaskState::Done;
+                                let outcome = match row.kind {
+                                    RowKind::Check(group) => criterion_outcome(
+                                        &row.title,
+                                        group == Some(CheckGroup::Manual),
+                                        outcomes,
+                                    ),
+                                    RowKind::Task => None,
+                                };
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(if done { t.ink_4 } else { t.ink_2 })
-                                    .when(done && tracking, |el| el.line_through())
-                                    .child(row.title.clone()),
-                            )
-                            .children(outcome.map(|o| outcome_tag(o, cx))),
-                    );
-                }
-                body = body.child(group);
-            }
-        }
+                                    .flex()
+                                    .items_start()
+                                    .gap(zpx(9.0))
+                                    .typed(Type::Body)
+                                    .child(task_box(done, cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_color(if done { t.ink_4 } else { t.ink_2 })
+                                            .when(done && tracking, |el| el.line_through())
+                                            .child(row.title.clone()),
+                                    )
+                                    .children(outcome.map(|o| outcome_tag(o, cx)))
+                            }))
+                    }))
+                });
         div()
             .flex()
             .flex_col()
@@ -681,28 +686,27 @@ fn outcome_tag(outcome: &CommandOutcome, cx: &App) -> AnyElement {
 
 /// Tasks first and unlabeled, then each run of checks under its group's label.
 fn row_groups(phase: &TrackedPhase) -> Vec<(Option<&'static str>, Vec<&tracker::TrackedRow>)> {
-    let mut groups: Vec<(Option<&'static str>, Vec<&tracker::TrackedRow>)> = Vec::new();
     let work: Vec<_> = phase
         .rows
         .iter()
         .filter(|r| r.kind == RowKind::Task)
         .collect();
-    if !work.is_empty() {
-        groups.push((None, work));
-    }
-    for row in phase.rows.iter() {
-        let RowKind::Check(group) = row.kind else {
-            continue;
-        };
-        let label = match group {
-            Some(CheckGroup::Automated) => "Automated checks",
-            Some(CheckGroup::Manual) => "Manual checks",
-            None => "Checks",
-        };
-        match groups.last_mut() {
-            Some((Some(last), rows)) if *last == label => rows.push(row),
-            _ => groups.push((Some(label), vec![row])),
+    let initial: Vec<(Option<&'static str>, Vec<&tracker::TrackedRow>)> = (!work.is_empty())
+        .then_some((None, work))
+        .into_iter()
+        .collect();
+    phase.rows.iter().fold(initial, |mut groups, row| {
+        if let RowKind::Check(group) = row.kind {
+            let label = match group {
+                Some(CheckGroup::Automated) => "Automated checks",
+                Some(CheckGroup::Manual) => "Manual checks",
+                None => "Checks",
+            };
+            match groups.last_mut() {
+                Some((Some(last), rows)) if *last == label => rows.push(row),
+                _ => groups.push((Some(label), vec![row])),
+            }
         }
-    }
-    groups
+        groups
+    })
 }

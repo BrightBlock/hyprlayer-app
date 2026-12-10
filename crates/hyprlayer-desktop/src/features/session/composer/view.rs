@@ -439,6 +439,8 @@ impl Render for Composer {
                         .border_1()
                         .border_color(border)
                         .bg(t.panel_2)
+                        // `Composer > Input` binds transcript scroll keys to any nested `Input`;
+                        // keep unrelated inputs (such as `Question`) outside this container.
                         .key_context("Composer")
                         .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
                             if open {

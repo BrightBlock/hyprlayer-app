@@ -29,7 +29,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::{end_aligned, panel as popover_panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -1363,8 +1363,8 @@ impl HyprlayerCard {
                 "Click to copy".into(),
             ))
             .when(self.copied.is_some(), |el| {
-                el.child(tracked(
-                    format!("{CONFIG}:copied"),
+                el.child(tracked_with(
+                    || format!("{CONFIG}:copied"),
                     div()
                         .relative()
                         .flex_none()
@@ -1496,8 +1496,8 @@ impl HyprlayerCard {
             )
         }))
         .collect();
-        tracked(
-            format!("{CONFIG}:editors"),
+        tracked_with(
+            || format!("{CONFIG}:editors"),
             popover_panel(cx)
                 .id(ElementId::Name(format!("{CONFIG}:editors").into()))
                 .relative()

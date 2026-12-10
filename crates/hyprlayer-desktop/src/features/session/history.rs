@@ -11,7 +11,7 @@ use gpui::{
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::composer::Composer;
@@ -165,8 +165,8 @@ pub fn stack(composer: &Entity<Composer>, cx: &App) -> Option<AnyElement> {
                 .on_click(move |_, window, cx| {
                     click.update(cx, |c, cx| c.recall_at(i, window, cx));
                 })
-                .child(tracked(
-                    format!("history:bar:{i}"),
+                .child(tracked_with(
+                    || format!("history:bar:{i}"),
                     div()
                         .relative()
                         .h(zpx(2.))

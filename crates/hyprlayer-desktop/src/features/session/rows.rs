@@ -302,7 +302,6 @@ impl Row {
         }
     }
 
-    /// The sign-in card shows on this row.
     /// A tool, group or subagent still working, in a turn or in the background.
     pub fn running(&self) -> Option<bool> {
         match &self.body {
@@ -312,6 +311,7 @@ impl Row {
         }
     }
 
+    /// The sign-in card shows on this row.
     pub fn auth_prompt(&self) -> bool {
         matches!(
             self.body,
@@ -1048,7 +1048,7 @@ pub fn newest_plan(items: &[TranscriptItem]) -> Option<Plan> {
 }
 
 /// `planRevisions`: the last finished write or presentation of each plan in a user turn, by
-/// tool use id. Bash-written plans need the docs index this client doesn't read yet.
+/// tool use id.
 fn plan_revisions(items: &[TranscriptItem]) -> HashMap<String, Plan> {
     let mut ordered: Vec<(String, String)> = Vec::new();
     let mut turn: HashMap<String, usize> = HashMap::new();
@@ -1158,21 +1158,21 @@ fn parse_review(text: &str) -> Option<Review> {
         while i >= 2 && items.len() < count as usize {
             let line = lines[i];
             if let Some(m) = REVIEW_ITEM.captures(line) {
-                let mut body = vec![m[4].to_string()];
-                body.extend(continuation.drain(..).map(str::to_string));
-                items.insert(
-                    0,
-                    ReviewItem {
-                        path: m[1].to_string(),
-                        line: m[2].parse().ok()?,
-                        body: body.join("\n"),
-                    },
-                );
+                let body = std::iter::once(&m[4])
+                    .chain(continuation.drain(..).rev())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                items.push(ReviewItem {
+                    path: m[1].to_string(),
+                    line: m[2].parse().ok()?,
+                    body,
+                });
             } else {
-                continuation.insert(0, line.strip_prefix("  ")?);
+                continuation.push(line.strip_prefix("  ")?);
             }
             i -= 1;
         }
+        items.reverse();
         if items.len() < count as usize || !continuation.is_empty() {
             return None;
         }

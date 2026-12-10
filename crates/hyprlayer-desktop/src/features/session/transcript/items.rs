@@ -9,7 +9,7 @@ use hyprlayer_models::{Goal, GoalCheckOutcome, GoalIteration};
 use hyprlayer_ui::icon::{icon, stream_cursor, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
@@ -204,10 +204,10 @@ impl Transcript {
                 auth_prompt,
             } => {
                 let auth = auth_prompt.then(|| {
-                    div()
-                        .flex()
-                        .justify_center()
-                        .child(tracked(format!("auth:{id}"), self.auth_actions(id, cx)))
+                    div().flex().justify_center().child(tracked_with(
+                        || format!("auth:{id}"),
+                        self.auth_actions(id, cx),
+                    ))
                 });
                 self.exit(
                     id,
@@ -905,7 +905,7 @@ impl Transcript {
             .flex_col()
             .items_start()
             .typed(Type::Ui)
-            .child(tracked(format!("row:{id}:skill"), chip))
+            .child(tracked_with(|| format!("row:{id}:skill"), chip))
             .when_some(expanded, |el, body| el.child(body))
             .into_any_element()
     }

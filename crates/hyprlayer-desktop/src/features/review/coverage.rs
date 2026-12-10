@@ -13,7 +13,7 @@ use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -204,8 +204,8 @@ pub fn dump(cards: &[PhaseCard]) -> Value {
 /// `FileChips`: a chip selects its file in Files.
 fn chips(files: &Files, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyElement {
     if files.chips.is_empty() {
-        return tracked(
-            format!("review-plan-empty:{}", files.group),
+        return tracked_with(
+            || format!("review-plan-empty:{}", files.group),
             div()
                 .relative()
                 .typed(Type::Ui)
@@ -223,8 +223,8 @@ fn chips(files: &Files, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyElement 
             let id = format!("review-plan-chip:{}:{}", files.group, c.path);
             let path = c.path.clone();
             let mark = c.viewed.then(|| {
-                tracked(
-                    format!("{id}:viewed"),
+                tracked_with(
+                    || format!("{id}:viewed"),
                     div()
                         .relative()
                         .flex_none()
@@ -302,8 +302,8 @@ fn phase_card(p: &PhaseCard, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyEle
                     })
                     .when(i + 1 < count, |d| d.pb(zpx(12.)))
                     .child(
-                        tracked(
-                            format!("review-plan-{}", task.files.group),
+                        tracked_with(
+                            || format!("review-plan-{}", task.files.group),
                             div().relative(),
                         )
                         .typed(Type::Body)
@@ -343,8 +343,8 @@ fn phase_card(p: &PhaseCard, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyEle
                             .flex_col()
                             .gap(zpx(6.))
                             .children(g.rows.iter().map(|row| {
-                                tracked(
-                                    format!("review-plan-criterion:{}", row.key),
+                                tracked_with(
+                                    || format!("review-plan-criterion:{}", row.key),
                                     div().relative(),
                                 )
                                 .flex()
@@ -363,35 +363,38 @@ fn phase_card(p: &PhaseCard, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyEle
                     )
             }))
     });
-    tracked(format!("review-plan-phase:{}", p.label), div().relative())
-        .flex()
-        .flex_col()
-        .gap(zpx(16.))
-        .rounded(zpx(5.))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel)
-        .p(zpx(16.))
-        .child(
-            div()
-                .flex()
-                .typed(Type::Ui)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.ink)
-                .child(format!("Phase {}", p.label))
-                .when(!p.name.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(t.ink_dim)
-                            .child(format!(" · {}", p.name)),
-                    )
-                }),
-        )
-        .children(p.files.as_ref().map(|f| chips(f, weak, t)))
-        .children(tasks)
-        .children(criteria)
-        .into_any_element()
+    tracked_with(
+        || format!("review-plan-phase:{}", p.label),
+        div().relative(),
+    )
+    .flex()
+    .flex_col()
+    .gap(zpx(16.))
+    .rounded(zpx(5.))
+    .border_1()
+    .border_color(t.edge)
+    .bg(t.panel)
+    .p(zpx(16.))
+    .child(
+        div()
+            .flex()
+            .typed(Type::Ui)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.ink)
+            .child(format!("Phase {}", p.label))
+            .when(!p.name.is_empty(), |d| {
+                d.child(
+                    div()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(t.ink_dim)
+                        .child(format!(" · {}", p.name)),
+                )
+            }),
+    )
+    .children(p.files.as_ref().map(|f| chips(f, weak, t)))
+    .children(tasks)
+    .children(criteria)
+    .into_any_element()
 }
 
 pub fn render(cards: &[PhaseCard], weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {

@@ -13,7 +13,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::{tip, tracked};
+use hyprlayer_ui::track::{tip, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -197,8 +197,8 @@ impl Render for WebPreview {
             .px(zpx(10.0))
             .py(zpx(4.0))
             .text_color(t.ink);
-        let field = tracked(
-            format!("web-url:{tab}"),
+        let field = tracked_with(
+            || format!("web-url:{tab}"),
             div().relative().flex_1().min_w_0().child(input),
         );
         // `EmptyState`; the frame Tauri shows here is the system browser's.
@@ -210,8 +210,8 @@ impl Render for WebPreview {
             ),
             Some(_) => ("opened", "Opened in your browser", None),
         };
-        let empty = tracked(
-            format!("web-{state}:{tab}"),
+        let empty = tracked_with(
+            || format!("web-{state}:{tab}"),
             div()
                 .relative()
                 .size_full()
@@ -222,8 +222,8 @@ impl Render for WebPreview {
                 .gap(zpx(8.0))
                 .p(zpx(48.0))
                 .text_center()
-                .child(tracked(
-                    format!("web-title:{tab}"),
+                .child(tracked_with(
+                    || format!("web-title:{tab}"),
                     div()
                         .relative()
                         .typed(Type::Title)
@@ -231,8 +231,8 @@ impl Render for WebPreview {
                         .child(title),
                 ))
                 .children(body.map(|body| {
-                    tracked(
-                        format!("web-body:{tab}"),
+                    tracked_with(
+                        || format!("web-body:{tab}"),
                         div()
                             .relative()
                             .max_w(zpx(448.0))
@@ -247,8 +247,8 @@ impl Render for WebPreview {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(tracked(
-                format!("web-bar:{tab}"),
+            .child(tracked_with(
+                || format!("web-bar:{tab}"),
                 div()
                     .relative()
                     .h(zpx(40.0))

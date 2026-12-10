@@ -9,7 +9,7 @@ use hyprlayer_ui::art::{self, blank_art};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::nav::kbd;
@@ -58,8 +58,8 @@ impl LibraryPage {
             let prompts = target.into_iter().flat_map(|path| {
                 ["/research_codebase", "/create_plan"].map(|command| {
                     let path = path.clone();
-                    tracked(
-                        format!("library-blank:{command}"),
+                    tracked_with(
+                        || format!("library-blank:{command}"),
                         cta(format!("library-blank:{command}"), false, t)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let (nav, path) = (this.nav.clone(), path.clone());

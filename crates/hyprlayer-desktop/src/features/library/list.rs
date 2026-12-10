@@ -24,7 +24,7 @@ use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::pick;
 use hyprlayer_ui::select::{select, Choice};
 use hyprlayer_ui::theme::{mode, tokens, Mode, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{
@@ -108,8 +108,8 @@ impl Render for LibraryListView {
                     .text_color(t.ink)
                     .child("Nothing here")
                     .into_any_element(),
-                ListEntry::DateHeader { name, divided } => tracked(
-                    format!("library-date:{name}"),
+                ListEntry::DateHeader { name, divided } => tracked_with(
+                    || format!("library-date:{name}"),
                     div()
                         .relative()
                         .when(*divided, |el| {

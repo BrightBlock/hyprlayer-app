@@ -464,7 +464,11 @@ impl PromptLibrary {
     }
 
     /// The custom prompts and built-ins as the list shows them, after filter and query.
-    fn visible(&self, settings: &AppSettings, cx: &App) -> (Vec<BuiltinId>, Vec<CustomPrompt>) {
+    fn visible<'a>(
+        &self,
+        settings: &'a AppSettings,
+        cx: &App,
+    ) -> (Vec<BuiltinId>, Vec<&'a CustomPrompt>) {
         let q = self.query.read(cx).value().trim().to_lowercase();
         let hit = |name: &str, body: &str| {
             q.is_empty() || name.to_lowercase().contains(&q) || body.to_lowercase().contains(&q)
@@ -484,13 +488,8 @@ impl PromptLibrary {
             .iter()
             .filter(|p| self.filter.keeps(p))
             .filter(|p| {
-                let text = p
-                    .overrides
-                    .values()
-                    .fold(p.body.clone(), |text, o| text + "\n" + o);
-                hit(&p.name, &text)
+                hit(&p.name, &p.body) || p.overrides.values().any(|o| o.to_lowercase().contains(&q))
             })
-            .cloned()
             .collect();
         (builtins, custom)
     }

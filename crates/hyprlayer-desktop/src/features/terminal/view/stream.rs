@@ -110,6 +110,7 @@ impl TerminalView {
             let _ = self.screen.resize(cols, rows);
             self.screen
                 .write(format!("{}\x1b[?25l", text.replace('\n', "\r\n")).as_bytes());
+            self.invalidate_hover();
             return;
         }
         let (Some((cols, rows)), Some(client)) = (self.fit, self.client(cx)) else {
@@ -277,6 +278,7 @@ impl TerminalView {
                 if owner.is_some() {
                     self.owner = owner;
                 }
+                self.invalidate_hover();
                 let _ = self.screen.resize(cols, rows);
             }
             RawTerminalEvent::Output {
@@ -289,6 +291,7 @@ impl TerminalView {
                     crate::perf::EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     crate::perf::handled();
                 }
+                self.invalidate_hover();
                 probe!(NS_WRITE, self.screen.write(&data));
                 self.frames += 1;
                 #[cfg(feature = "perf-probe")]
@@ -311,15 +314,26 @@ impl TerminalView {
                     .and_then(|b| String::from_utf8(b).ok());
                 let acted = self.last_gesture.is_some_and(fresh);
                 if let Some(text) = text.filter(|_| acted) {
-                    #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+                    #[cfg(any(
+                        debug_assertions,
+                        feature = "drive-bridge",
+                        feature = "test-support",
+                        test
+                    ))]
                     {
+                        const MAX_RECORDED_COPIES: usize = 64;
                         effects::run(Effect::Copy { text: text.clone() }, cx);
-                        if self.copies.len() >= 64 {
+                        if self.copies.len() >= MAX_RECORDED_COPIES {
                             self.copies.pop_front();
                         }
                         self.copies.push_back(text);
                     }
-                    #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+                    #[cfg(not(any(
+                        debug_assertions,
+                        feature = "drive-bridge",
+                        feature = "test-support",
+                        test
+                    )))]
                     effects::run(Effect::Copy { text }, cx);
                 }
             }
@@ -336,6 +350,7 @@ impl TerminalView {
                 if (self.terminal.as_deref()).is_some_and(|t| Swap::holds(t, cx)) {
                     self.swapping = true;
                 } else {
+                    self.invalidate_hover();
                     self.screen.write(exit_notice(&self.kind));
                 }
                 cx.emit(Lifecycle::Exited);
@@ -375,6 +390,7 @@ impl TerminalView {
         if resumed {
             self.attach_relaunched(cx);
         } else if self.exited.is_some() {
+            self.invalidate_hover();
             self.screen.write(exit_notice(&self.kind));
             cx.notify();
         }
@@ -509,6 +525,7 @@ impl TerminalView {
         if !self.started {
             self.start(cx);
         } else if matches!(self.kind, Kind::Output { .. }) {
+            self.invalidate_hover();
             let _ = self.screen.resize(fit.0, fit.1);
         } else {
             self.resize_pty(fit.0, fit.1, cx);
@@ -520,7 +537,6 @@ impl TerminalView {
     }
 }
 
-/// The PTY's id, its stream, and the provider session an agent's launch reported.
 /// The PTY, its stream, the provider session an agent launch reported, and whether hooks report it.
 type Opened = (String, u64, TerminalStream, Option<String>, bool);
 

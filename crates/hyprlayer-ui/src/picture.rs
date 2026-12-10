@@ -1,7 +1,7 @@
 //! Raster pictures (project avatars, app icons) resampled to the device pixels they cover. The
 //! GPU only samples bilinearly with no mipmaps, so `img` skips source pixels when it minifies.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use gpui::{
@@ -18,7 +18,10 @@ use crate::scale::{device_pixels, zpx};
 const MAX_CACHED: usize = 256;
 
 #[derive(Default)]
-struct Resampled(HashMap<(u64, u32), Option<Arc<RenderImage>>>);
+struct Resampled {
+    map: HashMap<(u64, u32), Option<Arc<RenderImage>>>,
+    order: VecDeque<(u64, u32)>,
+}
 
 impl Global for Resampled {}
 
@@ -85,7 +88,7 @@ fn resampled(
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
     let key = (source.id(), side);
-    if let Some(found) = cx.default_global::<Resampled>().0.get(&key) {
+    if let Some(found) = cx.default_global::<Resampled>().map.get(&key) {
         return found.clone();
     }
     let made = source
@@ -102,13 +105,17 @@ fn resampled(
                 pixels, side,
             ))])))
         });
-    let cache = &mut cx.default_global::<Resampled>().0;
-    if cache.len() >= MAX_CACHED {
-        for image in std::mem::take(cache).into_values().flatten() {
+    let cache = cx.default_global::<Resampled>();
+    while cache.map.len() >= MAX_CACHED {
+        let Some(oldest) = cache.order.pop_front() else {
+            break;
+        };
+        if let Some(Some(image)) = cache.map.remove(&oldest) {
             let _ = window.drop_image(image);
         }
     }
-    cx.default_global::<Resampled>().0.insert(key, made.clone());
+    cache.order.push_back(key);
+    cache.map.insert(key, made.clone());
     made
 }
 

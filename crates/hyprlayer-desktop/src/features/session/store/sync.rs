@@ -326,12 +326,12 @@ pub fn revised(
     working: bool,
     ctx: &Ctx,
 ) -> Vec<Effect> {
-    let mut kinds = Vec::new();
-    for turn in turns {
-        if !kinds.contains(&turn.kind) {
-            kinds.push(turn.kind);
+    let kinds = turns.iter().fold(Vec::new(), |mut acc, turn| {
+        if !acc.contains(&turn.kind) {
+            acc.push(turn.kind);
         }
-    }
+        acc
+    });
     let author = attributed(author);
     let input = SyncInput::Remote {
         rev,

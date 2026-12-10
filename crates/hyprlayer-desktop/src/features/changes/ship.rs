@@ -24,7 +24,7 @@ use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
 use super::commit::{self, Started};
@@ -290,8 +290,8 @@ pub fn ship_button(
     let off = !gate.open();
     // `Button busy`: a spinner ahead of the icon while a ship starts.
     let busy = gate.shipping.then(|| {
-        tracked(
-            format!("{id}:spinner"),
+        tracked_with(
+            || format!("{id}:spinner"),
             div().relative().flex().child(hyprlayer_ui::icon::spinner(
                 IconSize::Xs,
                 tokens(cx).ink_dim,
