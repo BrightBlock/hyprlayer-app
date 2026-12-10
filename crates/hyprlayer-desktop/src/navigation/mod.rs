@@ -905,10 +905,8 @@ impl Navigation {
             cx.defer(|cx| crate::features::session::live::released(cx));
         }
         self.scripts.update(cx, |s, _| s.retain(live));
-        let live_plans: HashSet<String> = live
-            .iter()
-            .filter_map(|id| self.carried_plan(id))
-            .collect();
+        let live_plans: HashSet<String> =
+            live.iter().filter_map(|id| self.carried_plan(id)).collect();
         self.board
             .update(cx, |b, _| b.retain_workstreams(live, &live_plans));
     }

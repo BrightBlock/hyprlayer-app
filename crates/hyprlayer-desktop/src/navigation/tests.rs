@@ -1719,9 +1719,9 @@ fn archiving_workstream_drops_its_views_and_live_session_model(cx: &mut gpui::Te
             vec!["sess-archive".to_string(), "sess-keep".to_string()]
         );
     });
-    assert!(h
-        .nav
-        .read_with(vcx, |n, _| n.built_view("ws-archive", archive_tab).is_some()));
+    assert!(h.nav.read_with(vcx, |n, _| n
+        .built_view("ws-archive", archive_tab)
+        .is_some()));
 
     // Archiving `ws-archive` leaves only `ws-keep` in the settled active workstreams list.
     let live_ws: std::collections::HashSet<String> = ["ws-keep".to_string()].into_iter().collect();
@@ -1731,8 +1731,9 @@ fn archiving_workstream_drops_its_views_and_live_session_model(cx: &mut gpui::Te
     vcx.run_until_parked();
 
     assert!(
-        h.nav
-            .read_with(vcx, |n, _| n.built_view("ws-archive", archive_tab).is_none()),
+        h.nav.read_with(vcx, |n, _| n
+            .built_view("ws-archive", archive_tab)
+            .is_none()),
         "archived workstream's mounted tab view must be dropped"
     );
     assert!(
