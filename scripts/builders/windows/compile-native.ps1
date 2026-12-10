@@ -78,9 +78,10 @@ Step ("Compiled in {0:N0}s" -f ((Get-Date) - $started).TotalSeconds)
 
 # The shipped shaders must be fxc's. gpui-pre-d3d11 writes its .cso files into OUT_DIR, and fxc's are DXBC
 # containers, where a debug build's placeholders are empty.
-$shaders = Get-ChildItem "$env:CARGO_TARGET_DIR\$triple\release\build" -Directory -Filter 'gpui-pre-d3d11-*' |
-  ForEach-Object { Join-Path $_.FullName 'out' } | Where-Object { Test-Path "$_\quad_vs.cso" } |
-  Sort-Object { (Get-Item "$_\quad_vs.cso").LastWriteTime } | Select-Object -Last 1
+# Cargo's build dir is build\gpui-pre-d3d11\<hash>\out, or build\gpui-pre-d3d11-<hash>\out before Rust 1.100.
+$shaders = Get-ChildItem "$env:CARGO_TARGET_DIR\$triple\release\build" -Directory -Filter 'gpui-pre-d3d11*' |
+  Get-ChildItem -Recurse -Filter quad_vs.cso | Sort-Object LastWriteTime | Select-Object -Last 1 |
+  ForEach-Object DirectoryName
 if (-not $shaders) { Die "no gpui-pre-d3d11 shader objects in the release build dirs" }
 $cso = @(Get-ChildItem "$shaders\*.cso")
 $notDxbc = $cso | Where-Object { [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName), 0, [Math]::Min(4, $_.Length)) -ne 'DXBC' }
