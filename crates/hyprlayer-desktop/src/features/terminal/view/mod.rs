@@ -204,7 +204,7 @@ pub struct TerminalView {
     acked: u64,
     attaches: u64,
     resumes: u64,
-    copies: Vec<String>,
+    copies: std::collections::VecDeque<String>,
     /// An agent's output tail while no hooks report its state.
     tail: Option<Tail>,
     quiet: Option<Task<()>>,
@@ -322,7 +322,7 @@ impl TerminalView {
             acked: 0,
             attaches: 0,
             resumes: 0,
-            copies: Vec::new(),
+            copies: std::collections::VecDeque::new(),
             tail,
             quiet: None,
             reported: None,
