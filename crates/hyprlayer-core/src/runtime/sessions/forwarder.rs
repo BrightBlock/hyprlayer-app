@@ -893,7 +893,7 @@ impl ActorState {
             rev: self.rev,
             reset_rev: self.reset_rev,
             working: self.in_turn,
-            in_flight: self.foreign_in_flight(caller.as_deref()) as u32,
+            in_flight: self.pullable_in_flight(caller.as_deref()) as u32,
             open_asks: page.earlier.map_or_else(Vec::new, |(first, _)| {
                 asks.into_iter().filter(|ask| ask.seq < first).collect()
             }),
@@ -931,7 +931,7 @@ impl ActorState {
             rev: self.rev,
             reset_rev: self.reset_rev,
             working: self.in_turn,
-            in_flight: self.foreign_in_flight(caller) as u32,
+            in_flight: self.pullable_in_flight(caller) as u32,
         }
     }
 
@@ -1423,6 +1423,20 @@ impl ActorState {
         self.reservations
             .values()
             .filter(|r| me.is_none() || client_id(&r.author) != me)
+            .count() as u64
+    }
+
+    /// What `me` would have to pull: an identified caller applies agents' turns live like its own.
+    fn pullable_in_flight(&self, me: Option<&str>) -> u64 {
+        self.reservations
+            .values()
+            .filter(|r| match me {
+                None => true,
+                Some(me) => {
+                    client_id(&r.author) != Some(me)
+                        && !r.author.as_ref().is_some_and(ClientRef::is_agent)
+                }
+            })
             .count() as u64
     }
 

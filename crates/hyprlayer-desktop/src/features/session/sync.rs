@@ -492,7 +492,7 @@ pub fn held_summary(held: &[Arrival]) -> HeldSummary {
     let mut device = None;
     for arrival in held {
         let item = &arrival.item;
-        if let Some(author) = &item.author {
+        if let Some(author) = attributed(item.author.as_ref()) {
             device = Some(author.device.clone());
         }
         let Some(kind) = turn_kind(&item.event) else {
