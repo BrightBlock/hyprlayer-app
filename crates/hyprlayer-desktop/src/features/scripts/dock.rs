@@ -355,7 +355,7 @@ impl DockView {
         cx: &mut Context<Self>,
     ) {
         let open = ws.open() && !ws.folded(position);
-        self.set_visible(ws.open(), cx);
+        self.set_visible(open, cx);
         if open {
             self.sync_views_for(ws, position, window, cx);
             self.focus_active_for(ws, position, window, cx);
