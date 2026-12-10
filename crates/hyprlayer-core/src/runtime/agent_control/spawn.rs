@@ -1119,7 +1119,7 @@ impl AgentControlService<'_> {
         if self.runtime.pty_agents.snapshot(terminal_id).is_none() {
             if let Some(row) = self.stored(terminal_id).await? {
                 self.check_workstream(identity, &row.workstream_id).await?;
-                let last_reply = self.resolved_last_reply(&row).await;
+                let last_reply = self.whole_last_reply(&row).await;
                 let last_reply_stale =
                     last_reply.is_some() && (row.last_reply_stale || row.working);
                 return Ok(WaitOutcome {
@@ -1155,11 +1155,8 @@ impl AgentControlService<'_> {
         let terminal_id = first.agent.terminal_id.clone();
         let terminal_id = terminal_id.as_str();
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.into()).min(WAIT_CAP);
-        let (mut signals, mut last_reply, mut last_reply_stale) = (
-            first.signals,
-            first.agent.last_reply,
-            first.agent.last_reply_stale,
-        );
+        let (mut signals, mut last_reply, mut last_reply_stale) =
+            (first.signals, first.reply, first.agent.last_reply_stale);
         let mut moved = Instant::now();
         loop {
             let observed = match self.runtime.pty_agents.snapshot(terminal_id) {
@@ -1168,7 +1165,7 @@ impl AgentControlService<'_> {
                         signals = now.signals;
                         moved = Instant::now();
                     }
-                    last_reply = now.agent.last_reply;
+                    last_reply = now.reply;
                     last_reply_stale = now.agent.last_reply_stale;
                     if now.prompt_owed && !asking(now.agent.state) {
                         Observed::Working

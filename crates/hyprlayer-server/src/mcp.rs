@@ -172,7 +172,7 @@ const TOOLS: [Tool; 42] = [
     },
     Tool {
         name: READ_TOOLS[2],
-        description: "Live composer sessions and PTY agents in this project, and under stoppedPtyAgents the PTY agents a server restart or crash left exited, which message_agent resumes.",
+        description: "Live composer sessions and PTY agents in this project, and under stoppedPtyAgents the PTY agents a server restart or crash left exited, which message_agent resumes. A PTY agent's lastReply is cut to 4 KiB, ending in a `…(truncated, N bytes total)` line, and lastReplyStale marks one from an earlier turn; wait_agent returns the reply whole.",
         read_only: true,
         schema: no_args,
     },
@@ -317,7 +317,7 @@ const TOOLS: [Tool; 42] = [
     },
     Tool {
         name: "wait_agent",
-        description: "Waits for a session or hooked PTY agent to finish its turn, ask for a person, or exit, and returns its last reply. Returns early as stalled when an idle agent does not move.",
+        description: "Waits for a session or hooked PTY agent to finish its turn, ask for a person, or exit, and returns its last reply whole; lastReplyStale marks one from an earlier turn. Returns early as stalled when an idle agent does not move.",
         read_only: false,
         schema: || with_props(agent_arg(), wait_props()),
     },
@@ -753,6 +753,16 @@ fn with_setup_refusal(mut created: Value, refused: Option<crate::rpc::ScriptRefu
     created
 }
 
+/// `status.controllable` says a desktop's status bar can drive the agent's TUI, which an agent
+/// would misread as whether it can control the agent itself.
+fn listed_pty_agent(agent: &PtyAgent) -> Value {
+    let mut listed = json!(agent);
+    if let Some(status) = listed.get_mut("status").and_then(Value::as_object_mut) {
+        status.remove("controllable");
+    }
+    listed
+}
+
 fn spawned_summary(spawned: &SpawnedAgent) -> Value {
     match spawned {
         SpawnedAgent::Session { session } => session_summary(session),
@@ -811,8 +821,18 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
                     })
                 })
                 .collect();
-            let terminals = client.list_pty_agents(None).await?;
-            let stopped = client.list_stopped_pty_agents().await?;
+            let terminals: Vec<Value> = client
+                .list_pty_agents(None)
+                .await?
+                .iter()
+                .map(listed_pty_agent)
+                .collect();
+            let stopped: Vec<Value> = client
+                .list_stopped_pty_agents()
+                .await?
+                .iter()
+                .map(listed_pty_agent)
+                .collect();
             Ok(json!({ "sessions": sessions, "ptyAgents": terminals, "stoppedPtyAgents": stopped }))
         }
         "read_agent" => {
@@ -1424,6 +1444,31 @@ fn error_reply(id: Value, code: i32, message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listed_pty_agent_leaves_out_the_status_bars_controllable_flag() {
+        let agent = PtyAgent {
+            terminal_id: "t1".into(),
+            workstream_id: "w1".into(),
+            engine_id: "antigravity".into(),
+            state: hyprlayer_models::PtyAgentState::Idle,
+            provider_session_id: None,
+            activity: None,
+            last_reply: Some("done".into()),
+            last_reply_stale: false,
+            spawned_by: None,
+            hooked: true,
+            title: None,
+            status: hyprlayer_models::PtyAgentStatus {
+                model: Some("gemini".into()),
+                ..Default::default()
+            },
+        };
+        let listed = listed_pty_agent(&agent);
+        assert_eq!(listed["status"]["model"], "gemini");
+        assert_eq!(listed["lastReply"], "done");
+        assert!(listed["status"].get("controllable").is_none(), "{listed}");
+    }
 
     #[test]
     fn a_refused_setup_rides_beside_the_created_workstream() {

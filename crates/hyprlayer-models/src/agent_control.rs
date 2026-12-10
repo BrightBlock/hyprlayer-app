@@ -232,7 +232,8 @@ pub struct PtyAgentStatus {
     /// codex's Plan collaboration mode, which sits beside its permissions.
     pub planning: bool,
     pub context: Option<PtyAgentContext>,
-    /// Whether the bar may change these on the running agent.
+    /// Whether a desktop's status bar can change these by driving the agent's TUI or app-server;
+    /// not whether an agent can control it.
     pub controllable: bool,
 }
 

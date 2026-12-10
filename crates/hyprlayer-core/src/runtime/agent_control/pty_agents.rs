@@ -74,6 +74,10 @@ struct Entry {
     signals: u64,
     /// Bumps when a new turn starts, so a queued turn-end notice can tell the child moved on.
     turn: u64,
+    /// Bumps each time it starts asking, so a queued ask notice can tell its ask was answered.
+    ask: u64,
+    /// The last reply whole; `agent.last_reply` holds it cut to `LAST_REPLY_BYTES`.
+    reply: Option<String>,
     /// The tools whose asks are open, so only one of their own `PostToolUse`s ends an ask.
     asks: Vec<ToolKey>,
     /// `Some` while a settle task runs; each input re-arms it rather than spawning another.
@@ -182,6 +186,10 @@ pub(crate) struct PtySnapshot {
     pub signals: u64,
     /// Bumps when a new turn starts.
     pub turn: u64,
+    /// Bumps each time it starts asking.
+    pub ask: u64,
+    /// The last reply whole, where `agent.last_reply` may be cut.
+    pub reply: Option<String>,
     pub prompt_owed: bool,
     /// The tools whose asks are open, oldest first.
     pub asks: Vec<String>,
@@ -375,6 +383,8 @@ impl PtyAgents {
                 session,
                 signals: 0,
                 turn: 0,
+                ask: 0,
+                reply: None,
                 asks: Vec::new(),
                 settle: None,
                 emitted_at: None,
@@ -469,6 +479,8 @@ impl PtyAgents {
                 agent,
                 signals: e.signals,
                 turn: e.turn,
+                ask: e.ask,
+                reply: e.reply.clone().or_else(|| e.agent.last_reply.clone()),
                 prompt_owed,
                 asks: e.asks.iter().map(|(tool, _)| tool.clone()).collect(),
                 session: e.session.clone(),
@@ -716,6 +728,7 @@ impl PtyAgents {
             &mut entry.finished_task_ids,
             signal,
         );
+        entry.reply = whole_reply(entry.reply.take(), &entry.agent, signal);
         if signal.event == "UserPromptSubmit"
             || (!mid_turn(before.state) && mid_turn(entry.agent.state))
         {
@@ -966,6 +979,7 @@ impl PtyAgents {
             return;
         }
         if asking(entry.agent.state) && !asking(before.state) {
+            entry.ask += 1;
             self.notify_asking(&entry.agent);
         }
         let quiet_only = PtyAgent {
@@ -1283,6 +1297,15 @@ impl PtyStore {
     }
 }
 
+/// The reply `fold` just cut for `agent.last_reply`, whole; `None` once that clears.
+fn whole_reply(kept: Option<String>, agent: &PtyAgent, signal: &AgentSignal) -> Option<String> {
+    match (&agent.last_reply, &signal.last_assistant_message) {
+        (None, _) => None,
+        (Some(_), Some(reply)) if signal.event == "Stop" => Some(reply.clone()),
+        (Some(_), _) => kept,
+    }
+}
+
 pub(super) fn asking(state: PtyAgentState) -> bool {
     matches!(
         state,
@@ -1576,6 +1599,13 @@ pub fn truncate_last_reply(text: &str, max_bytes: usize) -> String {
     format!("{cut}{marker}")
 }
 
+/// Whether `truncate_last_reply` cut this text.
+pub(crate) fn is_cut_reply(text: &str) -> bool {
+    text.rsplit_once("\n…(truncated, ")
+        .and_then(|(_, tail)| tail.strip_suffix(" bytes total)"))
+        .is_some_and(|total| total.parse::<usize>().is_ok())
+}
+
 fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
     (0..=max_bytes.min(s.len()))
         .rev()
@@ -1838,6 +1868,83 @@ mod tests {
         let cut = truncate_last_reply(&blob, LAST_REPLY_BYTES);
         assert!(cut.len() <= LAST_REPLY_BYTES);
         assert!(cut.ends_with(&format!("\n…(truncated, {} bytes total)", blob.len())));
+    }
+
+    #[test]
+    fn a_cut_last_reply_keeps_the_whole_one_until_the_session_changes() {
+        let essay = (0..1500)
+            .map(|i| format!("sentence {i:04} of a long essay"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut agy = agent(PtyAgentState::Working);
+        let (mut asks, mut captured) = (Vec::new(), false);
+        let mut step = |agy: &mut PtyAgent, kept: Option<String>, signal: AgentSignal| {
+            fold_signal(agy, &mut asks, &mut captured, &signal);
+            whole_reply(kept, agy, &signal)
+        };
+
+        let whole = step(
+            &mut agy,
+            None,
+            AgentSignal {
+                event: "Stop".into(),
+                last_assistant_message: Some(essay.clone()),
+                ..Default::default()
+            },
+        );
+        let cut = agy.last_reply.clone().unwrap();
+        assert!(cut.len() <= LAST_REPLY_BYTES && is_cut_reply(&cut), "{cut}");
+        assert_eq!(whole.as_deref(), Some(essay.as_str()));
+        assert!(!is_cut_reply(&essay));
+
+        let whole = step(
+            &mut agy,
+            whole,
+            AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(whole.as_deref(), Some(essay.as_str()), "kept while stale");
+        assert!(agy.last_reply_stale);
+
+        let whole = step(
+            &mut agy,
+            whole,
+            AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("p2".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!((whole, agy.last_reply.as_deref()), (None, None));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_snapshot_carries_the_whole_reply_its_listing_cuts() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime_hooked(root.path()).await;
+        let id = super::super::launch_stub_claude(&rt, root.path()).await;
+        let essay = "word ".repeat(3 * LAST_REPLY_BYTES);
+        for signal in [
+            AgentSignal {
+                event: "UserPromptSubmit".into(),
+                ..Default::default()
+            },
+            AgentSignal {
+                event: "Stop".into(),
+                last_assistant_message: Some(essay.clone()),
+                ..Default::default()
+            },
+        ] {
+            rt.pty_agents.apply(&id, &signal);
+        }
+        let now = rt.pty_agents.snapshot(&id).unwrap();
+        assert_eq!(now.reply.as_deref(), Some(essay.as_str()));
+        let listed = rt.pty_agents.list(None).pop().unwrap();
+        assert!(listed.last_reply.is_some_and(|r| is_cut_reply(&r)));
+        rt.shutdown().await;
     }
 
     #[test]

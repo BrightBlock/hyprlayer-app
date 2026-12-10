@@ -15,7 +15,9 @@ use tokio::time::Instant;
 use super::antigravity;
 use super::links::AgentLinks;
 use super::notices::fenced;
-use super::pty_agents::{truncate_last_reply, ANTIGRAVITY_ENGINE, CLAUDE_ENGINE, LAST_REPLY_BYTES};
+use super::pty_agents::{
+    is_cut_reply, truncate_last_reply, ANTIGRAVITY_ENGINE, CLAUDE_ENGINE, LAST_REPLY_BYTES,
+};
 use super::spawn::{SPAWN_COLS, SPAWN_ROWS};
 use super::{blocking, denied, AgentControlService};
 use crate::claude::driver::permission_mode_flag;
@@ -473,6 +475,37 @@ impl AgentControlService<'_> {
         .flatten()
     }
 
+    /// `resolved_last_reply`, read back whole from the transcript when the store holds it cut.
+    pub(crate) async fn whole_last_reply(&self, row: &PtyAgentRow) -> Option<String> {
+        let kept = self.resolved_last_reply(row).await;
+        let Some(session_id) = row
+            .provider_session_id
+            .clone()
+            .filter(|_| kept.as_deref().is_some_and(is_cut_reply))
+        else {
+            return kept;
+        };
+        let home = self.runtime.environment.home_dir.clone();
+        let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
+        let (db, row) = (self.runtime.db.clone(), row.clone());
+        blocking(move || {
+            let worktree = db
+                .get_workstream(&row.workstream_id)?
+                .map(|ws| ws.worktree_path);
+            Ok(transcript_last_reply(
+                &home,
+                &claude_config_dir,
+                worktree.as_deref(),
+                &row.engine_id,
+                &session_id,
+            ))
+        })
+        .await
+        .ok()
+        .flatten()
+        .or(kept)
+    }
+
     /// Leaves it exited, says why to its spawner and the desktops, and stops retrying it.
     async fn not_resumed(&self, row: &PtyAgentRow, reason: &str) {
         report_not_resumed(self.runtime, row, reason, None).await;
@@ -545,11 +578,22 @@ pub(crate) fn rebuild_last_reply(
     engine_id: &str,
     session_id: &str,
 ) -> Option<String> {
+    transcript_last_reply(home, claude_config_dir, worktree, engine_id, session_id)
+        .map(|reply| truncate_last_reply(&reply, LAST_REPLY_BYTES))
+}
+
+/// The harness transcript's last reply, whole.
+fn transcript_last_reply(
+    home: &Path,
+    claude_config_dir: &Path,
+    worktree: Option<&str>,
+    engine_id: &str,
+    session_id: &str,
+) -> Option<String> {
     match engine_id {
         ANTIGRAVITY_ENGINE => {
             let path = antigravity::brain_transcript_path(home, session_id);
             antigravity::latest_reply_from_transcript(&path)
-                .map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES))
         }
         CLAUDE_ENGINE => {
             let path = claude_session_path(claude_config_dir, worktree, session_id)?;
@@ -602,7 +646,7 @@ pub(crate) fn claude_last_reply_from_transcript(path: &Path) -> Option<String> {
             last = Some(text);
         }
     }
-    last.map(|reply| truncate_last_reply(&reply, LAST_REPLY_BYTES))
+    last
 }
 
 /// `printed` is what the terminal showed last, if that says why.
@@ -1534,7 +1578,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_last_reply_from_transcript_skips_sidechains_and_truncates_cleanly() {
+    fn claude_last_reply_from_transcript_skips_sidechains_and_keeps_the_reply_whole() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("conv.jsonl");
         let long = (0..120)
@@ -1556,9 +1600,11 @@ mod tests {
         ];
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         let reply = claude_last_reply_from_transcript(&path).expect("reply rebuilt");
-        assert!(reply.len() <= LAST_REPLY_BYTES);
-        assert!(reply.contains("line 000:"));
-        assert!(reply.ends_with(&format!("\n…(truncated, {} bytes total)", long.len())));
+        assert_eq!(reply, long, "the transcript's reply comes back whole");
+        let capped = truncate_last_reply(&reply, LAST_REPLY_BYTES);
+        assert!(capped.len() <= LAST_REPLY_BYTES);
+        assert!(capped.contains("line 000:"));
+        assert!(capped.ends_with(&format!("\n…(truncated, {} bytes total)", long.len())));
     }
 
     #[tokio::test]
