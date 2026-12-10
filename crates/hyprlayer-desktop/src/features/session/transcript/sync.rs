@@ -350,7 +350,7 @@ impl Transcript {
     /// and its `TextViewState`, skipping `rows::build`, `subagents::lines`, `read_plans`,
     /// `place_ready` and `place_goal`.
     fn try_stream_tail(&mut self, cx: &mut Context<Self>) -> bool {
-        let (id, text, top_idx) = {
+        let (idx, id, text) = {
             let model = self.model.read(cx);
             let Some(entry) = model.entry() else {
                 return false;
@@ -367,17 +367,23 @@ impl Transcript {
             if !rows::is_top_level(item) {
                 return false;
             }
-            let top_idx = entry.view.items[..idx]
-                .iter()
-                .filter(|it| rows::is_top_level(it))
-                .count();
-            (item.id.clone(), text.clone(), top_idx)
+            (idx, item.id.clone(), text.clone())
         };
+        let past_window = |cx: &App, end: usize| {
+            self.model.read(cx).entry().is_some_and(|entry| {
+                let top_idx = entry.view.items[..idx]
+                    .iter()
+                    .filter(|it| rows::is_top_level(it))
+                    .count();
+                top_idx >= end
+            })
+        };
+        let end = self.built.end;
         let Some(last) = self.built.rows.last_mut() else {
-            return top_idx >= self.built.end;
+            return past_window(cx, end);
         };
         if last.id != id {
-            return top_idx >= self.built.end;
+            return past_window(cx, end);
         }
         let Body::Assistant {
             text: row_text,
