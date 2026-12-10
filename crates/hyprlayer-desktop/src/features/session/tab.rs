@@ -1793,4 +1793,57 @@ mod tests {
         assert_eq!(h.state().end, 160);
         assert!(h.state().following);
     }
+
+    #[gpui::test]
+    fn question_input_keeps_page_up_home_and_end(cx: &mut TestAppContext) {
+        let mut events = make_turns(30);
+        events.push(SessionEvent::QuestionAsk {
+            request_id: "q-1".into(),
+            questions: vec![hyprlayer_core::models::Question {
+                question: "Pick a branch".into(),
+                header: "Branch".into(),
+                multi_select: false,
+                options: Vec::new(),
+            }],
+            subject: None,
+        });
+        let mut h = setup(events, true, cx);
+        let composer = h.composer.clone();
+        let question = composer.read_with(h.vcx, |c, _| {
+            c.question_for_test().expect("question card mounted")
+        });
+        let input = h.vcx.update(|window, cx| {
+            question.update(cx, |q, cx| q.open_other_for_test("hello", window, cx))
+        });
+        h.draw();
+
+        let initial = h.state();
+        assert!(initial.following);
+
+        // Question's Input sits outside `.key_context("Composer")`, so PageUp/Home/End must not
+        // scroll the transcript and Home/End must keep moving the caret inside the question input.
+        h.press("pageup");
+        let after_pgup = h.state();
+        assert!((after_pgup.offset - initial.offset).abs() < 2.);
+        assert!(after_pgup.following);
+
+        h.press("home");
+        h.vcx.simulate_input("X");
+        h.draw();
+        let after_home = h.state();
+        assert!((after_home.offset - initial.offset).abs() < 2.);
+        assert!(after_home.following);
+        assert_eq!(input.read_with(h.vcx, |s, _| s.value().to_string()), "Xhello");
+
+        h.press("end");
+        h.vcx.simulate_input("Y");
+        h.draw();
+        let after_end = h.state();
+        assert!((after_end.offset - initial.offset).abs() < 2.);
+        assert!(after_end.following);
+        assert_eq!(
+            input.read_with(h.vcx, |s, _| s.value().to_string()),
+            "XhelloY"
+        );
+    }
 }
