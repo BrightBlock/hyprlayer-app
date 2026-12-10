@@ -2,7 +2,7 @@
 //! output, the workstream's shells, under the page or in a right column, and its status bar button.
 
 mod dock;
-pub mod state;
+pub use crate::state::scripts as state;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -163,6 +163,8 @@ impl Scripts {
             project.to_string(),
             self.shell_focus.clone(),
         );
+        let initial_ws = self.dock.ws(&ws);
+        let initial_position = self.dock.position;
         let view = cx.new(|cx| {
             DockView::new(
                 ws.clone(),
@@ -172,6 +174,8 @@ impl Scripts {
                 focus,
                 connection,
                 io,
+                initial_ws,
+                initial_position,
                 window,
                 cx,
             )
@@ -225,10 +229,13 @@ impl Scripts {
             self.sync_visibility(key.as_ref().map(|(w, _)| w.as_str()), cx);
         }
         key.map(|_| {
+            let state = self.dock.ws(ws);
+            let position = self.dock.position;
             let view = self.view(ws, project, window, cx);
             if fresh {
                 view.update(cx, |v, cx| {
                     v.set_visible(true, cx);
+                    v.sync_views_for(&state, position, window, cx);
                     v.restart_strip();
                 });
             }
@@ -250,8 +257,9 @@ impl Scripts {
     pub fn toggle(&mut self, ws: &str, project: &str, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.view(ws, project, window, cx);
         self.dock.ws_mut(ws).toggle();
-        let open = self.dock.ws(ws).open();
-        view.update(cx, |v, cx| v.shown(open, window, cx));
+        let state = self.dock.ws(ws);
+        let position = self.dock.position;
+        view.update(cx, |v, cx| v.shown(&state, position, window, cx));
         cx.notify();
     }
 
@@ -268,10 +276,12 @@ impl Scripts {
             return;
         }
         self.dock.ws_mut(ws).select(DockTab::Run);
+        let state = self.dock.ws(ws);
+        let position = self.dock.position;
         let view = self.view(ws, project, window, cx);
         view.update(cx, |v, cx| {
             v.set_visible(true, cx);
-            v.request_run(window, cx);
+            v.request_run(&state, position, window, cx);
         });
         cx.notify();
     }
@@ -304,7 +314,9 @@ impl Scripts {
         self.dock.toggle_maximized(ws);
         // Only a dock this opens or unfolds takes focus, as only that remounts in `ScriptDock`.
         if hidden && self.dock.size == state::Size::Maximized {
-            view.update(cx, |v, cx| v.shown(true, window, cx));
+            let state = self.dock.ws(ws);
+            let position = self.dock.position;
+            view.update(cx, |v, cx| v.shown(&state, position, window, cx));
         }
         cx.notify();
     }

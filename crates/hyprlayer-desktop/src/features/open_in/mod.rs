@@ -27,10 +27,10 @@ use serde_json::{json, Value};
 use crate::config::Editors;
 use crate::connection::Connection;
 use crate::effects::{self, Effect};
-use crate::features::plan::doc::basename;
 use crate::io::Io;
 use crate::keymap::Dismiss;
 use crate::navigation::Navigation;
+use crate::plan_doc::basename;
 
 const ID: &str = "open-in";
 const PANEL: &str = "open-in:panel";

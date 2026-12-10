@@ -1,10 +1,22 @@
-//! `Dialog` takes a named size, never a width (ADR-0006 "The Dialog API").
+//! `Dialog` takes a named size, never a width (ADR-0006 "The Dialog API"), plus `Modal` and
+//! `DialogFooter` helpers.
 
-use crate::scale::zpx;
-use gpui::{div, Div, FontWeight, ParentElement, Rems, SharedString, Styled, Window};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled,
+    Window,
+};
 use gpui_component::dialog::{Dialog, DialogEntrance};
 
+use crate::button::{button, Variant};
+use crate::icon::{icon, Key, Size as IconSize};
+use crate::scale::zpx;
+use crate::theme::tokens;
+use crate::track::tracked;
 use crate::type_scale::{Type, Typed};
+
+pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Size {
@@ -50,4 +62,156 @@ pub fn title(text: impl Into<SharedString>) -> Div {
         .typed(Type::Body)
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
+}
+
+/// Right-aligned dialog footer row (`w-full flex justify-end gap-2`).
+pub fn footer(cancel: impl IntoElement, action: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .gap(zpx(8.0))
+        .child(cancel)
+        .child(action)
+}
+
+/// `ConfirmDialog` footer: Cancel (`Variant::Subtle`) then a tracked committing action.
+pub fn confirm_footer(
+    cancel: impl Fn(&mut Window, &mut App) + 'static,
+    confirm_id: &'static str,
+    confirm: &'static str,
+    variant: Variant,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    footer(
+        button("dialog-cancel", "Cancel", Variant::Subtle, cx)
+            .typed(Type::Body)
+            .font_weight(FontWeight::MEDIUM)
+            .on_click(move |_, w, cx| cancel(w, cx)),
+        tracked(
+            confirm_id,
+            button(confirm_id, confirm, variant, cx)
+                .typed(Type::Body)
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(move |_, w, cx| on_confirm(w, cx)),
+        ),
+    )
+}
+
+pub struct Modal {
+    pub id: &'static str,
+    pub size: Size,
+    pub top: bool,
+    pub seams: bool,
+    pub title: Option<AnyElement>,
+    /// Escape and the backdrop call it; `closable` also shows the close button.
+    pub on_close: Option<OnClick>,
+    pub closable: bool,
+    pub body: AnyElement,
+    pub footer: Option<AnyElement>,
+}
+
+/// `Dialog`: a backdrop and a panel, drawn above the shell. Input below it is occluded.
+pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    let header = m.title.is_some() || m.closable;
+    let close = m.on_close.map(std::rc::Rc::new);
+    let header_row = header.then(|| {
+        let close_btn = close.clone().filter(|_| m.closable).map(|close| {
+            let close_id: SharedString = format!("{}-close", m.id).into();
+            tracked(
+                close_id.clone(),
+                div()
+                    .id(ElementId::Name(close_id))
+                    .relative()
+                    .size(zpx(24.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(zpx(3.0))
+                    .text_color(t.ink_dim)
+                    .child(icon(Key::Close, IconSize::Sm))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .on_click(move |e, w, cx| close(e, w, cx)),
+            )
+            .into_any_element()
+        });
+        div()
+            .flex_none()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(zpx(8.0))
+            .px(zpx(16.0))
+            .py(zpx(12.0))
+            .when(m.seams, |el| el.border_b_1().border_color(t.edge))
+            .child(
+                div()
+                    .min_w_0()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .children(m.title),
+            )
+            .children(close_btn)
+    });
+    let panel = div()
+        .id(SharedString::from(format!("{}-panel", m.id)))
+        .relative()
+        .w_full()
+        .max_w(m.size.width())
+        .max_h_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(zpx(5.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+        .shadow_2xl()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .children(header_row)
+        .child(
+            div()
+                .id(SharedString::from(format!("{}-body", m.id)))
+                .min_h_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .p(zpx(16.0))
+                .child(m.body),
+        )
+        .children(m.footer.map(|f| {
+            div()
+                .flex_none()
+                .px(zpx(16.0))
+                .py(zpx(12.0))
+                .when(m.seams, |el| el.border_t_1().border_color(t.edge))
+                .child(f)
+        }));
+    let top = window.viewport_size().height * 0.06;
+    let backdrop = close;
+    tracked(
+        m.id,
+        div()
+            .id(m.id)
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .justify_center()
+            .p(zpx(16.0))
+            .bg(t.surface.opacity(0.7))
+            .when(m.top, |el| el.items_start().pt(top))
+            .when(!m.top, |el| el.items_center())
+            .when_some(backdrop, |el, close| {
+                el.on_click(move |e, w, cx| close(e, w, cx))
+            })
+            .child(panel),
+    )
+    .into_any_element()
 }

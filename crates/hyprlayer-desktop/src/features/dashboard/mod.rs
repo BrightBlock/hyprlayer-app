@@ -2,12 +2,12 @@
 //! the search, the stat pills, the Live now and Latest activity panels and the graph's pins;
 //! `FirstRunBlank` while there are no projects, and the Discover dialog.
 
-pub mod discover;
-pub mod first_run;
-pub mod fleet;
-pub mod graph;
-pub mod knowledge_graph;
-pub mod model;
+mod discover;
+mod first_run;
+pub(crate) mod fleet;
+mod graph;
+mod knowledge_graph;
+pub(crate) mod model;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,17 +15,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    bounce, div, ease_in_out, linear_color_stop, linear_gradient, point, relative, rems, Animation,
-    AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, Div, ElementId,
-    Entity, EntityId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
+    div, linear_color_stop, linear_gradient, point, relative, rems, AnyElement, App,
+    AppContext as _, BoxShadow, Context, Div, Entity, EntityId, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
+    Window,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::index::indexer::{QueryResult, SortKey, ThoughtQuery};
 use hyprlayer_core::runtime::projects::BootstrapResult;
 use hyprlayer_models::{PtyAgent, Stage};
+use hyprlayer_ui::dot::pulsing as dot;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -76,7 +77,7 @@ const SCRIM: [(f32, f32); 8] = [
     (1.0, 1.0),
 ];
 
-pub use crate::features::projects::add::Mode;
+pub use crate::navigation::AddProjectMode as Mode;
 
 pub fn add_project(
     nav: &mut Navigation,
@@ -104,7 +105,7 @@ pub struct Dashboard {
     docs: Entity<Query<(), QueryResult>>,
     ptys: Entity<Query<(), Vec<PtyAgent>>>,
     graph: Graph,
-    knowledge: Entity<KnowledgeGraph>,
+    pub(crate) knowledge: Entity<KnowledgeGraph>,
     open: HashMap<String, Picked>,
     models: HashMap<EntityId, Subscription>,
     /// `useSlowNow`: set when Home shows and on each tick.
@@ -122,9 +123,11 @@ pub struct Dashboard {
     recents: Entity<Recents>,
     /// The open Discover dialog, for the dump.
     discover: Option<WeakEntity<Discover>>,
-    _nav: Option<Subscription>,
+    _nav: Subscription,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    #[cfg(test)]
+    model_syncs: usize,
 }
 
 fn now_ms() -> f64 {
@@ -138,23 +141,26 @@ pub fn new(
     io: &Io,
     settings: &Entity<Settings>,
     ptys: &Entity<Query<(), Vec<PtyAgent>>>,
+    window: &mut Window,
     cx: &mut Context<Navigation>,
 ) -> Entity<Dashboard> {
-    let nav = cx.weak_entity();
+    let nav = cx.entity();
     let bootstrap = settings.read(cx).bootstrap.clone();
     let (connection, io, ptys) = (connection.clone(), io.clone(), ptys.clone());
-    cx.new(|cx| Dashboard::new(nav, bootstrap, ptys, connection, io, cx))
+    cx.new(|cx| Dashboard::new(nav, bootstrap, ptys, connection, io, window, cx))
 }
 
 impl Dashboard {
     fn new(
-        nav: WeakEntity<Navigation>,
+        nav_entity: Entity<Navigation>,
         bootstrap: Entity<Query<(), BootstrapResult>>,
         ptys: Entity<Query<(), Vec<PtyAgent>>>,
         connection: Entity<Connection>,
         io: Io,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let nav = nav_entity.downgrade();
         let docs = {
             let (connection, io) = (connection.clone(), io.clone());
             let read = fetch(|c: Arc<RpcClient>, ()| async move {
@@ -184,9 +190,11 @@ impl Dashboard {
                 }
             }),
         ];
+        // Register without reading `nav_entity` during `Navigation::new` (#340).
+        let _nav = cx.observe(&nav_entity, |this, nav, cx| this.on_nav(&nav, cx));
         let knowledge = {
             let nav = nav.clone();
-            cx.new(|cx| KnowledgeGraph::new(nav, cx))
+            cx.new(|cx| KnowledgeGraph::new(nav, window, cx))
         };
         let mut this = Self {
             nav,
@@ -207,12 +215,19 @@ impl Dashboard {
             art: first_run::Art::default(),
             recents,
             discover: None,
-            _nav: None,
+            _nav,
             _tick: None,
             _subscriptions: subscriptions,
+            #[cfg(test)]
+            model_syncs: 0,
         };
         this.sync_tick(true, cx);
         this
+    }
+
+    #[cfg(test)]
+    pub(crate) fn model_sync_count(&self) -> usize {
+        self.model_syncs
     }
 
     fn sync_tick(&mut self, on_home: bool, cx: &mut Context<Self>) {
@@ -236,16 +251,27 @@ impl Dashboard {
         }));
     }
 
-    /// Observes every open session's model, re-picking only when what a card shows changes.
-    fn follow(&mut self, nav: &Entity<Navigation>, cx: &mut Context<Self>) {
-        if self._nav.is_none() {
-            self._nav = Some(cx.observe(nav, |this, nav, cx| {
-                let on_home = nav.read(cx).route == Route::Home;
-                this.away |= !on_home;
-                this.sync_tick(on_home, cx);
-            }));
+    /// Follows route transitions and every open session's model, re-picking only on change.
+    fn on_nav(&mut self, nav: &Entity<Navigation>, cx: &mut Context<Self>) {
+        let (on_home, models) = {
+            let n = nav.read(cx);
+            (n.route == Route::Home, open_models(n, cx))
+        };
+        if on_home && std::mem::take(&mut self.away) {
+            self.now = now_ms();
+            self.knowledge.update(cx, |k, cx| k.remount(cx));
         }
-        let models = open_models(nav.read(cx), cx);
+        self.away |= !on_home;
+        self.sync_tick(on_home, cx);
+        self.knowledge.update(cx, |k, cx| k.set_active(on_home, cx));
+        self.sync_models(models, cx);
+    }
+
+    fn sync_models(&mut self, models: Vec<Entity<SessionModel>>, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.model_syncs += 1;
+        }
         let ids: HashSet<EntityId> = models.iter().map(|m| m.entity_id()).collect();
         self.models.retain(|id, _| ids.contains(id));
         for model in models {
@@ -299,7 +325,7 @@ impl Dashboard {
     }
 }
 
-fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
+pub(crate) fn open_models(nav: &Navigation, cx: &App) -> Vec<Entity<SessionModel>> {
     nav.tab_views()
         .into_iter()
         .filter_map(SessionTab::of)
@@ -349,22 +375,6 @@ fn color(tone: Tone, t: &Tokens) -> Hsla {
         Tone::Bad => t.bad,
         Tone::Stage(stage) => stage_color(stage, t),
     }
-}
-
-/// A dot; `animate-pulse` while `pulse`, so a quiet page requests no frames.
-pub(crate) fn dot(id: impl Into<SharedString>, size: f32, fill: Hsla, pulse: bool) -> AnyElement {
-    let el = div().flex_none().size(zpx(size)).rounded_full().bg(fill);
-    if !pulse {
-        return el.into_any_element();
-    }
-    let pulse = Animation::new(Duration::from_secs(2))
-        .repeat_synced()
-        .with_easing(bounce(ease_in_out))
-        .with_max_fps(30.0);
-    el.with_animation(ElementId::Name(id.into()), pulse, |el, v| {
-        el.opacity(1.0 - 0.5 * v)
-    })
-    .into_any_element()
 }
 
 fn bold(text: String, at: std::ops::Range<usize>, ink: Hsla) -> StyledText {
@@ -470,11 +480,6 @@ impl Render for Dashboard {
         let Some(nav) = self.nav.upgrade() else {
             return div().into_any_element();
         };
-        self.follow(&nav, cx);
-        if std::mem::take(&mut self.away) {
-            self.now = now_ms();
-            self.knowledge.update(cx, |k, cx| k.remount(cx));
-        }
         let zoom = f32::from(window.rem_size()) / 16.0;
         self.wide = f32::from(window.viewport_size().width) / zoom >= WIDE;
         self.still = cx.reduce_motion();
@@ -1267,30 +1272,7 @@ fn stat_pills(p: &Pills, t: Tokens) -> Stateful<Div> {
 
 /// `Kbd`'s chip around a formatted chord.
 fn kbd(chord: String, t: Tokens) -> Div {
-    // `ChordHint`'s 0.14em tracking on macOS: a gap after each key, as letter-spacing leaves one.
-    let keys: Vec<AnyElement> = if MAC {
-        let track = zpx(Type::Meta.size().0 * 16.0 * 0.14);
-        (chord.chars())
-            .map(|key| div().pr(track).child(key.to_string()).into_any_element())
-            .collect()
-    } else {
-        vec![chord.into_any_element()]
-    };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(zpx(3.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel.opacity(0.7))
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .typed(Type::Meta)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.ink_dim)
-        .whitespace_nowrap()
-        .children(keys)
+    hyprlayer_ui::kbd::chord(&chord, &t)
 }
 
 /// `HeroSearch`: opens the search palette, showing `search.open`'s effective chord.

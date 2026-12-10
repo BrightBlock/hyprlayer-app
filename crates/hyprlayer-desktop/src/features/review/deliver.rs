@@ -22,7 +22,7 @@ use super::ReviewTab;
 use crate::error::UiError;
 use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
 use crate::navigation::toast::{Toast, Tone};
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 
 const REVIEW_PROMPT: &str = "hyprlayer:review";
 /// How long a relaunched failed start has to replay its first turn.
@@ -397,7 +397,7 @@ pub fn deliver(
     resend: bool,
     cx: &mut App,
 ) {
-    let Some(services) = cx.try_global::<Services>().cloned() else {
+    let Some(services) = cx.try_global::<ShellServices>().cloned() else {
         return;
     };
     let fail = |e: UiError, cx: &mut App| {
@@ -544,7 +544,7 @@ fn stopped(harness: Option<Harness>, error: UiError) -> Outcome {
 
 /// `deliverReview`'s CLI fallback: a Review agent tab takes the text, then the round is marked.
 async fn by_cli(
-    services: &Services,
+    services: &ShellServices,
     (ws, number): &(String, u32),
     message: String,
     harness: Option<Harness>,

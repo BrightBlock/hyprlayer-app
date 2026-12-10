@@ -14,20 +14,7 @@ pub const NEW_AGENT_PATH: &str = "new";
 pub const INHERIT_MODEL: &str = "inherit";
 
 /// `AgentTab`: the Agents section lists yours, the System section the plugin and managed ones.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AgentTab {
-    Yours,
-    System,
-}
-
-impl AgentTab {
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Yours => "yours",
-            Self::System => "system",
-        }
-    }
-}
+pub use crate::workshop_state::AgentTab;
 
 /// `editorTabs(signedIn)`: Collaborators has no backend, so Tauri never shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

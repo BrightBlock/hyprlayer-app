@@ -16,11 +16,15 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::index::indexer::{SortKey, ThoughtQuery};
 use hyprlayer_core::index::{DocMeta, QueryResult};
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::button::{web_button, Look, Scale};
 use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::field::input;
 use hyprlayer_ui::icon::{spinner, Size as IconSize};
 use hyprlayer_ui::note::error_note;
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::segmented::pick;
+use hyprlayer_ui::select::{select, Choice, Menus};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -29,8 +33,7 @@ use serde_json::{json, Value};
 use crate::events::Topic;
 use crate::features::library::model::doc_title;
 use crate::features::session::composer::Composer;
-use crate::features::settings::ui::{badge, input, pick, select, Choice, Menus, Tone};
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 use crate::query::{fetch, Query};
 use crate::tabs::kinds::TabPlace;
 
@@ -156,7 +159,7 @@ impl DocsPanel {
         if self.project.is_none() || self.docs.as_ref().is_some_and(|(k, _)| *k == key) {
             return cx.notify();
         }
-        let services = cx.global::<Services>().clone();
+        let services = cx.global::<ShellServices>().clone();
         let query = key.query(self.project.as_deref());
         let docs = cx.new(|cx| {
             let read =
@@ -199,7 +202,7 @@ impl DocsPanel {
     fn open_doc(&self, id: String, window: &mut Window, cx: &mut App) {
         window.close_dialog(cx);
         let from = Some(self.project_path.clone());
-        if let Some(nav) = cx.global::<Services>().nav.upgrade() {
+        if let Some(nav) = cx.global::<ShellServices>().nav.upgrade() {
             nav.update(cx, |n, cx| n.show_doc(id, from, window, cx));
         }
     }
@@ -456,7 +459,7 @@ impl Render for DocsPanel {
 
 /// Opens the dialog for `composer`, the tab at `place`, as `setDocsModalShellId` does.
 pub fn open(composer: Entity<Composer>, place: &TabPlace, window: &mut Window, cx: &mut App) {
-    let nav = cx.global::<Services>().nav.upgrade();
+    let nav = cx.global::<ShellServices>().nav.upgrade();
     let (project, target) = nav.map_or((None, None), |nav| {
         let n = nav.read(cx);
         let project = n.project(&place.project, cx).map(|p| p.thoughts_project);
@@ -470,7 +473,12 @@ pub fn open(composer: Entity<Composer>, place: &TabPlace, window: &mut Window, c
     });
     let project_path = place.project.clone();
     let panel = cx.new(|cx| DocsPanel::new(&composer, project, project_path, target, window, cx));
-    composer.update(cx, |c, _| c.library = Some(panel.downgrade()));
+    let weak = panel.downgrade();
+    composer.update(cx, |c, _| {
+        c.library = Some(std::rc::Rc::new(move |cx| {
+            weak.upgrade().map(|p| p.read(cx).dump(cx))
+        }));
+    });
     window.open_dialog(cx, move |dialog, window, _| {
         sized(dialog, Size::X2, window)
             .title(title("Attach context from library"))

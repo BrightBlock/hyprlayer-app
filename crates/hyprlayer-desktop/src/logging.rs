@@ -83,12 +83,7 @@ impl Log for Logger {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let stamp = time::macros::format_description!(
-            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-        );
-        let now = time::OffsetDateTime::now_utc()
-            .format(&stamp)
-            .unwrap_or_default();
+        let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ");
         let line = format!(
             "{now} {:<5} {}: {}\n",
             record.level(),

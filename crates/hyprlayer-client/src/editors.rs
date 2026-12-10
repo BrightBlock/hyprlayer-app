@@ -1,4 +1,3 @@
-#[cfg(target_os = "macos")]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -356,22 +355,21 @@ fn bin_on_path(bin: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path).any(|dir| {
-        if dir.join(bin).is_file() {
-            return true;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let pathext =
-                std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
-            return pathext
-                .split(';')
-                .filter(|ext| !ext.is_empty())
-                .any(|ext| dir.join(format!("{bin}{ext}")).is_file());
-        }
-        #[allow(unreachable_code)]
-        false
-    })
+    std::env::split_paths(&path).any(|dir| dir.join(bin).is_file() || has_pathext(&dir, bin))
+}
+
+#[cfg(target_os = "windows")]
+fn has_pathext(dir: &Path, bin: &str) -> bool {
+    std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+        .split(';')
+        .filter(|ext| !ext.is_empty())
+        .any(|ext| dir.join(format!("{bin}{ext}")).is_file())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn has_pathext(_dir: &Path, _bin: &str) -> bool {
+    false
 }
 
 #[cfg(target_os = "macos")]

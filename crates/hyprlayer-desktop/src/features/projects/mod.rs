@@ -2,22 +2,29 @@
 
 #[cfg(test)]
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, list, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, Image,
-    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    div, list, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, ListAlignment, ListState,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
+use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::repos::RepoPathStatus;
+use hyprlayer_core::runtime::avatars::{github_owner, AvatarFormat};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::worktree::thoughts_links::LinkStatus;
-use hyprlayer_models::WorktreeMode;
+use hyprlayer_models::{LeadView, WorktreeMode};
+use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::dot;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::rows::Tier;
@@ -31,16 +38,116 @@ use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
 use crate::list::changed_span;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
+use crate::query::{fetch, Query};
+use crate::services::Services;
 
-pub mod add;
+pub(crate) mod add;
 pub mod browse;
 pub mod path;
-pub mod remove;
-pub mod settings;
+pub(crate) mod remove;
+pub(crate) mod settings;
 
 pub use add::Mode;
 
-const RAIL_W: f32 = 48.0;
+pub const RAIL_W: f32 = 48.0;
+
+type RepoAvatar = Entity<Query<String, Option<Arc<Image>>>>;
+
+/// Decoded on the io thread so render never turns bytes into an image.
+async fn read_avatar(
+    client: Arc<RpcClient>,
+    owner: String,
+) -> Result<Option<Arc<Image>>, WireError> {
+    if !client.server_features().repo_avatars {
+        return Ok(None);
+    }
+    // server-compat: gated on repo_avatars
+    let Some(found) = client.get_repo_avatar(owner, AVATAR_PX).await? else {
+        return Ok(None);
+    };
+    let Ok(bytes) = B64.decode(&found.data) else {
+        return Ok(None);
+    };
+    let format = match found.format {
+        AvatarFormat::Png => ImageFormat::Png,
+        AvatarFormat::Jpeg => ImageFormat::Jpeg,
+        AvatarFormat::Gif => ImageFormat::Gif,
+        AvatarFormat::Webp => ImageFormat::Webp,
+    };
+    Ok(Some(Arc::new(Image::from_bytes(format, bytes))))
+}
+
+/// Shell state the sidebar reflects; synced from `Navigation` without reading `Navigation` in `new()`.
+#[derive(Clone, PartialEq)]
+pub(crate) struct SidebarProps {
+    pub route: Route,
+    pub sidebar_width: Option<f32>,
+    pub compact: bool,
+    pub drawer_open: bool,
+    pub sidebar_collapsed: bool,
+    pub setup_required: bool,
+    pub pins: Vec<String>,
+    pub pins_collapsed: bool,
+    pub collapsed_projects: BTreeSet<String>,
+    pub collapsed_parents: BTreeSet<String>,
+    pub archiving: BTreeSet<String>,
+    pub tab_activity_rev: u64,
+    pub tabs_rev: u64,
+}
+
+impl Default for SidebarProps {
+    fn default() -> Self {
+        Self {
+            route: Route::Home,
+            sidebar_width: None,
+            compact: false,
+            drawer_open: false,
+            sidebar_collapsed: false,
+            setup_required: false,
+            pins: Vec::new(),
+            pins_collapsed: false,
+            collapsed_projects: BTreeSet::new(),
+            collapsed_parents: BTreeSet::new(),
+            archiving: BTreeSet::new(),
+            tab_activity_rev: 0,
+            tabs_rev: 0,
+        }
+    }
+}
+
+pub struct Sidebar {
+    nav: WeakEntity<Navigation>,
+    services: Services,
+    leads: Entity<Query<(), Vec<LeadView>>>,
+    list: ProjectsList,
+    avatars: HashMap<String, (RepoAvatar, Subscription)>,
+    props: SidebarProps,
+    renders: u64,
+    #[cfg(test)]
+    last_activity: std::cell::RefCell<HashMap<String, Option<Activity>>>,
+    #[cfg(test)]
+    avatar_creates: usize,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Narrow-window drawer host that renders only the projects panel of `Sidebar`.
+pub struct SidebarDrawer {
+    sidebar: Entity<Sidebar>,
+    width: f32,
+}
+
+impl SidebarDrawer {
+    pub fn new(sidebar: Entity<Sidebar>, width: f32) -> Self {
+        Self { sidebar, width }
+    }
+}
+
+impl Render for SidebarDrawer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = self.width;
+        self.sidebar.update(cx, |s, cx| s.render_panel(width, cx))
+    }
+}
 
 pub(crate) struct ProjectsList {
     state: ListState,
@@ -305,118 +412,130 @@ fn location_icon(w: &WorkstreamView, t: Tokens) -> impl IntoElement {
         .child(icon(key, Size::Xs))
 }
 
-impl Navigation {
-    pub fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let nav = cx.entity();
-        let (library, on_project) = (
-            self.route == Route::Library,
-            self.route.project_path().is_some(),
-        );
-        let multiplexed = self.app_settings(cx).is_some_and(|s| s.multiplexer.enabled);
-        let (home, home_title) = match multiplexed {
-            true => (
-                Key::Multiplexer,
-                "Home · Multiplexer mode on (Settings → CLI agents)",
-            ),
-            false => (Key::Home, "Home"),
+impl Sidebar {
+    pub(crate) fn new(
+        nav: WeakEntity<Navigation>,
+        services: Services,
+        leads: Entity<Query<(), Vec<LeadView>>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.observe(&services.bootstrap, |this, _, cx| {
+                this.sync_avatars(cx);
+                cx.notify();
+            }),
+            cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
+            cx.observe(&services.sessions, |_, _, cx| cx.notify()),
+            cx.observe(&services.ptys, |_, _, cx| cx.notify()),
+            cx.observe(&services.settings, |_, _, cx| cx.notify()),
+            cx.observe(&leads, |_, _, cx| cx.notify()),
+        ];
+        let mut this = Self {
+            nav,
+            services,
+            leads,
+            list: ProjectsList::default(),
+            avatars: HashMap::new(),
+            props: SidebarProps::default(),
+            renders: 0,
+            #[cfg(test)]
+            last_activity: std::cell::RefCell::new(HashMap::new()),
+            #[cfg(test)]
+            avatar_creates: 0,
+            _subscriptions: subscriptions,
         };
-        let panel_shown = match self.compact() {
-            true => self.drawer == Some(Drawer::Project),
-            false => !self.state.sidebar_collapsed,
-        };
-        let projects_title = match (on_project, panel_shown) {
-            (false, _) => "Projects",
-            (true, true) => "Hide projects panel",
-            (true, false) => "Show projects panel",
-        };
-        let rail = div()
-            .w(zpx(RAIL_W))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(zpx(12.0))
-            .py(zpx(10.0))
-            .border_r_1()
-            .border_color(t.edge)
-            .bg(t.surface)
-            .child(tracked(
-                "rail-home",
-                rail_tile("rail-home", home)
-                    .tooltip(tip(home_title))
-                    .bg(t.accent)
-                    .text_color(t.accent_ink)
-                    .shadow_sm()
-                    .on_click({
-                        let nav = nav.clone();
-                        move |_, _, cx| nav.update(cx, |n, cx| n.go(Route::Home, cx))
-                    }),
-            ))
-            .child(rail_button(
-                "rail-projects",
-                Key::Projects,
-                projects_title,
-                on_project,
-                t,
-                {
-                    let nav = nav.clone();
-                    move |_, cx| {
-                        nav.update(cx, |n, cx| {
-                            if n.route.project_path().is_some() {
-                                n.toggle_project_sidebar(cx);
-                            } else {
-                                n.state.sidebar_collapsed = false;
-                                n.save();
-                                let first = n.projects(cx).and_then(|p| p.first().cloned());
-                                if let Some(p) = first {
-                                    n.go(Route::project(&p.path), cx);
-                                    // Compact, the panel is a drawer, so the button opens that.
-                                    if n.compact() && n.route.project_path().is_some() {
-                                        n.set_drawer(Some(Drawer::Project));
-                                    }
-                                }
-                            }
-                        })
-                    }
-                },
-            ))
-            .child(rail_button(
-                "rail-library",
-                Key::Library,
-                "Library",
-                library,
-                t,
-                {
-                    let nav = nav.clone();
-                    move |_, cx| {
-                        nav.update(cx, |n, cx| {
-                            let to = if n.route == Route::Library {
-                                Route::Home
-                            } else {
-                                Route::Library
-                            };
-                            n.go(to, cx)
-                        })
-                    }
-                },
-            ));
-        let panel = self.sidebar_width().map(|w| {
-            let handle = (!self.narrow()).then(|| self.sidebar_handle(w, cx));
-            div()
-                .relative()
-                .flex()
-                .child(self.render_panel(w, cx))
-                .children(handle)
-        });
-        div().flex_none().flex().child(rail).children(panel)
+        this.sync_avatars(cx);
+        this
+    }
+
+    pub(crate) fn sync(&mut self, props: SidebarProps, cx: &mut Context<Self>) {
+        if self.props != props {
+            self.props = props;
+            cx.notify();
+        }
+    }
+
+    pub fn renders(&self) -> u64 {
+        self.renders
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_rendered_activity(&self, workstream: &str) -> Option<Activity> {
+        self.last_activity
+            .borrow()
+            .get(workstream)
+            .copied()
+            .flatten()
+    }
+
+    fn projects<'a>(&self, cx: &'a App) -> Option<&'a [ProjectView]> {
+        self.services
+            .bootstrap
+            .read(cx)
+            .last()
+            .map(|b| b.projects.as_slice())
+    }
+
+    fn lead_for(&self, project: &str, cx: &App) -> Option<LeadView> {
+        crate::features::lead::lead_for(&self.leads, project, cx)
+    }
+
+    /// Ensures one avatar query exists per GitHub owner in the bootstrapped project list.
+    fn sync_avatars(&mut self, cx: &mut Context<Self>) {
+        let owners: Vec<String> = self
+            .projects(cx)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| github_owner(p.origin_url.as_deref()?))
+            .collect();
+        self.avatars.retain(|owner, _| owners.contains(owner));
+        for owner in owners {
+            if self.avatars.contains_key(&owner) {
+                continue;
+            }
+            let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
+            let read = fetch(|c: Arc<RpcClient>, owner: String| read_avatar(c, owner));
+            let query = cx.new(|cx| Query::new(owner.clone(), &[], read, connection, io, cx));
+            let observed = cx.observe(&query, |_, _, cx| cx.notify());
+            self.avatars.insert(owner, (query, observed));
+            #[cfg(test)]
+            {
+                self.avatar_creates += 1;
+            }
+        }
+    }
+
+    /// A project's owner avatar, read once per owner however many rows show it.
+    fn avatar_of(&self, project: Option<&ProjectView>, cx: &App) -> Option<Arc<Image>> {
+        let owner = github_owner(project?.origin_url.as_deref()?)?;
+        self.avatars
+            .get(&owner)?
+            .0
+            .read(cx)
+            .last()
+            .cloned()
+            .flatten()
+    }
+
+    fn row_dot(&self, workstream: &str, key: String, t: &Tokens, cx: &App) -> AnyElement {
+        let activity = self
+            .nav
+            .upgrade()
+            .and_then(|n| n.read(cx).row_activity(workstream, cx));
+        #[cfg(test)]
+        self.last_activity
+            .borrow_mut()
+            .insert(workstream.to_string(), activity);
+        let fill = activity_fill(activity, t);
+        dot::pulsing(key, 6.0, fill, activity.is_some_and(Activity::running))
     }
 
     pub(crate) fn render_panel(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let nav = cx.entity();
+        let nav = self.nav.clone();
         let projects = self.projects(cx).map(<[_]>::to_vec);
         let all = self
+            .services
             .workstreams
             .read(cx)
             .last()
@@ -451,9 +570,14 @@ impl Navigation {
                         .cursor_pointer()
                         .text_color(t.ink_dim)
                         .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.add_project(Mode::Clone, None, window, cx)
-                        }))
+                        .on_click({
+                            let nav = nav.clone();
+                            move |_, window, cx| {
+                                let _ = nav.update(cx, |this, cx| {
+                                    this.add_project(Mode::Clone, None, window, cx)
+                                });
+                            }
+                        })
                         .child(icon(Key::Add, Size::Sm)),
                     cx,
                 ),
@@ -469,7 +593,7 @@ impl Navigation {
                 .flex_col()
                 .child(self.empty(t, "Loading…", Type::Ui))
                 .into_any_element(),
-            Some(p) if p.is_empty() && self.setup_required => div()
+            Some(p) if p.is_empty() && self.props.setup_required => div()
                 .id("projects-rows")
                 .flex_1()
                 .min_h_0()
@@ -477,7 +601,7 @@ impl Navigation {
                 .pt(zpx(8.0))
                 .flex()
                 .flex_col()
-                .child(self.setup_link(t, cx))
+                .child(self.setup_link(t))
                 .into_any_element(),
             Some(p) if p.is_empty() => div()
                 .id("projects-rows")
@@ -491,24 +615,24 @@ impl Navigation {
                 .into_any_element(),
             Some(projects) => {
                 let (rows, keys) = self.build_sidebar_rows(&projects, &all, cx);
-                if let Some((range, count)) = changed_span(&self.projects_list.keys, &keys) {
-                    self.projects_list.state.splice(range, count);
-                    self.projects_list.keys = keys;
+                if let Some((range, count)) = changed_span(&self.list.keys, &keys) {
+                    self.list.state.splice(range, count);
+                    self.list.keys = keys;
                 }
                 let rows = Rc::new(rows);
                 let projects = Rc::new(projects);
                 let all = Rc::new(all);
-                let nav_entity = nav.clone();
+                let sidebar_entity = cx.entity();
                 #[cfg(test)]
-                let built = self.projects_list.built_rows.clone();
-                list(self.projects_list.state.clone(), move |ix, _window, cx| {
+                let built = self.list.built_rows.clone();
+                list(self.list.state.clone(), move |ix, _window, cx| {
                     let Some(row) = rows.get(ix) else {
                         return div().into_any_element();
                     };
                     #[cfg(test)]
                     built.set(built.get() + 1);
-                    nav_entity.update(cx, |this, cx| {
-                        this.render_sidebar_row(row, &projects, &all, &nav_entity, cx)
+                    sidebar_entity.update(cx, |this, cx| {
+                        this.render_sidebar_row(row, &projects, &all, cx)
                     })
                 })
                 .w_full()
@@ -525,6 +649,7 @@ impl Navigation {
                 .id("projects")
                 .relative()
                 .w(zpx(width))
+                .h_full()
                 .flex_none()
                 .flex()
                 .flex_col()
@@ -556,7 +681,8 @@ impl Navigation {
     }
 
     /// The CLI isn't configured, so the empty list leads back to setup.
-    fn setup_link(&self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+    fn setup_link(&self, t: Tokens) -> AnyElement {
+        let nav = self.nav.clone();
         div()
             .px(zpx(8.0))
             .py(zpx(6.0))
@@ -571,7 +697,9 @@ impl Navigation {
                     .underline()
                     .cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NavEvent::OpenSetup)))
+                    .on_click(move |_, _, cx| {
+                        let _ = nav.update(cx, |_, cx| cx.emit(NavEvent::OpenSetup));
+                    })
                     .child("Setup required."),
             ))
             .into_any_element()
@@ -597,13 +725,13 @@ impl Navigation {
             .collect();
 
         let pinned: Vec<usize> = self
-            .state
+            .props
             .pins
             .iter()
             .filter_map(|id| ws_by_id.get(id.as_str()).copied())
             .collect();
         if !pinned.is_empty() {
-            let collapsed = self.state.pins_collapsed;
+            let collapsed = self.props.pins_collapsed;
             keys.push(format!("pins-head:{collapsed}"));
             rows.push(SidebarRow::PinsHeader { collapsed });
             if !collapsed {
@@ -626,7 +754,7 @@ impl Navigation {
             let path = project.path.as_str();
             let lead_ws = self.lead_for(path, cx).and_then(|l| l.workstream_id);
             let ordered = tree(path, all, lead_ws.as_deref());
-            let collapsed = self.state.collapsed_projects.contains(path);
+            let collapsed = self.props.collapsed_projects.contains(path);
             keys.push(format!("proj:{path}:{collapsed}"));
             rows.push(SidebarRow::ProjectHeader {
                 project_idx,
@@ -648,7 +776,7 @@ impl Navigation {
                         .filter(|p| lead_ws.as_deref() != Some(*p));
                     let mut seen = vec![w.item.id.as_str()];
                     while let Some(id) = p {
-                        if self.state.collapsed_parents.contains(id) {
+                        if self.props.collapsed_parents.contains(id) {
                             return true;
                         }
                         if seen.contains(&id) {
@@ -688,7 +816,6 @@ impl Navigation {
         row: &SidebarRow,
         projects: &[ProjectView],
         all: &[WorkstreamView],
-        nav: &Entity<Navigation>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -708,8 +835,12 @@ impl Navigation {
                     .text_color(t.ink_dim)
                     .hover(move |s| s.text_color(t.ink))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.pins_collapsed = !this.state.pins_collapsed;
-                        this.save();
+                        this.props.pins_collapsed = !this.props.pins_collapsed;
+                        let collapsed = this.props.pins_collapsed;
+                        let _ = this.nav.update(cx, |n, _| {
+                            n.state.pins_collapsed = collapsed;
+                            n.save();
+                        });
                         cx.notify();
                     }))
                     .child(icon(
@@ -747,9 +878,10 @@ impl Navigation {
                 let picture = self.avatar_of(project, cx);
                 let project_name = project.map(|p| p.mapped_name.clone()).unwrap_or_default();
                 let id = w.item.id.clone();
-                let active = self.route.item() == Some(id.as_str());
+                let active = self.props.route.item() == Some(id.as_str());
                 let dot = self.row_dot(&id, format!("pins-dot:{id}"), &t, cx);
                 let key = format!("pins:{id}");
+                let nav = self.nav.clone();
                 let el = tracked(
                     key.clone(),
                     div()
@@ -770,7 +902,9 @@ impl Navigation {
                             |el| el.text_color(t.ink_dim),
                         )
                         .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_workstream(&id, cx)))
+                        .on_click(move |_, _, cx| {
+                            let _ = nav.update(cx, |this, cx| this.open_workstream(&id, cx));
+                        })
                         .child(dot)
                         .child(avatar(
                             &project_name,
@@ -825,7 +959,7 @@ impl Navigation {
                 let Some(project) = projects.get(project_idx) else {
                     return div().into_any_element();
                 };
-                self.render_project_header(project, count, collapsed, nav.clone(), cx)
+                self.render_project_header(project, count, collapsed, cx)
             }
             SidebarRow::Workstream {
                 ws_idx,
@@ -835,7 +969,7 @@ impl Navigation {
                 let Some(w) = all.get(ws_idx) else {
                     return div().into_any_element();
                 };
-                self.render_workstream_row(depth, w, children, nav.clone(), cx)
+                self.render_workstream_row(depth, w, children, cx)
             }
             SidebarRow::ProjectGap => div().h(zpx(2.0)).into_any_element(),
         }
@@ -846,25 +980,36 @@ impl Navigation {
         project: &ProjectView,
         count: usize,
         collapsed: bool,
-        nav: gpui::Entity<Navigation>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
         let path = project.path.clone();
         let picture = self.avatar_of(Some(project), cx);
-        let current =
-            self.route.project_path() == Some(path.as_str()) && self.route.item().is_none();
+        let current = self.props.route.project_path() == Some(path.as_str())
+            && self.props.route.item().is_none();
         let key: SharedString = format!("projects:{path}").into();
         let toggle = {
             let path = path.clone();
             cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                if !this.state.collapsed_projects.remove(&path) {
-                    this.state.collapsed_projects.insert(path.clone());
-                }
-                this.save();
+                let inserted = if !this.props.collapsed_projects.remove(&path) {
+                    this.props.collapsed_projects.insert(path.clone());
+                    true
+                } else {
+                    false
+                };
+                let path = path.clone();
+                let _ = this.nav.update(cx, |n, _| {
+                    if inserted {
+                        n.state.collapsed_projects.insert(path);
+                    } else {
+                        n.state.collapsed_projects.remove(&path);
+                    }
+                    n.save();
+                });
                 cx.notify();
             })
         };
+        let nav = self.nav.clone();
         let menu_nav = nav.clone();
         let menu_path = path.clone();
         let row_group = SharedString::from(format!("project-row:{path}"));
@@ -887,13 +1032,15 @@ impl Navigation {
                 },
                 |el| el.hover(move |s| s.bg(t.edge.opacity(0.5))),
             )
-            .on_click(cx.listener({
-                let path = path.clone();
-                move |this, _, _, cx| {
-                    this.go(Route::project(&path), cx);
-                    cx.emit(NavEvent::ProjectClicked(path.clone()));
+            .on_click({
+                let (nav, path) = (nav.clone(), path.clone());
+                move |_, _, cx| {
+                    let _ = nav.update(cx, |this, cx| {
+                        this.go(Route::project(&path), cx);
+                        cx.emit(NavEvent::ProjectClicked(path.clone()));
+                    });
                 }
-            }))
+            })
             .child(
                 div()
                     .id(SharedString::from(format!("projects-toggle:{path}")))
@@ -978,14 +1125,16 @@ impl Navigation {
                     .group_hover(row_group, |s| s.visible())
                     .text_color(t.ink_dim)
                     .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                    .on_click(cx.listener({
-                        let path = path.clone();
-                        move |this, _, window, cx| {
+                    .on_click({
+                        let (nav, path) = (nav.clone(), path.clone());
+                        move |_, window, cx| {
                             cx.stop_propagation();
-                            this.go(Route::project(&path), cx);
-                            this.new_workstream(window, cx)
+                            let _ = nav.update(cx, |this, cx| {
+                                this.go(Route::project(&path), cx);
+                                this.new_workstream(window, cx);
+                            });
                         }
-                    }))
+                    })
                     .child(icon(Key::Add, Size::Sm)),
             ))
             .context_menu(move |menu, window, _| {
@@ -1003,29 +1152,31 @@ impl Navigation {
                 );
                 sized_menu(menu, window)
                     .item(menu_item("menu:open", "Open").on_click(move |_, _, cx| {
-                        open.update(cx, |n, cx| n.go(Route::project(&p1), cx))
+                        let _ = open.update(cx, |n, cx| n.go(Route::project(&p1), cx));
                     }))
                     .item(
                         menu_item("menu:new-workstream", "New workstream…").on_click(
                             move |_, window, cx| {
-                                new.update(cx, |n, cx| {
+                                let _ = new.update(cx, |n, cx| {
                                     n.go(Route::project(&p2), cx);
                                     n.new_workstream(window, cx)
-                                })
+                                });
                             },
                         ),
                     )
                     .item(
                         menu_item("menu:project-settings", "Project settings…").on_click(
                             move |_, window, cx| {
-                                settings.update(cx, |n, cx| n.project_settings(&p3, window, cx))
+                                let _ = settings
+                                    .update(cx, |n, cx| n.project_settings(&p3, window, cx));
                             },
                         ),
                     )
                     .item(
                         danger_menu_item("menu:remove-project", "Remove project…").on_click(
                             move |_, window, cx| {
-                                remove.update(cx, |n, cx| n.remove_project_dialog(&p4, window, cx))
+                                let _ = remove
+                                    .update(cx, |n, cx| n.remove_project_dialog(&p4, window, cx));
                             },
                         ),
                     )
@@ -1040,16 +1191,15 @@ impl Navigation {
         depth: usize,
         w: &WorkstreamView,
         children: usize,
-        nav: gpui::Entity<Navigation>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
         let id = w.item.id.clone();
         let key = format!("workstreams:{id}");
-        let active = self.route.item() == Some(id.as_str());
-        let collapsed = self.state.collapsed_parents.contains(&id);
-        let pinned = self.state.pins.contains(&id);
-        let archiving = self.archiving.contains(&id);
+        let active = self.props.route.item() == Some(id.as_str());
+        let collapsed = self.props.collapsed_parents.contains(&id);
+        let pinned = self.props.pins.contains(&id);
+        let archiving = self.props.archiving.contains(&id);
         let toggle = (children > 0).then(|| {
             let id = id.clone();
             div()
@@ -1067,10 +1217,21 @@ impl Navigation {
                 .hover(move |s| s.text_color(t.ink))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if !this.state.collapsed_parents.remove(&id) {
-                        this.state.collapsed_parents.insert(id.clone());
-                    }
-                    this.save();
+                    let inserted = if !this.props.collapsed_parents.remove(&id) {
+                        this.props.collapsed_parents.insert(id.clone());
+                        true
+                    } else {
+                        false
+                    };
+                    let id = id.clone();
+                    let _ = this.nav.update(cx, |n, _| {
+                        if inserted {
+                            n.state.collapsed_parents.insert(id);
+                        } else {
+                            n.state.collapsed_parents.remove(&id);
+                        }
+                        n.save();
+                    });
                     cx.notify();
                 }))
                 .child(icon(
@@ -1082,6 +1243,7 @@ impl Navigation {
                     Size::Xs,
                 ))
         });
+        let nav = self.nav.clone();
         let el = div()
             .id(SharedString::from(key.clone()))
             .relative()
@@ -1115,10 +1277,12 @@ impl Navigation {
                 },
             )
             .when(archiving, |el| el.opacity(0.5))
-            .on_click(cx.listener({
-                let id = id.clone();
-                move |this, _, _, cx| this.open_workstream(&id, cx)
-            }))
+            .on_click({
+                let (nav, id) = (nav.clone(), id.clone());
+                move |_, _, cx| {
+                    let _ = nav.update(cx, |this, cx| this.open_workstream(&id, cx));
+                }
+            })
             .child(if archiving {
                 Navigation::archiving_mark(format!("archiving:{id}"), &t)
             } else {
@@ -1152,8 +1316,15 @@ impl Navigation {
                     w.item.pr_number,
                 );
                 move |menu, window, _| {
-                    let (open, pin, rename, archive) =
-                        (nav.clone(), nav.clone(), nav.clone(), nav.clone());
+                    let Some(nav_entity) = nav.upgrade() else {
+                        return sized_menu(menu, window);
+                    };
+                    let (open, pin, rename, archive) = (
+                        nav_entity.clone(),
+                        nav_entity.clone(),
+                        nav_entity.clone(),
+                        nav_entity.clone(),
+                    );
                     let (i1, i2, i3, i4) = (id.clone(), id.clone(), id.clone(), id.clone());
                     let (title, repaired) = (title.clone(), title.clone());
                     let menu = sized_menu(menu, window);
@@ -1176,9 +1347,13 @@ impl Navigation {
                             rename.update(cx, |n, cx| n.rename_dialog(&i3, &title, window, cx))
                         },
                     ))
-                    .map(|menu| pr_items(menu, &nav, &id, pr, !folder))
+                    .map(|menu| pr_items(menu, &nav_entity, &id, pr, !folder))
                     .when(broken, |menu| {
-                        menu.item(workstreams::repair_item(nav.clone(), id.clone(), repaired))
+                        menu.item(workstreams::repair_item(
+                            nav_entity.clone(),
+                            id.clone(),
+                            repaired,
+                        ))
                     })
                     .item(
                         danger_menu_item("menu:archive", "Archive workstream…").on_click(
@@ -1196,7 +1371,119 @@ impl Navigation {
             .children(toggle)
             .into_any_element()
     }
+}
 
+impl Render for Sidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let t = tokens(cx);
+        let nav = self.nav.clone();
+        let (library, on_project) = (
+            self.props.route == Route::Library,
+            self.props.route.project_path().is_some(),
+        );
+        let multiplexed = self
+            .services
+            .settings
+            .read(cx)
+            .view()
+            .is_some_and(|s| s.multiplexer.enabled);
+        let (home, home_title) = match multiplexed {
+            true => (
+                Key::Multiplexer,
+                "Home · Multiplexer mode on (Settings → CLI agents)",
+            ),
+            false => (Key::Home, "Home"),
+        };
+        let panel_shown = match self.props.compact {
+            true => self.props.drawer_open,
+            false => !self.props.sidebar_collapsed,
+        };
+        let projects_title = match (on_project, panel_shown) {
+            (false, _) => "Projects",
+            (true, true) => "Hide projects panel",
+            (true, false) => "Show projects panel",
+        };
+        let rail = div()
+            .w(zpx(RAIL_W))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(zpx(12.0))
+            .py(zpx(10.0))
+            .border_r_1()
+            .border_color(t.edge)
+            .bg(t.surface)
+            .child(tracked(
+                "rail-home",
+                rail_tile("rail-home", home)
+                    .tooltip(tip(home_title))
+                    .bg(t.accent)
+                    .text_color(t.accent_ink)
+                    .shadow_sm()
+                    .on_click({
+                        let nav = nav.clone();
+                        move |_, _, cx| {
+                            let _ = nav.update(cx, |n, cx| n.go(Route::Home, cx));
+                        }
+                    }),
+            ))
+            .child(rail_button(
+                "rail-projects",
+                Key::Projects,
+                projects_title,
+                on_project,
+                t,
+                {
+                    let nav = nav.clone();
+                    move |_, cx| {
+                        let _ = nav.update(cx, |n, cx| {
+                            if n.route.project_path().is_some() {
+                                n.toggle_project_sidebar(cx);
+                            } else {
+                                n.state.sidebar_collapsed = false;
+                                n.save();
+                                let first = n.projects(cx).and_then(|p| p.first().cloned());
+                                if let Some(p) = first {
+                                    n.go(Route::project(&p.path), cx);
+                                    // Compact, the panel is a drawer, so the button opens that.
+                                    if n.compact() && n.route.project_path().is_some() {
+                                        n.set_drawer(Some(Drawer::Project));
+                                    }
+                                }
+                            }
+                        });
+                    }
+                },
+            ))
+            .child(rail_button(
+                "rail-library",
+                Key::Library,
+                "Library",
+                library,
+                t,
+                {
+                    let nav = nav.clone();
+                    move |_, cx| {
+                        let _ = nav.update(cx, |n, cx| {
+                            let to = if n.route == Route::Library {
+                                Route::Home
+                            } else {
+                                Route::Library
+                            };
+                            n.go(to, cx)
+                        });
+                    }
+                },
+            ));
+        let panel = self.props.sidebar_width.map(|w| self.render_panel(w, cx));
+        div().size_full().flex().child(rail).children(panel)
+    }
+}
+
+impl Navigation {
     pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(at) = self.state.pins.iter().position(|p| p == id) {
             self.state.pins.remove(at);
@@ -1227,13 +1514,6 @@ impl Navigation {
             .into_iter()
             .flatten()
             .max_by_key(|a| a.priority())
-    }
-
-    /// `ActivityDot idle="dot"`; a running one pulses as `animate-work-pulse` does.
-    fn row_dot(&self, workstream: &str, key: String, t: &Tokens, cx: &App) -> AnyElement {
-        let activity = self.row_activity(workstream, cx);
-        let fill = activity_fill(activity, t);
-        dashboard::dot(key, 6.0, fill, activity.is_some_and(Activity::running))
     }
 
     /// A non-git folder imports as a folder project; git setup stays AddProjectDialog's opt-in.
@@ -1305,7 +1585,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use gpui::{point, px, size, AppContext as _, Entity, Render};
+    use gpui::{point, px, size, Entity, Render};
     use hyprlayer_client::client::RpcClient;
     use hyprlayer_client::paths::AppPaths;
     use hyprlayer_ui::theme;
@@ -1328,7 +1608,12 @@ mod tests {
     struct ProjectsHost(Entity<Navigation>);
     impl Render for ProjectsHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let panel = self.0.update(cx, |n, cx| n.render_panel(240., cx));
+            let props = self.0.read(cx).sidebar_props();
+            let sidebar = self.0.read(cx).sidebar.clone();
+            let panel = sidebar.update(cx, |s, cx| {
+                s.sync(props, cx);
+                s.render_panel(240., cx)
+            });
             div().size_full().flex().child(panel)
         }
     }
@@ -1418,7 +1703,7 @@ mod tests {
             theme::install(look.mode, look.tokens, cx);
         });
         let (_, vcx) = cx.add_window_view(|_, _| EmptyRoot);
-        let (nav, host) = vcx.update(|_, cx| {
+        let (nav, host) = vcx.update(|window, cx| {
             let host_id = config.target.profile_id();
             let store = crate::state::ClientState::load(&paths.config, &host_id, io.clone());
             let updates = {
@@ -1489,7 +1774,7 @@ mod tests {
                 q
             });
             let settings = cx.new(|cx| {
-                crate::features::settings::store::Settings::new(
+                crate::settings_store::Settings::new(
                     bootstrap.clone(),
                     connection.clone(),
                     io.clone(),
@@ -1505,8 +1790,9 @@ mod tests {
                 ptys,
                 settings,
             );
-            let nav =
-                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
+            let nav = cx.new(|cx| {
+                Navigation::new(services, workstreams, sessions, store, updates, window, cx)
+            });
             let host = cx.new(|_| ProjectsHost(nav.clone()));
             (nav, host)
         });
@@ -1544,12 +1830,13 @@ mod tests {
             cx,
         );
         cx.update(|_, cx| Tracker::clear(cx));
-        nav.update(cx, |n, _| n.projects_list.built_rows.set(0));
+        let sidebar = nav.read_with(cx, |n, _| n.sidebar.clone());
+        sidebar.update(cx, |s, _| s.list.built_rows.set(0));
         cx.draw(point(px(0.), px(0.)), size(px(240.), px(600.)), |_, _| {
             div().size_full().flex().child(host.clone())
         });
 
-        let built = nav.read_with(cx, |n, _| n.projects_list.built_rows.get());
+        let built = sidebar.read_with(cx, |s, _| s.list.built_rows.get());
         assert!(
             built > 0 && built < 40,
             "expected only visible + overdraw rows for 500 sidebar rows, got {built}"
@@ -1576,6 +1863,7 @@ mod tests {
             provider_session_id: None,
             activity: None,
             last_reply: None,
+            last_reply_stale: false,
             spawned_by: None,
             status: Default::default(),
         }
@@ -1683,7 +1971,7 @@ mod tests {
                 q
             });
             let settings = cx.new(|cx| {
-                crate::features::settings::store::Settings::new(
+                crate::settings_store::Settings::new(
                     bootstrap.clone(),
                     connection.clone(),
                     io.clone(),
@@ -1700,8 +1988,9 @@ mod tests {
                 settings,
             );
             cx.set_global(services.clone());
-            let nav =
-                cx.new(|cx| Navigation::new(services, workstreams, sessions, store, updates, cx));
+            let nav = cx.new(|cx| {
+                Navigation::new(services, workstreams, sessions, store, updates, window, cx)
+            });
             crate::features::session_extras::register(
                 connection.clone(),
                 io.clone(),
@@ -1877,5 +2166,50 @@ mod tests {
             selected_ws.size.width,
             expected
         );
+    }
+
+    #[gpui::test]
+    fn sidebar_avatar_queries_created_on_bootstrap_not_render(cx: &mut gpui::TestAppContext) {
+        let mut p1 = sample_project("/tmp/alpha", "alpha");
+        p1.origin_url = Some("git@github.com:acme/alpha.git".into());
+        let mut p2 = sample_project("/tmp/beta", "beta");
+        p2.origin_url = Some("https://github.com/acme/beta.git".into());
+
+        let (nav, host, cx) = setup_sidebar(vec![p1.clone(), p2.clone()], Vec::new(), cx);
+        let sidebar = nav.read_with(cx, |n, _| n.sidebar.clone());
+
+        // Single owner "acme" created once in Sidebar::new before any render.
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatar_creates), 1);
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatars.len()), 1);
+
+        for _ in 0..4 {
+            cx.draw(point(px(0.), px(0.)), size(px(280.), px(480.)), |_, _| {
+                div().size_full().flex().child(host.clone())
+            });
+        }
+        assert_eq!(
+            sidebar.read_with(cx, |s, _| s.avatar_creates),
+            1,
+            "rendering Sidebar must not create avatar queries"
+        );
+
+        // Adding a project with a second GitHub owner creates its query in the bootstrap observer.
+        let mut p3 = sample_project("/tmp/gamma", "gamma");
+        p3.origin_url = Some("https://github.com/other-org/gamma.git".into());
+        let bootstrap = nav.read_with(cx, |n, _| n.services.bootstrap.clone());
+        bootstrap.update(cx, |q, cx| {
+            let mut next = q.last().cloned().expect("seeded bootstrap");
+            next.projects.push(p3);
+            q.seed(next, cx);
+        });
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatar_creates), 2);
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatars.len()), 2);
+
+        for _ in 0..4 {
+            cx.draw(point(px(0.), px(0.)), size(px(280.), px(480.)), |_, _| {
+                div().size_full().flex().child(host.clone())
+            });
+        }
+        assert_eq!(sidebar.read_with(cx, |s, _| s.avatar_creates), 2);
     }
 }

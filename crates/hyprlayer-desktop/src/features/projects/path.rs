@@ -13,7 +13,6 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::browse;
-use crate::features::settings::ui;
 use crate::navigation::Navigation;
 
 /// The input is tracked as `id`, Browse as `id-browse`.
@@ -28,7 +27,7 @@ pub fn field(
 ) -> Div {
     let browse = {
         let (input, nav) = (input.clone(), nav.clone());
-        ui::click(move |window, cx| {
+        hyprlayer_ui::button::click(move |window, cx| {
             let Some(nav) = nav.upgrade() else {
                 return;
             };
@@ -45,12 +44,12 @@ pub fn field(
         .child(tracked(
             id,
             div().relative().flex_1().min_w_0().child(
-                ui::input(input, window, cx)
+                hyprlayer_ui::field::input(input, window, cx)
                     .typed(Type::Meta)
                     .disabled(disabled),
             ),
         ))
-        .child(ui::button(
+        .child(hyprlayer_ui::button::ghost_button(
             format!("{id}-browse"),
             "Browse",
             disabled,

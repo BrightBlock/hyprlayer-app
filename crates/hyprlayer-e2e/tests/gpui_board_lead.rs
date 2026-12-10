@@ -246,7 +246,7 @@ fn gpui_board_lead() {
     shell.click(&row);
     let (docked, _) = shell.wait(SETTLE, |d| painted(d, "lead-dock"));
     shell.nav(|n, window, cx| {
-        if let Some((_, a)) = &n.lead_ask {
+        if let Some(a) = n.lead_ask(cx) {
             a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
         }
     });
@@ -635,7 +635,7 @@ fn gpui_board_lead() {
     shell.click(&row);
     shell.wait(SETTLE, |d| painted(d, "lead-dock"));
     shell.nav(|n, window, cx| {
-        if let Some((_, a)) = &n.lead_ask {
+        if let Some(a) = n.lead_ask(cx) {
             a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
         }
     });

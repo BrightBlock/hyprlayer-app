@@ -34,7 +34,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::files::editor::{self, save_status, Edited, TextEditor};
 use crate::features::files::{rpc, Save};
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 use crate::query::{fetch, Query};
 use crate::tabs::kinds::{TabKind, TabPlace};
 
@@ -97,7 +97,7 @@ impl Global for Drafts {}
 pub struct DocPreviewTab {
     place: TabPlace,
     id: String,
-    services: Services,
+    services: ShellServices,
     doc: Entity<Query<String, Document>>,
     memory: Entity<Query<String, ProjectMemory>>,
     mode: Mode,
@@ -115,7 +115,7 @@ pub struct DocPreviewTab {
 
 impl DocPreviewTab {
     fn new(place: TabPlace, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let services = cx.global::<Services>().clone();
+        let services = cx.global::<ShellServices>().clone();
         let id = place.spec.key.clone().unwrap_or_default();
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let doc = cx.new(|cx| {
@@ -324,8 +324,7 @@ impl DocPreviewTab {
         );
         cx.notify();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.save_project_memory_file(ws, name, content, base).await },
             |this, result, _, cx| {
                 match result {
@@ -355,8 +354,7 @@ impl DocPreviewTab {
         }
         let id = self.id.clone();
         rpc(
-            self,
-            &self.services.clone(),
+            &self.services,
             move |c| async move { c.get_doc(id).await },
             |this, result, window, cx| {
                 match result {

@@ -3,14 +3,12 @@
 //! server holds the session (ADR-0011); this side runs only the loopback and the browser.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, percentage, relative, Animation, AnimationExt as _, AnyElement, App, AppContext as _,
-    Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Transformation, Window,
+    div, relative, AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::FocusTrapElement as _;
@@ -20,7 +18,8 @@ use hyprlayer_client::error::AppError;
 use hyprlayer_core::runtime::account::AccountStatus;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::brand::{hyprlayer_mark, mark, Brand};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::button::click;
+use hyprlayer_ui::icon::Size;
 use hyprlayer_ui::popover::{bar_panel, end_aligned};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -31,9 +30,8 @@ use tokio::sync::{oneshot, watch};
 
 use crate::connection::{Connection, Status};
 use crate::effects::{self, Effect};
-use crate::error::UiError;
+use crate::error::{error_note, UiError};
 use crate::events::Topic;
-use crate::features::settings::ui::{click, error_note};
 use crate::io::Io;
 use crate::keymap::Dismiss;
 use crate::query::{fetch, Query};
@@ -425,13 +423,7 @@ fn bar_row(id: &'static str, cx: &App) -> gpui::Stateful<Div> {
 
 /// `Spinner size="sm"`: `animate-spin`, one linear turn a second.
 fn spinner(cx: &App) -> impl IntoElement {
-    icon(Key::Loading, Size::Sm)
-        .text_color(tokens(cx).ink_dim)
-        .with_animation(
-            "account:spin",
-            Animation::new(Duration::from_secs(1)).repeat(),
-            |i, delta| i.transform(Transformation::rotate(percentage(delta))),
-        )
+    hyprlayer_ui::icon::spinner(Size::Sm, tokens(cx).ink_dim)
 }
 
 impl AccountButton {

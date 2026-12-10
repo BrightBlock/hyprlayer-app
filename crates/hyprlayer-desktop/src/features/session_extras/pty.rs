@@ -19,11 +19,9 @@ use crate::catalog::{
     ModelOption, EFFORTS, ULTRACODE,
 };
 use crate::features::goals::PERMISSIONS;
-use crate::features::statusbar::controls::{
-    Choice, ContextUse, Controls, Group, Item, Permission, Pick,
-};
 use crate::features::terminal::{AgentLaunch, TerminalView};
 use crate::navigation::{Navigation, Toast, Tone};
+use crate::status_controls::{Choice, ContextUse, Controls, Group, Item, Permission, Pick};
 
 const BYPASS: &str = "bypassPermissions";
 /// What the relaunch toggle can reach: the engine's bypass flag, on or off.

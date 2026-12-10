@@ -10,6 +10,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::AgentLibrarySettings;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -26,10 +27,16 @@ use super::model::{
 };
 use super::parts::{chip, editor_section, form_row, radio_row, FolderCombo};
 use super::{follow_combo, AgentLibrary, Field, FieldState, Menu};
-use crate::features::workshop::chrome::{
-    badge, callout, editor_at_least, segmented, strip_tab, text_area, text_input, toggle,
-    with_code, Btn, Segment, Tone,
-};
+use hyprlayer_ui::button::Btn;
+use hyprlayer_ui::card::with_code;
+use hyprlayer_ui::field::text_area;
+use hyprlayer_ui::field::text_input;
+use hyprlayer_ui::list_frame::editor_at_least;
+use hyprlayer_ui::list_frame::strip_tab;
+use hyprlayer_ui::note::callout;
+use hyprlayer_ui::segmented::pill_row as segmented;
+use hyprlayer_ui::segmented::Segment;
+use hyprlayer_ui::switch::toggle;
 
 /// `max-w-6xl`, the editor's centred column.
 const COLUMN: f32 = 1152.0;

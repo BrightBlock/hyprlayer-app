@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
-use hyprlayer_models::{AgentSignal, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope};
+use hyprlayer_core::runtime::agent_control::{truncate_last_reply, LAST_REPLY_BYTES};
+use hyprlayer_models::{
+    AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope,
+};
 use serde_json::Value;
 
 use crate::client::RpcClient;
@@ -17,7 +20,6 @@ const REPORT_BUDGET: Duration = Duration::from_millis(500);
 /// Leaves 30 s of claude's 120 s `WorktreeCreate` timeout for the local fallback.
 const CREATE_BUDGET: Duration = Duration::from_secs(90);
 const TOOL_TARGET_CHARS: usize = 80;
-const LAST_REPLY_BYTES: usize = 4 * 1024;
 const PROMPT_BYTES: usize = 2 * 1024;
 /// claude's answer that skips its "Switch model?" dialog.
 const ALLOW_SWITCH: &str =
@@ -265,16 +267,22 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
             .find_map(|key| input.get(key)?.as_str())
             .map(|target| target.chars().take(TOOL_TARGET_CHARS).collect())
     });
+    let tool_name = text("tool_name");
+    let (task_started, task_stopped) = if engine == HookEngine::Claude && event == "PostToolUse" {
+        claude_post_tool_tasks(tool_name.as_deref(), payload)
+    } else {
+        (None, None)
+    };
     Some(AgentSignal {
         event,
         session_id: text("session_id"),
         source: text("source"),
         reason: text("reason").or_else(failure),
-        tool_name: text("tool_name"),
+        tool_name,
         tool_target,
         notification_type: text("notification_type"),
         last_assistant_message: text("last_assistant_message")
-            .map(|m| truncate(m, LAST_REPLY_BYTES)),
+            .map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES)),
         turn_id: text("turn_id"),
         prompt: text("prompt").map(|p| truncate(p, PROMPT_BYTES)),
         permission_mode: text("permission_mode"),
@@ -284,9 +292,13 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
             .map(str::to_string),
         model: text("model"),
         to_model: text("to_model"),
-        // Only codex's rollout carries what its hooks lack.
-        transcript_path: text("transcript_path").filter(|_| engine == HookEngine::Codex),
+        // Codex's rollout carries settings; Claude's transcript carries background-task completions.
+        transcript_path: text("transcript_path")
+            .filter(|_| matches!(engine, HookEngine::Codex | HookEngine::Claude)),
         written_paths: written_paths(payload),
+        task_started,
+        task_stopped,
+        pending_tasks: None,
     })
 }
 
@@ -367,31 +379,39 @@ fn trim_antigravity(raw: &[u8], event: Option<String>) -> Option<AgentSignal> {
         }
         "Stop" => {
             let reason_kind = text("terminationReason");
-            let (mapped_event, reason, last_assistant_message) = match reason_kind.as_deref() {
-                Some("USER_CANCELED") => ("Interrupt".into(), None, None),
-                Some("ERROR") => {
-                    let err = text("error").and_then(|e| {
-                        e.lines()
-                            .next()
-                            .map(|l| l.trim().chars().take(TOOL_TARGET_CHARS).collect())
-                    });
-                    ("StopFailure".into(), err, None)
-                }
-                _ => {
-                    let reply = antigravity_last_reply(
-                        text("transcriptPath").as_deref(),
-                        session_id.as_deref(),
-                    )
-                    .map(|m| truncate(m, LAST_REPLY_BYTES));
-                    ("Stop".into(), None, reply)
-                }
-            };
+            let (mapped_event, reason, last_assistant_message, pending_tasks) =
+                match reason_kind.as_deref() {
+                    Some("USER_CANCELED") => ("Interrupt".into(), None, None, None),
+                    Some("ERROR") => {
+                        let err = text("error").and_then(|e| {
+                            e.lines()
+                                .next()
+                                .map(|l| l.trim().chars().take(TOOL_TARGET_CHARS).collect())
+                        });
+                        ("StopFailure".into(), err, None, None)
+                    }
+                    _ => {
+                        let (reply, tasks) = antigravity_stop_state(
+                            text("transcriptPath").as_deref(),
+                            session_id.as_deref(),
+                        )
+                        .map(|(reply, tasks)| {
+                            (
+                                reply.map(|m| truncate_last_reply(&m, LAST_REPLY_BYTES)),
+                                Some(tasks),
+                            )
+                        })
+                        .unwrap_or((None, None));
+                        ("Stop".into(), None, reply, tasks)
+                    }
+                };
             Some(AgentSignal {
                 event: mapped_event,
                 session_id,
                 model,
                 reason,
                 last_assistant_message,
+                pending_tasks,
                 ..Default::default()
             })
         }
@@ -399,22 +419,92 @@ fn trim_antigravity(raw: &[u8], event: Option<String>) -> Option<AgentSignal> {
     }
 }
 
-fn antigravity_last_reply(
+fn claude_post_tool_tasks(
+    tool_name: Option<&str>,
+    payload: &serde_json::Map<String, Value>,
+) -> (Option<AgentTask>, Option<String>) {
+    use hyprlayer_core::runtime::agent_control::claude_tasks::task_label;
+
+    let input = payload.get("tool_input");
+    let response = payload.get("tool_response");
+    match tool_name {
+        Some("Bash") => {
+            let id = response
+                .and_then(|r| r.get("backgroundTaskId")?.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    response
+                        .and_then(Value::as_str)
+                        .and_then(extract_claude_bg_id)
+                });
+            (
+                id.map(|id| AgentTask {
+                    id,
+                    label: task_label("Bash", input),
+                }),
+                None,
+            )
+        }
+        Some("Monitor") => {
+            let id = response
+                .and_then(|r| r.get("taskId")?.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            (
+                id.map(|id| AgentTask {
+                    id,
+                    label: task_label("Monitor", input),
+                }),
+                None,
+            )
+        }
+        Some("TaskStop") => {
+            let id = response
+                .and_then(|r| r.get("task_id")?.as_str())
+                .or_else(|| input.and_then(|i| i.get("task_id")?.as_str()))
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            (None, id)
+        }
+        _ => (None, None),
+    }
+}
+
+fn extract_claude_bg_id(text: &str) -> Option<String> {
+    for prefix in [
+        "Command running in background with ID: ",
+        "moved to the background (ID: ",
+    ] {
+        if let Some((_, rest)) = text.split_once(prefix) {
+            let id: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn antigravity_stop_state(
     transcript_path: Option<&str>,
     conversation_id: Option<&str>,
-) -> Option<String> {
+) -> Option<(Option<String>, Vec<AgentTask>)> {
     use hyprlayer_core::runtime::agent_control::antigravity::{
-        brain_transcript_path, last_reply_from_transcript,
+        brain_transcript_path, transcript_stop_state,
     };
 
     if let Some(path) = transcript_path.map(Path::new) {
-        if let Some(reply) = last_reply_from_transcript(path) {
-            return Some(reply);
+        if let Some(state) = transcript_stop_state(path) {
+            return Some(state);
         }
     }
     let home = dirs::home_dir()?;
     let conv_id = conversation_id?;
-    last_reply_from_transcript(&brain_transcript_path(&home, conv_id))
+    transcript_stop_state(&brain_transcript_path(&home, conv_id))
 }
 
 fn antigravity_written_paths(
@@ -2240,5 +2330,162 @@ mod tests {
         .unwrap();
         assert_eq!(sig.event, "StopFailure");
         assert_eq!(sig.reason.as_deref(), Some("rate limit"));
+    }
+
+    #[test]
+    fn long_last_reply_truncates_at_clean_boundary_for_every_engine() {
+        let long_reply = (0..120)
+            .map(|i| format!("paragraph {i:03}: ringing a bell (clean line boundary)"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let expected_marker = format!("\n…(truncated, {} bytes total)", long_reply.len());
+
+        for engine in [HookEngine::Claude, HookEngine::Codex] {
+            let payload = serde_json::json!({
+                "hook_event_name": "Stop",
+                "session_id": "s1",
+                "last_assistant_message": long_reply,
+            });
+            let sig = trim(payload.to_string().as_bytes(), engine, Some("Stop".into())).unwrap();
+            let reply = sig.last_assistant_message.unwrap();
+            assert!(reply.len() <= LAST_REPLY_BYTES);
+            let body = reply.strip_suffix(&expected_marker).expect("marker");
+            assert_eq!(long_reply.as_bytes()[body.len()], b'\n');
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("transcript.jsonl");
+        let line = serde_json::json!({
+            "step_index": 0,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "content": long_reply,
+        })
+        .to_string();
+        std::fs::write(&transcript, format!("{line}\n")).unwrap();
+        let agy = serde_json::json!({
+            "conversationId": "c1",
+            "terminationReason": "NO_TOOL_CALL",
+            "transcriptPath": transcript,
+        });
+        let sig = trim(
+            agy.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("Stop".into()),
+        )
+        .unwrap();
+        let reply = sig.last_assistant_message.unwrap();
+        assert!(reply.len() <= LAST_REPLY_BYTES);
+        let body = reply.strip_suffix(&expected_marker).expect("marker");
+        assert_eq!(long_reply.as_bytes()[body.len()], b'\n');
+    }
+
+    #[test]
+    fn claude_and_antigravity_hooks_report_background_task_signals() {
+        // Claude PostToolUse for background Bash.
+        let bash = serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": "s1",
+            "transcript_path": "/tmp/s1.jsonl",
+            "tool_name": "Bash",
+            "tool_input": { "command": "cargo test -j 4", "description": "Run tests", "run_in_background": true },
+            "tool_response": { "stdout": "", "backgroundTaskId": "b123" }
+        });
+        let sig = trim(
+            bash.to_string().as_bytes(),
+            HookEngine::Claude,
+            Some("PostToolUse".into()),
+        )
+        .unwrap();
+        assert_eq!(sig.transcript_path.as_deref(), Some("/tmp/s1.jsonl"));
+        assert_eq!(
+            sig.task_started,
+            Some(AgentTask {
+                id: "b123".into(),
+                label: "Run tests".into(),
+            })
+        );
+
+        // Claude PostToolUse for Monitor.
+        let mon = serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": "s1",
+            "tool_name": "Monitor",
+            "tool_input": { "command": "watch-build", "description": "Build progress" },
+            "tool_response": { "taskId": "m456", "timeoutMs": 1800000 }
+        });
+        let sig = trim(
+            mon.to_string().as_bytes(),
+            HookEngine::Claude,
+            Some("PostToolUse".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            sig.task_started,
+            Some(AgentTask {
+                id: "m456".into(),
+                label: "Monitor: Build progress".into(),
+            })
+        );
+
+        // Claude PostToolUse for TaskStop.
+        let stop_task = serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": "s1",
+            "tool_name": "TaskStop",
+            "tool_input": { "task_id": "b123" },
+            "tool_response": { "task_id": "b123", "message": "Successfully stopped task: b123" }
+        });
+        let sig = trim(
+            stop_task.to_string().as_bytes(),
+            HookEngine::Claude,
+            Some("PostToolUse".into()),
+        )
+        .unwrap();
+        assert_eq!(sig.task_stopped.as_deref(), Some("b123"));
+
+        // Antigravity Stop hook reads pending background tasks from transcript.jsonl.
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("transcript.jsonl");
+        let lines = [
+            serde_json::json!({
+                "step_index": 0,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Created At: now\nTool is running as a background task with task id: c1/task-1\nTask Description: cargo test\n"
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "content": "Waiting for cargo test."
+            })
+            .to_string(),
+        ];
+        std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+        let agy_stop = serde_json::json!({
+            "conversationId": "c1",
+            "terminationReason": "NO_TOOL_CALL",
+            "transcriptPath": transcript,
+        });
+        let sig = trim(
+            agy_stop.to_string().as_bytes(),
+            HookEngine::Antigravity,
+            Some("Stop".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            sig.last_assistant_message.as_deref(),
+            Some("Waiting for cargo test.")
+        );
+        assert_eq!(
+            sig.pending_tasks,
+            Some(vec![AgentTask {
+                id: "c1/task-1".into(),
+                label: "cargo test".into(),
+            }])
+        );
     }
 }

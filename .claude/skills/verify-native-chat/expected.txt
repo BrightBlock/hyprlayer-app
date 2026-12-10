@@ -75,3 +75,5 @@ PASS LeadNotices.NoLostNotice
 PASS LeadNotices.DroppedOnlyAfterSend
 PASS LeadNotices.NoDoubleDelivery
 PASS LeadNotices.NothingStranded
+PASS LeadNotices.DroppedOnlyWhenStale
+PASS LeadNotices.LiveNeverDropped

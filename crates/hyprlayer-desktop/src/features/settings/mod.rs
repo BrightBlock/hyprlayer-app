@@ -6,7 +6,7 @@ mod about;
 mod agent_control;
 mod appearance;
 mod binaries;
-pub mod branch_types;
+pub(crate) mod branch_types;
 pub(crate) mod bundle;
 pub(crate) mod cli_agents;
 mod general;
@@ -17,11 +17,11 @@ mod keyboard;
 mod lead;
 mod models;
 mod notifications;
-pub mod reauth;
+pub(crate) mod reauth;
 mod storage;
-pub mod store;
-pub mod ui;
-pub mod updates;
+pub use crate::settings_store as store;
+mod ui;
+mod updates;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -32,22 +32,20 @@ use gpui::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window,
 };
-use hyprlayer_models::Harness;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::connection::Connection;
 use crate::features::hosts::domain::server_rows;
 use crate::features::hosts::Hosts;
 use crate::features::hosts::ServersPage;
-use crate::features::workshop::Section as WorkshopSection;
 use crate::io::Io;
 use crate::navigation::Navigation;
+use crate::workshop_state::Section as WorkshopSection;
 use store::Settings;
 use ui::Menus;
 
@@ -59,28 +57,7 @@ pub const DEFAULT_HARNESSES: [(&str, &str); 4] = [
     ("ollama", "Ollama"),
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Section {
-    #[default]
-    General,
-    Appearance,
-    Keyboard,
-    Notifications,
-    Harnesses,
-    Lead,
-    AgentControl,
-    Goals,
-    /// Advanced held the multiplexer before it became CLI agents.
-    #[serde(alias = "advanced")]
-    CliAgents,
-    Git,
-    Storage,
-    Servers,
-    /// Shown as Tools.
-    Binaries,
-    About,
-}
+pub use crate::navigation::SettingsSection as Section;
 
 impl Section {
     /// `SettingsPageHeading`: the page's title and its one-line description.
@@ -207,25 +184,7 @@ const NAV: [NavGroup; 4] = [
     },
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum HarnessTab {
-    #[default]
-    Claude,
-    Codex,
-    Opencode,
-    Ollama,
-}
-
-impl From<Harness> for HarnessTab {
-    fn from(h: Harness) -> Self {
-        match h {
-            Harness::Claude => Self::Claude,
-            Harness::Codex => Self::Codex,
-            Harness::Opencode => Self::Opencode,
-        }
-    }
-}
+pub use crate::navigation::HarnessTab;
 
 /// What a section's page is handed.
 #[derive(Clone)]
@@ -242,6 +201,12 @@ pub struct Ctx {
 /// A section's page and its slice of the drive bridge's `state`.
 pub trait Tab: Render {
     fn dump(&self, cx: &App) -> Value;
+}
+
+impl Tab for ServersPage {
+    fn dump(&self, cx: &App) -> Value {
+        ServersPage::dump(self, cx)
+    }
 }
 
 #[derive(Clone)]

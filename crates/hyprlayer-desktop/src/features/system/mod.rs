@@ -5,21 +5,21 @@
 mod diagnostics;
 mod disk_access;
 mod notices;
-pub mod notifications;
+pub use crate::notifications;
 mod quit;
 
 use gpui::{
-    actions, App, Context, Entity, FocusHandle, Global, IntoElement, Render, Subscription,
-    WeakEntity, Window,
+    actions, App, AppContext as _, Context, Entity, FocusHandle, Global, IntoElement, Render,
+    Subscription, WeakEntity, Window,
 };
 use hyprlayer_core::system::FullDiskAccess;
 use serde_json::{json, Value};
 
 use crate::connection::Connection;
 use crate::effects::{self, Effect};
-use crate::features::settings::store::Settings;
 use crate::io::Io;
 use crate::navigation::{Navigation, Toast};
+use crate::settings_store::Settings;
 
 actions!(hyprlayer, [Quit, RevealLogs, CopyDiagnostics]);
 
@@ -38,7 +38,10 @@ pub struct System {
     disk_access: Option<FullDiskAccess>,
     notice_shown: bool,
     focus: FocusHandle,
+    quit_signal: Entity<()>,
     _subscriptions: Vec<Subscription>,
+    #[cfg(test)]
+    focus_syncs: usize,
 }
 
 /// The quit chord and the menu's actions, on the app so they work wherever focus sits.
@@ -85,6 +88,7 @@ impl System {
         connection: Entity<Connection>,
         io: Io,
         settings: Entity<Settings>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let this = cx.weak_entity();
@@ -101,7 +105,13 @@ impl System {
             });
         })
         .detach();
-        let subscriptions = vec![cx.observe(&settings, |this, _, cx| this.follow_settings(cx))];
+        let quit_signal = cx.new(|_| ());
+        let subscriptions = vec![
+            cx.observe(&settings, |this, _, cx| this.follow_settings(cx)),
+            cx.observe_in(&quit_signal, window, |this, _, window, cx| {
+                this.sync_quit_focus(window, cx);
+            }),
+        ];
         Self {
             nav,
             connection,
@@ -111,7 +121,10 @@ impl System {
             disk_access: None,
             notice_shown: false,
             focus: cx.focus_handle(),
+            quit_signal,
             _subscriptions: subscriptions,
+            #[cfg(test)]
+            focus_syncs: 0,
         }
     }
 

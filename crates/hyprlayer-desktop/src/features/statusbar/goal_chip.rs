@@ -8,6 +8,7 @@ use gpui::{
     Subscription, Task, Window,
 };
 use hyprlayer_models::Goal;
+use hyprlayer_ui::action_button::{self as widgets, Btn};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
@@ -20,7 +21,6 @@ use super::cluster::meter_colors;
 use crate::features::goals::aside::retick;
 use crate::features::goals::display::{self, status_label, step_label, Control};
 use crate::features::goals::session_goal::SessionGoal;
-use crate::features::review::widgets::{self, Btn};
 use crate::format::now_ms;
 
 pub struct GoalChip {
@@ -42,8 +42,7 @@ impl GoalChip {
                 cx.notify();
             }),
             cx.subscribe(&body, |this, _, _: &Close, cx| {
-                this.open = false;
-                cx.notify();
+                this.set_open(false, cx);
             }),
         ];
         let mut this = Self {
@@ -58,9 +57,16 @@ impl GoalChip {
         this
     }
 
+    fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.open != open {
+            self.open = open;
+            self.body.update(cx, |b, cx| b.set_open(open, cx));
+            cx.notify();
+        }
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
-        cx.notify();
+        self.set_open(false, cx);
     }
 
     pub fn session(&self, cx: &App) -> String {
@@ -117,10 +123,7 @@ impl Render for GoalChip {
             .anchor(Anchor::BottomRight)
             .open(self.open)
             .on_open_change(move |open, _, cx| {
-                let _ = chip.update(cx, |this, cx| {
-                    this.open = *open;
-                    cx.notify();
-                });
+                let _ = chip.update(cx, |this, cx| this.set_open(*open, cx));
             })
             .w(zpx(288.))
             .p(zpx(12.))
@@ -142,6 +145,7 @@ impl EventEmitter<Close> for GoalPopover {}
 /// `GoalPopoverBody`.
 pub struct GoalPopover {
     source: Entity<SessionGoal>,
+    open: bool,
     pending: bool,
     ticker: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -150,17 +154,34 @@ pub struct GoalPopover {
 impl GoalPopover {
     fn new(source: Entity<SessionGoal>, cx: &mut Context<Self>) -> Self {
         let observed = cx.observe(&source, |this, _, cx| {
-            retick(&this.source.clone(), &mut this.ticker, cx);
-            cx.notify();
+            this.sync_tick(cx);
+            if this.open {
+                cx.notify();
+            }
         });
-        let mut this = Self {
+        Self {
             source,
+            open: false,
             pending: false,
             ticker: None,
             _subscriptions: vec![observed],
-        };
-        retick(&this.source.clone(), &mut this.ticker, cx);
-        this
+        }
+    }
+
+    fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.open = open;
+        self.sync_tick(cx);
+        if open {
+            cx.notify();
+        }
+    }
+
+    fn sync_tick(&mut self, cx: &mut Context<Self>) {
+        if self.open {
+            retick(&self.source.clone(), &mut self.ticker, cx);
+        } else {
+            self.ticker = None;
+        }
     }
 
     fn controls(&self, goal: &Goal) -> Vec<Btn<Control>> {

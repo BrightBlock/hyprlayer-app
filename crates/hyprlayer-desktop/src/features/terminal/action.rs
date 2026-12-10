@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use super::detect::AgentState;
 use super::kind::agent_tab;
 use super::view::TerminalView;
-use crate::navigation::{Navigation, Route, Services};
+use crate::navigation::{Navigation, Route, ShellServices};
 use crate::tabs::tree::{Tab, TabSpec};
 
 /// `PROMPT_WINDOW_MS`: the server waits this long for a TUI to take its first prompt.
@@ -85,7 +85,7 @@ impl Launched {
 
 /// `launchActionInCli` from outside the navigation; `None` leaves the action to a native chat.
 pub fn launch_in_cli(workstream: &str, action: ActionAgent, cx: &mut App) -> Option<Launched> {
-    let nav = cx.try_global::<Services>()?.nav.upgrade()?;
+    let nav = cx.try_global::<ShellServices>()?.nav.upgrade()?;
     nav.update(cx, |n, cx| n.launch_action_in_cli(workstream, action, cx))
 }
 

@@ -146,7 +146,7 @@ impl Scripts {
 struct LeadCard {
     leads: Entity<Query<(), Vec<LeadView>>>,
     /// The writer of `lead.projects`, the same one the Settings page used.
-    store: Entity<crate::features::settings::store::Settings>,
+    store: Entity<crate::settings_store::Settings>,
     save: Save,
 }
 
@@ -403,7 +403,7 @@ impl ProjectSettings {
     fn open_rules_file(&self, cx: &mut App) {
         let toast = |why: String, cx: &mut App| {
             if let Some(nav) = cx
-                .try_global::<crate::navigation::Services>()
+                .try_global::<crate::navigation::ShellServices>()
                 .map(|s| s.nav.clone())
             {
                 let _ = nav.update(cx, |n, cx| {

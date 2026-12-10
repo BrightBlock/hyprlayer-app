@@ -28,12 +28,11 @@ use super::live;
 use super::model::SessionModel;
 use super::store;
 use super::subagents::{self, Ask, Spawned};
-use super::tools::Naming;
+use super::tools::{self as fleet, Naming};
 use crate::connection::Connection;
 use crate::events::Topic;
-use crate::features::dashboard::fleet;
-use crate::features::session_extras::sessions::session_title;
 use crate::format;
+use crate::format::session_title;
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::query::{fetch, Query};
@@ -758,7 +757,7 @@ fn dot(row: &Row, t: &Tokens) -> gpui::Div {
         Some(_) => t.warn,
         None => t.info,
     };
-    div().size(zpx(7.)).flex_shrink_0().rounded_full().bg(tone)
+    hyprlayer_ui::dot::dot(tone, 7.)
 }
 
 impl Render for Drawer {

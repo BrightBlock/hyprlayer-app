@@ -22,16 +22,6 @@ pub enum Brand {
 }
 
 impl Brand {
-    /// `harnessBrand`.
-    pub fn of_harness(key: &str) -> Self {
-        match key {
-            "codex" => Self::OpenAi,
-            "opencode" => Self::OpenCode,
-            "ollama" => Self::Ollama,
-            _ => Self::Claude,
-        }
-    }
-
     fn svg(self) -> &'static [u8] {
         match self {
             Self::Claude => include_bytes!("../assets/brands/claude.svg"),

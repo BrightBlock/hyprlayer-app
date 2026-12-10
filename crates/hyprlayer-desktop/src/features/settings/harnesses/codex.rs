@@ -13,6 +13,7 @@ use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::codex::{CodexModel, CodexProbe};
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::settings::CodexSettings;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -241,8 +242,8 @@ impl CodexTab {
             .is_some_and(|p| p.auth.signed_in());
         let badge = match (checking, signed_in) {
             (true, _) => spinning("Checking…", cx),
-            (false, true) => ui::badge("Connected", ui::Tone::Ok, cx),
-            (false, false) => ui::badge("Not signed in", ui::Tone::Warn, cx),
+            (false, true) => badge("Connected", Tone::Ok, cx),
+            (false, false) => badge("Not signed in", Tone::Warn, cx),
         };
         div()
             .flex()

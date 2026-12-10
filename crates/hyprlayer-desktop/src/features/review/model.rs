@@ -10,7 +10,7 @@ use hyprlayer_models::review::{ReviewCommentState, ReviewSide, ReviewStatus, Rev
 use hyprlayer_ui::diff::Side;
 
 use super::attribution::{tasks_for_file, Attribution};
-use crate::features::plan::doc::{Phase, RowKind};
+use crate::plan_doc::{Phase, RowKind};
 
 pub struct Thread<'a> {
     pub root: &'a ReviewComment,

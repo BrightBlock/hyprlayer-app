@@ -23,18 +23,9 @@ pub const CARET_LEFT: &str = "tour/caret-left.svg";
 pub const CARET_RIGHT: &str = "tour/caret-right.svg";
 
 const FILES: &[(&str, &[u8])] = &[
-    (
-        FIRST_RUN,
-        include_bytes!("../../../src/assets/art/first-run.svg"),
-    ),
-    (
-        SESSION,
-        include_bytes!("../../../src/assets/art/session.svg"),
-    ),
-    (
-        LIBRARY,
-        include_bytes!("../../../src/assets/art/library.svg"),
-    ),
+    (FIRST_RUN, include_bytes!("../assets/art/first-run.svg")),
+    (SESSION, include_bytes!("../assets/art/session.svg")),
+    (LIBRARY, include_bytes!("../assets/art/library.svg")),
     (MARK, include_bytes!("../assets/mark.svg")),
     (CARET_FILL, include_bytes!("../assets/caret-fill.svg")),
     (CARET_TOP, include_bytes!("../assets/caret-top.svg")),

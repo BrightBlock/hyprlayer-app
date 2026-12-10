@@ -181,28 +181,7 @@ pub fn icon_button(
     on: ui::Click,
     cx: &App,
 ) -> Stateful<Div> {
-    let t = tokens(cx);
-    let id = id.into();
-    tracked(
-        id.clone(),
-        div()
-            .id(ElementId::Name(id))
-            .relative()
-            .size(zpx(32.0))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .rounded(zpx(3.0))
-            .text_color(t.ink_dim)
-            .child(icon(key, Size::Md))
-            .when(disabled, |el| el.opacity(0.5))
-            .when(!disabled, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                    .on_click(move |_, window, cx| on(window, cx))
-            }),
-    )
+    hyprlayer_ui::button::square_icon_button(id, key, 32.0, Size::Md, disabled, on, cx)
 }
 
 /// Label, prefix, keywords.

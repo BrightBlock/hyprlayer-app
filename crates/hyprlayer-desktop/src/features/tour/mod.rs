@@ -1,11 +1,11 @@
 //! The guided tour (`features/tour`): first run, what's new, the card that offers it, and the
 //! status bar's Resume. One entity, owned by the desktop and drawn over the shell.
 
-pub mod place;
+mod place;
 pub mod release_notes;
-pub mod selection;
+mod selection;
 pub mod steps;
-pub mod store;
+mod store;
 mod task;
 mod view;
 
@@ -27,8 +27,7 @@ use selection::{card_content, owes_first_run, path_steps, starts_owed_first_run}
 use steps::{Anchor, Need, Reveal, Signal, Step, TourPath};
 use store::{ActiveTour, Status, TourStore};
 
-/// The product version the tour compares against, as the webview's `getVersion()`.
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub use crate::config::APP_VERSION;
 
 /// Runs `f` on the shell's tour, as quick settings' Help links do.
 pub fn with(nav: &Navigation, cx: &mut App, f: impl FnOnce(&mut Tour, &mut Context<Tour>)) {
@@ -163,6 +162,8 @@ pub struct Tour {
     resume_open: bool,
     card_focus: FocusHandle,
     shown: Option<view::Shown>,
+    nav_observe: Option<Subscription>,
+    lead_observe: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -177,18 +178,21 @@ impl Tour {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.observe(&nav, |this, _, cx| {
-                this.start_owed_first_run(cx);
-                cx.notify();
+            cx.observe(&connection, |this, _, cx| {
+                if this.active_step() {
+                    cx.notify();
+                }
             }),
-            cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&bootstrap, |this, _, cx| {
                 this.launch(cx);
-                cx.notify();
+                this.start_owed_first_run(cx);
+                if this.active_step() {
+                    cx.notify();
+                }
             }),
             cx.subscribe(&nav, |this, _, event: &NavEvent, cx| this.on_nav(event, cx)),
         ];
-        Self {
+        let mut this = Self {
             store: TourStore::load(config_dir, &release.version, io),
             release,
             notes: ReleaseNotesStore::load(config_dir, io),
@@ -201,13 +205,34 @@ impl Tour {
             resume_open: false,
             card_focus: cx.focus_handle(),
             shown: None,
+            nav_observe: None,
+            lead_observe: None,
             _subscriptions: subscriptions,
+        };
+        this.sync_nav_observe(cx);
+        this
+    }
+
+    fn sync_nav_observe(&mut self, cx: &mut Context<Self>) {
+        match (self.active_step(), self.nav_observe.is_some()) {
+            (true, false) => {
+                let nav = self.nav.clone();
+                let lead_dock = nav.read(cx).lead_dock.clone();
+                self.nav_observe = Some(cx.observe(&nav, |_, _, cx| cx.notify()));
+                self.lead_observe = Some(cx.observe(&lead_dock, |_, _, cx| cx.notify()));
+            }
+            (false, true) => {
+                self.nav_observe = None;
+                self.lead_observe = None;
+            }
+            _ => {}
         }
     }
 
     pub fn set_suspended(&mut self, suspended: bool, cx: &mut Context<Self>) {
         if self.suspended != suspended {
             self.suspended = suspended;
+            self.sync_nav_observe(cx);
             self.launch(cx);
             cx.notify();
         }
@@ -321,6 +346,7 @@ impl Tour {
     fn update_store(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TourStore)) {
         f(&mut self.store);
         self.resume_open = false;
+        self.sync_nav_observe(cx);
         cx.notify();
     }
 
@@ -362,7 +388,9 @@ impl Tour {
             };
             self.store
                 .set_task_sent_at(crate::format::now_ms() as i64, present);
-            self.nav.update(cx, |n, _| n.lead.expand_on_send = None);
+            self.nav.update(cx, |n, cx| {
+                n.lead_dock.update(cx, |d, _| d.dock.expand_on_send = None);
+            });
         }
         cx.notify();
     }
@@ -493,12 +521,12 @@ impl Tour {
         let target = tour
             .step
             .anchor
-            .and_then(|a| tracker_id(a, project.as_deref(), nav));
+            .and_then(|a| tracker_id(a, project.as_deref(), nav, cx));
         let also_target = tour
             .step
             .also
             .as_ref()
-            .and_then(|a| tracker_id(a.anchor, project.as_deref(), nav));
+            .and_then(|a| tracker_id(a.anchor, project.as_deref(), nav, cx));
         let blocked = unmet.is_some() || finished;
         let run = self.run.as_mut().expect("set above");
         let started_on_board = *run.started_on_board.get_or_insert(on_board);
@@ -608,7 +636,7 @@ impl Tour {
             let target = t
                 .step
                 .anchor
-                .and_then(|a| tracker_id(a, project.as_deref(), nav));
+                .and_then(|a| tracker_id(a, project.as_deref(), nav, cx));
             let anchor = run.map(|r| match r.anchor {
                 Search::Searching => "searching",
                 Search::Found(_) => "found",
@@ -709,7 +737,7 @@ fn tour_project(nav: &Navigation, store: &TourStore, cx: &App) -> Option<String>
 }
 
 /// The tracked element a step's anchor names, if this client draws it now.
-fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation) -> Option<String> {
+fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation, cx: &App) -> Option<String> {
     match anchor {
         Anchor::ProjectsAdd => Some("projects-add".into()),
         Anchor::SidebarProject => project.map(|p| format!("projects:{p}")),
@@ -723,17 +751,17 @@ fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation) -> Option
             let tab = tabs.active_tab()?;
             agent_tab(tab).then(|| format!("tab:{pane}:{}", tab.id))
         }
-        Anchor::LeadDockHeader => Some(format!("{}-header", dock_prefix(nav))),
+        Anchor::LeadDockHeader => Some(format!("{}-header", dock_prefix(nav, cx))),
         Anchor::LeadDockExpand => Some("lead-dock-expand".into()),
-        Anchor::LeadDockRemote => Some(format!("{}-remote", dock_prefix(nav))),
+        Anchor::LeadDockRemote => Some(format!("{}-remote", dock_prefix(nav, cx))),
         Anchor::LeadPanelRunning => Some("lead-panel-running".into()),
         Anchor::LeadPanelHost => Some("lead-panel-host".into()),
         Anchor::LeadPanelEdge => Some("lead-panel-edge".into()),
     }
 }
 
-fn dock_prefix(nav: &Navigation) -> &'static str {
-    if nav.lead_dock_open() {
+fn dock_prefix(nav: &Navigation, cx: &App) -> &'static str {
+    if nav.lead_dock_open(cx) {
         "lead-dock-panel"
     } else {
         "lead-dock"

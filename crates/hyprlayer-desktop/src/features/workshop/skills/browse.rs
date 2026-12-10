@@ -15,6 +15,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_core::skill_sources::skills_sh::{SkillSearchResult, SkillsShView};
 use hyprlayer_core::skill_sources::{SkillInstallPreview, SkillSourceInput};
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -28,8 +29,8 @@ use super::widgets::{empty_note, preview_file_row, spinner};
 use super::{format_bytes, grouped, plural, short_sha, skill_folder, Place, Refresh};
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
-    badge, empty_state, error_note, frame, list_card_row, list_header, segmented, strip_tab,
-    text_input, Btn, Card, Segment, Tone,
+    empty_state, error_note, frame, list_card_row, list_header, segmented, strip_tab, text_input,
+    Btn, Card, Segment,
 };
 use crate::format::compact_count;
 use crate::services::Services;

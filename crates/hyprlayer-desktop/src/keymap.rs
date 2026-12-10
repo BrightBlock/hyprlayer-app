@@ -127,13 +127,25 @@ commands! {
     SessionTogglePlan "session.togglePlan" "Show / Hide Tasks" Session Session Some("mod+shift+j"), Some("mod+shift+j");
     SessionHistoryPrev "session.historyPrev" "Recall Previous Prompt" Session Session Some("alt+up"), Some("alt+up");
     SessionHistoryNext "session.historyNext" "Recall Next Prompt" Session Session Some("alt+down"), Some("alt+down");
+    SessionScrollPageUp "session.scrollPageUp" "Scroll Transcript Page Up" Session Session Some("pageup"), Some("pageup");
+    SessionScrollPageDown "session.scrollPageDown" "Scroll Transcript Page Down" Session Session Some("pagedown"), Some("pagedown");
+    SessionScrollTop "session.scrollTop" "Scroll Transcript to Top" Session Session Some("mod+up"), Some("ctrl+home"), ["ctrl+home"], [];
+    SessionScrollBottom "session.scrollBottom" "Scroll Transcript to Bottom" Session Session Some("mod+down"), Some("ctrl+end"), ["ctrl+end"], [];
     DocNew "doc.new" "New Document" Library Always Some("mod+n"), Some("mod+n");
     HelpTour "help.tour" "Take the Tour" Help Always None, None;
     HelpWhatsNew "help.whatsNew" "What's New" Help Always None, None;
     HelpResumeTour "help.resumeTour" "Resume the Tour" Help Always None, None;
 }
 
-actions!(hyprlayer, [Dismiss, OpenSettings]);
+actions!(
+    hyprlayer,
+    [
+        Dismiss,
+        OpenSettings,
+        SessionScrollTopIfEmpty,
+        SessionScrollBottomIfEmpty,
+    ]
+);
 
 pub fn command(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
@@ -185,11 +197,32 @@ pub fn chord_text(id: &str, mac: bool) -> String {
         .unwrap_or_default()
 }
 
+const COMPOSER_SCROLL_CONTEXT: &str = "(Session && !Input) || (Composer > Input)";
+
+const COMPOSER_SCROLL_COMMANDS: &[&str] = &[
+    "session.scrollPageUp",
+    "session.scrollPageDown",
+    "session.scrollTop",
+    "session.scrollBottom",
+];
+
+fn is_nav_key(chord: &str) -> bool {
+    chord
+        .rsplit('+')
+        .next()
+        .is_some_and(|k| matches!(k, "pageup" | "pagedown" | "home" | "end"))
+}
+
 /// `hasPrimaryModifier`: a chord of shift alone is left to a focused text field.
+/// Transcript scroll commands also match `Composer > Input` so they outrank gpui-component's
+/// `Input` bindings while staying out of other inputs (dialogs, search, questions).
 fn context(cmd: &Command, chord: &str) -> String {
     let primary = chord
         .split('+')
         .any(|p| matches!(p, "mod" | "meta" | "ctrl" | "alt"));
+    if COMPOSER_SCROLL_COMMANDS.contains(&cmd.id) && (primary || is_nav_key(chord)) {
+        return COMPOSER_SCROLL_CONTEXT.to_string();
+    }
     let scope = cmd.when.context();
     if primary {
         scope.to_string()
@@ -327,6 +360,8 @@ pub fn format_chord(chord: &str, mac: bool) -> String {
         "right" => named("→", "Right").to_string(),
         "pageup" => named("⇞", "PgUp").to_string(),
         "pagedown" => named("⇟", "PgDn").to_string(),
+        "home" => named("↖", "Home").to_string(),
+        "end" => named("↘", "End").to_string(),
         other => PUNCT
             .iter()
             .find(|(_, t)| *t == other)
@@ -424,6 +459,27 @@ pub fn is_reserved(chord: &str, mac: bool) -> bool {
 /// The command bindings, each override in place of its command's defaults.
 fn command_bindings(overrides: &Overrides, cx: &App) -> Vec<KeyBinding> {
     let mac = cfg!(target_os = "macos");
+    let empty_draft = [
+        (
+            "session.scrollTop",
+            "home",
+            SessionScrollTopIfEmpty.boxed_clone(),
+        ),
+        (
+            "session.scrollBottom",
+            "end",
+            SessionScrollBottomIfEmpty.boxed_clone(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(id, _, _)| !overrides.contains_key(*id))
+    .map(|(_, ks, action)| {
+        let predicate = KeyBindingContextPredicate::parse(COMPOSER_SCROLL_CONTEXT)
+            .map(Rc::new)
+            .ok();
+        KeyBinding::load(ks, action, predicate, false, None, cx)
+            .unwrap_or_else(|e| panic!("empty-draft {ks}: {e}"))
+    });
     COMMANDS
         .iter()
         .flat_map(|cmd| {
@@ -450,6 +506,7 @@ fn command_bindings(overrides: &Overrides, cx: &App) -> Vec<KeyBinding> {
                 Err(e) => panic!("{} binds {ks}: {e}", cmd.id),
             }
         })
+        .chain(empty_draft)
         .collect()
 }
 
@@ -488,7 +545,14 @@ pub fn rebind(overrides: &Overrides, cx: &mut App) {
     if applied.map_or(overrides.is_empty(), |a| a == overrides) {
         return;
     }
-    let ours: HashSet<&str> = COMMANDS.iter().map(|c| (c.action)().name()).collect();
+    let ours: HashSet<&str> = COMMANDS
+        .iter()
+        .map(|c| (c.action)().name())
+        .chain([
+            SessionScrollTopIfEmpty.name(),
+            SessionScrollBottomIfEmpty.name(),
+        ])
+        .collect();
     let mut rebuilt = Some(command_bindings(overrides, cx));
     let mut next = Vec::new();
     for binding in cx.key_bindings().borrow().bindings() {
@@ -502,4 +566,76 @@ pub fn rebind(overrides: &Overrides, cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(next);
     cx.set_global(Applied(overrides.clone()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_command_chords_and_formatting() {
+        assert_eq!(format_chord("pageup", false), "PgUp");
+        assert_eq!(format_chord("pagedown", false), "PgDn");
+        assert_eq!(format_chord("ctrl+home", false), "Ctrl+Home");
+        assert_eq!(format_chord("ctrl+end", false), "Ctrl+End");
+        assert_eq!(format_chord("home", false), "Home");
+        assert_eq!(format_chord("end", false), "End");
+        assert_eq!(format_chord("mod+up", true), "⌘↑");
+        assert_eq!(format_chord("mod+down", true), "⌘↓");
+        assert_eq!(format_chord("ctrl+home", true), "⌃↖");
+        assert_eq!(format_chord("ctrl+end", true), "⌃↘");
+
+        let top = command("session.scrollTop").expect("session.scrollTop");
+        assert_eq!(chords(top, false), vec!["ctrl+home"]);
+        assert_eq!(chords(top, true), vec!["mod+up", "ctrl+home"]);
+
+        let bottom = command("session.scrollBottom").expect("session.scrollBottom");
+        assert_eq!(chords(bottom, false), vec!["ctrl+end"]);
+        assert_eq!(chords(bottom, true), vec!["mod+down", "ctrl+end"]);
+    }
+
+    #[test]
+    fn scroll_commands_match_composer_input_only_for_nav_or_modified_chords() {
+        let pgup = command("session.scrollPageUp").expect("session.scrollPageUp");
+        assert_eq!(context(pgup, "pageup"), COMPOSER_SCROLL_CONTEXT);
+        assert_eq!(context(pgup, "alt+k"), COMPOSER_SCROLL_CONTEXT);
+        assert_eq!(context(pgup, "k"), "Session && !Input");
+
+        let top = command("session.scrollTop").expect("session.scrollTop");
+        assert_eq!(context(top, "ctrl+home"), COMPOSER_SCROLL_CONTEXT);
+        assert_eq!(context(top, "mod+up"), COMPOSER_SCROLL_CONTEXT);
+    }
+
+    #[gpui::test]
+    fn rebind_replaces_scroll_and_empty_draft_bindings(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            bind(cx);
+            let has = |action: &dyn Action, cx: &App| {
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_action(action)
+                    .next()
+                    .is_some()
+            };
+            assert!(has(&SessionScrollPageUp, cx));
+            assert!(has(&SessionScrollPageDown, cx));
+            assert!(has(&SessionScrollTop, cx));
+            assert!(has(&SessionScrollBottom, cx));
+            assert!(has(&SessionScrollTopIfEmpty, cx));
+            assert!(has(&SessionScrollBottomIfEmpty, cx));
+
+            let mut overrides = Overrides::new();
+            overrides.insert("session.scrollTop".into(), None);
+            rebind(&overrides, cx);
+            assert!(!has(&SessionScrollTop, cx));
+            assert!(!has(&SessionScrollTopIfEmpty, cx));
+            assert!(has(&SessionScrollBottom, cx));
+            assert!(has(&SessionScrollBottomIfEmpty, cx));
+
+            rebind(&Overrides::new(), cx);
+            assert!(has(&SessionScrollTop, cx));
+            assert!(has(&SessionScrollTopIfEmpty, cx));
+        });
+    }
 }

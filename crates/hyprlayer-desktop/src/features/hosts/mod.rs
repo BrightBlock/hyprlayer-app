@@ -2,10 +2,10 @@
 //! Servers page, provisioning and server updates. `Hosts` is the one model they all read; ssh,
 //! provisioning and `hosts.json` go through `hyprlayer-client`.
 
-pub mod domain;
+pub(crate) mod domain;
 mod layer;
 mod list;
-pub mod menu;
+pub(crate) mod menu;
 mod servers;
 mod update;
 pub(crate) mod widgets;
@@ -473,6 +473,7 @@ impl Hosts {
         self.menu_open = false;
         self.reload(cx);
         self.refresh_local_servers(cx);
+        cx.notify();
     }
 
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {

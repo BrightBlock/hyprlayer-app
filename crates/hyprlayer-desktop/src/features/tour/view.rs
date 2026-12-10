@@ -8,10 +8,11 @@ use gpui::{
     Styled as _, StyledText, Window,
 };
 use hyprlayer_ui::art;
+use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{scrim, shadow_pop, tokens, Tokens};
+use hyprlayer_ui::theme::{scrim, tokens, Tokens};
 use hyprlayer_ui::track::{tracked, Anchors};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
@@ -20,8 +21,8 @@ use super::place::{grow, is_visible, place_coach, Placement};
 use super::release_notes::SHOWN_NOTES;
 use super::steps::{self, Need, Side, Step, TourPath, TryIt};
 use super::{step_body, Frame, Search, Tour, Unmet};
-use crate::features::projects::add::Mode as AddMode;
-use crate::features::settings::Section;
+use crate::navigation::AddProjectMode as AddMode;
+use crate::navigation::SettingsSection as Section;
 
 const WIDTH: f32 = 344.0;
 const INTRO_WIDTH: f32 = 480.0;
@@ -171,7 +172,7 @@ fn card_frame(t: Tokens, cx: &App) -> Div {
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
-        .shadow(shadow_pop(cx))
+        .shadow(elevation::tour(cx))
 }
 
 /// The edge facing the anchor gets the caret: a 9px square turned 45°.

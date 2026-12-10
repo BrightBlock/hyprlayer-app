@@ -13,7 +13,7 @@ use gpui_component::{Sizable as _, TitleBar};
 use hyprlayer_core::process::binaries::BinaryState;
 use hyprlayer_core::runtime::settings_service::CliInstallMethod;
 use hyprlayer_ui::art;
-use hyprlayer_ui::brand::{mark, Brand};
+use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::{zpx, BASE_REM};
@@ -477,7 +477,7 @@ impl Onboarding {
     fn name_step(&self, window: &Window, cx: &mut Context<Self>) -> Shell {
         let t = tokens(cx);
         let enabled = self.can_continue(cx);
-        let name = crate::features::settings::ui::input(&self.name, window, cx);
+        let name = hyprlayer_ui::field::input(&self.name, window, cx);
         Shell {
             title: "Your name",
             lede: None,
@@ -877,7 +877,7 @@ impl Onboarding {
                         .counts
                         .as_ref()
                         .and_then(|c| c.iter().find(|c| c.platform_id == p.id));
-                    let brand = Brand::of_harness(&p.id);
+                    let brand = crate::format::harness_brand(&p.id);
                     let path = p
                         .location
                         .as_ref()

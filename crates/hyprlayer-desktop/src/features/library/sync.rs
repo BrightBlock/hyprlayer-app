@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::navigation::Services;
+use crate::navigation::ShellServices;
 use crate::query::{fetch, Query};
 
 /// Codes whose repo never syncs through git, so the control hides.
@@ -58,7 +58,7 @@ fn status_query<V: 'static>(path: &str, cx: &mut Context<V>) -> StatusQuery {
         .get(path)
         .and_then(WeakEntity::upgrade);
     cached.unwrap_or_else(|| {
-        let services = cx.global::<Services>();
+        let services = cx.global::<ShellServices>();
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let read = fetch(|c: Arc<RpcClient>, path: String| async move {
             c.get_thoughts_git_status(path).await
@@ -128,6 +128,11 @@ impl ThoughtsSync {
             hover: (false, None),
             _poll: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> Option<&str> {
+        self.path.as_deref()
     }
 
     /// The project whose thoughts repo this follows; a change re-reads, and may auto-sync.
@@ -229,7 +234,7 @@ impl ThoughtsSync {
         };
         self.syncing = true;
         self.failure = None;
-        let services = cx.global::<Services>();
+        let services = cx.global::<ShellServices>();
         let client = services.connection.read(cx).client();
         let call = path.clone();
         let landed = services.io.spawn(async move {
@@ -393,7 +398,7 @@ fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, up: bool, cx: &App) -> Op
     let s = sync.read(cx);
     let f = s.failure().filter(|_| s.hover.0)?.clone();
     let t = tokens(cx);
-    let name = crate::features::plan::doc::basename(&f.project).to_string();
+    let name = crate::plan_doc::basename(&f.project).to_string();
     let text = f.message.trim().to_string();
     let output = (!text.is_empty()).then(|| {
         div()

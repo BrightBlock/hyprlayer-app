@@ -16,6 +16,7 @@ use hyprlayer_core::runtime::prompts::{
     PromptConflictAction, PromptImportDecision, PromptImportMode, PROMPTS_FILE_EXT,
 };
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -35,7 +36,7 @@ use super::model::{
 use super::parts::mac;
 use crate::error::UiError;
 use crate::features::settings::store;
-use crate::features::workshop::chrome::{badge, Btn, Tone};
+use hyprlayer_ui::button::Btn;
 
 /// The paths the next file prompts answer with, oldest first, so the drive bridge and the E2E
 /// tier never reach a native picker.

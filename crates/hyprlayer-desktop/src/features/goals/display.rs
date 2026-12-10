@@ -9,7 +9,7 @@ use hyprlayer_ui::theme::tokens;
 
 use super::{GoalRequest, StartRequest, Target};
 use crate::error::UiError;
-use crate::features::session::rows::format_tokens;
+use crate::format::format_tokens;
 use crate::navigation::{Toast, Tone};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
@@ -330,7 +330,7 @@ pub fn run<V: 'static>(
 /// `useGoalControl`'s failure toast.
 pub fn toast(error: &UiError, cx: &mut App) {
     if let Some(nav) = cx
-        .try_global::<crate::navigation::Services>()
+        .try_global::<crate::navigation::ShellServices>()
         .map(|s| s.nav.clone())
     {
         let _ = nav.update(cx, |n, cx| {

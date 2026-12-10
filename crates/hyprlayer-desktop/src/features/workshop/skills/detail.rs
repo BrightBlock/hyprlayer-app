@@ -16,6 +16,7 @@ use hyprlayer_client::hosts::Target;
 use hyprlayer_core::skill_sources::SkillInstallPreview;
 use hyprlayer_core::skills::{SkillAssetText, SkillFile};
 use hyprlayer_models::SkillScope;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::editor::{code_editor, editor, Look};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
@@ -34,9 +35,7 @@ use super::{
 };
 use crate::error::UiError;
 use crate::features::agents::AgentTab;
-use crate::features::workshop::chrome::{
-    badge, detail_width, error_note, menu_item, strip_tab, Btn, Tone,
-};
+use crate::features::workshop::chrome::{detail_width, error_note, menu_item, strip_tab, Btn};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 

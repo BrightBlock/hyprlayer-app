@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{FocusTrapElement as _, Sizable as _};
-use hyprlayer_ui::dialog::Size;
+use hyprlayer_ui::dialog::{modal, Modal, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{self, tokens, Mode};
@@ -20,10 +20,9 @@ use serde_json::{json, Value};
 use super::System;
 use crate::effects::{self, Effect};
 use crate::error::UiError;
-use crate::features::hosts::widgets::{modal, Modal};
-use crate::features::settings::store;
-use crate::features::settings::ui::{self, click};
 use crate::keymap::Dismiss;
+use crate::settings_store as store;
+use hyprlayer_ui::button::click;
 
 const TITLE: &str = "Quit Hyprlayer?";
 const BODY: &str = "Agents, terminals, and scripts keep running on the server. Notifications pause until you reopen Hyprlayer.";
@@ -168,6 +167,7 @@ impl System {
     fn ask(&mut self, cx: &mut Context<Self>) {
         let opener = self.quit.opener.take();
         self.quit.reset(opener);
+        self.quit_signal.update(cx, |_, cx| cx.notify());
         cx.activate(true);
         cx.notify();
     }
@@ -185,6 +185,7 @@ impl System {
     fn close_quit(&mut self, cx: &mut Context<Self>) {
         if !self.quit.busy {
             self.quit.open = false;
+            self.quit_signal.update(cx, |_, cx| cx.notify());
             cx.notify();
         }
     }
@@ -219,6 +220,7 @@ impl System {
                 effects::run(Effect::Quit, cx);
                 self.quit.open = false;
                 self.quit.busy = false;
+                self.quit_signal.update(cx, |_, cx| cx.notify());
             }
             Err(e) => {
                 self.quit.error = Some(e);
@@ -228,20 +230,20 @@ impl System {
         cx.notify();
     }
 
-    pub(super) fn render_quit(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn sync_quit_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.focus_syncs += 1;
+        }
         if !self.quit.open {
-            // In this frame, so a key pressed before the next one still reaches the shell.
+            // In this transition, so a key pressed before the next frame still reaches the shell.
             if self.focus.contains_focused(window, cx) {
                 let shell = self.nav.upgrade().map(|nav| nav.read(cx).focus_handle(cx));
                 if let Some(back) = self.quit.opener.take().or(shell) {
                     back.focus(window, cx);
                 }
             }
-            return div().into_any_element();
+            return;
         }
         if std::mem::take(&mut self.quit.focus_pending) {
             if !self.focus.contains_focused(window, cx) {
@@ -249,6 +251,12 @@ impl System {
             }
             self.focus.focus(window, cx);
             window.activate_window();
+        }
+    }
+
+    pub(super) fn render_quit(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.quit.open {
+            return div().into_any_element();
         }
         let t = tokens(cx);
         let busy = self.quit.busy;
@@ -317,7 +325,7 @@ impl System {
                 let this = this.clone();
                 click(move |window, cx| this.update(cx, |s, cx| s.clear_quit_error(window, cx)))
             };
-            let dismiss = ui::dismiss_error("quit:error:dismiss".into(), clear, cx)
+            let dismiss = crate::error::dismiss_error("quit:error:dismiss".into(), clear, cx)
                 .track_focus(&controls.dismiss)
                 .tab_index(0)
                 .focus(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
@@ -327,11 +335,11 @@ impl System {
                         cx.stop_propagation();
                     }
                 }));
-            ui::error_note_with("quit:error", &e, dismiss, cx)
+            crate::error::error_note_with("quit:error", &e, dismiss, cx)
         });
         let cancel = {
             let this = this.clone();
-            ui::button(
+            hyprlayer_ui::button::ghost_button(
                 "quit:cancel",
                 "Cancel",
                 busy,
@@ -495,5 +503,89 @@ fn native_box(mode: Mode) -> (gpui::Rgba, gpui::Rgba) {
     match mode {
         Mode::Dark => (gpui::rgb(0x9a9a9a), gpui::rgb(0x1e1e1e)),
         Mode::Light => (gpui::rgb(0x808080), gpui::rgb(0xffffff)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+    use hyprlayer_client::client::RpcClient;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+
+    use super::*;
+    use crate::appearance::{self, ThemeMode};
+    use crate::config::Config;
+    use crate::connection::Connection;
+    use crate::events::Topic;
+    use crate::io::Io;
+    use crate::query::{fetch, Query};
+    use crate::settings_store::Settings;
+
+    #[gpui::test]
+    fn quit_dialog_focus_sync_runs_on_transitions_not_render(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("hl-quit-dialog-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look = appearance::look(ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+        let bootstrap = cx.new(|cx| {
+            Query::new(
+                (),
+                &[Topic::Bootstrap],
+                fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                connection.clone(),
+                io.clone(),
+                cx,
+            )
+        });
+        let settings = cx.new(|cx| Settings::new(bootstrap, connection.clone(), io.clone(), cx));
+
+        let (system, vcx) = cx.add_window_view(|window, cx| {
+            System::new(
+                gpui::WeakEntity::new_invalid(),
+                connection.clone(),
+                io.clone(),
+                settings.clone(),
+                window,
+                cx,
+            )
+        });
+        vcx.refresh().unwrap();
+        assert_eq!(system.read_with(vcx, |s, _| s.focus_syncs), 0);
+
+        // Opening the quit dialog syncs focus via the observer, before any render.
+        system.update(vcx, |s, cx| s.ask(cx));
+        assert_eq!(system.read_with(vcx, |s, _| s.focus_syncs), 1);
+        assert!(system.read_with(vcx, |s, _| !s.quit.focus_pending));
+
+        for _ in 0..4 {
+            vcx.refresh().unwrap();
+        }
+        assert_eq!(
+            system.read_with(vcx, |s, _| s.focus_syncs),
+            1,
+            "rendering System must not re-run quit dialog focus sync"
+        );
+
+        // Closing the dialog runs focus restoration once via the observer, not render.
+        system.update(vcx, |s, cx| s.close_quit(cx));
+        assert_eq!(system.read_with(vcx, |s, _| s.focus_syncs), 2);
+        for _ in 0..4 {
+            vcx.refresh().unwrap();
+        }
+        assert_eq!(system.read_with(vcx, |s, _| s.focus_syncs), 2);
     }
 }

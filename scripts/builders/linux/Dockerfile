@@ -1,6 +1,6 @@
 # Builds the Linux deb/rpm against a bookworm amd64 sysroot, at native speed on either
 # host: arm64 cross-compiles with no Rosetta, and the binaries need only glibc 2.34.
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.1
 FROM rust:${RUST_VERSION}-slim-bookworm
 
 ARG NODE_VERSION=24.21.0

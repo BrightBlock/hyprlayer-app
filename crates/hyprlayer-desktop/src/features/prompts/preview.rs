@@ -25,9 +25,12 @@ use super::model::{
     used_vars, worktree_status_line, BuiltinId,
 };
 use super::parts::code_chip;
+use crate::error::error_note_raw as error_note;
 use crate::events::Topic;
-use crate::features::workshop::chrome::{card, error_note, menu, menu_item};
 use crate::query::{fetch, Query};
+use hyprlayer_ui::card::panel as card;
+use hyprlayer_ui::popover::menu;
+use hyprlayer_ui::popover::menu_item;
 
 type ContextQuery = Entity<Query<String, PromptContext>>;
 

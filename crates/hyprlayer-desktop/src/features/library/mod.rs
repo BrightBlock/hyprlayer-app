@@ -39,7 +39,7 @@ mod create;
 mod detail;
 mod draft;
 mod list;
-pub mod model;
+pub(crate) mod model;
 mod nav;
 mod outline;
 mod page;
@@ -57,7 +57,7 @@ use tab::DocPreviewTab;
 
 use model::Search;
 
-pub const DOC: &str = "doc";
+pub use crate::tabs::tree::DOC;
 
 /// `useDocWebUrl`'s read for the open doc, with the shell's watch on it.
 type WebUrl = (Entity<Query<String, Option<String>>>, gpui::Subscription);
@@ -299,7 +299,7 @@ pub fn rail_toggle(nav: &Navigation, cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// What the shell keeps for the Library: its page, built on first show, the search it opens on,
+/// What the shell keeps for the Library: its page, built on first visit, the search it opens on,
 /// and New thought's form while its dialog holds it.
 #[derive(Default)]
 pub struct Library {
@@ -310,10 +310,19 @@ pub struct Library {
     /// A leave held for the page's unsaved-changes prompt.
     leaving: Option<Leave>,
     create: Option<WeakEntity<CreateDoc>>,
-    /// `ThoughtsSyncStatus`'s, built on its first mount so nothing syncs until the bar shows it.
+    /// `ThoughtsSyncStatus`'s, built in `Navigation::new` and updated on route changes.
     status_sync: Option<Entity<ThoughtsSync>>,
+    /// Notified when route/arrival/leave changes so the window observer syncs `page` outside `render`.
+    signal: Option<Entity<()>>,
     /// The open doc's web-URL read, watched so the title bar's action paints when it lands.
     web_url: Option<WebUrl>,
+    _subs: Vec<gpui::Subscription>,
+    #[cfg(test)]
+    pub(crate) page_builds: usize,
+    #[cfg(test)]
+    pub(crate) status_sync_updates: usize,
+    #[cfg(test)]
+    pub(crate) web_url_watches: usize,
 }
 
 /// Leaving the Library: a route, or Go Back.
@@ -343,9 +352,48 @@ pub fn text_editor(view: &AnyView, cx: &App) -> Option<Entity<TextEditor>> {
 }
 
 impl Navigation {
+    /// Wires Library's status-bar sync and route-transition observer once at shell construction.
+    pub(crate) fn init_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.status_sync.is_none() {
+            let sync = cx.new(|_| ThoughtsSync::new());
+            self.library
+                ._subs
+                .push(cx.observe(&sync, |_, _, cx| cx.notify()));
+            self.library.status_sync = Some(sync);
+        }
+        if self.library.signal.is_none() {
+            let signal = cx.new(|_| ());
+            self.library
+                ._subs
+                .push(cx.observe_in(&signal, window, |this, _, window, cx| {
+                    this.sync_library(window, cx);
+                }));
+            self.library.signal = Some(signal);
+        }
+    }
+
+    pub(crate) fn poke_library(&self, cx: &mut Context<Self>) {
+        if let Some(signal) = &self.library.signal {
+            signal.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// Updates the status bar's `ThoughtsSync` on route transitions (outside `render`).
+    pub(crate) fn sync_thoughts_status(&mut self, cx: &mut Context<Self>) {
+        let Some(sync) = self.library.status_sync.clone() else {
+            return;
+        };
+        let path = self.route.project_path().map(str::to_string);
+        sync.update(cx, |s, cx| s.follow(path, cx));
+        #[cfg(test)]
+        {
+            self.library.status_sync_updates += 1;
+        }
+    }
+
     /// `toggleLibraryNav` with no `from`: the last search, else the last project visited.
     /// `openProjectDocs` with one: that project's own last search, scoped to it.
-    pub fn arrive_library(&mut self, from: Option<String>, cx: &App) {
+    pub fn arrive_library(&mut self, from: Option<String>, cx: &mut Context<Self>) {
         let memory = &self.state.library;
         let projects = self.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
         let opener = from
@@ -372,6 +420,7 @@ impl Navigation {
             }
         };
         self.library.arrival = Some(arrival);
+        self.poke_library(cx);
     }
 
     /// `navigate({ to: "/library", search: { doc, from } })`: the whole search resets, so the Library
@@ -394,32 +443,19 @@ impl Navigation {
         self.land_doc(id, from, cx);
     }
 
-    /// `show_doc` without a window: an unsaved doc on screen asks once the page renders.
+    /// `show_doc` without a window: an unsaved doc on screen asks once the route observer runs.
     pub fn land_doc(&mut self, id: String, from: Option<String>, cx: &mut Context<Self>) {
         self.go(Route::Library, cx);
         self.library.arrival = Some((Search::default(), from, Some(id)));
+        self.poke_library(cx);
         cx.notify();
     }
 
     /// The status bar's `ThoughtsSyncStatus` for the shown project, labelled unless `compact`;
     /// `None` while it is hidden (`Root.tsx` passes `thoughts={null}` then).
-    pub fn thoughts_sync_status(
-        &mut self,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let path = self.route.project_path().map(str::to_string);
-        let sync = match &self.library.status_sync {
-            Some(s) => s.clone(),
-            None => {
-                let s = cx.new(|_| ThoughtsSync::new());
-                cx.observe(&s, |_, _, cx| cx.notify()).detach();
-                self.library.status_sync = Some(s.clone());
-                s
-            }
-        };
-        sync.update(cx, |s, cx| s.follow(path, cx));
-        sync::status(&sync, compact, cx)
+    pub fn thoughts_sync_status(&self, compact: bool, cx: &App) -> Option<AnyElement> {
+        let sync = self.library.status_sync.as_ref()?;
+        sync::status(sync, compact, cx)
     }
 
     /// `doc.new` on the Library.
@@ -450,11 +486,10 @@ impl Navigation {
     /// only there: an off-page read that recovers would auto-sync a project nobody is looking at.
     /// The status bar's form keeps following the shown project, which is Tauri's app-wide hook.
     pub(crate) fn pause_library_sync(&mut self, cx: &mut Context<Self>) {
-        let sync = (self.route != Route::Library)
-            .then(|| self.library.page.as_ref().map(|p| p.read(cx).sync.clone()))
-            .flatten();
-        if let Some(sync) = sync {
-            sync.update(cx, |s, cx| s.follow(None, cx));
+        if self.route != Route::Library {
+            if let Some(page) = self.library.page.clone() {
+                page.update(cx, |p, cx| p.pause(cx));
+            }
         }
     }
 
@@ -471,25 +506,7 @@ impl Navigation {
         }
     }
 
-    pub(crate) fn render_library(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let memory = self.state.library.clone();
-        let nav = cx.weak_entity();
-        let page = match &self.library.page {
-            Some(page) => page.clone(),
-            None => {
-                let page = cx.new(|cx| LibraryPage::new(nav, memory.clone(), window, cx));
-                // The title bar's sync button and crumb repaint with them.
-                let sync = page.read(cx).sync.clone();
-                cx.observe(&sync, |_, _, cx| cx.notify()).detach();
-                cx.observe(&page, |_, _, cx| cx.notify()).detach();
-                self.library.page = Some(page.clone());
-                page
-            }
-        };
+    fn sync_library_page(&mut self, page: &Entity<LibraryPage>, cx: &mut Context<Self>) {
         // The crumb's "View on GitHub" waits on its own read, which lands after the doc's.
         let web = page
             .read(cx)
@@ -498,27 +515,72 @@ impl Navigation {
         if self.library.web_url.as_ref().map(|(q, _)| q) != web.as_ref() {
             self.library.web_url = web.map(|q| {
                 let observed = cx.observe(&q, |_, _, cx| cx.notify());
+                #[cfg(test)]
+                {
+                    self.library.web_url_watches += 1;
+                }
                 (q, observed)
             });
         }
+        self.library.editor = page.read(cx).editor(cx);
+    }
+
+    /// Builds `LibraryPage` on first visit and drains pending arrivals/leaves outside `render`.
+    pub(crate) fn sync_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let memory = self.state.library.clone();
+        let page = match &self.library.page {
+            Some(page) => page.clone(),
+            None if self.route == Route::Library => {
+                let nav = cx.weak_entity();
+                let page = cx.new(|cx| LibraryPage::new(nav, memory.clone(), window, cx));
+                // The title bar's sync button and crumb repaint with them.
+                let sync = page.read(cx).sync.clone();
+                self.library
+                    ._subs
+                    .push(cx.observe(&sync, |_, _, cx| cx.notify()));
+                self.library._subs.push(cx.observe(&page, |this, page, cx| {
+                    this.sync_library_page(&page, cx);
+                    cx.notify();
+                }));
+                self.library.page = Some(page.clone());
+                #[cfg(test)]
+                {
+                    self.library.page_builds += 1;
+                }
+                page
+            }
+            None => return,
+        };
         if let Some((search, from, doc)) = self.library.arrival.take() {
             page.update(cx, |p, cx| {
                 p.arrive(search, from, doc, memory, window, cx);
-                p.revisit = true;
             });
+        } else if self.route == Route::Library && !page.read(cx).active {
+            page.update(cx, |p, cx| p.resume(window, cx));
         }
-        self.library.editor = page.read(cx).editor(cx);
+        // If Library took arrival focus on the list, don't let Navigation's next render
+        // refocus the shell over it.
+        if self.route == Route::Library && page.read(cx).arrived {
+            self.refocus = false;
+        }
+        self.sync_library_page(&page, cx);
         if let Some(leave) = self.library.leaving.take() {
             let page = page.clone();
             window.defer(cx, move |window, cx| {
                 page.update(cx, |p, cx| p.leave(leave, window, cx))
             });
         }
-        page.into_any_element()
+        cx.notify();
     }
 
-    /// `useBlocker`: leaving the Library over unsaved edits waits for its prompt. `go`'s callers have
-    /// no window and may run inside the page, so the page's render asks.
+    pub(crate) fn render_library(&self) -> AnyElement {
+        match &self.library.page {
+            Some(page) => page.clone().into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// `useBlocker`: leaving the Library over unsaved edits waits for its prompt.
     pub(crate) fn hold_leave(&mut self, leave: Leave, cx: &mut Context<Self>) -> bool {
         let dirty = self.route == Route::Library
             && self
@@ -529,6 +591,7 @@ impl Navigation {
                 .is_some_and(|e| e.read(cx).is_dirty());
         if dirty {
             self.library.leaving = Some(leave);
+            self.poke_library(cx);
             cx.notify();
         }
         dirty

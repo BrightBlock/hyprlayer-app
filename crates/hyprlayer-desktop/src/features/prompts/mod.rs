@@ -1,14 +1,14 @@
 //! Prompts (`src/features/prompts/`): the Workshop's library, the `prompts.palette` overlay, and
 //! running a prompt from it or from its own shortcut.
 
-pub mod chord;
+mod chord;
 mod editor;
 mod library;
 pub mod model;
 mod palette;
 mod parts;
 mod preview;
-pub mod run;
+pub(crate) mod run;
 mod share;
 
 use hyprlayer_core::settings::{AppSettings, CustomPrompt};

@@ -1,0 +1,178 @@
+//! Agent PTY state detection (unhooked regex tail + hooked runtime reports) and notifications.
+
+use gpui::{App, Context};
+use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_models::PtyAgentState;
+
+use super::{Detected, Kind, TerminalView};
+use crate::features::terminal::detect::{self, AgentState};
+use crate::features::terminal::kind;
+use crate::navigation::{ShellServices, Toast, Tone};
+use crate::notifications;
+use crate::tabs::kinds::{self, Change};
+
+/// An agent PTY, whose state its output tells while no hooks report it.
+pub(super) fn watches(kind: &Kind) -> bool {
+    matches!(kind, Kind::Agent { .. } | Kind::Attach { .. })
+}
+
+impl TerminalView {
+    /// `onDetectEvent`: strips ANSI, updates state, and resets the quiet timer once per batch.
+    pub(super) fn flush_state(&mut self, cx: &mut Context<Self>) {
+        let Some(tail) = self.tail.as_mut() else {
+            return;
+        };
+        tail.flush();
+        self.settle(false, cx);
+        self.quiet = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(detect::QUIET).await;
+            let _ = this.update(cx, |this, cx| this.settle(true, cx));
+        }));
+    }
+
+    /// `recompute`: a change repaints the dot, and a block notifies.
+    fn settle(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        let engine = self.detect_engine(cx);
+        let Some(tail) = self.tail.as_mut() else {
+            return;
+        };
+        if !tail.settle(&engine, quiet) {
+            return;
+        }
+        let blocked = tail.state == AgentState::Blocked;
+        cx.emit(Detected);
+        if blocked {
+            self.notify_blocked(&engine, cx);
+        }
+    }
+
+    /// `rt.engine.id`: an attached PTY's engine is its listing's.
+    fn detect_engine(&self, cx: &App) -> String {
+        match &self.kind {
+            Kind::Attach { terminal } => (self.place.as_ref())
+                .zip(cx.try_global::<crate::services::Services>())
+                .and_then(|(place, services)| services.pty_agent(&place.workstream, terminal, cx))
+                .map(|a| a.engine_id)
+                .unwrap_or_default(),
+            kind => kind.engine().to_string(),
+        }
+    }
+
+    /// The server reports only hooked agents, so its first report for this PTY retires the regex.
+    pub(super) fn follow_agent(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        if !watches(&self.kind) {
+            return;
+        }
+        if let RuntimeEvent::PtyAgentChanged {
+            terminal_id,
+            engine_id,
+            state,
+            ..
+        } = event
+        {
+            if self.terminal.as_deref() == Some(terminal_id.as_str()) {
+                if *state != PtyAgentState::Exited {
+                    self.come_back(cx);
+                }
+                self.reported_state(engine_id, *state, cx);
+            }
+        }
+    }
+
+    /// `reconcilePtyAgents`: a report missed while the link was down still gets its blocked edge.
+    pub(super) fn reconcile_agent(&mut self, cx: &mut Context<Self>) {
+        if !watches(&self.kind) {
+            return;
+        }
+        let (Some(terminal), Some(client)) = (self.terminal.clone(), self.client(cx)) else {
+            return;
+        };
+        let listed = self
+            .io
+            .spawn(async move { client.list_pty_agents(None).await });
+        cx.spawn(async move |this, cx| {
+            let agent = (listed.await.ok().and_then(Result::ok).into_iter().flatten())
+                .find(|a| a.terminal_id == terminal && a.state != PtyAgentState::Exited);
+            if let Some(a) = agent {
+                let _ = this.update(cx, |this, cx| {
+                    this.come_back(cx);
+                    if a.hooked {
+                        this.reported_state(&a.engine_id, a.state, cx)
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reported_state(&mut self, engine: &str, state: PtyAgentState, cx: &mut Context<Self>) {
+        if self.tail.take().is_some() {
+            self.quiet = None;
+            cx.emit(Detected);
+        }
+        let blocked = |s: PtyAgentState| {
+            matches!(
+                s,
+                PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
+            )
+        };
+        let was = self.reported.replace(state);
+        if blocked(state) && !was.is_some_and(blocked) {
+            self.notify_blocked(engine, cx);
+        }
+    }
+
+    /// Left open, an action's tab would relaunch a bare CLI without its prompt.
+    pub(super) fn action_failed(&self, cx: &mut App) {
+        let Some(place) = &self.place else {
+            return;
+        };
+        let Some(nav) = cx
+            .try_global::<ShellServices>()
+            .and_then(|s| s.nav.upgrade())
+        else {
+            return;
+        };
+        let settings = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.app_settings(cx));
+        let label = kind::engine_label(self.kind.engine(), settings.as_ref());
+        let toast = Toast::new(format!("{} didn't start", place.spec.title), Tone::Bad).body(
+            format!("{label} failed to launch. Check that it is installed."),
+        );
+        nav.update(cx, |n, cx| n.show_toast(toast, cx));
+        kinds::request(place, Change::Close, cx);
+    }
+
+    /// `maybeNotifyBlocked`: only for a tab's agent, with the window out of focus.
+    fn notify_blocked(&self, engine: &str, cx: &mut App) {
+        let Some(place) = &self.place else {
+            return;
+        };
+        let Some(services) = cx.try_global::<crate::services::Services>() else {
+            return;
+        };
+        if notifications::window_active(cx) {
+            return;
+        }
+        let settings = services.app_settings(cx);
+        let Some(ws) = (settings.as_ref())
+            .is_none_or(|s| s.multiplexer.notify_on_blocked)
+            .then(|| services.workstream(&place.workstream, cx))
+            .flatten()
+        else {
+            return;
+        };
+        let label = kind::engine_label(engine, settings.as_ref());
+        let from = notifications::Source {
+            id: &ws.item.id,
+            title: &ws.item.title,
+        };
+        notifications::needs_attention(settings.as_ref(), from, &label, cx);
+    }
+
+    /// An unhooked agent's state as its output reads; `None` while hooks report it.
+    pub fn detected(&self) -> Option<AgentState> {
+        self.tail.as_ref().map(|t| t.state)
+    }
+}

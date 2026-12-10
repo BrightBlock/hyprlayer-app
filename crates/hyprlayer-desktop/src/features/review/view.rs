@@ -16,25 +16,26 @@ use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::FileChangeKind;
 use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::badge::{soft as badge, tag, Tone};
 use hyprlayer_ui::button::{button, sm, web_button, Look, Scale, Variant};
 use hyprlayer_ui::checkbox::checkbox;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::Input;
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::segmented::{segmented, segmented_with, Pick};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{self, basename, dirname, Chip, GroupBy, GroupKind};
-use super::slots::{act, badge, item, tag, Tone};
+use super::slots::{act, item};
 use super::{coverage, ReviewTab, Showing};
 use crate::effects::{self, Effect};
 use crate::features::changes::{self, ship};
-use crate::features::plan;
-use crate::features::settings::ui::{segmented, segmented_with, Pick};
 use crate::list::changed_span;
 use crate::navigation::Navigation;
+use crate::plan_doc as plan;
 use crate::state::DiffMode;
 
 /// `CHANGE_GLYPH`.
@@ -372,7 +373,7 @@ impl ReviewTab {
         let t = tokens(cx);
         let viewed: Rc<HashSet<String>> =
             Rc::new(self.viewed(cx).into_iter().map(str::to_string).collect());
-        let threads = model::group_threads(&review.comments);
+        let threads = self.threads(review, cx);
         let open = Rc::new(model::open_counts(&threads, &review.notes));
         let selected = self.current(cx).map(|(_, f)| f.path.clone());
         let needle = self.filter.read(cx).value().trim().to_lowercase();
@@ -1126,7 +1127,7 @@ mod tests {
     use crate::connection::Connection;
     use crate::features::open_in::OpenIn;
     use crate::io::Io;
-    use crate::navigation::Services;
+    use crate::navigation::ShellServices;
 
     struct EmptyRoot;
     impl Render for EmptyRoot {
@@ -1205,7 +1206,7 @@ mod tests {
         };
         let (tab, host) = cx.update(|window, cx| {
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let services = Services {
+            let services = ShellServices {
                 nav: WeakEntity::new_invalid(),
                 connection: connection.clone(),
                 io: io.clone(),
@@ -1241,5 +1242,28 @@ mod tests {
             assert!(Tracker::find(cx, "review-file:src/mod-00/file-000.rs").is_some());
             assert!(Tracker::find(cx, "review-file:src/mod-19/file-499.rs").is_none());
         });
+
+        // A second render and repeated ordered()/layout()/threads() calls reuse the memoized revision.
+        cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, _| {
+            div().size_full().flex().child(host.clone())
+        });
+        let (layout_builds, thread_builds) = tab.read_with(cx, |t, cx| {
+            let _ = t.ordered(cx);
+            let _ = t.layout(cx);
+            if let Some(r) = t.data(cx) {
+                let _ = t.threads(r, cx);
+                let _ = t.thread_by_root(r, "missing", cx);
+            }
+            let memo = t.memo.borrow();
+            (memo.layout_builds, memo.thread_builds)
+        });
+        assert_eq!(
+            layout_builds, 1,
+            "layout/ordered must build once per ReviewView revision"
+        );
+        assert_eq!(
+            thread_builds, 1,
+            "group_threads must build once per ReviewView revision"
+        );
     }
 }

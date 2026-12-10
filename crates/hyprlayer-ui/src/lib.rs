@@ -1,20 +1,27 @@
 //! GPUI primitives shared by every desktop feature: ADR-0006's rules as types (ADR-0013).
 
+pub mod action_button;
 pub mod art;
+pub mod badge;
 pub mod brand;
 pub mod button;
+pub mod card;
 pub mod checkbox;
 pub mod code;
 pub mod copy;
 pub mod dialog;
 pub mod diff;
+pub mod dot;
 pub mod drop;
 pub mod editor;
 pub mod elevation;
+pub mod field;
 pub mod fonts;
 pub mod hint;
 pub mod icon;
 pub mod input;
+pub mod kbd;
+pub mod list_frame;
 pub mod markdown;
 pub mod note;
 pub mod picture;
@@ -22,7 +29,9 @@ pub mod popover;
 pub mod rows;
 pub mod scale;
 pub mod segmented;
+pub mod select;
 pub mod splitter;
+pub mod switch;
 pub mod terminal;
 pub mod theme;
 pub mod track;

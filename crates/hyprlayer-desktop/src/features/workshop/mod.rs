@@ -2,11 +2,9 @@
 //! counts, the scope picker and the bundle footer around the agent, skill and prompt libraries.
 
 pub mod bundle;
-pub mod chrome;
-pub mod skills;
-pub mod toast;
-
-use std::sync::Arc;
+mod chrome;
+mod skills;
+pub use crate::workshop_state::toast;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -14,10 +12,7 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window,
 };
-use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::runtime::projects::ProjectView;
-use hyprlayer_core::skills::{AgentSkill, SkillFile};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -28,139 +23,14 @@ use serde_json::{json, Value};
 use self::bundle::BundleFooter;
 use self::chrome::{bordered_row, error_note, menu, NAV_WIDTH};
 use self::skills::SkillLibrary;
-use self::toast::Toast;
+use self::toast::{Toast, ToastView};
 use crate::error::UiError;
 use crate::features::agents::{visible_agents, AgentLibrary, AgentTab};
 use crate::features::prompts::{custom_prompts, PromptLibrary, BUILTIN_PROMPTS};
-use crate::query::{fetch, Query};
 use crate::services::Services;
-
-/// `workshopSearch.ts`'s sections, in its order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Section {
-    #[default]
-    Agents,
-    System,
-    Skills,
-    Prompts,
-}
-
-impl Section {
-    pub const ALL: [Section; 4] = [Self::Agents, Self::System, Self::Skills, Self::Prompts];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Agents => "agents",
-            Self::System => "system",
-            Self::Skills => "skills",
-            Self::Prompts => "prompts",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Agents => "Your agents",
-            Self::System => "System agents",
-            Self::Skills => "Skills",
-            Self::Prompts => "Prompts",
-        }
-    }
-
-    fn icon(self) -> Key {
-        match self {
-            Self::Agents => Key::Layers,
-            Self::System => Key::Plugin,
-            Self::Skills => Key::Skill,
-            Self::Prompts => Key::Prompt,
-        }
-    }
-}
-
-pub type AgentFiles = Entity<Query<Option<String>, Vec<AgentFile>>>;
-pub type SkillFiles = Entity<Query<Option<String>, Vec<SkillFile>>>;
-pub type AgentSkills = Entity<Query<Option<String>, Vec<AgentSkill>>>;
-
-/// One scope's file lists, shared by the rail's counts and the sections that list them. No
-/// runtime event names a change to them, so whatever writes one invalidates it, and the page
-/// re-reads them on entry and on a section switch for other writers' files.
-#[derive(Clone)]
-pub struct Scope {
-    /// `None` is Global · all projects.
-    pub project: Option<String>,
-    pub agents: AgentFiles,
-    pub skills: SkillFiles,
-    /// The agent editor's skill picker, which a skill write makes stale as it does `skills`.
-    pub agent_skills: AgentSkills,
-    /// The page's toast; it outlives a scope change.
-    pub toast: Entity<Toast>,
-}
-
-impl Scope {
-    fn read<V: 'static>(
-        services: &Services,
-        project: Option<String>,
-        toast: Entity<Toast>,
-        cx: &mut Context<V>,
-    ) -> Self {
-        let agents = services.query(
-            project.clone(),
-            &[],
-            fetch(
-                |c: Arc<RpcClient>, p: Option<String>| async move { c.list_agent_files(p).await },
-            ),
-            cx,
-        );
-        let skills = services.query(
-            project.clone(),
-            &[],
-            fetch(
-                |c: Arc<RpcClient>, p: Option<String>| async move { c.list_skill_files(p).await },
-            ),
-            cx,
-        );
-        let agent_skills = services.query(
-            project.clone(),
-            &[],
-            fetch(|c: Arc<RpcClient>, p: Option<String>| async move { c.agent_skills(p).await }),
-            cx,
-        );
-        Self {
-            project,
-            agents,
-            skills,
-            agent_skills,
-            toast,
-        }
-    }
-
-    /// The webview's remount re-reads; a read already under way is current enough.
-    fn reread(&self, cx: &mut App) {
-        fn again<K: Clone + Send + 'static, T: Send + 'static>(
-            query: &Entity<Query<K, T>>,
-            cx: &mut App,
-        ) {
-            query.update(cx, |q, cx| {
-                if q.settled() {
-                    q.invalidate(cx);
-                }
-            });
-        }
-        again(&self.agents, cx);
-        again(&self.skills, cx);
-        again(&self.agent_skills, cx);
-    }
-}
-
-/// What a section's view asks of the page: `WorkshopPage.tsx`'s `onSection` and `onOpenAgent`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WorkshopRequest {
-    Section(Section),
-    /// The agent at `path`, selected in Your agents or System agents.
-    OpenAgent {
-        path: String,
-        tab: AgentTab,
-    },
-}
+pub use crate::workshop_state::{
+    AgentFiles, AgentSkills, Scope, Section, SkillFiles, WorkshopRequest,
+};
 
 #[derive(Clone)]
 enum Shown {
@@ -199,21 +69,25 @@ pub struct WorkshopPage {
     /// Leaving a section drops its view, as leaving it clears the webview's selection params.
     view: Option<Current>,
     footer: Option<Entity<BundleFooter>>,
-    _reads: [Subscription; 3],
+    toast_view: Entity<ToastView>,
+    _reads: [Subscription; 2],
     _settings: Subscription,
 }
 
-fn observe_reads(scope: &Scope, cx: &mut Context<WorkshopPage>) -> [Subscription; 3] {
+fn observe_reads(scope: &Scope, cx: &mut Context<WorkshopPage>) -> [Subscription; 2] {
     [
         cx.observe(&scope.agents, |_, _, cx| cx.notify()),
         cx.observe(&scope.skills, |_, _, cx| cx.notify()),
-        cx.observe(&scope.toast, |_, _, cx| cx.notify()),
     ]
 }
 
 impl WorkshopPage {
     pub fn new(services: Services, cx: &mut Context<Self>) -> Self {
         let toast = cx.new(|_| Toast::default());
+        let toast_view = {
+            let (toast, connection) = (toast.clone(), services.connection.clone());
+            cx.new(|cx| ToastView::new(toast, connection, cx))
+        };
         let scope = Scope::read(&services, None, toast, cx);
         let reads = observe_reads(&scope, cx);
         let settings = cx.observe(&services.settings, |this, _, cx| this.drop_gone_project(cx));
@@ -225,6 +99,7 @@ impl WorkshopPage {
             scope_open: false,
             view: None,
             footer: None,
+            toast_view,
             _reads: reads,
             _settings: settings,
         }
@@ -708,11 +583,6 @@ impl Render for WorkshopPage {
             Shown::Skills(v) => v.into_any_element(),
             Shown::Prompts(v) => v.into_any_element(),
         };
-        let lost = matches!(
-            self.services.connection.read(cx).status(),
-            crate::connection::Status::Lost { .. }
-        );
-        let toast = toast::card(&self.scope.toast, lost, cx);
         tracked(
             "workshop",
             div()
@@ -722,7 +592,7 @@ impl Render for WorkshopPage {
                 .flex()
                 .children(nav)
                 .child(div().flex_1().min_w_0().min_h_0().flex().child(body))
-                .children(toast),
+                .child(self.toast_view.clone()),
         )
     }
 }

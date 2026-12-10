@@ -24,6 +24,7 @@ use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus}
 use hyprlayer_core::runtime::projects::ConfigSummary;
 use hyprlayer_core::runtime::settings_service::CliUpdateResult;
 use hyprlayer_proto::WireError;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::{end_aligned, panel as popover_panel};
 use hyprlayer_ui::scale::zpx;
@@ -39,8 +40,8 @@ use super::Ctx;
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::features::workshop::Section as WorkshopSection;
 use crate::query::{fetch, Query};
+use crate::workshop_state::Section as WorkshopSection;
 
 const VERSION_ID: &str = "settings:general:bundle-version";
 const STATUS_ERROR: &str = "settings:general:targets:error";
@@ -644,7 +645,7 @@ impl HyprlayerCard {
                             .child(version.unwrap_or_else(|| "—".into())),
                     )
                     .when_some(latest, |el, l| {
-                        el.child(ui::badge(format!("{l} available"), ui::Tone::Warn, cx))
+                        el.child(badge(format!("{l} available"), Tone::Warn, cx))
                     }),
             )
             .child(
@@ -913,10 +914,8 @@ impl HyprlayerCard {
                         .typed(Type::Ui),
                     )
                     .map(|el| match &v.behind {
-                        Some(b) => {
-                            el.child(ui::badge(format!("{b} available"), ui::Tone::Warn, cx))
-                        }
-                        None if !v.pending => el.child(ui::badge("Latest", ui::Tone::Ok, cx)),
+                        Some(b) => el.child(badge(format!("{b} available"), Tone::Warn, cx)),
+                        None if !v.pending => el.child(badge("Latest", Tone::Ok, cx)),
                         None => el,
                     })
                     .when_some(v.drift.clone(), |el, b| {
@@ -927,8 +926,8 @@ impl HyprlayerCard {
                                 .child(format!("this CLI ships {b}")),
                         )
                     }),
-                Some(Layout::Legacy) => el.child(ui::badge("Legacy layout", ui::Tone::Bad, cx)),
-                Some(Layout::Unpaired) => el.child(ui::badge("Unpaired", ui::Tone::Warn, cx)),
+                Some(Layout::Legacy) => el.child(badge("Legacy layout", Tone::Bad, cx)),
+                Some(Layout::Unpaired) => el.child(badge("Unpaired", Tone::Warn, cx)),
                 None => el,
             });
         let meta = [
@@ -1251,7 +1250,7 @@ fn header(config: Option<&ConfigSummary>, cx: &App) -> Div {
                     .text_color(t.ink_dim)
                     .child(backend)
                     .when(!configured, |el| {
-                        el.child(ui::badge("incomplete", ui::Tone::Warn, cx))
+                        el.child(badge("incomplete", Tone::Warn, cx))
                     })
                     .child("·")
                     .child(div().truncate().child(if user.is_empty() {
@@ -1273,7 +1272,7 @@ fn missing_row(path: &str, cx: &App) -> Div {
             .flex_col()
             .items_start()
             .gap(zpx(6.0))
-            .child(ui::badge("Not set up yet", ui::Tone::Warn, cx))
+            .child(badge("Not set up yet", Tone::Warn, cx))
             .child(text(
                 format!("No config found at {path}. Add your first project from the dashboard."),
                 t.ink_dim,

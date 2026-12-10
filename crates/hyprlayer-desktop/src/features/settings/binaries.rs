@@ -10,6 +10,7 @@ use hyprlayer_client::error::AppError;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::CoreError;
+use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -160,9 +161,9 @@ impl Render for BinaryCard {
         };
         let t = tokens(cx);
         let tone = match status.state {
-            BinaryState::Ok => ui::Tone::Ok,
-            _ if status.optional => ui::Tone::Warn,
-            _ => ui::Tone::Bad,
+            BinaryState::Ok => Tone::Ok,
+            _ if status.optional => Tone::Warn,
+            _ => Tone::Bad,
         };
         let too_old = match &status.state {
             BinaryState::TooOld { .. } if status.kind == BinaryKind::OpenCode => {
@@ -206,7 +207,7 @@ impl Render for BinaryCard {
                                     .text_color(t.ink)
                                     .child(status.name.clone()),
                             )
-                            .child(ui::badge(state_label(&status), tone, cx))
+                            .child(badge(state_label(&status), tone, cx))
                             .when_some(status.version.clone(), |el, v| {
                                 el.child(
                                     div()
@@ -216,7 +217,7 @@ impl Render for BinaryCard {
                                 )
                             })
                             .when(status.overridden, |el| {
-                                el.child(ui::badge("manual path", ui::Tone::Accent, cx))
+                                el.child(badge("manual path", Tone::Accent, cx))
                             }),
                     )
                     .child(ui::copy(description(status.kind), cx))

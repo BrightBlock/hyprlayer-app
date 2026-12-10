@@ -28,7 +28,6 @@ use crate::features::session::kept::Kept;
 use crate::features::session::live;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
-use crate::features::settings::store::Settings;
 use crate::features::tour::Tour;
 use crate::features::{terminal, web};
 use crate::io::Io;
@@ -38,6 +37,7 @@ use crate::navigation::{AppearanceChanged, NavEvent, Navigation, Route};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::services::Services;
+use crate::settings_store::Settings;
 use crate::state::ClientState;
 use crate::tabs::kinds;
 use crate::tabs::tree::SESSION;
@@ -178,12 +178,12 @@ impl Desktop {
         crate::features::goals::register(services.clone(), cx);
         let navigation = cx.new(|cx| {
             let (w, s) = (workstreams.clone(), sessions.clone());
-            let mut nav = Navigation::new(services.clone(), w, s, store, updates, cx);
+            let mut nav = Navigation::new(services.clone(), w, s, store, updates, window, cx);
             nav.omarchy = omarchy;
             nav
         });
         let hosts = navigation.read(cx).hosts.clone();
-        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), cx));
+        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), window, cx));
         let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
         cx.set_global(live::Restorer {
             connection: connection.clone(),
@@ -224,8 +224,6 @@ impl Desktop {
                 async {}
             }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
-            cx.observe(&workstreams, |_, _, cx| cx.notify()),
-            cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.subscribe(&navigation, |this, _, _: &AppearanceChanged, cx| {
                 this.restyle(cx)
             }),
@@ -327,6 +325,7 @@ impl Desktop {
         {
             self.open_setup(window, cx);
         }
+        #[cfg(feature = "perf-probe")]
         cx.notify();
     }
 

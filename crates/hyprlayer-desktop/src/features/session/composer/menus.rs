@@ -1,0 +1,506 @@
+use std::time::Duration;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, Anchor, App, Context, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Point, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window,
+};
+use gpui_component::popover::Popover;
+use hyprlayer_client::session::transcript::{Attachment, AttachmentKind};
+use hyprlayer_core::settings::CustomPrompt;
+use hyprlayer_models::{Stage, WorktreeMode};
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::popover::{self, popover};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use super::super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
+use super::super::tools::base_name;
+use super::{Composer, ComposerEvent};
+
+const FILE_LIMIT: u32 = 20;
+
+/// `MODE_STAGES`: what an unstarted tab can launch as.
+pub(super) const MODES: [Stage; 5] = [
+    Stage::General,
+    Stage::Research,
+    Stage::Plan,
+    Stage::Implement,
+    Stage::Validate,
+];
+
+pub(crate) fn mode_icon(stage: Stage) -> Key {
+    match stage {
+        Stage::Research => Key::Search,
+        Stage::Plan => Key::Tasks,
+        Stage::Implement => Key::Code,
+        Stage::Validate => Key::Validate,
+        _ => Key::Chat,
+    }
+}
+
+/// `MODE_STYLES[stage].badge`: (background, ink).
+pub(crate) fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
+    let tone = match stage {
+        Stage::Research => Some(t.stages.research),
+        Stage::Plan => Some(t.stages.plan),
+        Stage::Implement => Some(t.stages.implement),
+        Stage::Validate => Some(t.stages.validate),
+        _ => None,
+    };
+    tone.map_or((t.edge.opacity(0.6), t.ink_dim), |c| (c.opacity(0.1), c))
+}
+
+/// `OptionMenuList`: the current option is ink with a check, not a highlight.
+fn menu_rows(
+    which: Popup,
+    stage: Stage,
+    cursor: Option<Stage>,
+    library: bool,
+    weak: &WeakEntity<Composer>,
+    cx: &App,
+) -> Vec<gpui::AnyElement> {
+    let t = tokens(cx);
+    let row =
+        |id: String, key: Key, label: &'static str, tone: Hsla, current: bool, focused: bool| {
+            tracked(
+                id.clone(),
+                div()
+                    .id(SharedString::from(id))
+                    .relative()
+                    .h(zpx(30.))
+                    .rounded(zpx(3.))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.))
+                    .px(zpx(10.))
+                    .cursor_pointer()
+                    .text_color(if current { t.ink } else { t.ink_dim })
+                    // `MenuItem`: hover and focus tint the row and keep its ink.
+                    .hover(move |s| s.bg(t.panel_2))
+                    .when(focused, |el| el.bg(t.panel_2))
+                    .child(div().text_color(tone).child(icon(key, Size::Sm)))
+                    .child(label)
+                    .when(current, |el| {
+                        el.child(
+                            div()
+                                .ml_auto()
+                                .text_color(t.ink)
+                                .child(icon(Key::Check, Size::Sm)),
+                        )
+                    }),
+            )
+        };
+    match which {
+        Popup::None | Popup::Background => Vec::new(),
+        Popup::Mode => MODES
+            .iter()
+            .map(|&mode| {
+                let weak = weak.clone();
+                row(
+                    format!("composer:mode:{}", mode.as_str()),
+                    mode_icon(mode),
+                    stage_label(mode),
+                    mode_tone(mode, &t).1,
+                    mode == stage,
+                    cursor == Some(mode),
+                )
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.pick_mode(mode, window, cx));
+                })
+                .into_any_element()
+            })
+            .collect(),
+        Popup::Attach => {
+            // `onBrowseDocs` is null for a folder project.
+            let browse = library.then(|| {
+                let weak = weak.clone();
+                row(
+                    "composer:attach:library".into(),
+                    Key::Library,
+                    "Attach from library",
+                    t.ink_dim,
+                    false,
+                    false,
+                )
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open = Popup::None;
+                        cx.emit(ComposerEvent::Library);
+                        cx.notify();
+                    });
+                })
+                .into_any_element()
+            });
+            let files = [
+                (false, Key::Doc, "Add files…"),
+                (true, Key::Image, "Add screenshots…"),
+            ]
+            .into_iter()
+            .map(|(images, key, label)| {
+                let weak = weak.clone();
+                let which = if images { "screenshots" } else { "files" };
+                row(
+                    format!("composer:attach:{which}"),
+                    key,
+                    label,
+                    t.ink_dim,
+                    false,
+                    false,
+                )
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.pick_files(images, cx));
+                })
+                .into_any_element()
+            });
+            browse.into_iter().chain(files).collect()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Popup {
+    None,
+    Mode,
+    Attach,
+    Background,
+}
+
+#[derive(Default)]
+pub(super) struct Menu {
+    pub(super) active: usize,
+    pub(super) scroll: ScrollHandle,
+    /// The trigger key last rendered while open, so changing tokens resets active and scroll.
+    pub(super) last_trigger: Option<String>,
+    /// The trigger Esc closed the menu on; it stays closed until the token changes.
+    pub(super) dismissed: Option<String>,
+    /// Search results for `files_for`'s query.
+    files: Vec<String>,
+    files_for: Option<String>,
+    loading: bool,
+}
+
+impl Composer {
+    pub(super) fn load_menus(&mut self, cx: &mut Context<Self>) {
+        let id = self.workstream.id.clone();
+        self.rpc(
+            cx,
+            move |c| Box::pin(async move { c.list_slash_commands(id).await }),
+            |this, result, cx| {
+                this.slash = Some(result.unwrap_or_else(|e| {
+                    log::warn!("listing slash commands failed: {}", e.message);
+                    Vec::new()
+                }));
+                cx.notify();
+            },
+        );
+        self.rpc(
+            cx,
+            |c| Box::pin(async move { c.get_bootstrap().await }),
+            |this, result, cx| {
+                if let Ok(boot) = result {
+                    this.prompts = boot.settings.prompts.custom;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    pub(super) fn project(&self) -> &str {
+        &self.workstream.project_path
+    }
+
+    pub(super) fn offered(&self) -> Vec<(String, &CustomPrompt)> {
+        complete::offered(
+            &self.prompts,
+            self.project(),
+            self.slash.as_deref().unwrap_or_default(),
+        )
+    }
+
+    fn commands(&self, cx: &App) -> Vec<Command> {
+        let harness = self.entry(cx).and_then(|e| e.harness);
+        complete::commands(
+            &self.offered(),
+            self.project(),
+            self.slash.as_deref().unwrap_or_default(),
+            harness,
+        )
+    }
+
+    pub(super) fn trigger(&self, cx: &App) -> Option<Trigger> {
+        if self.question.is_some() {
+            return None;
+        }
+        let state = self.input.read(cx);
+        complete::detect_trigger(&state.value(), state.cursor())
+    }
+
+    fn suggestions(&self, trigger: &Trigger, cx: &App) -> Vec<Suggestion> {
+        match trigger.kind {
+            TriggerKind::Command => {
+                let entry = self.entry(cx);
+                let sigil = complete::skill_sigil(
+                    entry.and_then(|e| e.harness),
+                    entry.and_then(|e| e.view.model.as_deref()),
+                );
+                let all = self.commands(cx);
+                complete::filter_commands(&all, &trigger.query)
+                    .into_iter()
+                    .map(|c| Suggestion {
+                        value: c.name.clone(),
+                        label: c.name.clone(),
+                        detail: c.description.clone(),
+                        badge: c.prompt.then_some("prompt"),
+                        sigil: if c.skill { sigil } else { "/" }.into(),
+                    })
+                    .collect()
+            }
+            TriggerKind::File => self
+                .menu
+                .files
+                .iter()
+                .map(|path| Suggestion {
+                    value: path.clone(),
+                    label: base_name(path).to_string(),
+                    detail: path.rsplit_once('/').map_or("", |(d, _)| d).to_string(),
+                    badge: None,
+                    sigil: "@".into(),
+                })
+                .collect(),
+        }
+    }
+
+    pub(super) fn menu(&self, cx: &App) -> Option<(Trigger, Vec<Suggestion>)> {
+        let trigger = self.trigger(cx)?;
+        if self.menu.dismissed.as_deref() == Some(trigger.key().as_str()) {
+            return None;
+        }
+        let rows = self.suggestions(&trigger, cx);
+        let searching = trigger.kind == TriggerKind::File && self.menu.loading;
+        (!rows.is_empty() || searching).then_some((trigger, rows))
+    }
+
+    pub(super) fn search_files(&mut self, cx: &mut Context<Self>) {
+        const FILE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
+        let query = match self.trigger(cx) {
+            Some(Trigger {
+                kind: TriggerKind::File,
+                query,
+                ..
+            }) => query,
+            _ => {
+                self._file_search = None;
+                self.menu.files.clear();
+                self.menu.files_for = None;
+                self.menu.loading = false;
+                return;
+            }
+        };
+        if self.menu.files_for.as_deref() == Some(query.as_str()) {
+            return;
+        }
+        self.menu.files_for = Some(query.clone());
+        self.menu.loading = true;
+        self.reset_menu_scroll();
+        self._file_search = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FILE_SEARCH_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                this._file_search = None;
+                if this.menu.files_for.as_deref() != Some(query.as_str()) {
+                    return;
+                }
+                let id = this.workstream.id.clone();
+                let asked = query.clone();
+                this.rpc(
+                    cx,
+                    move |c| {
+                        Box::pin(
+                            async move { c.worktree_search_files(id, query, FILE_LIMIT).await },
+                        )
+                    },
+                    move |this, result, cx| {
+                        if this.menu.files_for.as_deref() != Some(asked.as_str()) {
+                            return;
+                        }
+                        this.menu.files = result.unwrap_or_default();
+                        this.menu.loading = false;
+                        cx.notify();
+                    },
+                );
+            });
+        }));
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_files_for_test(
+        &mut self,
+        query: &str,
+        files: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self._file_search = None;
+        self.menu.files_for = Some(query.to_string());
+        self.menu.files = files;
+        self.menu.loading = false;
+        cx.notify();
+    }
+
+    pub(super) fn step_menu(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.menu(cx).map_or(0, |(_, r)| r.len());
+        if n == 0 {
+            return;
+        }
+        let next = (self.menu.active as isize + delta).rem_euclid(n as isize) as usize;
+        self.menu.active = next;
+        // Keep the top and bottom 4px list padding visible at the ends; scroll minimally elsewhere.
+        if next == 0 {
+            self.menu.scroll.set_offset(Point::default());
+        } else if next + 1 == n {
+            self.menu.scroll.scroll_to_bottom();
+        } else {
+            self.menu.scroll.scroll_to_item(next);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reset_menu_scroll(&mut self) {
+        self.menu.active = 0;
+        self.menu.scroll.set_offset(Point::default());
+    }
+
+    pub(super) fn apply(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((trigger, rows)) = self.menu(cx) else {
+            return;
+        };
+        let Some(pick) = rows.get(index) else {
+            return;
+        };
+        let (text, caret) = (
+            self.text(cx),
+            self.input.read(cx).cursor().min(self.text(cx).len()),
+        );
+        self.menu.dismissed = None;
+        self.reset_menu_scroll();
+        if trigger.kind == TriggerKind::File {
+            let mut end = caret;
+            if text[..trigger.start].ends_with(' ') && text[end..].starts_with(' ') {
+                end += 1;
+            }
+            let next = format!("{}{}", &text[..trigger.start], &text[end..]);
+            let root = self.workstream.worktree_path.trim_end_matches('/');
+            self.attachments.push(Attachment {
+                path: format!("{root}/{}", pick.value),
+                name: base_name(&pick.value).to_string(),
+                kind: AttachmentKind::File,
+            });
+            self.set_text(&next, trigger.start, window, cx);
+            return;
+        }
+        let insert = format!("{}{} ", pick.sigil, pick.value);
+        let next = format!("{}{insert}{}", &text[..trigger.start], &text[caret..]);
+        self.set_text(&next, trigger.start + insert.len(), window, cx);
+    }
+
+    /// `MenuPanel`'s cursor over `MODES`.
+    pub(super) fn mode_at(&self) -> usize {
+        let checked = |m: &Stage| *m == self.stage;
+        popover::roving_start(&MODES, |m| Some(*m) == self.mode_cursor, checked).unwrap_or_default()
+    }
+
+    fn mode_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let at = self.mode_at();
+        if matches!(key, "enter" | "space") {
+            self.pick_mode(MODES[at], window, cx);
+            return true;
+        }
+        let Some(to) = popover::roving_step(at, MODES.len(), key) else {
+            return false;
+        };
+        self.mode_cursor = Some(MODES[to]);
+        cx.notify();
+        true
+    }
+
+    fn pick_mode(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = stage;
+        self.open = Popup::None;
+        if self.session.is_none() {
+            cx.emit(ComposerEvent::Mode(stage));
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// `AgentModePicker` and `AttachMenu`: a `Popover` (ADR-0006), open while `self.open` is `which`.
+    pub(super) fn menu_popover(
+        &self,
+        which: Popup,
+        tile: popover::Trigger,
+        anchor: Anchor,
+        cx: &mut Context<Self>,
+    ) -> Popover {
+        let (weak, stage, cursor) = (cx.weak_entity(), self.stage, self.mode_cursor);
+        let library = self.workstream.worktree_mode != WorktreeMode::Folder;
+        let close = weak.clone();
+        let keys = weak.clone();
+        // `MenuPanel`: the mode menu takes focus, so its keys walk it; Escape hands focus back.
+        let focus = (which == Popup::Mode).then(|| self.mode_focus.clone());
+        popover(SharedString::from(format!("composer:menu:{which:?}")))
+            .anchor(anchor)
+            .open(self.open == which)
+            .when_some(focus.clone(), |p, focus| p.track_focus(&focus))
+            .on_open_change(move |open, _, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.open = if *open { which } else { Popup::None };
+                    this.mode_cursor = None;
+                    cx.notify();
+                });
+            })
+            .p(zpx(4.))
+            .rounded(zpx(5.))
+            .min_w(zpx(176.))
+            .trigger(tile)
+            .content(move |_, _, cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    // AttachMenu's rows are MenuItem's `text-body`; the mode menu's options are `text-ui`.
+                    .typed(match which {
+                        Popup::Attach => Type::Body,
+                        _ => Type::Ui,
+                    })
+                    .when_some(focus.clone(), |el, focus| {
+                        let keys = keys.clone();
+                        el.track_focus(&focus)
+                            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                                let m = e.keystroke.modifiers;
+                                if m.control || m.platform || m.alt {
+                                    return;
+                                }
+                                let key = e.keystroke.key.as_str();
+                                let handled = (keys
+                                    .update(cx, |this, cx| this.mode_key(key, window, cx)))
+                                .unwrap_or(false);
+                                if handled {
+                                    cx.stop_propagation();
+                                }
+                            })
+                    })
+                    .children(menu_rows(which, stage, cursor, library, &weak, cx))
+            })
+    }
+}
+
+fn stage_label(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Research => "Research",
+        Stage::Plan => "Plan",
+        Stage::Implement => "Implement",
+        Stage::Validate => "Validate",
+        _ => "General",
+    }
+}

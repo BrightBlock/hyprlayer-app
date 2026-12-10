@@ -1,8 +1,8 @@
 //! A worktree's file and diff tabs (`FileViewerTab`, `DiffTab`), and the text editor the doc
 //! editor shares.
 
-pub mod diff;
-pub mod editor;
+pub(crate) mod diff;
+pub(crate) mod editor;
 mod viewer;
 
 use std::future::Future;
@@ -12,7 +12,7 @@ use gpui::{actions, App, Context, KeyBinding, Window};
 use hyprlayer_client::client::RpcClient;
 
 use crate::error::UiError;
-use crate::navigation::{Navigation, Services};
+use crate::navigation::{Navigation, ShellServices};
 use crate::tabs::kinds;
 
 actions!(files, [Save]);
@@ -47,8 +47,7 @@ pub fn toggle_preview(nav: &mut Navigation, cx: &mut Context<Navigation>) {
 
 /// Runs `call`'s future on the io thread with the live client, then `done` on the foreground.
 pub fn rpc<E: 'static, T, Err, Fut>(
-    this: &mut E,
-    services: &Services,
+    services: &ShellServices,
     call: impl FnOnce(Arc<RpcClient>) -> Fut,
     done: impl FnOnce(&mut E, Result<T, UiError>, &mut Window, &mut Context<E>) + 'static,
     window: &mut Window,
@@ -58,30 +57,20 @@ pub fn rpc<E: 'static, T, Err, Fut>(
     Err: Into<UiError> + Send + 'static,
     Fut: Future<Output = Result<T, Err>> + Send + 'static,
 {
-    let Some(client) = services.connection.read(cx).client() else {
-        let error = UiError {
-            code: "server_disconnected".into(),
-            message: "Not connected to the Hyprlayer server.".into(),
-            remedy: None,
-        };
-        done(this, Err(error), window, cx);
-        return;
-    };
-    let call = call(client);
-    let landed = services
-        .io
-        .spawn(async move { call.await.map_err(Into::into) });
-    cx.spawn_in(window, async move |this, cx| {
-        let result = landed.await.unwrap_or_else(|_| {
-            Err(UiError {
-                code: "cancelled".into(),
-                message: "The call was cancelled.".into(),
-                remedy: None,
-            })
-        });
-        let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
-    })
-    .detach();
+    let fut = services.connection.read(cx).client().map(call);
+    crate::services::call_in_on(
+        &services.connection,
+        &services.io,
+        move |_| async move {
+            match fut {
+                Some(fut) => fut.await.map_err(Into::into),
+                None => Err(UiError::disconnected()),
+            }
+        },
+        done,
+        window,
+        cx,
+    );
 }
 
 pub fn basename(path: &str) -> &str {

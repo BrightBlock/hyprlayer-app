@@ -4,23 +4,24 @@
 //! and the transcript; the `Review` global holds what those surfaces share.
 
 mod attribution;
-pub mod checklist;
+mod checklist;
 mod coverage;
 mod deliver;
 pub mod flow;
-pub mod goal_actions;
-pub mod handoff;
-pub mod keys;
-pub mod lifecycle;
+mod goal_actions;
+mod handoff;
+mod keys;
+mod lifecycle;
 mod model;
 pub mod reads;
-pub mod report;
-pub mod seams;
+pub(crate) mod ready;
+mod report;
+mod seams;
 mod slots;
-pub mod steps;
+mod steps;
 mod submit;
 mod view;
-pub mod widgets;
+mod widgets;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,7 +41,7 @@ use hyprlayer_core::pr::{PrLookup, PrState};
 use hyprlayer_core::review::diff::{ReviewFile, ReviewFileSides};
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::{
-    AddReviewCommentRequest, ReviewView, SetReviewFileViewedRequest,
+    AddReviewCommentRequest, ReviewComment, ReviewView, SetReviewFileViewedRequest,
 };
 use hyprlayer_models::review::ReviewSide;
 use hyprlayer_models::{Session, Stage, Workstream, WorktreeMode};
@@ -52,18 +53,18 @@ use crate::connection::Notice;
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::open_in::OpenIn;
-use crate::features::plan::doc::{self as plan_doc, PlanDoc};
-use crate::features::plan::tracker;
 use crate::features::session::model::SessionModel;
 use crate::features::session::store::SessionEntry;
-use crate::features::session::transcript::harness_label;
 use crate::features::session::{live, rows};
+use crate::format::harness_label;
 use crate::io::Io;
-use crate::navigation::{Navigation, Services};
+use crate::navigation::{Navigation, ShellServices};
+use crate::plan_doc::tracker;
+use crate::plan_doc::{self, PlanDoc};
 use crate::query::{fetch, Query};
 use crate::state::DiffMode;
 
-use model::{Compose, Group, GroupBy, Item, Placement};
+use model::{Compose, Group, GroupBy, GroupKind, Item, Placement, Thread};
 use slots::Slot;
 use submit::Submit;
 
@@ -117,6 +118,33 @@ pub fn register(cx: &mut App) {
             if let Some((panel, _)) = crate::features::changes::ship_for(&place.workstream, cx) {
                 panel.update(cx, |p, cx| p.ship_check(window, cx));
             }
+        }),
+        cx,
+    );
+    crate::seams::register_open_review_tab(Rc::new(open), cx);
+    crate::seams::register_request_open_review(Rc::new(request_open_at), cx);
+    crate::seams::register_plan_lifecycle(
+        Rc::new(|services, place, key, cx| {
+            Box::new(cx.new(|cx| lifecycle::LifecycleSteps::new(services, place, key, cx)))
+        }),
+        cx,
+    );
+    crate::features::session::cards::register_ready(
+        Rc::new(|model, workstream, connection, io, cx| {
+            Box::new(cx.new(|cx| ready::Ready::new(model, workstream, connection, io, cx)))
+        }),
+        cx,
+    );
+    crate::features::session::cards::register_goal_card(
+        Rc::new(|row, on_event, window, cx| {
+            let review = cx.try_global::<Review>()?.clone();
+            let card = cx.new(|cx| handoff::GoalCard::new(review, row, cx));
+            let handle = window.window_handle();
+            let sub = cx.subscribe(&card, move |_, event, cx| {
+                let event = event.clone();
+                let _ = handle.update(cx, |_, window, cx| on_event(&event, window, cx));
+            });
+            Some((Box::new(card), sub))
         }),
         cx,
     );
@@ -175,21 +203,14 @@ pub fn workspace(
         .as_ref()
         .is_none_or(|r| r.read(cx).ws != workstream)
     {
-        let (services, ws) = (cx.global::<Services>().clone(), workstream.to_string());
+        let (services, ws) = (cx.global::<ShellServices>().clone(), workstream.to_string());
         let open_in = nav.open_in.clone();
         nav.review = Some(cx.new(|cx| ReviewTab::new(ws, services, open_in, window, cx)));
     }
     nav.review.clone().map(Into::into)
 }
 
-/// Where another surface sends the review: `openReview`'s file and line, and
-/// `requestSubmitPopover`.
-#[derive(Clone, Debug, Default)]
-pub struct Goto {
-    pub file: Option<String>,
-    pub line: Option<u32>,
-    pub submit: bool,
-}
+pub use crate::seams::ReviewGoto as Goto;
 
 /// Each workstream's Group by for the app's run, as `reviewStore` keeps it.
 #[derive(Default)]
@@ -213,7 +234,7 @@ fn request_open(workstream: &str, goto: Goto, cx: &mut App) {
     cx.default_global::<Gotos>()
         .0
         .insert(workstream.clone(), goto);
-    let nav = cx.global::<Services>().nav.clone();
+    let nav = cx.global::<ShellServices>().nav.clone();
     // A click inside a view the shell renders: Navigation may be updating.
     cx.defer(move |cx| {
         let _ = nav.update(cx, |nav, cx| show(nav, &workstream, cx));
@@ -264,7 +285,7 @@ type DocQuery = Query<String, Document>;
 
 pub struct ReviewTab {
     ws: String,
-    services: Services,
+    services: ShellServices,
     /// Detects the apps a file's Open button uses.
     open_in: Entity<OpenIn>,
     review: Entity<Query<String, ReviewView>>,
@@ -338,12 +359,44 @@ enum PlanStamp {
 /// The implement log's length, by model, so a rewind or a new model moves it.
 type LogStamp = (Option<EntityId>, usize, i64);
 
-/// The plan's parse, once per revision, and the files' attribution, once per revision and log.
+/// A cached tree group, storing indices into `ReviewView::files.files`.
+#[derive(Clone)]
+struct CachedGroup {
+    key: String,
+    kind: GroupKind,
+    title: Option<String>,
+    detail: Option<String>,
+    files: Vec<usize>,
+}
+
+/// Cached grouped comment threads, storing indices into `ReviewView::comments`.
+struct CachedThreads {
+    threads: Vec<(usize, Vec<usize>)>,
+    by_root: HashMap<String, usize>,
+}
+
+type ReviewStamp = (u64, usize, usize, usize, usize);
+type LayoutStamp = (ReviewStamp, GroupBy, Option<PlanStamp>, LogStamp, String);
+
+struct CachedLayout {
+    stamp: LayoutStamp,
+    groups: Rc<Vec<CachedGroup>>,
+    toggle: Option<GroupBy>,
+    ordered: Rc<Vec<usize>>,
+}
+
+/// The plan's parse, once per revision, and the files' attribution, layout and threads once per revision.
 #[derive(Default)]
 struct Memo {
     presented: Option<(LogStamp, Option<rows::Plan>)>,
     parsed: Option<(PlanStamp, Option<Rc<PlanDoc>>)>,
     attributed: Option<(AttributionStamp, Rc<attribution::Attribution>)>,
+    layout: Option<CachedLayout>,
+    threads: Option<(ReviewStamp, Rc<CachedThreads>)>,
+    #[cfg(test)]
+    layout_builds: usize,
+    #[cfg(test)]
+    thread_builds: usize,
 }
 
 type AttributionStamp = (Option<PlanStamp>, LogStamp, String);
@@ -351,7 +404,7 @@ type AttributionStamp = (Option<PlanStamp>, LogStamp, String);
 impl ReviewTab {
     fn new(
         ws: String,
-        services: Services,
+        services: ShellServices,
         open_in: Entity<OpenIn>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -521,34 +574,7 @@ impl ReviewTab {
         T: Send + 'static,
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
-        let Some(client) = self.services.connection.read(cx).client() else {
-            let error = UiError {
-                code: "server_disconnected".into(),
-                message: "Not connected to the Hyprlayer server.".into(),
-                remedy: None,
-            };
-            // Deferred, so a caller mid-update never sees `done` run inside it.
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |this, cx| done(this, Err(error), cx));
-            })
-            .detach();
-            return;
-        };
-        let landed = self
-            .services
-            .io
-            .spawn(async move { call(client).await.map_err(UiError::from) });
-        cx.spawn(async move |this, cx| {
-            let result = landed.await.unwrap_or_else(|_| {
-                Err(UiError {
-                    code: "cancelled".into(),
-                    message: "The call was cancelled.".into(),
-                    remedy: None,
-                })
-            });
-            let _ = this.update(cx, |this, cx| done(this, result, cx));
-        })
-        .detach();
+        crate::services::call_on(&self.services.connection, &self.services.io, call, done, cx);
     }
 
     fn reread(&mut self, cx: &mut Context<Self>) {
@@ -805,31 +831,176 @@ impl ReviewTab {
         self.follow(cx);
     }
 
-    /// The tree's groups and its toggle, from one attribution; a `None` toggle is hidden, as
-    /// untracked work has no tasks to group by.
-    fn layout<'a>(&self, cx: &'a App) -> (Vec<Group<'a>>, Option<GroupBy>) {
-        let Some(files) = self.data(cx).map(|r| r.files.files.as_slice()) else {
-            return (Vec::new(), None);
-        };
-        let plan = self.plan_read(cx);
-        let attribution = self.attribution(plan.as_ref(), cx);
+    fn review_stamp(&self, review: &ReviewView, cx: &App) -> ReviewStamp {
+        (
+            self.review.read(cx).value_read(),
+            std::ptr::from_ref(review) as usize,
+            review.files.files.len(),
+            review.comments.len(),
+            review.rounds.len(),
+        )
+    }
+
+    fn cached_threads(&self, review: &ReviewView, cx: &App) -> Rc<CachedThreads> {
+        let stamp = self.review_stamp(review, cx);
+        if let Some((at, cached)) = &self.memo.borrow().threads {
+            if *at == stamp {
+                return cached.clone();
+            }
+        }
+        let comments = &review.comments;
+        let by_ptr: HashMap<*const ReviewComment, usize> = comments
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (std::ptr::from_ref(c), i))
+            .collect();
+        let grouped = model::group_threads(comments);
+        let mut by_root = HashMap::with_capacity(grouped.len());
+        let threads: Vec<(usize, Vec<usize>)> = grouped
+            .into_iter()
+            .enumerate()
+            .map(|(ix, thread)| {
+                by_root.insert(thread.root.id.clone(), ix);
+                let root = by_ptr[&std::ptr::from_ref(thread.root)];
+                let replies = thread
+                    .replies
+                    .into_iter()
+                    .map(|r| by_ptr[&std::ptr::from_ref(r)])
+                    .collect();
+                (root, replies)
+            })
+            .collect();
+        let cached = Rc::new(CachedThreads { threads, by_root });
+        let mut memo = self.memo.borrow_mut();
+        #[cfg(test)]
+        {
+            memo.thread_builds += 1;
+        }
+        memo.threads = Some((stamp, cached.clone()));
+        cached
+    }
+
+    pub(super) fn threads<'a>(&self, review: &'a ReviewView, cx: &App) -> Vec<Thread<'a>> {
+        let cached = self.cached_threads(review, cx);
+        cached
+            .threads
+            .iter()
+            .map(|(root, replies)| Thread {
+                root: &review.comments[*root],
+                replies: replies.iter().map(|&i| &review.comments[i]).collect(),
+            })
+            .collect()
+    }
+
+    pub(super) fn thread_by_root<'a>(
+        &self,
+        review: &'a ReviewView,
+        root_id: &str,
+        cx: &App,
+    ) -> Option<Thread<'a>> {
+        let cached = self.cached_threads(review, cx);
+        let &ix = cached.by_root.get(root_id)?;
+        let (root, replies) = &cached.threads[ix];
+        Some(Thread {
+            root: &review.comments[*root],
+            replies: replies.iter().map(|&i| &review.comments[i]).collect(),
+        })
+    }
+
+    fn cached_layout(
+        &self,
+        review: &ReviewView,
+        cx: &App,
+    ) -> (Rc<Vec<CachedGroup>>, Option<GroupBy>, Rc<Vec<usize>>) {
         let by = self.group_by(cx);
-        let groups = match by == GroupBy::Task && attribution.tracked {
+        let plan = self.plan_read(cx);
+        let worktree = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.workstream(&self.ws, cx))
+            .map(|w| w.item.worktree_path.clone())
+            .unwrap_or_default();
+        let stamp = (
+            self.review_stamp(review, cx),
+            by,
+            plan.as_ref().and_then(|p| p.stamp.clone()),
+            self.log_stamp(cx),
+            worktree,
+        );
+        if let Some(cached) = &self.memo.borrow().layout {
+            if cached.stamp == stamp {
+                return (cached.groups.clone(), cached.toggle, cached.ordered.clone());
+            }
+        }
+        let files = review.files.files.as_slice();
+        let attribution = self.attribution(plan.as_ref(), cx);
+        let built = match by == GroupBy::Task && attribution.tracked {
             true => model::task_groups(files, &attribution, phases(plan.as_ref())),
             false => model::folder_groups(files),
         };
-        (groups, attribution.tracked.then_some(by))
+        let by_ptr: HashMap<*const ReviewFile, usize> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (std::ptr::from_ref(f), i))
+            .collect();
+        let groups: Vec<CachedGroup> = built
+            .into_iter()
+            .map(|g| CachedGroup {
+                key: g.key,
+                kind: g.kind,
+                title: g.title,
+                detail: g.detail,
+                files: g
+                    .files
+                    .into_iter()
+                    .map(|f| by_ptr[&std::ptr::from_ref(f)])
+                    .collect(),
+            })
+            .collect();
+        let ordered: Vec<usize> = groups
+            .iter()
+            .flat_map(|g| g.files.iter().copied())
+            .collect();
+        let toggle = attribution.tracked.then_some(by);
+        let groups = Rc::new(groups);
+        let ordered = Rc::new(ordered);
+        let mut memo = self.memo.borrow_mut();
+        #[cfg(test)]
+        {
+            memo.layout_builds += 1;
+        }
+        memo.layout = Some(CachedLayout {
+            stamp,
+            groups: groups.clone(),
+            toggle,
+            ordered: ordered.clone(),
+        });
+        (groups, toggle, ordered)
+    }
+
+    /// The tree's groups and its toggle, from one attribution; a `None` toggle is hidden, as
+    /// untracked work has no tasks to group by.
+    fn layout<'a>(&self, cx: &'a App) -> (Vec<Group<'a>>, Option<GroupBy>) {
+        let Some(review) = self.data(cx) else {
+            return (Vec::new(), None);
+        };
+        let files = review.files.files.as_slice();
+        let (cached, toggle, _) = self.cached_layout(review, cx);
+        let groups = cached
+            .iter()
+            .map(|g| Group {
+                key: g.key.clone(),
+                kind: g.kind,
+                title: g.title.clone(),
+                detail: g.detail.clone(),
+                files: g.files.iter().map(|&i| &files[i]).collect(),
+            })
+            .collect();
+        (groups, toggle)
     }
 
     /// `byTask`'s groups when chosen and tracked, else folders; their files are the walk order.
     fn groups<'a>(&self, cx: &'a App) -> Vec<Group<'a>> {
-        match self.group_by(cx) {
-            GroupBy::Folder => self
-                .data(cx)
-                .map(|r| model::folder_groups(&r.files.files))
-                .unwrap_or_default(),
-            GroupBy::Task => self.layout(cx).0,
-        }
+        self.layout(cx).0
     }
 
     fn show(&mut self, showing: Showing, cx: &mut Context<Self>) {
@@ -865,7 +1036,12 @@ impl ReviewTab {
 
     /// The tree's walk order.
     fn ordered<'a>(&self, cx: &'a App) -> Vec<&'a ReviewFile> {
-        self.groups(cx).into_iter().flat_map(|g| g.files).collect()
+        let Some(review) = self.data(cx) else {
+            return Vec::new();
+        };
+        let files = review.files.files.as_slice();
+        let (_, _, ordered) = self.cached_layout(review, cx);
+        ordered.iter().map(|&i| &files[i]).collect()
     }
 
     /// The selected file, falling back to the first.
@@ -1004,7 +1180,7 @@ impl ReviewTab {
     fn place(&mut self, cx: &mut Context<Self>) {
         let placed = match (self.data(cx), &self.pane) {
             (Some(review), Some(pane)) => {
-                let threads = model::group_threads(&review.comments);
+                let threads = self.threads(review, cx);
                 let threads: Vec<_> = threads
                     .into_iter()
                     .filter(|t| t.root.path == pane.path)
@@ -1530,7 +1706,7 @@ impl ReviewTab {
             });
         };
         let viewed = self.viewed(cx);
-        let threads = model::group_threads(&review.comments);
+        let threads = self.threads(review, cx);
         let counts = model::open_counts(&threads, &review.notes);
         let current = self.current(cx);
         let files: Vec<Value> = self

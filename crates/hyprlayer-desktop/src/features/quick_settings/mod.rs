@@ -18,9 +18,13 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::skills::SkillFile;
+use hyprlayer_ui::button::click;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::{bar_panel, end_aligned};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::segmented::{pick, segmented};
+use hyprlayer_ui::select::{select, Choice, Menus};
+use hyprlayer_ui::switch::track;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
@@ -28,15 +32,15 @@ use serde_json::{json, Value};
 
 use crate::appearance::ThemeMode;
 use crate::connection::{Connection, Status};
+use crate::error::error_note;
 use crate::events::Topic;
 use crate::features::hosts::domain::{server_rows, RowState};
-use crate::features::settings::store::Settings;
-use crate::features::settings::ui::{self, pick, Choice, Menus};
 use crate::features::settings::DEFAULT_HARNESSES;
 use crate::io::Io;
 use crate::keymap::{self, Dismiss, NavSettings, OpenSettings};
 use crate::navigation::{Navigation, Overlay};
 use crate::query::{fetch, Query};
+use crate::settings_store::Settings;
 use crate::state::Toggles;
 
 pub use links::{register, Destination};
@@ -432,7 +436,7 @@ fn toggle_row(
             .cursor_pointer()
             .tab_index(0)
             .child(div().flex_1().child(label))
-            .child(ui::track(on, cx))
+            .child(track(on, cx))
             .on_click(move |_, window, cx| flip(window, cx)),
     )
 }
@@ -487,7 +491,7 @@ impl QuickSettings {
         let row = row(cx)
             .relative()
             .child(div().child("Appearance"))
-            .child(ui::segmented(
+            .child(segmented(
                 "quick-settings:appearance",
                 &APPEARANCE,
                 value,
@@ -525,7 +529,7 @@ impl QuickSettings {
             })
         };
         // `HarnessPicker variant="dropdown"`: `h-6 gap-1.5 bg-panel px-2 text-ui`.
-        let dropdown = ui::select(HARNESS, &harness, choices, false, &self.menus, picked, cx)
+        let dropdown = select(HARNESS, &harness, choices, false, &self.menus, picked, cx)
             .h(zpx(24.0))
             .px(zpx(8.0))
             .gap(zpx(6.0))
@@ -544,7 +548,7 @@ impl QuickSettings {
         let error = self.error(cx).map(|e| {
             let this = cx.entity().downgrade();
             // `save.reset()`: only this popover's view of the failure; Settings pages show the store's.
-            let dismiss = ui::click(move |_, cx| {
+            let dismiss = click(move |_, cx| {
                 let _ = this.update(cx, |q, cx| {
                     q.saved = false;
                     cx.notify();
@@ -553,12 +557,7 @@ impl QuickSettings {
             div()
                 .px(zpx(8.0))
                 .pb(zpx(4.0))
-                .child(ui::error_note(
-                    "quick-settings:error",
-                    &e,
-                    Some(dismiss),
-                    cx,
-                ))
+                .child(error_note("quick-settings:error", &e, Some(dismiss), cx))
                 .into_any_element()
         });
         [

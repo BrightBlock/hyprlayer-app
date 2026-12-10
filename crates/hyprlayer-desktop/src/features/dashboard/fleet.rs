@@ -145,82 +145,10 @@ pub fn classify(entry: &SessionEntry, goal: Option<&GoalBrief>) -> Option<Activi
     })
 }
 
+pub use crate::features::session::tools::{naming, working_line};
+
 fn truthy(id: &Option<String>) -> bool {
     id.as_deref().is_some_and(|s| !s.is_empty())
-}
-
-fn file_verb(name: &str) -> Option<&'static str> {
-    match name {
-        "Read" => Some("reading"),
-        "Write" => Some("writing"),
-        "Edit" | "MultiEdit" | "NotebookEdit" => Some("editing"),
-        _ => None,
-    }
-}
-
-fn tool_line(name: &str, input: &str, naming: Naming) -> String {
-    let summary = tools::summary(name, input, naming);
-    if let Some(verb) = file_verb(name) {
-        return if summary.is_empty() {
-            verb.to_string()
-        } else {
-            format!("{verb} {}", tools::base_name(&summary))
-        };
-    }
-    match name {
-        "Bash" | "BashOutput" if summary.is_empty() => "running a command".into(),
-        "Bash" | "BashOutput" => summary,
-        "Task" | "Agent" => {
-            let kind = tools::subagent_type(name, input);
-            match (kind.is_empty(), summary.is_empty()) {
-                (false, _) if summary != kind => format!("{kind}: {summary}"),
-                (false, _) => format!("running {kind}"),
-                (true, false) => format!("subagent: {summary}"),
-                (true, true) => "running a subagent".into(),
-            }
-        }
-        _ => {
-            let label = tools::display_name(name, naming);
-            if summary.is_empty() {
-                label
-            } else {
-                format!("{label} · {summary}")
-            }
-        }
-    }
-}
-
-/// `workingLine`: this turn's last top-level tool call, or thinking.
-pub fn working_line(items: &[TranscriptItem], naming: Naming) -> String {
-    items
-        .iter()
-        .rev()
-        .find_map(|item| match &item.kind {
-            ItemKind::Tool {
-                name,
-                input,
-                parent_id,
-                result,
-                ..
-            } if !truthy(parent_id)
-                && !tools::is_hidden(name, result.as_ref().is_some_and(|r| r.is_error)) =>
-            {
-                Some(Some(tool_line(name, input, naming)))
-            }
-            ItemKind::User { .. } => Some(None),
-            _ => None,
-        })
-        .flatten()
-        .unwrap_or_else(|| "thinking…".into())
-}
-
-/// How `entry`'s tools are named in its lines.
-pub fn naming(entry: &SessionEntry) -> Naming<'_> {
-    Naming {
-        harness: entry.harness,
-        mcp_servers: &entry.view.mcp_servers,
-        cwd: None,
-    }
 }
 
 /// `pendingLine`: what the session waits on the user for.

@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::hosts::{Host, HostsFile};
+use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
@@ -23,7 +24,7 @@ use super::domain::{
     LinkState, RowState, ServerRow, HOST_KEY_CHANGED, NO_SERVER,
 };
 use super::widgets::{
-    card, dot, error_note, field, icon_button, label, remedy, spinner, text, work_status, Button,
+    card, error_note, field, icon_button, label, remedy, spinner, text, work_status, Button,
     Variant,
 };
 use super::Hosts;
@@ -87,10 +88,11 @@ pub struct ServersPage {
     add: Fields,
     /// The row edited, by key, and its fields.
     editing: Option<(String, Fields)>,
-    pending_edit: Option<String>,
     retrying: bool,
     _retry: Option<Subscription>,
     info_open: bool,
+    #[cfg(test)]
+    edit_builds: usize,
 }
 
 impl ServersPage {
@@ -107,11 +109,32 @@ impl ServersPage {
             hosts,
             worktrees: Box::new(worktrees),
             editing: None,
-            pending_edit: None,
             retrying: false,
             _retry: None,
             info_open: false,
+            #[cfg(test)]
+            edit_builds: 0,
         }
+    }
+
+    fn start_edit(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.file(cx);
+        let Some(host) = file.hosts.iter().find(|h| h.destination == key) else {
+            return;
+        };
+        let fields = Fields::new(&host.destination, &host.label, Self::save_edit, window, cx);
+        let focus = if domain::active(&file) == Some(key.as_str()) {
+            &fields.label
+        } else {
+            &fields.destination
+        };
+        focus.read(cx).focus_handle(cx).focus(window, cx);
+        self.editing = Some((key, fields));
+        #[cfg(test)]
+        {
+            self.edit_builds += 1;
+        }
+        cx.notify();
     }
 
     fn file(&self, cx: &App) -> HostsFile {
@@ -410,12 +433,9 @@ impl ServersPage {
                         Key::Edit,
                         false,
                         true,
-                        Box::new(move |_, _, cx| {
+                        Box::new(move |_, window, cx| {
                             let key = key.clone();
-                            this.update(cx, |this, cx| {
-                                this.pending_edit = Some(key);
-                                cx.notify();
-                            })
+                            this.update(cx, |this, cx| this.start_edit(key, window, cx))
                         }),
                         cx,
                     )
@@ -552,32 +572,8 @@ impl ServersPage {
     }
 }
 
-impl crate::features::settings::Tab for ServersPage {
-    fn dump(&self, cx: &App) -> Value {
-        ServersPage::dump(self, cx)
-    }
-}
-
 impl Render for ServersPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(key) = self.pending_edit.take() {
-            if let Some(host) = self
-                .file(cx)
-                .hosts
-                .into_iter()
-                .find(|h| h.destination == key)
-            {
-                let fields =
-                    Fields::new(&host.destination, &host.label, Self::save_edit, window, cx);
-                let focus = if domain::active(&self.file(cx)) == Some(key.as_str()) {
-                    &fields.label
-                } else {
-                    &fields.destination
-                };
-                focus.read(cx).focus_handle(cx).focus(window, cx);
-                self.editing = Some((key, fields));
-            }
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let h = self.hosts.read(cx);
         let link = h.link(cx);
@@ -846,4 +842,67 @@ pub fn summary(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{self, ThemeMode};
+    use crate::config::Config;
+    use crate::connection::Connection;
+    use crate::io::Io;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_ui::theme;
+
+    #[gpui::test]
+    fn edit_fields_and_focus_run_in_click_handler_not_render(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("hl-servers-page-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new("test".into(), paths, None).expect("config");
+        let io = Io::start();
+        let look = appearance::look(ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+        let hosts = cx.new(|cx| Hosts::new(connection, io, cx));
+
+        let (page, vcx) =
+            cx.add_window_view(|window, cx| ServersPage::new(hosts.clone(), |_| None, window, cx));
+        vcx.run_until_parked();
+        hosts.update(vcx, |h, cx| {
+            h.file = HostsFile {
+                hosts: vec![Host {
+                    destination: "dev@box.local".into(),
+                    label: "Box".into(),
+                }],
+                active: None,
+                local_profile: None,
+            };
+            cx.notify();
+        });
+        vcx.refresh().unwrap();
+        assert_eq!(page.read_with(vcx, |p, _| p.edit_builds), 0);
+
+        vcx.update(|window, cx| {
+            page.update(cx, |p, cx| p.start_edit("dev@box.local".into(), window, cx));
+        });
+        assert_eq!(page.read_with(vcx, |p, _| p.edit_builds), 1);
+        assert!(page.read_with(vcx, |p, _| p.editing.is_some()));
+
+        for _ in 0..4 {
+            vcx.refresh().unwrap();
+        }
+        assert_eq!(
+            page.read_with(vcx, |p, _| p.edit_builds),
+            1,
+            "rendering ServersPage must not rebuild edit fields"
+        );
+    }
 }

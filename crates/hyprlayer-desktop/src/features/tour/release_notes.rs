@@ -2,15 +2,13 @@
 //! their `-rc.N`, so each candidate shows its own notes.
 
 use std::path::Path;
-use std::sync::LazyLock;
 
 use hyprlayer_client::client_identity::TAURI_CLIENT_ID;
-use hyprlayer_core::runtime::release_notes::parse;
 use hyprlayer_models::ReleaseNotes;
 use serde::{Deserialize, Serialize};
 
 use super::selection::compare_versions;
-use super::APP_VERSION;
+pub use crate::config::Release;
 use crate::io::Io;
 use crate::persist::{self, Writer};
 
@@ -18,30 +16,6 @@ const FILE: &str = "native-release-notes.json";
 
 /// The card shows this many notes; the rest are under See all changes.
 pub const SHOWN_NOTES: usize = 3;
-
-static BUNDLED: LazyLock<Option<ReleaseNotes>> = LazyLock::new(|| {
-    parse(include_str!("../../../../../changelog.json"))
-        .ok()?
-        .into_iter()
-        .find(|e| e.version == APP_VERSION)
-});
-
-/// The running build's version and its changelog entry. `main` takes the bundled one; a test
-/// brings its own, so What's New never depends on this crate's version having an entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Release {
-    pub version: String,
-    pub notes: Option<ReleaseNotes>,
-}
-
-impl Release {
-    pub fn bundled() -> Self {
-        Self {
-            version: APP_VERSION.to_string(),
-            notes: BUNDLED.clone(),
-        }
-    }
-}
 
 /// The update that first ships this has no seen version, so stored state from an earlier launch means an upgrade.
 pub fn notes_to_show(

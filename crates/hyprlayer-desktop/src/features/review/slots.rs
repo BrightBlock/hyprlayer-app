@@ -3,14 +3,15 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window,
+    div, AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window,
 };
 use gpui_component::button::Button;
 use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
+use hyprlayer_ui::badge::{soft as badge, tag, Tone};
 use hyprlayer_ui::button::{button, primary as primary_button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
@@ -95,10 +96,9 @@ pub fn item(
             root,
             outdated,
             context,
-        } => model::group_threads(&review.comments)
-            .iter()
-            .find(|t| t.root.id == *root)
-            .map(|thread| thread_card(tab, weak, thread, *outdated, *context, false, window, cx))
+        } => tab
+            .thread_by_root(review, root, cx)
+            .map(|thread| thread_card(tab, weak, &thread, *outdated, *context, false, window, cx))
             .unwrap_or_else(|| div().into_any_element()),
         Item::Composer(c) => composer(tab, weak, c, cx),
     }
@@ -110,45 +110,6 @@ fn card(t: &Tokens) -> Div {
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
-}
-
-#[derive(Clone, Copy)]
-pub enum Tone {
-    Dim,
-    Accent,
-    Warn,
-    Ok,
-    Bad,
-}
-
-pub fn badge(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
-    pill(label, tone, t)
-        .typed(Type::Ui)
-        .font_weight(FontWeight::MEDIUM)
-}
-
-pub fn tag(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
-    pill(label, tone, t)
-        .typed(Type::Meta)
-        .font_weight(FontWeight::SEMIBOLD)
-}
-
-fn pill(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
-    let (bg, ink): (Hsla, Hsla) = match tone {
-        Tone::Dim => (t.panel_2, t.ink_dim),
-        Tone::Accent => (t.accent_soft, t.accent),
-        Tone::Warn => (t.warn.opacity(0.12), t.warn_ink),
-        Tone::Ok => (t.ok.opacity(0.12), t.ok),
-        Tone::Bad => (t.bad.opacity(0.12), t.bad_ink),
-    };
-    div()
-        .flex_none()
-        .px(zpx(6.))
-        .py(zpx(1.))
-        .rounded(zpx(3.))
-        .bg(bg)
-        .text_color(ink)
-        .child(label.into())
 }
 
 fn state_badge(c: &ReviewComment, agent: &str) -> (String, Tone) {
@@ -515,12 +476,11 @@ fn note_conversation(
     cx: &App,
 ) -> AnyElement {
     let t = tokens(cx);
-    let threads = model::group_threads(&review.comments);
-    let answers: Vec<&Thread> = threads
+    let answers: Vec<Thread> = replies
         .iter()
-        .filter(|th| replies.contains(&th.root.id))
+        .filter_map(|id| tab.thread_by_root(review, id, cx))
         .collect();
-    let reply_count: usize = answers.iter().map(|th| th.size()).sum();
+    let reply_count: usize = answers.iter().map(Thread::size).sum();
     let compose = Compose::Note(note.id.clone());
     let composing = tab.composers.contains_key(&compose);
     let folds = note.resolved || outdated;

@@ -418,7 +418,8 @@ impl Navigation {
         let lead_toggle = match &self.route {
             // `LeadDockSplit` registers the toggle, so it shows only while the dock is expanded.
             Route::Project { path, item: None }
-                if self.lead_for(path, cx).is_some() && self.lead.phase != DockPhase::Closed =>
+                if self.lead_for(path, cx).is_some()
+                    && self.lead_dock.read(cx).phase() != DockPhase::Closed =>
             {
                 Some(tracked(
                     "titlebar-panel",
@@ -426,6 +427,8 @@ impl Navigation {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.lead_panel_hidden = !this.state.lead_panel_hidden;
                             this.save();
+                            let dock_props = this.lead_dock_props();
+                            this.lead_dock.update(cx, |d, cx| d.sync(dock_props, cx));
                             cx.notify();
                         }))
                         .child(icon(Key::Panels, Size::Md)),

@@ -16,24 +16,6 @@ pub fn mac() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// `Kbd`'s chip.
-pub fn kbd(text: impl Into<SharedString>, cx: &App) -> Div {
-    let t = tokens(cx);
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(zpx(3.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel.opacity(0.7))
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .typed(Type::Meta)
-        .text_color(t.ink_dim)
-        .child(text.into())
-}
-
 /// `ChordHint`: the formatted chord, no chip.
 pub fn chord_hint(c: &str, cx: &App) -> Div {
     div()

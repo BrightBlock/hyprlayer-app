@@ -11,8 +11,8 @@ use hyprlayer_core::RuntimeEvent;
 use hyprlayer_models::{PtyAgent, Session, SessionOrigin, Stage, UiRequest};
 use hyprlayer_proto::WireError;
 
-use crate::features::session_extras::sessions::{session_title, stage_label};
 use crate::features::terminal::{agent_tab, attached_tab, is_agent_tab, TERMINAL};
+use crate::format::{session_title, stage_label};
 use crate::navigation::Navigation;
 use crate::tabs::tree::{TabSpec, WsTabs, SESSION};
 

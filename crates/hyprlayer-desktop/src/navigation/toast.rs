@@ -10,8 +10,9 @@ use gpui::{
     Global, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Task, Window,
 };
+use hyprlayer_ui::button::{ActionButton as Button, Look as Variant};
+use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::popover::pop_shadow;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -19,7 +20,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::Navigation;
-use crate::features::hosts::widgets::{Button, Variant};
 
 /// `DURATION_MS`, counted in the whole seconds the dismiss pill shows.
 const SECONDS: u32 = 5;
@@ -289,7 +289,10 @@ impl Shown {
 
 /// `show_toast` from outside a view.
 pub fn show(toast: Toast, cx: &mut App) {
-    if let Some(nav) = cx.try_global::<super::Services>().map(|s| s.nav.clone()) {
+    if let Some(nav) = cx
+        .try_global::<super::ShellServices>()
+        .map(|s| s.nav.clone())
+    {
         let _ = nav.update(cx, |n, cx| n.show_toast(toast, cx));
     }
 }
@@ -423,15 +426,7 @@ impl Navigation {
                     .render(Some(Box::new(act)), cx),
             )
         });
-        let aside = if self.route.item().is_some()
-            && !crate::features::review::shown(self)
-            && (crate::features::changes::shows(self)
-                || self.drawer == Some(super::drawer::Drawer::Diff))
-        {
-            self.docked_aside_width()
-        } else {
-            0.0
-        };
+        let aside = self.toast_aside_width();
         let max_width = (self.viewport.0 - aside - RIGHT - 32.0).clamp(0.0, 384.0);
         // Tauri's card swallows clicks; unoccluded, a click also lands on what's beneath.
         let card = div()
@@ -448,7 +443,7 @@ impl Navigation {
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
-            .shadow(pop_shadow(gpui_component::Theme::global(cx).is_dark()))
+            .shadow(elevation::pop(cx))
             .child(tracked(
                 "toast:icon",
                 div()
