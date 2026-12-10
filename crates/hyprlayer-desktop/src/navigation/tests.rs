@@ -1647,3 +1647,28 @@ fn board_preserves_caches_and_folds_within_project_and_resyncs_cards_on_model_ch
         "M5: structural session model change must re-run BoardView::sync_subscriptions outside render"
     );
 }
+
+#[gpui::test]
+fn workshop_renders_prompts_skills_and_agents_without_panicking(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+    let settings = h.nav.read_with(vcx, |n, _| n.services.settings.clone());
+    settings.update(vcx, |s, cx| s.seed(AppSettings::default(), cx));
+
+    for section in [
+        crate::features::workshop::Section::Prompts,
+        crate::features::workshop::Section::Skills,
+        crate::features::workshop::Section::Agents,
+        crate::features::workshop::Section::System,
+    ] {
+        h.nav
+            .update(vcx, |n, cx| n.open_workshop(section, None, cx));
+        draw(vcx);
+    }
+}

@@ -24,7 +24,8 @@ fn settle(shell: &mut Shell) -> bool {
     let deadline = Instant::now() + SETTLE;
     let settled = std::iter::from_fn(|| {
         (Instant::now() < deadline).then(|| {
-            shell.wait(FRAME, |_| false);
+            std::thread::sleep(FRAME);
+            shell.advance_clock(FRAME);
             shell.next_frames(1) == 0
         })
     })

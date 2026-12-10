@@ -80,7 +80,9 @@ fn gpui_git_card() {
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
     j.step("the workstream page opens with the GIT section in its aside");
-    let (card, _) = shell.wait(SETTLE, |d| painted(d, "changes-pr-card"));
+    let (card, _) = shell.wait(SETTLE, |d| {
+        painted(d, "changes-pr-card") && painted(d, "changes-attach-pr")
+    });
     j.guard(
         "the GIT section's Pull Request card paints",
         card,

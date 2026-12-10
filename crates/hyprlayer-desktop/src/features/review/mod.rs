@@ -489,7 +489,7 @@ impl ReviewTab {
                 this.set_mode(mode, cx);
             }));
         }
-        Self {
+        let mut this = Self {
             ws,
             services,
             open_in,
@@ -520,7 +520,10 @@ impl ReviewTab {
             test_review: None,
             _subscriptions: subscriptions,
         }
-        .with_goto(cx)
+        .with_goto(cx);
+        // The shared workstream sessions query may already be settled on open.
+        this.follow_plan(cx);
+        this
     }
 
     fn with_goto(mut self, cx: &mut App) -> Self {
