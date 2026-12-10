@@ -1194,7 +1194,7 @@ impl Navigation {
     pub fn render_board(
         &mut self,
         project: &str,
-        _window: &mut gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let known = self
@@ -1244,7 +1244,7 @@ impl Navigation {
         }
         let board_height = self.lead_dock.read(cx).board_height();
         let overlay = self.lead_overlay.clone();
-        tracked(
+        let page = tracked(
             "board-page",
             div()
                 .relative()
@@ -1271,7 +1271,11 @@ impl Navigation {
                 .child(dock)
                 .child(overlay),
         )
-        .into_any_element()
+        .into_any_element();
+        match self.scripts_workstream(cx) {
+            Some(ws) => self.with_board_scripts_dock(&ws, page, window, cx),
+            None => page,
+        }
     }
 
     pub fn board_dump(&self, cx: &App) -> Value {

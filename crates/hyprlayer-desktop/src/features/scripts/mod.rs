@@ -387,7 +387,8 @@ impl Navigation {
             let s = self.scripts.read(cx);
             (s.dock.ws(&ws).open(), s.dock.position == Position::Right)
         };
-        let reveal = right && self.state.changes_hidden;
+        // The board has no changes aside to reveal; its Lead's right dock draws on its own.
+        let reveal = right && self.state.changes_hidden && self.route.item().is_some();
         if !(open && reveal) {
             self.scripts
                 .update(cx, |s, cx| s.toggle(&ws, &project, window, cx));
@@ -428,13 +429,7 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let width = self.docked_aside_width();
-        let project = self
-            .workstream(ws, cx)
-            .map(|w| w.item.project_path)
-            .unwrap_or_default();
-        let (dock, position) = self.scripts.update(cx, |s, cx| {
-            (s.mount(ws, &project, window, cx), s.dock.position)
-        });
+        let (dock, position) = self.mount_scripts_dock(ws, window, cx);
         let (bottom, right) = match position {
             Position::Bottom => (dock, None),
             Position::Right => (None, dock),
@@ -485,6 +480,63 @@ impl Navigation {
                 }
             }))
             .into_any_element()
+    }
+
+    fn mount_scripts_dock(
+        &mut self,
+        ws: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<AnyElement>, Position) {
+        let project = self
+            .workstream(ws, cx)
+            .map(|w| w.item.project_path)
+            .unwrap_or_default();
+        self.scripts.update(cx, |s, cx| {
+            (s.mount(ws, &project, window, cx), s.dock.position)
+        })
+    }
+
+    /// The expanded Lead's dock on the board, which has no changes aside: under the board, or
+    /// at the foot of an aside-wide column on its right.
+    pub fn with_board_scripts_dock(
+        &mut self,
+        ws: &str,
+        page: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let width = self.docked_aside_width();
+        let (dock, position) = self.mount_scripts_dock(ws, window, cx);
+        let t = tokens(cx);
+        let column = div().size_full().flex().overflow_hidden();
+        let page = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(page);
+        match (dock, position) {
+            (None, _) => column.child(page),
+            (Some(dock), Position::Bottom) => column.flex_col().child(page).child(dock),
+            (Some(dock), Position::Right) => column.child(page).child(tracked(
+                "scripts-aside",
+                div()
+                    .flex_none()
+                    .w(zpx(width))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .overflow_hidden()
+                    .border_l_1()
+                    .border_color(t.edge)
+                    .bg(t.panel)
+                    .child(dock),
+            )),
+        }
+        .into_any_element()
     }
 
     /// `ScriptsDockButton`, for `scriptsActiveWs`.

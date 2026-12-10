@@ -10,7 +10,7 @@ use crate::Sandbox;
 /// to every turn, a number to that turn only. Names: `hold` (until `release` exists), `slow`
 /// (+ `deaf`, `linger`: on stdin EOF sleep 120 s, a CLI outliving its server), `stop-hook`,
 /// `bg-result`, `needs-human`, `idle-turn`, `commit`, `fail-turn`, `ask` / `ask-question` (wait
-/// for the reply; `ask` streams a parallel call's second `tool_use` and a subagent's text and
+/// for the reply; `ask-question` asks the one-line JSON array in `questions` if set; `ask` streams a parallel call's second `tool_use` and a subagent's text and
 /// tool result while pending), `crash` / `crash-once` (`exit 1` mid-turn; `-once` deletes itself),
 /// `compacting` (the turn auto-compacts, held until `release`), `crash-after` (`exit 1` after the turn's result), `queue` (take the turn's message in, start a
 /// tool, report the next message as queued and wait for the end of stdin), `queue-crash` (as

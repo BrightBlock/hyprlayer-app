@@ -25,6 +25,7 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use crate::format::basename;
 use crate::navigation::{Navigation, Route};
 
 const DAY_MS: f64 = 86_400_000.0;
@@ -355,14 +356,7 @@ impl ArchivePanel {
                             .as_ref()
                             .and_then(|n| n.read(cx).project(&a.item.project_path, cx))
                             .map(|p| p.mapped_name)
-                            .unwrap_or_else(|| {
-                                a.item
-                                    .project_path
-                                    .rsplit('/')
-                                    .next()
-                                    .unwrap_or_default()
-                                    .to_string()
-                            });
+                            .unwrap_or_else(|| basename(&a.item.project_path).to_string());
                         this.row(a, project, t, cx).into_any_element()
                     })
                     .collect()
