@@ -104,15 +104,7 @@ pub(super) fn failure_text(cause: &PrLookupFailure) -> String {
     }
 }
 
-/// The newest unarchived session of `stage` (`newestImplementSession`).
-pub fn newest<'a>(
-    sessions: impl Iterator<Item = &'a Session>,
-    stage: Stage,
-) -> Option<&'a Session> {
-    sessions
-        .filter(|s| s.stage == stage && s.archived_at.is_none())
-        .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
-}
+pub use crate::format::newest_session as newest;
 
 /// Workstreams with a Ship start in flight.
 #[derive(Default)]

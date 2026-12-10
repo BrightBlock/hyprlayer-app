@@ -53,7 +53,7 @@ fn first_non_empty(values: impl IntoIterator<Item = String>) -> String {
         .unwrap_or_default()
 }
 
-fn first_line(value: &str) -> String {
+pub(super) fn first_line(value: &str) -> String {
     let trimmed = value.trim();
     match trimmed.split_once('\n') {
         Some((head, _)) => format!("{} …", head.trim()),

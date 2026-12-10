@@ -301,6 +301,22 @@ pub fn session_title(s: &hyprlayer_models::Session) -> String {
         .unwrap_or_else(|| stage_label(s.stage).to_string())
 }
 
+/// The newest unarchived session of `stage` (`newestImplementSession`).
+pub fn newest_session<'a>(
+    sessions: impl Iterator<Item = &'a hyprlayer_models::Session>,
+    stage: hyprlayer_core::Stage,
+) -> Option<&'a hyprlayer_models::Session> {
+    sessions
+        .filter(|s| s.stage == stage && s.archived_at.is_none())
+        .fold(
+            None,
+            |newest: Option<&hyprlayer_models::Session>, s| match newest {
+                Some(n) if s.started_at <= n.started_at => Some(n),
+                _ => Some(s),
+            },
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

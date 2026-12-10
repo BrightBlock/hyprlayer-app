@@ -194,13 +194,7 @@ pub fn harness_label(harness: Option<Harness>) -> &'static str {
 
 /// `newestImplementSession`.
 pub fn newest_implement(sessions: &[Session]) -> Option<&Session> {
-    sessions
-        .iter()
-        .filter(|s| s.stage == Stage::Implement && s.archived_at.is_none())
-        .fold(None, |newest: Option<&Session>, s| match newest {
-            Some(n) if s.started_at <= n.started_at => Some(n),
-            _ => Some(s),
-        })
+    crate::format::newest_session(sessions.iter(), Stage::Implement)
 }
 
 pub use crate::features::session::live::implement_working;

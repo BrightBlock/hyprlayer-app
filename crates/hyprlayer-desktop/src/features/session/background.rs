@@ -50,13 +50,7 @@ fn field(input: &str, keys: &[&str]) -> String {
     field_in(parse_input(input).as_ref(), keys)
 }
 
-fn first_line(value: &str) -> String {
-    let trimmed = value.trim();
-    match trimmed.split_once('\n') {
-        Some((head, _)) => format!("{} …", head.trim()),
-        None => trimmed.to_string(),
-    }
-}
+use super::tools::first_line;
 
 fn spawned_task_id(content: &str) -> Option<String> {
     let after = |marker: &str| {
