@@ -311,12 +311,6 @@ impl SnapshotCache {
     }
 }
 
-impl Snapshot {
-    pub fn read(t: &Terminal, colors: &Colors, selection: Option<Span>, focused: bool) -> Self {
-        SnapshotCache::new().read(t, colors, selection, None, None, focused)
-    }
-}
-
 /// Runs laid at their columns, blank cells as spaces, trailing blanks trimmed.
 #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
 pub fn line_text(runs: &[Run]) -> String {
