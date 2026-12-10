@@ -1507,7 +1507,6 @@ impl Render for SessionControls {
             .flex()
             .items_center()
             .gap(zpx(12.))
-            .min_w_0()
             .flex_shrink_1()
             .children(items)
     }
