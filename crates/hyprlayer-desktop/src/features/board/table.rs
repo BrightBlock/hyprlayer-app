@@ -10,6 +10,7 @@ use gpui::{
     Window,
 };
 use hyprlayer_models::{Stage, TaskProgress};
+use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -34,7 +35,8 @@ mod width {
     pub const TASKS: f32 = 104.0;
     pub const CONTEXT: f32 = 56.0;
     /// Shown only while the detail column is closed, with Now taking the rest.
-    pub const HARNESS: f32 = 60.0;
+    /// Wide enough for its heading; the cell shows only the vendor's mark.
+    pub const HARNESS: f32 = 52.0;
     pub const DETAIL: f32 = 280.0;
     pub const DETAIL_KEY: f32 = 84.0;
 }
@@ -206,6 +208,26 @@ fn context_cell(key: &str, context: Option<ContextUse>, p: Palette) -> Div {
     }))
 }
 
+/// The vendor's mark, named in full by its tooltip; the harness's name when it has no mark.
+fn harness_cell(row: &TableRow, t: &Tokens) -> Div {
+    let agent = row.agent.as_ref();
+    match (agent.and_then(|a| a.brand), harness_line(row)) {
+        (Some(brand), Some(line)) => cell(width::HARNESS).child(
+            div()
+                .id(SharedString::from(format!("table-harness:{}", row.key)))
+                .flex_none()
+                .text_color(t.ink_2)
+                .tooltip(tip(line))
+                .child(mark(brand, Size::Sm)),
+        ),
+        _ => mono(text_cell(
+            width::HARNESS,
+            agent.map(|a| a.harness.clone()).unwrap_or_default(),
+        ))
+        .text_color(t.info),
+    }
+}
+
 fn head_row(wide: bool, rows: TableRows, t: &Tokens) -> Div {
     let head = |width: f32, label: &'static str| text_cell(width, label);
     let agent = match rows {
@@ -355,14 +377,7 @@ impl BoardView {
                         .child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), meters, &t))
                         .child(context_cell(&r.key, agent.and_then(|a| a.context), meters))
                         .when(wide, |el| {
-                            el.child(
-                                mono(text_cell(
-                                    width::HARNESS,
-                                    agent.map(|a| a.harness.clone()).unwrap_or_default(),
-                                ))
-                                .text_color(t.info),
-                            )
-                            .child(
+                            el.child(harness_cell(r, &t)).child(
                                 mono(div().flex_1().min_w_0().truncate())
                                     .text_color(t.ink_dim)
                                     .child(r.now().unwrap_or_default().to_string()),
@@ -451,7 +466,18 @@ impl BoardView {
                         &t,
                     ))
                     .children(detail("TIME", time.map(mono_text), &t))
-                    .children(detail("HARNESS", harness_line(row).map(mono_text), &t))
+                    .children(detail(
+                        "HARNESS",
+                        harness_line(row).map(|line| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(zpx(6.0))
+                                .children(agent.and_then(|a| a.brand).map(|b| mark(b, Size::Sm)))
+                                .child(mono_text(line))
+                        }),
+                        &t,
+                    ))
                     .children(detail("WORKSTREAM", Some(workstream), &t))
                     .children(detail(
                         "TASKS",
