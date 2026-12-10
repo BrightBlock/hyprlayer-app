@@ -939,7 +939,7 @@ impl Render for HostsLayer {
 #[cfg(test)]
 mod tests {
     use gpui::{px, size, TestAppContext};
-    use hyprlayer_client::paths::AppPaths;
+    
     use hyprlayer_ui::theme;
 
     use super::*;
@@ -949,12 +949,8 @@ mod tests {
     #[gpui::test]
     fn secret_prompt_input_and_focus_sync_run_in_observer_not_render(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
-        let dir = std::env::temp_dir().join(format!("hl-hosts-layer-test-{}", std::process::id()));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-hosts-layer-test");
+        let paths = _dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =

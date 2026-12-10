@@ -1581,13 +1581,13 @@ pub fn pr_items(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    
     use std::sync::Arc;
 
     use super::*;
     use gpui::{point, px, size, Entity, Render};
     use hyprlayer_client::client::RpcClient;
-    use hyprlayer_client::paths::AppPaths;
+    
     use hyprlayer_ui::theme;
     use hyprlayer_ui::track::Tracker;
     use serde_json::json;
@@ -1678,21 +1678,13 @@ mod tests {
         workstreams_data: Vec<WorkstreamView>,
         cx: &mut gpui::TestAppContext,
     ) -> (
+        crate::test_support::TempDir,
         Entity<Navigation>,
         Entity<ProjectsHost>,
         &mut gpui::VisualTestContext,
     ) {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "hl-projects-test-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let dir = crate::test_support::TempDir::new("hl-projects-test");
+        let paths = dir.app_paths();
         let config =
             crate::config::Config::new("test".into(), paths.clone(), None).expect("config");
         let io = Io::start();
@@ -1796,13 +1788,13 @@ mod tests {
             let host = cx.new(|_| ProjectsHost(nav.clone()));
             (nav, host)
         });
-        (nav, host, vcx)
+        (dir, nav, host, vcx)
     }
 
     #[gpui::test]
     fn a_project_header_keeps_its_height_when_the_rows_overflow(cx: &mut gpui::TestAppContext) {
         let project_path = "/tmp/producer";
-        let (_nav, host, cx) = setup_sidebar(
+        let (_dir, _nav, host, cx) = setup_sidebar(
             vec![sample_project(project_path, "producer")],
             sample_workstreams(project_path, 30),
             cx,
@@ -1824,7 +1816,7 @@ mod tests {
     #[gpui::test]
     fn projects_list_virtualizes_500_sidebar_rows(cx: &mut gpui::TestAppContext) {
         let project_path = "/tmp/producer";
-        let (nav, host, cx) = setup_sidebar(
+        let (_dir, nav, host, cx) = setup_sidebar(
             vec![sample_project(project_path, "producer")],
             sample_workstreams(project_path, 500),
             cx,
@@ -1873,17 +1865,8 @@ mod tests {
     fn clicking_workstream_and_pty_agent_tabs_does_not_reenter_navigation(
         cx: &mut gpui::TestAppContext,
     ) {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "hl-projects-click-test-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-projects-click-test");
+        let paths = _dir.app_paths();
         let config =
             crate::config::Config::new("test".into(), paths.clone(), None).expect("config");
         let io = Io::start();
@@ -2096,7 +2079,7 @@ mod tests {
     fn sidebar_rows_fill_list_width(cx: &mut gpui::TestAppContext) {
         let project_path = "/tmp/producer";
         let other_path = "/tmp/other";
-        let (nav, host, cx) = setup_sidebar(
+        let (_dir, nav, host, cx) = setup_sidebar(
             vec![
                 sample_project(project_path, "producer"),
                 sample_project(other_path, "other"),
@@ -2175,7 +2158,7 @@ mod tests {
         let mut p2 = sample_project("/tmp/beta", "beta");
         p2.origin_url = Some("https://github.com/acme/beta.git".into());
 
-        let (nav, host, cx) = setup_sidebar(vec![p1.clone(), p2.clone()], Vec::new(), cx);
+        let (_dir, nav, host, cx) = setup_sidebar(vec![p1.clone(), p2.clone()], Vec::new(), cx);
         let sidebar = nav.read_with(cx, |n, _| n.sidebar.clone());
 
         // Single owner "acme" created once in Sidebar::new before any render.

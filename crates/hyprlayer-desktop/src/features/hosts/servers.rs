@@ -851,18 +851,14 @@ mod tests {
     use crate::config::Config;
     use crate::connection::Connection;
     use crate::io::Io;
-    use hyprlayer_client::paths::AppPaths;
+    
     use hyprlayer_ui::theme;
 
     #[gpui::test]
     fn edit_fields_and_focus_run_in_click_handler_not_render(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
-        let dir = std::env::temp_dir().join(format!("hl-servers-page-test-{}", std::process::id()));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-servers-page-test");
+        let paths = _dir.app_paths();
         let config = Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look = appearance::look(ThemeMode::Dark, theme::Mode::Dark, None);

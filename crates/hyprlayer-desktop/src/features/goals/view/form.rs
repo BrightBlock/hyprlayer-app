@@ -418,7 +418,7 @@ mod tests {
 
     use gpui::{px, size, TestAppContext};
     use hyprlayer_client::client::RpcClient;
-    use hyprlayer_client::paths::AppPaths;
+    
     use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
     use hyprlayer_core::settings::AppSettings;
     use hyprlayer_models::{GoalLimits, GoalSource, GoalSpec};
@@ -435,12 +435,8 @@ mod tests {
 
     #[gpui::test]
     fn goal_editors_are_created_on_settle_not_render(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("hl-goal-editors-test-{}", std::process::id()));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-goal-editors-test");
+        let paths = _dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =
@@ -585,12 +581,8 @@ mod tests {
 
     #[gpui::test]
     fn editing_phase_dir_and_command_dir_rebuilds_linked_editors(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("hl-goal-dir-edit-{}", std::process::id()));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-goal-dir-edit");
+        let paths = _dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =

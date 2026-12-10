@@ -1118,7 +1118,7 @@ fn back(nav: gpui::WeakEntity<crate::navigation::Navigation>, t: &Tokens) -> imp
 mod tests {
     use super::*;
     use gpui::{point, px, size, AppContext as _, Entity, TestAppContext};
-    use hyprlayer_client::paths::AppPaths;
+    
     use hyprlayer_core::review::diff::ReviewFileList;
     use hyprlayer_models::review::ReviewStatus;
     use hyprlayer_ui::theme;
@@ -1154,18 +1154,8 @@ mod tests {
 
     #[gpui::test]
     fn review_tree_virtualizes_500_files(cx: &mut TestAppContext) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "hl-review-test-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-review-test");
+        let paths = _dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =

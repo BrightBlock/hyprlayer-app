@@ -597,7 +597,7 @@ impl PlanView {
 #[cfg(test)]
 mod tests {
     use gpui::{px, size, TestAppContext};
-    use hyprlayer_client::paths::AppPaths;
+    
     use hyprlayer_core::docs::frontmatter::Frontmatter;
     use hyprlayer_core::index::{Area, DocMeta};
     use hyprlayer_core::runtime::library::Document;
@@ -634,12 +634,8 @@ mod tests {
 
     #[gpui::test]
     fn until_derive_and_inputs_run_on_transitions_not_render(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("hl-plan-until-test-{}", std::process::id()));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-plan-until-test");
+        let paths = _dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =

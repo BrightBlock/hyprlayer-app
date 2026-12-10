@@ -962,7 +962,7 @@ fn signed_out(t: Tokens) -> AnyElement {
 mod tests {
     use super::*;
     use gpui::{point, px, size, TestAppContext};
-    use hyprlayer_client::paths::AppPaths;
+    
     use hyprlayer_ui::theme;
     use hyprlayer_ui::track::Tracker;
 
@@ -1003,19 +1003,13 @@ mod tests {
     fn setup_discover(
         repos: Vec<GithubRepo>,
         cx: &mut TestAppContext,
-    ) -> (Entity<Discover>, &mut gpui::VisualTestContext) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "hl-discover-test-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+    ) -> (
+        crate::test_support::TempDir,
+        Entity<Discover>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let dir = crate::test_support::TempDir::new("hl-discover-test");
+        let paths = dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =
@@ -1049,12 +1043,12 @@ mod tests {
             });
             cx.new(|cx| Discover::new(WeakEntity::new_invalid(), recents, bootstrap, window, cx))
         });
-        (view, vcx)
+        (dir, view, vcx)
     }
 
     #[gpui::test]
     fn hovering_does_not_recompute_listing(cx: &mut TestAppContext) {
-        let (view, cx) = setup_discover(many_repos(500), cx);
+        let (_dir, view, cx) = setup_discover(many_repos(500), cx);
         let draw = |cx: &mut gpui::VisualTestContext, view: &Entity<Discover>| {
             cx.update(|_, cx| Tracker::clear(cx));
             cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, _| {
@@ -1115,7 +1109,7 @@ mod tests {
 
     #[gpui::test]
     fn virtualizes_five_hundred_repos_to_visible_rows_only(cx: &mut TestAppContext) {
-        let (view, cx) = setup_discover(many_repos(500), cx);
+        let (_dir, view, cx) = setup_discover(many_repos(500), cx);
         cx.update(|_, cx| Tracker::clear(cx));
         view.update(cx, |v, _| v.built_repo_rows.set(0));
         cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, _| {

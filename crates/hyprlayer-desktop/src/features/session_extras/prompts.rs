@@ -167,7 +167,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{AppContext as _, TestAppContext};
-    use hyprlayer_client::paths::AppPaths;
+    
     use hyprlayer_ui::theme;
 
     use super::*;
@@ -197,12 +197,8 @@ mod tests {
 
     #[gpui::test]
     fn chips_render_does_not_update_extras_global(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("hl-prompts-test-{}", std::process::id()));
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
+        let _dir = crate::test_support::TempDir::new("hl-prompts-test");
+        let paths = _dir.app_paths();
         let config = crate::config::Config::new("test".into(), paths, None).expect("config");
         let io = Io::start();
         let look =

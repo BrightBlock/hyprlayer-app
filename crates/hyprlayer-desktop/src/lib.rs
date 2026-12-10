@@ -37,5 +37,7 @@ pub mod state;
 pub mod status_controls;
 pub mod tabs;
 pub mod terminal_theme;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod update;
 pub mod workshop_state;

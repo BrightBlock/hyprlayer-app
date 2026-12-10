@@ -1,9 +1,7 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Entity, Modifiers, MouseButton, VisualTestContext};
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::paths::AppPaths;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
@@ -38,6 +36,7 @@ use crate::tabs::tree::{AttachedDoc, TabSpec, SESSION};
 use crate::update::Updates;
 
 struct ShellHarness {
+    _dir: crate::test_support::TempDir,
     nav: Entity<Navigation>,
     connection: Entity<Connection>,
     io: Io,
@@ -178,17 +177,8 @@ fn setup_shell_inner(
     leads_data: Vec<LeadView>,
     cx: &mut gpui::TestAppContext,
 ) -> (ShellHarness, &mut VisualTestContext) {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "hl-nav-shell-test-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let paths = AppPaths {
-        config: dir.join("config"),
-        data: dir.join("data"),
-        log: dir.join("logs"),
-    };
+    let dir = crate::test_support::TempDir::new("hl-nav-shell-test");
+    let paths = dir.app_paths();
     let config = Config::new("test".into(), paths.clone(), None).expect("config");
     let io = Io::start();
     cx.update(crate::shell::init);
@@ -329,6 +319,7 @@ fn setup_shell_inner(
         let leads = nav.read(cx).leads.clone();
         leads.update(cx, |q, cx| q.seed(leads_data, cx));
         harness_slot = Some(ShellHarness {
+            _dir: dir,
             nav: nav.clone(),
             connection,
             io,
