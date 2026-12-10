@@ -14,7 +14,7 @@ use hyprlayer_ui::badge::{badge, Tone};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{
@@ -672,8 +672,8 @@ impl AgentLibrary {
             .iter()
             .map(|(token, _)| {
                 let token = *token;
-                tracked(
-                    format!("agent-var:{token}"),
+                tracked_with(
+                    || format!("agent-var:{token}"),
                     chip(token, t.panel_2, t.ink_dim, cx)
                         .id(SharedString::from(format!("agent-var:{token}")))
                         .relative()

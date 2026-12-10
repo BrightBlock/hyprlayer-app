@@ -15,7 +15,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -109,8 +109,8 @@ fn group_label(
     trailing: Option<AnyElement>,
     t: Tokens,
 ) -> AnyElement {
-    tracked(
-        format!("library-group:{id}"),
+    tracked_with(
+        || format!("library-group:{id}"),
         div()
             .relative()
             .flex_none()

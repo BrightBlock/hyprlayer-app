@@ -16,7 +16,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::{script, ProjectSettings};
@@ -465,8 +465,8 @@ impl ProjectSettings {
                 .flex()
                 .items_center()
                 .gap(zpx(8.0))
-                .child(tracked(
-                    format!("psettings-pattern:{n}"),
+                .child(tracked_with(
+                    || format!("psettings-pattern:{n}"),
                     div()
                         .flex_1()
                         .min_w_0()

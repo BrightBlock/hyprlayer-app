@@ -21,7 +21,7 @@ use hyprlayer_ui::popover::context_menu_trigger;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis};
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{anchor, menu_item, menu_row, sized_menu, tracked};
+use hyprlayer_ui::track::{anchor, menu_item, menu_row, sized_menu, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
 
 use crate::features::session::composer;
@@ -213,8 +213,8 @@ fn mode_tile(stage: Stage, t: &Tokens) -> Div {
 /// `EngineGlyph`: the engine's character in its `accentToken`'s colour; its id names the engine.
 fn engine_glyph(engine: &Engine, tab: u32, t: &Tokens) -> AnyElement {
     let color = accent(&engine.accent_token, t);
-    tracked(
-        format!("tab-engine:{tab}:{}", engine.id),
+    tracked_with(
+        || format!("tab-engine:{tab}:{}", engine.id),
         div()
             .relative()
             .flex_none()
@@ -335,8 +335,8 @@ impl Navigation {
                     })
                     .or_else(|| self.tab_stage(workstream, tab, cx))
                     .unwrap_or(Stage::General);
-                tracked(
-                    format!("tab-mode:{}:{}", tab.id, stage.as_str()),
+                tracked_with(
+                    || format!("tab-mode:{}:{}", tab.id, stage.as_str()),
                     mode_tile(stage, &t).relative(),
                 )
                 .into_any_element()
@@ -484,8 +484,8 @@ impl Navigation {
                                 )
                                 .child(div().min_w_0().flex_1().truncate().child(row.label.clone()))
                                 .children(marked.then(|| {
-                                    tracked(
-                                        format!("menu:new-agent:{}:default", row.id),
+                                    tracked_with(
+                                        || format!("menu:new-agent:{}:default", row.id),
                                         div()
                                             .relative()
                                             .typed(Type::Meta)
@@ -948,8 +948,8 @@ impl Navigation {
         let multiplexed = self.app_settings(cx).is_some_and(|s| s.multiplexer.enabled);
         let new_tab = match multiplexed {
             true => self.new_agent_menu(workstream, pane, cx),
-            false => tracked(
-                format!("tab-new:{pane}"),
+            false => tracked_with(
+                || format!("tab-new:{pane}"),
                 strip_button(format!("tab-new:{pane}"), t)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let engine = this.new_tab_engine(cx);
@@ -960,8 +960,8 @@ impl Navigation {
             .into_any_element(),
         };
         let web_ws = workstream.to_string();
-        let preview = tracked(
-            format!("tab-preview:{pane}"),
+        let preview = tracked_with(
+            || format!("tab-preview:{pane}"),
             strip_button(format!("tab-preview:{pane}"), t)
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.open_web_preview(&web_ws, pane, cx)),
@@ -1095,8 +1095,8 @@ impl Navigation {
         )
         .absolute()
         .inset_0();
-        tracked(
-            format!("pane:{pane}"),
+        tracked_with(
+            || format!("pane:{pane}"),
             div()
                 .relative()
                 .size_full()

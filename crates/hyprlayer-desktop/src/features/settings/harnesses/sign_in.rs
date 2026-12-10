@@ -18,7 +18,7 @@ use hyprlayer_core::opencode::config::{
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::tracked_with;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -349,8 +349,7 @@ impl Render for SignIn {
                             div()
                                 .flex()
                                 .gap(zpx(8.0))
-                                .child(tracked(
-                                    format!("{ID}:code"),
+                                .child(tracked_with(|| format!("{ID}:code"),
                                     div().relative().flex_1().child(ui::input(&self.code, window, cx)),
                                 ))
                                 .child(primary(

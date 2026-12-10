@@ -21,7 +21,7 @@ use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -257,8 +257,8 @@ impl ArchivePanel {
                         ),
                 )
                 .when(pending, |el| {
-                    el.child(tracked(
-                        format!("archive-keep:{keep_id}"),
+                    el.child(tracked_with(
+                        || format!("archive-keep:{}", a.item.id),
                         button(
                             SharedString::from(format!("archive-keep:{keep_id}")),
                             "Keep",
@@ -272,8 +272,8 @@ impl ArchivePanel {
                         }),
                     ))
                 })
-                .child(tracked(
-                    format!("archive-restore:{restore_id}"),
+                .child(tracked_with(
+                    || format!("archive-restore:{}", a.item.id),
                     button(
                         SharedString::from(format!("archive-restore:{restore_id}")),
                         "Restore",
@@ -291,8 +291,8 @@ impl ArchivePanel {
                         })
                     }),
                 ))
-                .child(tracked(
-                    format!("archive-delete:{delete_id}"),
+                .child(tracked_with(
+                    || format!("archive-delete:{}", a.item.id),
                     button(
                         SharedString::from(format!("archive-delete:{delete_id}")),
                         "Delete",

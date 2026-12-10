@@ -852,7 +852,7 @@ impl LifecycleSteps {
             .flex_col()
             .gap(zpx(4.0))
             .child(
-                track::tracked(format!("lifecycle-label:{key}"), div().relative())
+                track::tracked_with(|| format!("lifecycle-label:{key}"), div().relative())
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
                     .child(label),

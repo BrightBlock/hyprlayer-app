@@ -12,7 +12,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 
 use super::{Navigation, Route};
 use crate::state::SidebarWidth;
@@ -298,7 +298,7 @@ impl Navigation {
             (Drawer::Library, _) if self.library.page.is_some() => vec![scrim],
             (_, Some(panel)) => vec![
                 scrim,
-                tracked(format!("drawer:{}", open.name()), panel).into_any_element(),
+                tracked_with(|| format!("drawer:{}", open.name()), panel).into_any_element(),
             ],
             _ => {
                 self.set_drawer(None);

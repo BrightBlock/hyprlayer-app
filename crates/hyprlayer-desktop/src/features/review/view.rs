@@ -25,7 +25,7 @@ use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{segmented, segmented_with, Pick};
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{self, basename, dirname, Chip, GroupBy, GroupKind};
@@ -485,8 +485,8 @@ impl ReviewTab {
                     .truncate()
                     .child(title.clone())
                     .into_any_element(),
-                TreeRow::TaskHeader { key, title, detail } => tracked(
-                    format!("review-group:{key}"),
+                TreeRow::TaskHeader { key, title, detail } => tracked_with(
+                    || format!("review-group:{key}"),
                     div()
                         .relative()
                         .px(zpx(8.))
@@ -509,8 +509,8 @@ impl ReviewTab {
                         })),
                 )
                 .into_any_element(),
-                TreeRow::EmptyTask(key) => tracked(
-                    format!("review-group-empty:{key}"),
+                TreeRow::EmptyTask(key) => tracked_with(
+                    || format!("review-group-empty:{key}"),
                     div()
                         .relative()
                         .pl(zpx(32.))
@@ -909,8 +909,8 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
     let id = format!("{prefix}:{}", file.path);
     let (pick, toggle) = (file.path.clone(), file.path.clone());
     let edge = t.edge;
-    let ring = tracked(
-        format!("review-viewed:{}", file.path),
+    let ring = tracked_with(
+        || format!("review-viewed:{}", file.path),
         div()
             .id(SharedString::from(format!("{prefix}-ring:{}", file.path)))
             .relative()

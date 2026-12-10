@@ -17,7 +17,7 @@ use crate::icon::{icon, Key, Size};
 use crate::scale::{zpx, BASE_REM};
 use crate::segmented::Pick;
 use crate::theme::tokens;
-use crate::track::{tracked, Tracker};
+use crate::track::{tracked, tracked_with, Tracker};
 use crate::type_scale::{Type, Typed as _};
 
 #[derive(Clone, Debug)]
@@ -238,8 +238,8 @@ pub fn select_as(
         let margin = len(8.0);
         let (track, thumb, inset) = (len(8.0), len(4.0), len(2.0));
         let bar = tall.then(|| {
-            tracked(
-                format!("{id}:scrollbar"),
+            tracked_with(
+                || format!("{id}:scrollbar"),
                 div()
                     .absolute()
                     .top_0()
@@ -260,8 +260,8 @@ pub fn select_as(
                     ),
             )
         });
-        let frame = tracked(
-            format!("{id}:list"),
+        let frame = tracked_with(
+            || format!("{id}:list"),
             div()
                 .relative()
                 .when_some(min_w, |el, w| el.min_w(w))

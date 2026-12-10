@@ -9,7 +9,7 @@ use gpui::{
 use crate::icon::{icon, spinner, Key, Size};
 use crate::scale::zpx;
 use crate::theme::tokens;
-use crate::track::tracked;
+use crate::track::{tracked, tracked_with};
 use crate::type_scale::{Type, Typed as _};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +135,6 @@ fn frame(btn_id: &str, look: Look, cx: &App) -> Stateful<Div> {
 
 /// `Spinner size="xs"`, tracked as `<button id>:spinner`.
 fn tracked_spinner(btn_id: &str, cx: &App) -> AnyElement {
-    let id = format!("{btn_id}:spinner");
     let t = tokens(cx);
     let glyph = if cx.reduce_motion() {
         icon(Key::Loading, Size::Xs)
@@ -144,7 +143,11 @@ fn tracked_spinner(btn_id: &str, cx: &App) -> AnyElement {
     } else {
         spinner(Size::Xs, t.ink_dim).into_any_element()
     };
-    tracked(id, div().relative().flex().child(glyph)).into_any_element()
+    tracked_with(
+        || format!("{btn_id}:spinner"),
+        div().relative().flex().child(glyph),
+    )
+    .into_any_element()
 }
 
 /// `on` runs the button's act; a disabled or busy one draws at half strength and does nothing.

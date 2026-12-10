@@ -12,7 +12,7 @@ use hyprlayer_client::session::transcript::{ItemKind, ToolResult, TranscriptItem
 use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -369,8 +369,8 @@ pub fn tasks_panel(session: &Entity<SessionModel>, cx: &App) -> Option<AnyElemen
                 Status::InProgress => el.text_color(t.ink).font_weight(FontWeight::MEDIUM),
                 Status::Pending | Status::Other(_) => el.text_color(t.ink_dim),
             });
-        tracked(
-            format!("tasks:row:{i}"),
+        tracked_with(
+            || format!("tasks:row:{i}"),
             div()
                 .relative()
                 .flex()

@@ -20,7 +20,7 @@ use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::popover::{end_aligned, panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -388,8 +388,8 @@ impl OpenIn {
         let t = tokens(cx);
         let id: SharedString = format!("open-in:item:{}", item.key()).into();
         let number = (index < 9).then(|| {
-            tracked(
-                format!("{id}:number"),
+            tracked_with(
+                || format!("{id}:number"),
                 div()
                     .relative()
                     .flex_none()
@@ -418,8 +418,8 @@ impl OpenIn {
                         .flex()
                         .items_center()
                         .gap(zpx(10.0))
-                        .child(tracked(
-                            format!("{id}:icon"),
+                        .child(tracked_with(
+                            || format!("{id}:icon"),
                             div()
                                 .relative()
                                 .flex()

@@ -27,7 +27,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -429,7 +429,8 @@ fn row_element(
     match row {
         Row::Heading(label, brand) => heading(label, *brand, t).into_any_element(),
         Row::Separator(above) => {
-            tracked(format!("status:model:separator:{above}"), separator(t)).into_any_element()
+            tracked_with(|| format!("status:model:separator:{above}"), separator(t))
+                .into_any_element()
         }
         Row::Item {
             id,
@@ -503,8 +504,8 @@ impl Panel {
         let (controls, tab, menu) = (self.controls.clone(), self.tab.clone(), self.menu);
         // The classic scrollbar's 8px gutter, while the rows overflow.
         let gutter = self.scroll.max_offset().y > Pixels::ZERO;
-        tracked(
-            format!("{}:menu", self.id),
+        tracked_with(
+            || format!("{}:menu", self.id),
             popover::panel(cx)
                 .id(SharedString::from(format!("{}:menu", self.id)))
                 .relative()

@@ -18,7 +18,7 @@ use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Escape, Textarea};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
 use super::model::{Compose, Item, Thread};
@@ -175,8 +175,8 @@ fn folded_bar(
     let t = tokens(cx);
     let edge = t.edge;
     let target = id.to_string();
-    tracked(
-        format!("review-show:{id}"),
+    tracked_with(
+        || format!("review-show:{id}"),
         card(&t)
             .id(SharedString::from(format!("review-show:{id}")))
             .relative()
@@ -204,8 +204,8 @@ fn collapse(id: &str, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let target = id.to_string();
     let edge = t.edge;
-    tracked(
-        format!("review-hide:{id}"),
+    tracked_with(
+        || format!("review-hide:{id}"),
         div()
             .id(SharedString::from(format!("review-hide:{id}")))
             .relative()
@@ -305,15 +305,15 @@ fn thread_card(
             .flex()
             .items_center()
             .gap(zpx(8.))
-            .child(tracked(
-                format!("review-reply:{}", root.id),
+            .child(tracked_with(
+                || format!("review-reply:{}", root.id),
                 small(format!("review-reply:{}", root.id), "Reply", cx)
                     .on_click(act(weak, move |tab, window, cx| {
                         tab.compose_reply(&r1, window, cx)
                     })),
             ))
-            .child(tracked(
-                format!("review-resolve:{}", root.id),
+            .child(tracked_with(
+                || format!("review-resolve:{}", root.id),
                 Button::new(SharedString::from(format!("review-resolve:{}", root.id)))
                     .relative()
                     .small()
@@ -343,7 +343,7 @@ fn thread_card(
         .child(div().flex().flex_col().gap(zpx(10.)).children(bodies))
         .child(footer);
     let el = if embedded { body } else { card(&t).child(body) };
-    tracked(format!("review-thread:{}", root.id), el.relative()).into_any_element()
+    tracked_with(|| format!("review-thread:{}", root.id), el.relative()).into_any_element()
 }
 
 fn comment_body(
@@ -367,15 +367,15 @@ fn comment_body(
         div()
             .flex()
             .gap(zpx(4.))
-            .child(tracked(
-                format!("review-edit:{}", c.id),
+            .child(tracked_with(
+                || format!("review-edit:{}", c.id),
                 small(format!("review-edit:{}", c.id), "Edit", cx)
                     .on_click(act(weak, move |tab, window, cx| {
                         tab.compose_edit(&e, window, cx)
                     })),
             ))
-            .child(tracked(
-                format!("review-delete:{}", c.id),
+            .child(tracked_with(
+                || format!("review-delete:{}", c.id),
                 small(format!("review-delete:{}", c.id), "Delete", cx)
                     .when(deleting, |b| b.opacity(0.5))
                     .on_click({
@@ -519,16 +519,16 @@ fn note_conversation(
         )
         .child(div().flex_1())
         .when(can_reply, |d| {
-            d.child(tracked(
-                format!("review-note-reply:{}", note.id),
+            d.child(tracked_with(
+                || format!("review-note-reply:{}", note.id),
                 small(format!("review-note-reply:{}", note.id), "Reply", cx)
                     .on_click(act(weak, move |tab, window, cx| {
                         tab.compose_note_reply(&n1, window, cx)
                     })),
             ))
         })
-        .child(tracked(
-            format!("review-note-resolve:{}", note.id),
+        .child(tracked_with(
+            || format!("review-note-resolve:{}", note.id),
             Button::new(SharedString::from(format!(
                 "review-note-resolve:{}",
                 note.id
@@ -578,8 +578,8 @@ fn note_conversation(
             cx,
         )
     });
-    tracked(
-        format!("review-note:{}", note.id),
+    tracked_with(
+        || format!("review-note:{}", note.id),
         card(&t)
             .relative()
             .flex()
@@ -617,8 +617,8 @@ fn composer(
     let cancel_id = format!("review-compose-cancel:{key}");
     let send_id = format!("review-compose-send:{key}");
     let esc_tab = weak.clone();
-    tracked(
-        format!("review-compose:{key}"),
+    tracked_with(
+        || format!("review-compose:{key}"),
         div()
             .id(SharedString::from(format!("review-compose:{key}")))
             .relative()

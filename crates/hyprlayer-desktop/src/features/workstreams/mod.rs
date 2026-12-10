@@ -22,7 +22,7 @@ use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{confirm_footer as footer, sized, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
@@ -426,8 +426,8 @@ fn hinted_item(id: &'static str, label: &'static str, hint: &'static str) -> Pop
                 .text_color(t.ink)
                 .hover(move |s| s.bg(t.panel_2))
                 .child(label)
-                .child(tracked(
-                    format!("{id}:hint"),
+                .child(tracked_with(
+                    || format!("{id}:hint"),
                     div()
                         .relative()
                         .mt(zpx(2.0))

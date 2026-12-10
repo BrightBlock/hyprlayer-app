@@ -7,7 +7,7 @@ use gpui::{div, App, Entity, IntoElement, ParentElement as _, Styled as _};
 use hyprlayer_client::update::{Action, InstallSource, ReleaseChannel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -213,8 +213,8 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
                     .child(command(&format!("{ID}:command"), line, cx)),
             ),
         };
-        tracked(
-            format!("{ID}:offer"),
+        tracked_with(
+            || format!("{ID}:offer"),
             div()
                 .flex()
                 .flex_col()
@@ -279,7 +279,9 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
                 .py_0(),
             )
             .children(channel_row)
-            .children(ahead(u).map(|text| tracked(format!("{ID}:ahead"), ui::copy(text, cx))))
+            .children(
+                ahead(u).map(|text| tracked_with(|| format!("{ID}:ahead"), ui::copy(text, cx))),
+            )
             .children(check_failed.map(|e| {
                 retry(
                     &format!("{ID}:check-error"),

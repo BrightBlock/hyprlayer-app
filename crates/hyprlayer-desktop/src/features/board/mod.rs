@@ -21,7 +21,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{menu_item, sized_menu, tracked, Anchors};
+use hyprlayer_ui::track::{menu_item, sized_menu, tracked, tracked_with, Anchors};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -883,7 +883,7 @@ impl BoardView {
                 .flex_col()
                 .child(header)
                 .child(list);
-            row = row.child(tracked(format!("column:{}", column.key()), col));
+            row = row.child(tracked_with(|| format!("column:{}", column.key()), col));
         }
         row.into_any_element()
     }

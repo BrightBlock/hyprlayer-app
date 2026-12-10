@@ -9,7 +9,7 @@ use hyprlayer_ui::button::{web_button, web_button_state, Look, Scale};
 use hyprlayer_ui::icon::{icon, spinner, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
@@ -243,8 +243,8 @@ impl Transcript {
                     .gap(zpx(4.))
                     .text_color(t.ink_dim)
                     .child(div().min_w_0().truncate().child(left.name.clone()))
-                    .child(tracked(
-                        format!("{id}#outcome"),
+                    .child(tracked_with(
+                        || format!("{id}#outcome"),
                         div()
                             .relative()
                             .flex_shrink_0()
@@ -548,8 +548,8 @@ impl Transcript {
             .read(cx)
             .entry()
             .map_or("The agent", |e| harness_label(e.harness));
-        tracked(
-            format!("auth:{id}"),
+        tracked_with(
+            || format!("auth:{id}"),
             q_card(cx)
                 .relative()
                 .child(card_title(
