@@ -11,7 +11,7 @@ pub(crate) mod model;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -130,11 +130,7 @@ pub struct Dashboard {
     model_syncs: usize,
 }
 
-fn now_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_millis() as f64)
-}
+use crate::format::now_ms;
 
 pub fn new(
     connection: &Entity<Connection>,

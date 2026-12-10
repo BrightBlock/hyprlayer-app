@@ -3,7 +3,6 @@
 //! update in flight keeps its state here.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -120,11 +119,7 @@ pub struct BundleFooter {
     details_open: bool,
 }
 
-fn now_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_millis() as f64)
-}
+use crate::format::now_ms;
 
 impl BundleFooter {
     pub fn new(

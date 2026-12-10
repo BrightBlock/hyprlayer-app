@@ -3,7 +3,7 @@
 //! (`useWorkstreamGitActions`) the steps after it read.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Subscription, WeakEntity};
 use hyprlayer_client::client::RpcClient;
@@ -185,11 +185,7 @@ fn summary_key(session: &str, item: &str) -> String {
     format!("{session}/{item}")
 }
 
-pub fn now_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
-}
+pub use crate::format::now_ms;
 
 /// `harnessLabel`.
 pub fn harness_label(harness: Option<Harness>) -> &'static str {
