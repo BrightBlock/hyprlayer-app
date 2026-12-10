@@ -24,6 +24,8 @@ use crate::process::binaries::BinaryKind;
 use crate::process::Exec;
 use crate::settings::ClaudeSettings;
 
+use crate::env::RuntimeEnvironment;
+
 use super::ports::ProviderHttpRequest;
 use super::HyprlayerRuntime;
 
@@ -79,6 +81,20 @@ fn parse_validation_summary(raw: &str) -> Option<ValidationSummary> {
     serde_json::from_str(raw.get(start..=end)?).ok()
 }
 const OLLAMA_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The user's own `OPENCODE_FLAGS`: the attaching client's overlay wins over the process env.
+fn opencode_flags(environment: &RuntimeEnvironment) -> Option<String> {
+    environment
+        .overlay_env()
+        .into_iter()
+        .find(|(key, _)| key == "OPENCODE_FLAGS")
+        .map(|(_, value)| value)
+        .or_else(|| {
+            environment
+                .var("OPENCODE_FLAGS")
+                .map(|v| v.to_string_lossy().into_owned())
+        })
+}
 
 fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
     if runtime.coordinator.is_stopped() {
@@ -795,6 +811,7 @@ impl ProviderService<'_> {
                     .app_data_dir
                     .join(crate::opencode::runtime::OPENCODE_PID_FILE),
                 overlay: self.runtime.environment.overlay_env(),
+                flags: opencode_flags(&self.runtime.environment),
             })
             .await
             .map_err(|detail| CoreError::Opencode { detail })
