@@ -3,12 +3,10 @@
 
 use std::sync::{Arc, Once};
 
-use gpui::{App, Hsla};
-use gpui_base::TextView;
+use gpui::Hsla;
 use gpui_component::highlighter::{HighlightTheme, LanguageRegistry};
 use serde_json::{json, Value};
 
-use crate::markdown::{self, Store};
 use crate::theme::{Mode, Tokens};
 
 /// Fence names models write that the registry knows by another name.
@@ -76,10 +74,4 @@ pub fn fenced(lang: &str, code: &str) -> String {
         .replace('`', "");
     let newline = if code.ends_with('\n') { "" } else { "\n" };
     format!("{fence}{lang}\n{code}{newline}{fence}\n")
-}
-
-/// Tool input or output as a highlighted, selectable code block, kept in `store` under `id`.
-pub fn block(store: &mut Store, id: &str, lang: &str, code: &str, cx: &mut App) -> TextView {
-    let state = store.sync(id, &fenced(lang, code), cx);
-    markdown::view(&state, cx)
 }

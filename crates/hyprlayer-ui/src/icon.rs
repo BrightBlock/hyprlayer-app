@@ -74,9 +74,9 @@ pub enum Key {
     Copy,
     Delete,
     Device,
-    /// Icon.tsx's `docText`.
+    /// Icon.tsx's `doc` (plain file outline; use `DocText` for `docText`).
     Doc,
-    /// Icon.tsx's `doc`.
+    /// Alias of `Doc` (plain file outline).
     File,
     Edit,
     Folder,
