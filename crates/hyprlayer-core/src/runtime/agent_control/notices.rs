@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use hyprlayer_models::session::QuestionAnswers;
 use hyprlayer_models::{
     AgentCaller, AgentSignal, GoalStatus, PendingPrompt, PtyAgentState, RuntimeEvent, SessionState,
 };
@@ -14,7 +15,11 @@ use tokio::time::Instant;
 use super::prompts::shown_prompt;
 use super::pty_agents::{asking, PtySnapshot};
 use super::spawn::session_label;
+use super::wake::author;
+use super::AgentControlService;
+use crate::agent::{AskReply, AskTaken};
 use crate::claude::SessionEvent;
+use crate::error::{CoreError, Result};
 use crate::runtime::sessions::wake::open_background_tasks;
 use crate::runtime::shutdown::TrackedTask;
 use crate::runtime::HyprlayerRuntime;
@@ -27,9 +32,45 @@ const REPLY_CHARS: usize = 8_000;
 /// `(child, waiter)` → live waits, and when the last one ended.
 type Waits = HashMap<(String, String), (usize, Option<Instant>)>;
 
+/// A child's ask whose notice its spawner was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum RelayedAsk {
+    Pty {
+        terminal_id: String,
+        ask: u64,
+    },
+    Session {
+        session_id: String,
+        request_id: String,
+    },
+}
+
+impl RelayedAsk {
+    pub(crate) fn child(&self) -> &str {
+        match self {
+            RelayedAsk::Pty { terminal_id, .. } => terminal_id,
+            RelayedAsk::Session { session_id, .. } => session_id,
+        }
+    }
+}
+
+/// Who was told of a relayed ask.
+#[derive(Debug, Clone)]
+pub(crate) struct Relay {
+    spawner: AgentCaller,
+    project: String,
+}
+
 #[derive(Default)]
 pub(crate) struct ChildNotices {
     awaited: Mutex<Waits>,
+    relayed: Mutex<HashMap<RelayedAsk, Relay>>,
+    /// Relayed asks answered in the child's own tab whose notice the spawner has yet to read.
+    settled: Mutex<HashSet<RelayedAsk>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Held while a wait runs; a turn end it returns isn't noticed again.
@@ -59,7 +100,58 @@ impl Drop for Awaiting {
 
 impl ChildNotices {
     fn lock(&self) -> MutexGuard<'_, Waits> {
-        self.awaited.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.awaited)
+    }
+
+    pub(crate) fn relay(&self, ask: RelayedAsk, spawner: AgentCaller, project: String) {
+        locked(&self.relayed).insert(ask, Relay { spawner, project });
+    }
+
+    /// The spawner is answering it itself, so no notice is owed.
+    pub(crate) fn take_relay(&self, ask: &RelayedAsk) -> Option<Relay> {
+        locked(&self.relayed).remove(ask)
+    }
+
+    fn put_back(&self, ask: RelayedAsk, relay: Relay) {
+        locked(&self.relayed).insert(ask, relay);
+    }
+
+    fn relays_of(&self, child: &str) -> Vec<RelayedAsk> {
+        locked(&self.relayed)
+            .keys()
+            .filter(|ask| ask.child() == child)
+            .cloned()
+            .collect()
+    }
+
+    fn relayed_children(&self) -> HashSet<String> {
+        locked(&self.relayed)
+            .keys()
+            .map(|ask| ask.child().to_string())
+            .collect()
+    }
+
+    /// The spawner stopped the child, or learned its asks were answered: nothing about them is owed.
+    pub(crate) fn forget(&self, child: &str) {
+        locked(&self.relayed).retain(|ask, _| ask.child() != child);
+        locked(&self.settled).retain(|ask| ask.child() != child);
+    }
+
+    fn settle(&self, ask: RelayedAsk) {
+        locked(&self.settled).insert(ask);
+    }
+
+    fn unread_settle(&self, ask: &RelayedAsk) -> bool {
+        locked(&self.settled).contains(ask)
+    }
+
+    pub(crate) fn read_settle(&self, ask: &RelayedAsk) {
+        locked(&self.settled).remove(ask);
+    }
+
+    /// The spawner tried to answer the child and was told it already was.
+    fn read_settles(&self, child: &str) {
+        locked(&self.settled).retain(|ask| ask.child() != child);
     }
 
     pub(crate) fn awaiting(self: &Arc<Self>, child: &str, waiter: &str) -> Awaiting {
@@ -106,6 +198,8 @@ pub(crate) enum NoticeGuard {
         session_id: String,
         spawner_id: String,
     },
+    /// The child's relayed ask was answered in its own tab, and the spawner hasn't learned so.
+    AskSettled { ask: RelayedAsk },
 }
 
 impl NoticeGuard {
@@ -145,6 +239,25 @@ impl NoticeGuard {
                 session_id,
                 spawner_id,
             } => !rt.child_notices.awaited(session_id, spawner_id),
+            NoticeGuard::AskSettled { ask } => rt.child_notices.unread_settle(ask),
+        }
+    }
+
+    /// The ask an ask notice relays: one read back from its text is the terminal's current ask.
+    pub(crate) fn relayed_ask(&self, rt: &HyprlayerRuntime) -> Option<RelayedAsk> {
+        match self {
+            NoticeGuard::PtyAsking { terminal_id, ask } => Some(RelayedAsk::Pty {
+                terminal_id: terminal_id.clone(),
+                ask: ask.or_else(|| rt.pty_agents.snapshot(terminal_id).map(|now| now.ask))?,
+            }),
+            NoticeGuard::SessionPrompt {
+                session_id,
+                request_id,
+            } => Some(RelayedAsk::Session {
+                session_id: session_id.clone(),
+                request_id: request_id.clone(),
+            }),
+            _ => None,
         }
     }
 }
@@ -224,7 +337,12 @@ pub(crate) fn spawn_worker(
                 return;
             };
             match event {
-                Ok(event) => on_event(&rt, &notices, &mut children, event).await,
+                Ok(event) => {
+                    if let Some(child) = relay_child(&event) {
+                        settle_relays(&rt, child).await;
+                    }
+                    on_event(&rt, &notices, &mut children, event).await
+                }
                 Err(RecvError::Lagged(_)) => resync(&rt, &mut children).await,
                 Err(RecvError::Closed) => return,
             }
@@ -280,8 +398,21 @@ async fn on_event(
     }
 }
 
+/// The child whose asks an event may have settled.
+fn relay_child(event: &RuntimeEvent) -> Option<&str> {
+    match event {
+        RuntimeEvent::PtyAgentChanged { terminal_id, .. } => Some(terminal_id),
+        RuntimeEvent::SessionLifecycle { session_id, .. }
+        | RuntimeEvent::SessionRevised { session_id, .. } => Some(session_id),
+        _ => None,
+    }
+}
+
 /// After a lag: a child left asking gets its unnoticed asks; turn ends missed are let go.
 async fn resync(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>) {
+    for child in rt.child_notices.relayed_children() {
+        settle_relays(rt, &child).await;
+    }
     let Ok(active) = rt.sessions().list_active().await else {
         return;
     };
@@ -467,15 +598,222 @@ pub(crate) fn on_pty_signal(
     });
 }
 
-fn notice(label: &str, kind: &str, id: &str, body: &str) -> String {
-    let label: String = label
+/// How a relayed ask ended without its spawner's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    Answered,
+    /// The child exited or was killed with its ask still open.
+    ChildGone,
+}
+
+impl Settled {
+    fn body(self) -> &'static str {
+        match self {
+            Settled::Answered => "was answered in its own tab. Drop any relay of that ask; there is nothing left to answer.",
+            Settled::ChildGone => "exited before its ask was answered. Drop any relay of that ask; there is nothing left to answer.",
+        }
+    }
+
+    fn withdrawal(self, label: &str) -> String {
+        let label = notice_label(label);
+        match self {
+            Settled::Answered => {
+                format!("\"{label}\" was answered in its own tab, so hyprlayer withdrew this question.")
+            }
+            Settled::ChildGone => format!(
+                "\"{label}\" exited before its ask was answered, so hyprlayer withdrew this question."
+            ),
+        }
+    }
+}
+
+/// The child as a notice names it.
+struct Asker {
+    label: String,
+    kind: &'static str,
+}
+
+/// `None` while the ask is still open.
+async fn settled(rt: &HyprlayerRuntime, ask: &RelayedAsk) -> Option<(Settled, Asker)> {
+    match ask {
+        RelayedAsk::Pty { terminal_id, ask } => {
+            let snapshot = rt.pty_agents.snapshot(terminal_id);
+            let outcome = match &snapshot {
+                None => Settled::ChildGone,
+                Some(now) if now.agent.state == PtyAgentState::Exited => Settled::ChildGone,
+                Some(now) if asking(now.agent.state) && now.ask == *ask => return None,
+                Some(_) => Settled::Answered,
+            };
+            let label = snapshot
+                .map(|now| now.agent.title.unwrap_or(now.agent.engine_id))
+                .unwrap_or_else(|| terminal_id.clone());
+            Some((
+                outcome,
+                Asker {
+                    label,
+                    kind: "terminal",
+                },
+            ))
+        }
+        RelayedAsk::Session {
+            session_id,
+            request_id: wanted,
+        } => {
+            let outcome = match rt.sessions().is_live(session_id).await {
+                false => Settled::ChildGone,
+                true => match rt.agent_control().open_session_prompts(session_id).await {
+                    Err(e) => {
+                        tracing::warn!("session {session_id}: its asks are unreadable: {e}");
+                        return None;
+                    }
+                    Ok(open) if open.iter().any(|p| request_id(p) == wanted) => return None,
+                    Ok(_) => Settled::Answered,
+                },
+            };
+            let label = match rt.sessions().get(session_id).await {
+                Ok(Some(session)) => session_label(&session),
+                _ => session_id.clone(),
+            };
+            Some((
+                outcome,
+                Asker {
+                    label,
+                    kind: "session",
+                },
+            ))
+        }
+    }
+}
+
+/// Tells each spawner whose relayed ask from `child` ended without its answer, once.
+pub(crate) async fn settle_relays(rt: &HyprlayerRuntime, child: &str) {
+    for ask in rt.child_notices.relays_of(child) {
+        let Some((outcome, asker)) = settled(rt, &ask).await else {
+            continue;
+        };
+        let Some(relay) = rt.child_notices.take_relay(&ask) else {
+            continue;
+        };
+        tell_settled(rt, ask, relay, outcome, &asker).await;
+    }
+}
+
+async fn tell_settled(
+    rt: &HyprlayerRuntime,
+    ask: RelayedAsk,
+    relay: Relay,
+    outcome: Settled,
+    asker: &Asker,
+) {
+    if let AgentCaller::Session { session_id } = &relay.spawner {
+        let answer = outcome.withdrawal(&asker.label);
+        if withdraw_relayed_questions(rt, session_id, ask.child(), &answer).await {
+            return;
+        }
+    }
+    let text = notice(&asker.label, asker.kind, ask.child(), outcome.body());
+    rt.child_notices.settle(ask.clone());
+    rt.agent_control().notify_spawner_guarded(
+        relay.spawner,
+        relay.project,
+        text,
+        Some(NoticeGuard::AskSettled { ask }),
+    );
+}
+
+/// The source a spawner gives the question that relays `child`'s ask to the user.
+fn relays(source: &str, child: &str) -> bool {
+    source
+        .split_once(':')
+        .is_some_and(|(kind, id)| kind.trim() == "relay" && id.trim() == child)
+}
+
+/// Answers the spawner's own open questions that relay `child`'s ask, so they stop waiting on the
+/// user and leave its dock. False when it had none.
+async fn withdraw_relayed_questions(
+    rt: &HyprlayerRuntime,
+    spawner: &str,
+    child: &str,
+    answer: &str,
+) -> bool {
+    let Some(driver) = rt.sessions().live_driver(spawner).await else {
+        return false;
+    };
+    let Ok(open) = rt.agent_control().open_session_prompts(spawner).await else {
+        return false;
+    };
+    open.into_iter()
+        .filter_map(|prompt| match prompt {
+            PendingPrompt::Question {
+                request_id,
+                questions,
+            } => driver
+                .question_source(&request_id)
+                .is_some_and(|source| relays(&source, child))
+                .then_some((request_id, questions)),
+            PendingPrompt::Permission { .. } => None,
+        })
+        .map(|(request_id, questions)| {
+            let answers = QuestionAnswers(
+                questions
+                    .into_iter()
+                    .map(|q| (q.question, answer.to_string()))
+                    .collect(),
+            );
+            let taken = driver.reply_as(&request_id, AskReply::Answers(answers), author());
+            if let Err(e) = &taken {
+                tracing::warn!("session {spawner}: its relay of {child} stays open: {e}");
+            }
+            matches!(taken, Ok(AskTaken::Answered))
+        })
+        .filter(|withdrawn| *withdrawn)
+        .count()
+        > 0
+}
+
+impl AgentControlService<'_> {
+    /// A spawner stopping its child settles the child's asks itself.
+    pub fn forget_relays(&self, child: &str) {
+        self.runtime.child_notices.forget(child);
+    }
+
+    /// Runs the spawner's own answer to `ask`, which owes it no notice unless the answer fails.
+    pub(super) async fn answering<T>(
+        &self,
+        ask: RelayedAsk,
+        answer: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let notices = &self.runtime.child_notices;
+        let relay = notices.take_relay(&ask);
+        let answered = answer.await;
+        // A refusal can mean a stale prompt id while the child still asks, so the relay goes back
+        // and only an ask that really ended is dropped.
+        if let Err(e) = &answered {
+            if let Some(relay) = relay {
+                notices.put_back(ask.clone(), relay);
+                settle_relays(self.runtime, ask.child()).await;
+            }
+            if matches!(e, CoreError::PromptAnswered { .. }) {
+                notices.read_settles(ask.child());
+            }
+        }
+        answered
+    }
+}
+
+fn notice_label(label: &str) -> String {
+    label
         .chars()
         .map(|c| match c {
             '"' => '\'',
             c if c.is_control() => ' ',
             c => c,
         })
-        .collect();
+        .collect()
+}
+
+fn notice(label: &str, kind: &str, id: &str, body: &str) -> String {
+    let label = notice_label(label);
     format!("[from hyprlayer]\n\nYour agent \"{label}\" ({kind} {id}) {body}")
 }
 
@@ -1490,5 +1828,468 @@ mod tests {
         );
 
         rt.shutdown().await;
+    }
+
+    /// A Lead that has exited for good, in `child`'s workstream, so a notice to it stays held.
+    async fn exited_lead(rt: &HyprlayerRuntime, child: &str) -> (AgentCaller, String) {
+        let ws = rt.pty_agents.snapshot(child).unwrap().agent.workstream_id;
+        let workstream = rt.workstreams().find(&ws).await.unwrap();
+        rt.db
+            .insert_session(NewSession {
+                id: "lead".into(),
+                workstream_id: ws,
+                stage: Stage::General,
+                harness: Harness::Claude,
+                cwd: workstream.worktree_path.clone(),
+                first_input: None,
+            })
+            .unwrap();
+        rt.db.settle_session("lead").unwrap();
+        rt.db.mark_session_lead("lead").unwrap();
+        let lead = AgentCaller::Session {
+            session_id: "lead".into(),
+        };
+        (lead, workstream.project_path)
+    }
+
+    /// A hooked PTY child waiting on a Bash permission prompt, and the ask its notice relayed.
+    async fn asking_child(rt: &HyprlayerRuntime, root: &std::path::Path) -> (String, RelayedAsk) {
+        let child = super::super::launch_stub_claude(rt, root).await;
+        for event in ["SessionStart", "UserPromptSubmit", "PermissionRequest"] {
+            rt.pty_agents.apply(&child, &pty_signal(event));
+        }
+        let ask = RelayedAsk::Pty {
+            terminal_id: child.clone(),
+            ask: rt.pty_agents.snapshot(&child).unwrap().ask,
+        };
+        (child, ask)
+    }
+
+    fn pty_signal(event: &str) -> AgentSignal {
+        AgentSignal {
+            event: event.into(),
+            session_id: (event == "SessionStart").then(|| "c-sess".into()),
+            tool_name: matches!(event, "PermissionRequest" | "PostToolUse").then(|| "Bash".into()),
+            ..Default::default()
+        }
+    }
+
+    async fn held_for_lead(rt: &HyprlayerRuntime, within: Duration) -> Vec<String> {
+        let deadline = Instant::now() + within;
+        loop {
+            let held = rt.db.held_messages("lead").unwrap();
+            if !held.is_empty() || Instant::now() > deadline {
+                return held.into_iter().map(|h| h.text).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relayed_ask_answered_in_its_own_tab_tells_the_spawner_once() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime_hooked(root.path()).await;
+        let (child, ask) = asking_child(&rt, root.path()).await;
+        let (lead, project) = exited_lead(&rt, &child).await;
+        rt.child_notices.relay(ask.clone(), lead, project);
+
+        settle_relays(&rt, &child).await;
+        assert!(
+            held_for_lead(&rt, Duration::from_millis(200))
+                .await
+                .is_empty(),
+            "an open ask owes nothing"
+        );
+
+        rt.pty_agents.apply(&child, &pty_signal("PostToolUse"));
+        settle_relays(&rt, &child).await;
+        settle_relays(&rt, &child).await;
+        let told = held_for_lead(&rt, Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let told_after = rt.db.held_messages("lead").unwrap();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told_after.len(), 1, "told once");
+        assert!(
+            told[0].contains(&format!("(terminal {child}) was answered in its own tab")),
+            "{}",
+            told[0]
+        );
+
+        let guard = NoticeGuard::AskSettled { ask };
+        assert!(guard.still_valid(&rt).await, "the Lead hasn't read it yet");
+        rt.child_notices.read_settles(&child);
+        assert!(
+            !guard.still_valid(&rt).await,
+            "a Lead that learned it some other way isn't told again"
+        );
+
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ask_the_spawner_answered_itself_owes_it_no_notice() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime_hooked(root.path()).await;
+        let (child, ask) = asking_child(&rt, root.path()).await;
+        let (lead, project) = exited_lead(&rt, &child).await;
+        rt.child_notices.relay(ask.clone(), lead, project);
+
+        let refused: Result<()> = rt
+            .agent_control()
+            .answering(ask.clone(), async {
+                Err(CoreError::AccountSignInCancelled)
+            })
+            .await;
+        assert!(refused.is_err());
+        assert_eq!(
+            rt.child_notices.relays_of(&child),
+            vec![ask.clone()],
+            "a failed answer leaves the relay owed"
+        );
+
+        rt.agent_control()
+            .answering(ask, async {
+                rt.pty_agents.answered(&child);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        settle_relays(&rt, &child).await;
+        assert!(
+            held_for_lead(&rt, Duration::from_millis(500))
+                .await
+                .is_empty(),
+            "the spawner's own answer owes it nothing"
+        );
+
+        rt.shutdown().await;
+    }
+
+    #[test]
+    fn only_a_relay_source_naming_the_child_matches() {
+        assert!(relays("relay:term-1", "term-1"));
+        assert!(relays(" relay : term-1 ", "term-1"));
+        assert!(!relays("relay:term-12", "term-1"));
+        assert!(!relays("workstream:term-1", "term-1"));
+        assert!(!relays("term-1", "term-1"));
+    }
+
+    /// A composer harness holding open asks: each request id and the source its question named.
+    #[derive(Default)]
+    struct Asks {
+        open: Mutex<HashMap<String, Option<String>>>,
+        replies: Mutex<Vec<(String, QuestionAnswers)>>,
+    }
+
+    struct AskDriver(Arc<Asks>);
+
+    impl crate::agent::AgentDriver for AskDriver {
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<SessionEvent> {
+            tokio::sync::broadcast::channel(1).1
+        }
+        fn send_user_turn(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn respond_permission(&self, _: &str, _: bool, _: Option<&str>) -> Result<()> {
+            Ok(())
+        }
+        fn answer_question(&self, _: &str, _: QuestionAnswers) -> Result<()> {
+            Ok(())
+        }
+        fn reply_as(
+            &self,
+            request_id: &str,
+            reply: AskReply,
+            _: hyprlayer_models::session::ClientRef,
+        ) -> Result<AskTaken> {
+            if locked(&self.0.open).remove(request_id).is_none() {
+                return Ok(AskTaken::NotPending);
+            }
+            if let AskReply::Answers(answers) = reply {
+                locked(&self.0.replies).push((request_id.to_string(), answers));
+            }
+            Ok(AskTaken::Answered)
+        }
+        fn pending_requests(&self) -> Option<Vec<String>> {
+            Some(locked(&self.0.open).keys().cloned().collect())
+        }
+        fn question_source(&self, request_id: &str) -> Option<String> {
+            locked(&self.0.open).get(request_id).cloned().flatten()
+        }
+        fn interrupt(&self) -> Result<()> {
+            Ok(())
+        }
+        fn kill(&self) {}
+        fn kill_detached(&self) {}
+        fn pid(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    async fn live(
+        rt: &HyprlayerRuntime,
+        session: &str,
+        open: &[(&str, Option<&str>)],
+    ) -> Arc<Asks> {
+        let asks = Arc::new(Asks::default());
+        locked(&asks.open).extend(
+            open.iter()
+                .map(|(id, source)| (id.to_string(), source.map(str::to_string))),
+        );
+        rt.session_registry
+            .insert(session.to_string(), Arc::new(AskDriver(asks.clone())), None)
+            .await;
+        asks
+    }
+
+    fn log_to(rt: &HyprlayerRuntime, session: &str, events: &[SessionEvent]) {
+        for event in events {
+            let seq = rt.db.next_session_seq(session).unwrap();
+            let payload = encode_raw_event(event).unwrap();
+            rt.db
+                .append_session_event(session, seq, event.kind(), &payload)
+                .unwrap();
+        }
+    }
+
+    fn permission_ask(request_id: &str) -> SessionEvent {
+        SessionEvent::PermissionAsk {
+            request_id: request_id.into(),
+            tool_name: "Bash".into(),
+            input: r#"{"command":"ls"}"#.into(),
+            tool_use_id: None,
+        }
+    }
+
+    fn question_ask(request_id: &str, text: &str) -> SessionEvent {
+        SessionEvent::QuestionAsk {
+            request_id: request_id.into(),
+            questions: vec![hyprlayer_models::session::Question {
+                question: text.into(),
+                header: "Relay".into(),
+                multi_select: false,
+                options: Vec::new(),
+            }],
+            subject: None,
+        }
+    }
+
+    /// The child's permission ask, relayed to the Lead, then answered by a person in the child's tab.
+    async fn answered_in_the_childs_tab(rt: &HyprlayerRuntime, project: String) -> RelayedAsk {
+        let child = live(rt, "child", &[("perm-1", None)]).await;
+        log_to(rt, "child", &[permission_ask("perm-1")]);
+        let ask = RelayedAsk::Session {
+            session_id: "child".into(),
+            request_id: "perm-1".into(),
+        };
+        let lead = AgentCaller::Session {
+            session_id: "lead".into(),
+        };
+        rt.child_notices.relay(ask.clone(), lead, project);
+        settle_relays(rt, "child").await;
+        assert_eq!(rt.child_notices.relays_of("child"), vec![ask.clone()]);
+
+        locked(&child.open).clear();
+        log_to(
+            rt,
+            "child",
+            &[SessionEvent::PermissionResolved {
+                request_id: "perm-1".into(),
+                allow: true,
+                withdrawn: false,
+                by: None,
+            }],
+        );
+        ask
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_composer_childs_ask_answered_in_its_own_tab_tells_the_lead_once() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        answered_in_the_childs_tab(&rt, root.path().display().to_string()).await;
+
+        settle_relays(&rt, "child").await;
+        settle_relays(&rt, "child").await;
+        let told = held_for_lead(&rt, Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(rt.db.held_messages("lead").unwrap().len(), 1, "told once");
+        assert!(
+            told[0].contains("(session child) was answered in its own tab"),
+            "{}",
+            told[0]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_leads_own_relay_of_an_answered_ask_is_withdrawn_instead() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        let lead = live(
+            &rt,
+            "lead",
+            &[
+                ("q-relay", Some("relay:child")),
+                ("q-other", Some("workstream:ws-1")),
+            ],
+        )
+        .await;
+        log_to(
+            &rt,
+            "lead",
+            &[
+                question_ask("q-relay", "Allow the child to run ls?"),
+                question_ask("q-other", "Merge it?"),
+            ],
+        );
+        answered_in_the_childs_tab(&rt, root.path().display().to_string()).await;
+
+        settle_relays(&rt, "child").await;
+        let replies = locked(&lead.replies).clone();
+        assert_eq!(replies.len(), 1, "only the relay is withdrawn: {replies:?}");
+        assert_eq!(replies[0].0, "q-relay");
+        assert!(replies[0]
+            .1
+            .get("Allow the child to run ls?")
+            .is_some_and(|a| a.contains("was answered in its own tab")));
+        assert!(locked(&lead.open).contains_key("q-other"));
+        assert!(
+            held_for_lead(&rt, Duration::from_millis(300))
+                .await
+                .is_empty(),
+            "the withdrawn question told the Lead already"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_answer_to_an_ask_still_open_keeps_its_relay() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime_hooked(root.path()).await;
+        let (child, ask) = asking_child(&rt, root.path()).await;
+        let (lead, project) = exited_lead(&rt, &child).await;
+        rt.child_notices.relay(ask.clone(), lead, project);
+
+        let stale_prompt_id: Result<()> = rt
+            .agent_control()
+            .answering(ask, async {
+                Err(CoreError::PromptAnswered {
+                    detail: "the prompt you read is no longer showing".into(),
+                })
+            })
+            .await;
+        assert!(stale_prompt_id.is_err());
+        assert_eq!(
+            rt.child_notices.relays_of(&child),
+            vec![RelayedAsk::Pty {
+                terminal_id: child.clone(),
+                ask: 1,
+            }],
+            "the child still asks, so its answer elsewhere is still owed"
+        );
+        assert!(held_for_lead(&rt, Duration::from_millis(200))
+            .await
+            .is_empty());
+
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_that_exits_with_its_ask_open_tells_the_spawner() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime_hooked(root.path()).await;
+        let (child, ask) = asking_child(&rt, root.path()).await;
+        let (lead, project) = exited_lead(&rt, &child).await;
+        rt.child_notices.relay(ask, lead, project);
+
+        rt.pty_agents.apply(&child, &pty_signal("SessionEnd"));
+        settle_relays(&rt, &child).await;
+        let told = held_for_lead(&rt, Duration::from_secs(3)).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].contains(&format!(
+                "(terminal {child}) exited before its ask was answered"
+            )),
+            "{}",
+            told[0]
+        );
+
+        rt.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_leads_relay_of_a_child_that_exited_is_withdrawn() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        let lead = live(&rt, "lead", &[("q-relay", Some("relay:child"))]).await;
+        log_to(
+            &rt,
+            "lead",
+            &[question_ask("q-relay", "Allow the child to run ls?")],
+        );
+        let ask = RelayedAsk::Session {
+            session_id: "child".into(),
+            request_id: "perm-1".into(),
+        };
+        let spawner = AgentCaller::Session {
+            session_id: "lead".into(),
+        };
+        rt.child_notices
+            .relay(ask, spawner, root.path().display().to_string());
+
+        settle_relays(&rt, "child").await;
+        let replies = locked(&lead.replies).clone();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert!(replies[0]
+            .1
+            .get("Allow the child to run ls?")
+            .is_some_and(|a| a.contains("exited before its ask was answered")));
+        assert!(rt.child_notices.relays_of("child").is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_interrupting_message_to_an_asking_child_owes_no_notice() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        let ask = answered_in_the_childs_tab(&rt, root.path().display().to_string()).await;
+        rt.child_notices.relay(
+            ask,
+            AgentCaller::Session {
+                session_id: "lead".into(),
+            },
+            root.path().display().to_string(),
+        );
+        let lead = super::super::AgentIdentity {
+            caller: AgentCaller::Session {
+                session_id: "lead".into(),
+            },
+            workstream_id: rt.db.get_session("child").unwrap().unwrap().workstream_id,
+            project_path: root.path().display().to_string(),
+            depth: 0,
+            parent: None,
+            launch_mode: None,
+            report_only: false,
+            harness: Some(Harness::Claude),
+            lead: true,
+        };
+
+        let _ = rt
+            .agent_control()
+            .send_message(&lead, "child", "stop and wait", true)
+            .await;
+        assert!(rt.child_notices.relays_of("child").is_empty());
+        settle_relays(&rt, "child").await;
+        assert!(held_for_lead(&rt, Duration::from_millis(300))
+            .await
+            .is_empty());
     }
 }

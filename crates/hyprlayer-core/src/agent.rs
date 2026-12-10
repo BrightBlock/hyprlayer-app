@@ -172,6 +172,11 @@ pub trait AgentDriver: Send + Sync {
         None
     }
 
+    /// The `metadata.source` a pending question named; `None` when it named none or isn't pending.
+    fn question_source(&self, _request_id: &str) -> Option<String> {
+        None
+    }
+
     fn interrupt(&self) -> Result<()>;
 
     fn rewind_to_ordinal<'a>(
@@ -236,6 +241,9 @@ impl AgentDriver for ClaudeDriver {
     }
     fn pending_requests(&self) -> Option<Vec<String>> {
         Some(self.pending_requests())
+    }
+    fn question_source(&self, request_id: &str) -> Option<String> {
+        self.question_source(request_id)
     }
     fn interrupt(&self) -> Result<()> {
         self.interrupt()
