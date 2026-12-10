@@ -28,7 +28,8 @@ RUN arch="$(dpkg --print-architecture | sed 's/amd64/x64/')" \
  && tar -xJf "$file" -C /usr/local --strip-components=1 --no-same-owner \
  && rm "$file" \
  && npm install -g "pnpm@$PNPM_VERSION" \
- && rustup target add x86_64-unknown-linux-gnu
+ && rustup target add x86_64-unknown-linux-gnu \
+ && rustup component add clippy rustfmt
 
 # hyprlayer-core's libghostty-vt is built by Zig, pinned in the repo's mise.toml.
 RUN arch="$(uname -m)" \

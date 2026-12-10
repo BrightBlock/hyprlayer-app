@@ -172,7 +172,7 @@ impl AgentControlService<'_> {
     }
 
     /// Delivers `text` to `spawner` at its next turn boundary, as no wake and no agent hop.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn notify_spawner(&self, spawner: AgentCaller, project: String, text: String) {
         self.notify_spawner_guarded(spawner, project, text, None);
     }
