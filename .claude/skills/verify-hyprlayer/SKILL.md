@@ -246,15 +246,10 @@ git bundle create $W/src.bundle <branch> && scp -q $W/src.bundle $WH:$N/
 ps1 .claude/skills/verify-hyprlayer/windows/e2e.ps1 -Branch <branch> | tee $EV/e2e.log   # "<t> matches golden", no "AUDIT CHANGED"
 ```
 
-**Live check.** A debug cross-build compiles its shaders at run time from the build machine's path, so a live check runs a release exe with the bridge, cross-built in the windows builder image into `target/win-live/`. Use fresh named volumes and remove them afterwards:
+**Live check.** A live check runs a release exe with the bridge, built on the box: gpui's shaders compile only with Windows' fxc, and a debug build for Windows made elsewhere has empty ones. `live-build.ps1` builds `hyprlayer-native`, `hyprlayer-server` and `goal_claude` from the bundle, like the E2E tier, and copies them into `$N`:
 ```bash
-mkdir -p target/win-live
-docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v "$PWD/target/win-live":/out \
-  -v hl-verify-target:/target -v hl-verify-cargo:/usr/local/cargo/registry \
-  --entrypoint bash hyprlayer-builder/windows -c 'cd /src && export CARGO_TARGET_DIR=/target \
-  && eval "$(cargo xwin env --target x86_64-pc-windows-msvc)" && cargo build --locked --release --target x86_64-pc-windows-msvc \
-  -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server -p hyprlayer-e2e --bin hyprlayer-native --bin hyprlayer-server --bin goal_claude \
-  && cp /target/x86_64-pc-windows-msvc/release/{hyprlayer-native,hyprlayer-server,goal_claude}.exe /out/'
+git bundle create $W/src.bundle <branch> && scp -q $W/src.bundle $WH:$N/
+ps1 .claude/skills/verify-hyprlayer/windows/live-build.ps1 -Branch <branch> | tee $EV/live-build.log   # "build rc=0"
 ```
 #### Container server on Windows
 
@@ -271,8 +266,7 @@ Then the recipe:
 
 The in-session server below is how G5 to G11 ran. Use it only if the Lead says so after the checks above fail. Each `wrun start` writes its `env` lines and a `pid` line to keep for cleanup:
 ```bash
-scp -q target/win-live/hyprlayer-*.exe $WH:$N/
-ssh $WH "mkdir $N\\bin" && scp -q target/win-live/goal_claude.exe $WH:$N/bin/claude.exe
+ssh $WH "mkdir $N\\bin && copy $N\\goal_claude.exe $N\\bin\\claude.exe"
 printf '{"worktreeRoot":"%s/wt","reposRoot":"%s/repos","binaryOverrides":{"claude":"%s/bin/claude.exe"}}' "${R//\\//}" "${R//\\//}" "${B//\\//}" > $W/settings.json
 scp -q $W/settings.json $WH:$N/run/srv/config/
 wrun start "$B\\hyprlayer-server.exe" serve > $EV/server-start.txt || exit 1

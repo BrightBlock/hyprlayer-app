@@ -114,9 +114,10 @@ build at hand, so a stable release whose server first shipped in an rc points at
 
 `scripts/desktop/publish.sh` publishes the release tagged at HEAD, in this order:
 
-1. builds the Linux and Windows legs in their containers from `git archive HEAD`, and the macOS leg here,
-   Developer ID signed, with the app and the dmg each notarized and stapled
-   (`scripts/desktop/build-{linux,windows,macos}.sh`);
+1. builds the Linux leg in its container from `git archive HEAD`, and the Windows leg from the same archive,
+   compiled natively on the Windows build host over ssh and then signed and packed in its container
+   ([RELEASING.md](RELEASING.md#build-containers)). It builds the macOS leg here, Developer ID signed, with the app and the dmg
+   each notarized and stapled (`scripts/desktop/build-{linux,windows,macos}.sh`);
 2. minisigns the updater tarball and the setup exe with `pnpm exec tauri signer sign`, and stops if the
    key is not the one the apps trust;
 3. writes `updates/latest.json` or `updates/rc.json` and `changelog.json` into a clone of the website, and
@@ -129,7 +130,8 @@ build at hand, so a stable release whose server first shipped in an rc points at
 9. pushes the AUR packages: an rc goes to `hyprlayer-desktop-rc-bin`, a stable release to both, plus
    `hyprlayer-server-bin` when its server is newer.
 
-It needs Docker, Node with npm, gh signed in, the AUR ssh key loaded, and:
+It needs Docker, the Windows build host reachable over ssh (`HYPRLAYER_WIN_BUILD_HOST`, default
+`HL_WINDOWS_HOST`), Node with npm, gh signed in, the AUR ssh key loaded, and:
 
 | Variable | What |
 | --- | --- |

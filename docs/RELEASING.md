@@ -322,10 +322,34 @@ builds them one after the other and says so. It reads `MemTotal` from
 container, where Debian's works. The installer matches an official one apart from
 NSIS's stubs, which Debian builds with mingw (`uninstall.exe` is about 149 KB
 rather than 79 KB). Tauri calls cross-compiling experimental and cannot
-cross-build an MSI; the release ships NSIS only. The GPUI client's shaders come from
-`fxc.exe`, which runs only on Windows, so a container build of that client uses the bytes
-committed in `vendor/gpui-pre-windows/prebuilt/`. A `gpui-pre` bump that changes the HLSL fails the build
-until `scripts/regen-shaders.sh` regenerates them on the Windows test host (ADR-0013).
+cross-build an MSI; the release ships NSIS only.
+
+**The GPUI desktop's Windows compile runs on Windows.** gpui compiles its HLSL shaders with
+`fxc.exe`, which exists only on Windows, so `run.sh windows <source.tgz> <out-dir> --desktop` does not
+compile in the container. It runs `scripts/builders/windows/compile-native.sh`, which copies the source
+tarball to the Windows build host over ssh, runs `compile-native.ps1` there (the release build
+`scripts/desktop/compile.sh` describes, with the same features, `--locked`, the static CRT and mise.toml's
+Zig), and copies `hyprlayer-native.exe` and `hyprlayer-server.exe` back into the stage dir, checking each
+one's SHA-256. The script fails unless gpui's build dir holds fxc's output, so the shipped shaders always
+come from fxc. Signing (jsign) and `makensis` stay in the container, as above, because they work there
+and the signing credentials then never reach the Windows host. If the host can't be reached over ssh, the
+leg fails and says so. It never falls back to a cross-compile. If the Mac side stops partway, it kills its
+build on the host.
+
+The build host is `HYPRLAYER_WIN_BUILD_HOST`, or `HL_WINDOWS_HOST` (the Windows test host below) when that
+is unset. The build works in `%USERPROFILE%\.cache\hl-run\release` and keeps its cargo target dir warm in
+`%USERPROFILE%\.cache\hl-run\release-target`. On a 2-CPU VM a cold compile takes about 30 minutes, and a
+warm one about 20: the tarball's fresh mtimes rebuild the workspace crates. A lock on the target dir
+keeps two builds from overlapping. Besides the test host's setup below, the host needs:
+
+- **Visual Studio 2022 or its Build Tools** with the *Desktop development with C++* workload, which
+  brings the MSVC linker and the Windows SDK, and the SDK brings `fxc.exe`.
+- **rustup** with the MSVC host toolchain. The build runs `rustup toolchain install` in the source tree,
+  so rustup installs the toolchain `rust-toolchain.toml` pins the first time it sees it. That is Rust
+  1.100.1; gpui-pre 0.3.16 needs 1.100 or later. Nothing on the host needs changing when the pin moves.
+- **mise** (`winget install jdx.mise`) and mise.toml's Zig: `mise install zig@0.16.0`. The build seeds
+  Zig's package cache from `vendor/zig-pkg`, so it fetches nothing. `ZIG` overrides the binary.
+- About 15 GB free on `C:` for the target dir.
 
 **Linux.** `mmdebstrap --variant=extract` unpacks the sysroot without running
 anything. Debian's `makepkg` fails on these PKGBUILDs, so `run.sh` renders each
@@ -360,7 +384,8 @@ rerun reuses every built artifact. The Windows host is checked up front
   uninstalling.
 
 **The Windows test host.** Any Windows machine reachable over `ssh` as
-`HL_WINDOWS_HOST` (`scripts/hosts.env.example`). Nothing in the release scripts
+`HL_WINDOWS_HOST` (`scripts/hosts.env.example`). It is also where the GPUI desktop's
+Windows release compiles (see "Build containers"). Nothing in the release scripts
 starts or stops it. If the agent offers many keys, its `ssh` config entry needs
 `IdentitiesOnly yes`, or sshd's `MaxAuthTries 6` refuses the login.
 

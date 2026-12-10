@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the GPUI desktop's Windows installer and bare server from a git ref in the windows builder
-# container (cargo-xwin and makensis), under <out>.
+# Builds the GPUI desktop's Windows installer and bare server from a git ref, under <out>: compiled on the
+# Windows build host over ssh, then signed and packed with makensis in the windows builder container.
 #   scripts/desktop/build-windows.sh [--ref <rev>] [--features <list>] [--out <dir>]
 # Defaults: HEAD, the packaged feature, target/desktop-release/windows. The builds are Authenticode-signed
 # when the signing variables are set (docs/RELEASING.md); publish.sh minisigns the setup exe for the updater.
