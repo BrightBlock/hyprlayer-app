@@ -110,9 +110,9 @@ The path is logged and written to `<data dir>/native-drive-socket`. Every answer
 with `"ok"`.
 
 A release build serves it only with the `drive-bridge` feature, which no shipped build turns on.
-It is for Windows live checks: a debug cross-build compiles its shaders at run time from the
-build machine's path, so the portable exe is a release one, built in the cargo-xwin container
-with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
+It is for Windows live checks: a debug build for Windows built off Windows carries empty
+placeholder shaders, so the portable exe is a release one, built on the Windows test host with
+`cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
@@ -208,18 +208,22 @@ so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
 
 ### Windows build
 
-Windows releases cross-build in the cargo-xwin container. `gpui-pre-windows` compiles its
-shaders with `fxc.exe` only on a Windows host, so it is vendored with `fxc.exe`'s output in
-`prebuilt/` and a patched `build.rs` (`vendor/gpui-pre-windows/HYPRLAYER.md`). A non-Windows
-host building a Windows release copies those bytes, and refuses to build when any `src/*.hlsl`
-differs from `prebuilt/`, so stale bytes never ship. A Windows host still runs `fxc.exe`.
+Windows releases compile on Windows. `gpui-pre-d3d11` compiles its HLSL with `fxc.exe`, which
+only runs on Windows. Off Windows, a release build for Windows panics unless `GPUI_SHADERS_DIR`
+names a dir of prebuilt `.cso` files, and a debug build gets empty placeholders that cannot
+create a renderer. So `scripts/builders/run.sh windows … --desktop` sends the release's source
+tarball to the Windows test host over ssh (`scripts/builders/windows/compile-native.sh`), compiles
+`hyprlayer-native` and `hyprlayer-server` there in release, and brings the exes back. jsign and
+`makensis` then sign and pack them in the windows builder container, which alone holds the signing
+credentials. The compile clears `GPUI_SHADERS_DIR` and fails unless every shader object is a DXBC
+container, so fxc output is the only thing that ships. Nothing is vendored or committed for the
+shaders, and a `gpui-pre` bump needs no shader step. If the host is down, the release stops. It
+never falls back to cargo-xwin.
 
-The PR that bumps the pins replaces the vendored copy and reapplies
-`vendor/patches/gpui-pre-windows/build.rs.patch`. If the guard then fails,
-`scripts/regen-shaders.sh` regenerates `prebuilt/` on the Windows test host in seconds; if upstream changed
-the module list or the fxc flags, `scripts/regen-shaders.ps1` changes with it. A debug
-cross-build compiles the HLSL at run time from the build machine's path, so a Windows live check
-runs a release exe.
+The container cross-build stays for what needs no renderer: `win-clippy`, `cargo check` of the
+library crates, and the retiring Tauri app. The host needs Visual Studio's C++ tools and Windows
+SDK, rustup (it installs `rust-toolchain.toml`'s pin) and mise.toml's Zig (docs/RELEASING.md,
+"Build containers").
 
 ## Rationale
 

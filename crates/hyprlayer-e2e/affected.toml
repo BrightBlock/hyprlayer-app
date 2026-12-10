@@ -167,7 +167,6 @@
 "scripts/dev-install*" = []
 "scripts/check-server-compat*" = []
 "scripts/test-server-compat.sh" = []
-"scripts/regen-shaders*" = []
 "scripts/builders/*" = []
 "scripts/transcript-diff/*" = []
 "scripts/release-notes.mjs" = []

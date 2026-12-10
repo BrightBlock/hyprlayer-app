@@ -342,8 +342,8 @@ on the target dir keeps two builds from overlapping. Besides the test host's set
 - **Visual Studio 2022 or its Build Tools** with the *Desktop development with C++* workload, which
   brings the MSVC linker and the Windows SDK, and the SDK brings `fxc.exe`.
 - **rustup** with the MSVC host toolchain. The build runs `rustup toolchain install` in the source tree,
-  so rustup installs whatever `rust-toolchain.toml` pins (Rust 1.100 or later, which gpui-pre 0.3.16 needs)
-  the first time, and never installs it again after that.
+  so rustup installs the toolchain `rust-toolchain.toml` pins the first time it sees it. That is Rust
+  1.100.1; gpui-pre 0.3.16 needs 1.100 or later. Nothing on the host needs changing when the pin moves.
 - **mise** (`winget install jdx.mise`) and mise.toml's Zig: `mise install zig@0.16.0`. The build seeds
   Zig's package cache from `vendor/zig-pkg`, so it fetches nothing. `ZIG` overrides the binary.
 - About 15 GB free on `C:` for the target dir.

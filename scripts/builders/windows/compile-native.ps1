@@ -51,7 +51,10 @@ $zigDir = if ($env:ZIG) { Split-Path $env:ZIG } else { (& $mise where "zig@$pin"
 if (-not $zigDir -or -not (Test-Path (Join-Path $zigDir 'zig.exe'))) {
   Die "Zig $pin (mise.toml's pin) is not installed: run ``mise install zig@$pin`` on this host, or set ZIG"
 }
-$env:PATH = "$zigDir;$env:PATH"
+# Zig fails to spawn from an ssh session when PATH holds a dir it cannot open (WinGet's links, Codex's bin).
+$env:PATH = (@($zigDir) + ($env:PATH.Split(';') | Where-Object {
+  $_ -and (Test-Path $_) -and $(try { [IO.Directory]::GetFiles($_) | Out-Null; $true } catch { $false })
+})) -join ';'
 $zigVersion = zig version
 if ($zigVersion -ne $pin) { Die "zig on PATH is $zigVersion, not $pin" }
 $cache = ((zig env | Select-String '\.global_cache_dir = "(.*)"').Matches[0].Groups[1].Value) -replace '\\\\', '\'
@@ -65,19 +68,25 @@ $started = Get-Date
 # compile.sh's two builds, kept in step with it. PowerShell 5.1 drops an empty argument to a native command,
 # so no features means no --features flag.
 $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static".Trim()
+# Set, it would make gpui-pre-d3d11 copy shader objects from that dir instead of running fxc.
+Remove-Item Env:GPUI_SHADERS_DIR -ErrorAction SilentlyContinue
 $desktop = @('build', '--release', '--locked', '--target', $triple, '-p', 'hyprlayer-desktop')
 if ($Features) { $desktop += '--features', $Features }
 cargo @desktop; Check 'cargo build -p hyprlayer-desktop'
 cargo build --release --locked --target $triple -p hyprlayer-server; Check 'cargo build -p hyprlayer-server'
 Step ("Compiled in {0:N0}s" -f ((Get-Date) - $started).TotalSeconds)
 
-# The shipped shaders must be fxc's: its /Fh headers sit in gpui's OUT_DIR only when this build ran it.
-$header = Get-ChildItem "$env:CARGO_TARGET_DIR\$triple\release\build" -Directory -Filter 'gpui*' |
-  ForEach-Object { Join-Path $_.FullName 'out\quad_vs.h' } | Where-Object { Test-Path $_ } |
-  Sort-Object { (Get-Item $_).LastWriteTime } | Select-Object -Last 1
-if (-not $header) { Die "no fxc output (quad_vs.h) under gpui's build dirs: the shaders were not compiled here" }
-$fxcLine = Get-Content $header | Where-Object { $_ -match 'HLSL Shader Compiler' } | Select-Object -First 1
-Step "fxc: $header ($($fxcLine.Trim(' /')))"
+# The shipped shaders must be fxc's. gpui-pre-d3d11 writes its .cso files into OUT_DIR, and fxc's are DXBC
+# containers, where a debug build's placeholders are empty.
+$shaders = Get-ChildItem "$env:CARGO_TARGET_DIR\$triple\release\build" -Directory -Filter 'gpui-pre-d3d11-*' |
+  ForEach-Object { Join-Path $_.FullName 'out' } | Where-Object { Test-Path "$_\quad_vs.cso" } |
+  Sort-Object { (Get-Item "$_\quad_vs.cso").LastWriteTime } | Select-Object -Last 1
+if (-not $shaders) { Die "no gpui-pre-d3d11 shader objects in the release build dirs" }
+$cso = @(Get-ChildItem "$shaders\*.cso")
+$notDxbc = $cso | Where-Object { [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName), 0, [Math]::Min(4, $_.Length)) -ne 'DXBC' }
+if ($cso.Count -lt 16 -or $notDxbc) { Die "gpui-pre-d3d11's shaders in $shaders are not 16 fxc objects: $($notDxbc.Name -join ', ')" }
+$fxc = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1)
+Step "fxc: $($cso.Count) DXBC shader objects in $shaders, from $($fxc.FullName) $($fxc.VersionInfo.FileVersion)"
 
 $bin = "$env:CARGO_TARGET_DIR\$triple\release"
 Copy-Item "$bin\hyprlayer-native.exe", "$bin\hyprlayer-server.exe" $out -ErrorAction Stop
