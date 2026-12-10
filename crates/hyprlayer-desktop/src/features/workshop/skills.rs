@@ -1095,12 +1095,17 @@ impl SkillLibrary {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let browsing = self.browse.is_some();
-        let all: Vec<SkillFile> = self.skills(cx).cloned().unwrap_or_default();
-        let sources: Vec<AnyElement> = SkillFilter::ALL
+        let counts: Vec<(SkillFilter, usize)> = {
+            let all = self.skills(cx).map(Vec::as_slice).unwrap_or_default();
+            SkillFilter::ALL
+                .into_iter()
+                .map(|f| (f, all.iter().filter(|s| f.matches(s)).count()))
+                .collect()
+        };
+        let sources: Vec<AnyElement> = counts
             .into_iter()
-            .map(|f| {
+            .map(|(f, n)| {
                 let id = format!("skills-filter:{}", f.key());
-                let n = all.iter().filter(|s| f.matches(s)).count();
                 tracked(
                     id.clone(),
                     nav_filter_row(

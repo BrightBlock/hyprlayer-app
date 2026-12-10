@@ -275,6 +275,15 @@ impl DockView {
         }
     }
 
+    fn has_output(&self, kind: ScriptKind, cx: &App) -> bool {
+        let q = self.output_query(kind).read(cx);
+        let hidden = self
+            .cleared
+            .get(&kind)
+            .is_some_and(|&at| !(q.fetches() > at && q.settled()));
+        !hidden && q.last().and_then(|o| o.as_ref()).is_some()
+    }
+
     fn output(&self, kind: ScriptKind, cx: &App) -> Option<String> {
         let q = self.output_query(kind).read(cx);
         let hidden = self
@@ -301,7 +310,7 @@ impl DockView {
             {
                 Body::Script
             }
-            DockTab::Run if self.output(ScriptKind::Run, cx).is_some() => Body::Output,
+            DockTab::Run if self.has_output(ScriptKind::Run, cx) => Body::Output,
             DockTab::Run => Body::Idle,
             DockTab::Setup => Body::Setup,
         }
@@ -1151,8 +1160,8 @@ impl DockView {
             )
         });
         let clear = active.map(|kind| {
-            let can = self.run.as_ref().is_some_and(|r| r.kind == kind)
-                || self.output(kind, cx).is_some();
+            let can =
+                self.run.as_ref().is_some_and(|r| r.kind == kind) || self.has_output(kind, cx);
             tracked(
                 "scripts-dock:clear",
                 icon_button("scripts-dock:clear", Key::Clear, cx)
@@ -1515,11 +1524,14 @@ impl DockView {
             RunPhase::Running => None,
         });
         let loading = self.setup_output.read(cx).last().is_none();
-        let output = self.output(ScriptKind::Setup, cx).and_then(|_| {
-            self.outputs
-                .get(&ScriptKind::Setup)
-                .map(|(_, view)| terminal_box(view.clone(), t))
-        });
+        let output = self
+            .has_output(ScriptKind::Setup, cx)
+            .then(|| {
+                self.outputs
+                    .get(&ScriptKind::Setup)
+                    .map(|(_, view)| terminal_box(view.clone(), t))
+            })
+            .flatten();
         div()
             .flex_1()
             .min_h_0()
