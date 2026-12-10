@@ -81,7 +81,9 @@ pub(super) enum ChangeRow {
         count: usize,
         spaced: bool,
     },
-    SectionEmpty,
+    SectionEmpty {
+        staged: bool,
+    },
     TreeDir {
         staged: bool,
         name: String,
@@ -249,7 +251,7 @@ impl ChangesPanel {
                     });
                     if entries.is_empty() {
                         keys.push(format!("empty:{side}"));
-                        items.push(ChangeRow::SectionEmpty);
+                        items.push(ChangeRow::SectionEmpty { staged });
                     } else {
                         match self.layout {
                             Layout::List => {
@@ -325,7 +327,9 @@ impl ChangesPanel {
                 ChangeRow::LayoutToggle { spaced } => {
                     let el = this.layout_toggle(&panel, cx);
                     if *spaced {
-                        div().mt(zpx(12.0)).child(el).into_any_element()
+                        // `gpui::list` lays out items with `layout_as_root`, whose returned height
+                        // excludes outer margins; use padding so vertical spacing is measured.
+                        div().w_full().pt(zpx(12.0)).child(el).into_any_element()
                     } else {
                         el
                     }
@@ -335,13 +339,21 @@ impl ChangesPanel {
                     count,
                     spaced,
                 } => this.section_head(*staged, *count, *spaced, &panel, cx),
-                ChangeRow::SectionEmpty => div()
-                    .px(zpx(4.0))
-                    .pb(zpx(4.0))
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim.opacity(0.7))
-                    .child("Nothing here.")
-                    .into_any_element(),
+                ChangeRow::SectionEmpty { staged } => {
+                    let side = if *staged { "s" } else { "u" };
+                    tracked(
+                        format!("changes-empty:{side}"),
+                        div()
+                            .relative()
+                            .w_full()
+                            .px(zpx(4.0))
+                            .pb(zpx(4.0))
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim.opacity(0.7))
+                            .child("Nothing here."),
+                    )
+                    .into_any_element()
+                }
                 ChangeRow::TreeDir {
                     staged,
                     name,
@@ -411,7 +423,9 @@ impl ChangesPanel {
                     }),
             )
         });
+        // Flex roots in `gpui::list` shrink to content width unless `w_full()` is set.
         div()
+            .w_full()
             .flex()
             .justify_end()
             .child(
@@ -556,56 +570,62 @@ impl ChangesPanel {
         cx: &App,
     ) -> AnyElement {
         let t = tokens(cx);
-        let (title, all_label, all_id) = if staged {
-            ("STAGED", "Unstage all", "changes-unstage-all")
+        let (side, title, all_label, all_id) = if staged {
+            ("s", "STAGED", "Unstage all", "changes-unstage-all")
         } else {
-            ("UNSTAGED", "Stage all", "changes-stage-all")
+            ("u", "UNSTAGED", "Stage all", "changes-stage-all")
         };
         let weak = panel.downgrade();
-        div()
-            .when(spaced, |el| el.mt(zpx(12.0)))
-            .mb(zpx(4.0))
-            .px(zpx(4.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .typed(Type::Label)
-                    .text_color(t.ink_dim)
-                    .child(format!("{title} {count}")),
-            )
-            .when(count > 0, |el| {
-                el.child(tracked(
-                    all_id,
+        // Padding (not margin) and `w_full()` so `gpui::list` measures full height and width.
+        tracked(
+            format!("changes-section:{side}"),
+            div()
+                .relative()
+                .w_full()
+                .when(spaced, |el| el.pt(zpx(12.0)))
+                .pb(zpx(4.0))
+                .px(zpx(4.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
                     div()
-                        .id(all_id)
-                        .relative()
-                        .px(zpx(6.0))
-                        .py(zpx(2.0))
-                        .rounded(zpx(4.0))
-                        .typed(Type::Ui)
+                        .typed(Type::Label)
                         .text_color(t.ink_dim)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                        .on_click(move |_, window, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                let paths: Vec<String> = this
-                                    .git_status(cx)
-                                    .map(|s| {
-                                        let list = if staged { &s.staged } else { &s.unstaged };
-                                        list.iter().map(|e| e.path.clone()).collect()
-                                    })
-                                    .unwrap_or_default();
-                                if !paths.is_empty() {
-                                    this.git(!staged, paths, window, cx);
-                                }
-                            });
-                        })
-                        .child(all_label),
-                ))
-            })
-            .into_any_element()
+                        .child(format!("{title} {count}")),
+                )
+                .when(count > 0, |el| {
+                    el.child(tracked(
+                        all_id,
+                        div()
+                            .id(all_id)
+                            .relative()
+                            .px(zpx(6.0))
+                            .py(zpx(2.0))
+                            .rounded(zpx(4.0))
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    let paths: Vec<String> = this
+                                        .git_status(cx)
+                                        .map(|s| {
+                                            let list = if staged { &s.staged } else { &s.unstaged };
+                                            list.iter().map(|e| e.path.clone()).collect()
+                                        })
+                                        .unwrap_or_default();
+                                    if !paths.is_empty() {
+                                        this.git(!staged, paths, window, cx);
+                                    }
+                                });
+                            })
+                            .child(all_label),
+                    ))
+                }),
+        )
+        .into_any_element()
     }
 
     fn tree_dir(
@@ -625,6 +645,7 @@ impl ChangesPanel {
         tracked(
             id.clone(),
             row(SharedString::from(id), Tier::Compact, cx)
+                .w_full()
                 .gap(zpx(4.0))
                 .pl(indent(depth, 6.))
                 .pr(zpx(0.0))
@@ -711,6 +732,7 @@ impl ChangesPanel {
         let menu_key = key.clone();
         let open_weak = panel.downgrade();
         let el = row(SharedString::from(id.clone()), Tier::Compact, cx)
+            .w_full()
             .group(group)
             .gap(zpx(8.0))
             .pl(indent(depth, 6.))

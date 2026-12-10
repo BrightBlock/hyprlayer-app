@@ -326,3 +326,104 @@ fn workstreams_update_notifies_changes_panel_and_emits_gate_moved(cx: &mut TestA
         "ChangesPanel must observe workstreams so GateMoved fires when workstream metadata changes"
     );
 }
+
+#[gpui::test]
+fn changes_list_rows_do_not_overlap_and_span_panel_width(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = setup_panel(cx);
+    let status = WorktreeGitStatus {
+        staged: Vec::new(),
+        unstaged: vec![
+            GitFileEntry {
+                path: "counter.txt".into(),
+                old_path: None,
+                change: "untracked".into(),
+            },
+            GitFileEntry {
+                path: "src/file01.rs".into(),
+                old_path: None,
+                change: "modified".into(),
+            },
+        ],
+    };
+    panel.update(cx, |p, _| {
+        p.test_status = Some(status);
+        p.layout = Layout::List;
+    });
+    cx.update(|_, cx| Tracker::clear(cx));
+    cx.draw(point(px(0.), px(0.)), size(px(390.), px(600.)), |_, _| {
+        div().size_full().flex().child(panel.clone())
+    });
+
+    cx.update(|_, cx| {
+        let toggle_list = Tracker::find(cx, "changes-view:list").expect("list toggle");
+        let toggle_tree = Tracker::find(cx, "changes-view:tree").expect("tree toggle");
+        let unstaged = Tracker::find(cx, "changes-section:u").expect("unstaged section head");
+        let stage_all = Tracker::find(cx, "changes-stage-all").expect("stage all button");
+        let row0 = Tracker::find(cx, "change:u:counter.txt").expect("first unstaged file");
+        let row1 = Tracker::find(cx, "change:u:src/file01.rs").expect("second unstaged file");
+        let toggle0 = Tracker::find(cx, "change-toggle:u:counter.txt").expect("first toggle");
+        let toggle1 = Tracker::find(cx, "change-toggle:u:src/file01.rs").expect("second toggle");
+        let staged = Tracker::find(cx, "changes-section:s").expect("staged section head");
+        let empty = Tracker::find(cx, "changes-empty:s").expect("staged empty state");
+
+        // Every row sits strictly below the one above it (no margin-induced overlap).
+        assert!(
+            toggle_list.bottom() <= unstaged.top(),
+            "layout toggle ({toggle_list:?}) must sit above UNSTAGED header ({unstaged:?})"
+        );
+        assert!(
+            unstaged.bottom() <= row0.top(),
+            "UNSTAGED header ({unstaged:?}) must not overlap first file row ({row0:?})"
+        );
+        assert!(
+            stage_all.bottom() <= row0.top(),
+            "Stage all ({stage_all:?}) must not overlap first file row ({row0:?})"
+        );
+        assert!(
+            row0.bottom() <= row1.top(),
+            "first file row ({row0:?}) must not overlap second file row ({row1:?})"
+        );
+        assert!(
+            row1.bottom() <= staged.top(),
+            "second file row ({row1:?}) must not overlap STAGED header ({staged:?})"
+        );
+        assert!(
+            staged.bottom() <= empty.top(),
+            "STAGED header ({staged:?}) must not overlap empty state ({empty:?})"
+        );
+
+        // Full-width flex rows: Stage all and List|Tree sit on the right, file rows match width
+        // and align their stage toggles along the right edge.
+        let list_width = unstaged.size.width;
+        assert!(
+            list_width > px(340.0),
+            "section head must span list content width, got {list_width:?}"
+        );
+        assert!(
+            (row0.size.width - list_width).abs() < px(1.0)
+                && (row1.size.width - list_width).abs() < px(1.0),
+            "file rows must span list width ({list_width:?}), got {:?} and {:?}",
+            row0.size.width,
+            row1.size.width
+        );
+        assert!(
+            (toggle0.origin.x - toggle1.origin.x).abs() < px(1.0),
+            "file row toggles must align vertically, got {:?} vs {:?}",
+            toggle0.origin.x,
+            toggle1.origin.x
+        );
+        assert!(
+            stage_all.right() > unstaged.origin.x + list_width * 0.75,
+            "Stage all ({stage_all:?}) must sit on the right of UNSTAGED header ({unstaged:?})"
+        );
+        assert!(
+            toggle_tree.right() > unstaged.origin.x + list_width * 0.75,
+            "List/Tree toggle ({toggle_tree:?}) must sit on the right of the pane ({unstaged:?})"
+        );
+        assert!(
+            (row0.size.height - row1.size.height).abs() < px(1.0)
+                && (row1.top() - row0.bottom()).abs() < px(1.0),
+            "file rows must have uniform height and spacing: {row0:?} vs {row1:?}"
+        );
+    });
+}

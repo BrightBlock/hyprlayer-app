@@ -402,6 +402,10 @@ struct Memo {
 type AttributionStamp = (Option<PlanStamp>, LogStamp, String);
 
 impl ReviewTab {
+    pub fn workstream_id(&self) -> &str {
+        &self.ws
+    }
+
     fn new(
         ws: String,
         services: ShellServices,

@@ -448,13 +448,15 @@ impl TerminalView {
 
     pub(super) fn invalidate_hover(&mut self) {
         self.hover_cell = None;
+        self.link_hover = None;
     }
 
     /// `Clear output`: a full reset of the screen and its history, as xterm's `reset()`.
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.invalidate_hover();
         self.screen.write(b"\x1bc");
         self.selection = None;
+        cx.notify();
     }
 
     /// The drive bridge's direct input: bytes as typed, for checks that don't go through keys.
@@ -685,21 +687,25 @@ mod tests {
         );
         assert_eq!(view.read_with(vcx, |v, _| v.hover_cell), Some(cell));
 
-        // 2. Keyboard scroll moves plain text under the stationary pointer; moving 1px inside the
-        //    same cell must recompute `link_hover` and clear the stale highlight.
+        // 2. Keyboard scroll moves plain text under the stationary pointer: `link_hover` clears
+        //    immediately before any mouse move, and moving 1px inside the same cell keeps it clear.
         view.update(vcx, |v, cx| v.scroll(-10, cx));
         assert!(
             view.read_with(vcx, |v, _| v.link_at(cell).is_none()),
             "after scrolling up, the cell must hold plain text"
         );
+        assert!(
+            view.read_with(vcx, |v, _| v.link_hover.is_none() && v.hover_cell.is_none()),
+            "keyboard scroll must clear stale link_hover immediately before mouse movement"
+        );
         move_to(vcx, pos_b);
         assert!(
             view.read_with(vcx, |v, _| v.link_hover.is_none()),
-            "moving within the same cell after keyboard scroll must clear stale link_hover"
+            "moving within the same cell after keyboard scroll must keep link_hover cleared"
         );
 
         // 3. `follow_output()` jumps back to the bottom link; a 1px move inside the same cell must
-        //    re-highlight the link.
+        //    re-highlight the link, and calling `follow_output()` while highlighted clears it too.
         view.update(vcx, |v, _| v.follow_output());
         assert!(view.read_with(vcx, |v, _| v.link_at(cell).is_some()));
         move_to(vcx, pos_a);
@@ -707,13 +713,27 @@ mod tests {
             view.read_with(vcx, |v, _| v.link_hover.is_some()),
             "moving within the same cell after follow_output must restore link_hover"
         );
-
-        // 4. `clear()` resets the screen; a 1px move inside the same cell must clear `link_hover`.
-        view.update(vcx, |v, _| v.clear());
+        view.update(vcx, |v, _| v.follow_output());
+        assert!(
+            view.read_with(vcx, |v, _| v.link_hover.is_none() && v.hover_cell.is_none()),
+            "follow_output must clear link_hover immediately"
+        );
         move_to(vcx, pos_b);
         assert!(
+            view.read_with(vcx, |v, _| v.link_hover.is_some()),
+            "moving within the same cell after follow_output must restore link_hover again"
+        );
+
+        // 4. `clear()` resets the screen and clears `link_hover` immediately before mouse movement.
+        view.update(vcx, |v, cx| v.clear(cx));
+        assert!(
+            view.read_with(vcx, |v, _| v.link_hover.is_none() && v.hover_cell.is_none()),
+            "clear must drop stale link_hover immediately"
+        );
+        move_to(vcx, pos_a);
+        assert!(
             view.read_with(vcx, |v, _| v.link_hover.is_none()),
-            "moving within the same cell after clear must clear link_hover"
+            "moving within the same cell after clear must keep link_hover cleared"
         );
     }
 }

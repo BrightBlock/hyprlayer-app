@@ -839,7 +839,7 @@ impl Navigation {
     }
 
     /// An item that is no longer an active workstream is cleared once the list is read.
-    /// Archived workstreams' script docks go too.
+    /// Archived workstreams' script docks, mounted views and session models go too.
     fn drop_gone_item(&mut self, cx: &mut Context<Self>) {
         // A read that started before a create can land without it; only a settled list counts.
         let query = self.workstreams.read(cx);
@@ -849,25 +849,66 @@ impl Navigation {
             .filter(|_| query.settled())
             .map(|list| list.iter().map(|w| w.item.id.clone()).collect());
         if let Some(live) = live {
-            if let Route::Project {
-                item: Some(id),
-                path,
-            } = &self.route
-            {
-                // ...and for the route, only one read after it was set.
-                if route_trusted && !live.contains(id) {
-                    let board = Route::project(path);
-                    self.set_route(board, cx);
-                }
-            }
-            self.scripts.update(cx, |s, _| s.retain(&live));
-            let live_plans: HashSet<String> =
-                live.iter().filter_map(|id| self.carried_plan(id)).collect();
-            self.board
-                .update(cx, |b, _| b.retain_workstreams(&live, &live_plans));
+            self.retain_live_workstreams(&live, route_trusted, cx);
         }
         self.prune_archiving(cx);
         cx.notify();
+    }
+
+    pub(crate) fn retain_live_workstreams(
+        &mut self,
+        live: &HashSet<String>,
+        route_trusted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Route::Project {
+            item: Some(id),
+            path,
+        } = &self.route
+        {
+            // ...and for the route, only one read after it was set.
+            if route_trusted && !live.contains(id) {
+                let board = Route::project(path);
+                self.set_route(board, cx);
+            }
+        }
+        let keep =
+            |ws: &str| live.contains(ws) || (!route_trusted && self.route.item() == Some(ws));
+        let before_views = self.views.len();
+        self.views.retain(|(ws, _), _| keep(ws));
+        self.tab_pills.retain(|(ws, _), _| keep(ws));
+        self.tab_scroll.retain(|(ws, _), _| keep(ws));
+        if self.shown.as_ref().is_some_and(|(ws, _)| !keep(ws)) {
+            self.shown = None;
+        }
+        if self.reviewing.as_deref().is_some_and(|ws| !keep(ws)) {
+            self.reviewing = None;
+        }
+        let dropped_review = self
+            .review
+            .as_ref()
+            .is_some_and(|r| !keep(r.read(cx).workstream_id()));
+        if dropped_review {
+            self.review = None;
+        }
+        if self
+            .changes
+            .as_ref()
+            .is_some_and(|c| !keep(&c.read(cx).workstream))
+        {
+            self.changes = None;
+        }
+        if self.views.len() != before_views || dropped_review {
+            self.tabs_rev += 1;
+            self.tab_activity_rev += 1;
+            // Run after GPUI's effect flush drops the evicted views' SessionModels.
+            cx.defer(crate::features::session::live::released);
+        }
+        self.scripts.update(cx, |s, _| s.retain(live));
+        let live_plans: HashSet<String> =
+            live.iter().filter_map(|id| self.carried_plan(id)).collect();
+        self.board
+            .update(cx, |b, _| b.retain_workstreams(live, &live_plans));
     }
 
     pub fn save(&mut self) {

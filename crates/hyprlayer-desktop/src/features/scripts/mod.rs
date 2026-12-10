@@ -196,6 +196,20 @@ impl Scripts {
         self.views.retain(|ws, _| live.contains(ws));
     }
 
+    /// Pushes freshly loaded or saved project scripts into every open dock for `project`.
+    pub fn set_settings(
+        &self,
+        project: &str,
+        scripts: hyprlayer_core::repo_settings::ScriptSettings,
+        cx: &mut App,
+    ) {
+        for view in self.views.values() {
+            if view.read(cx).project() == project {
+                view.update(cx, |v, cx| v.set_settings(scripts.clone(), cx));
+            }
+        }
+    }
+
     /// Pauses queries for workstream script docks that aren't currently visible.
     pub fn sync_visibility(&mut self, active_ws: Option<&str>, cx: &mut Context<Self>) {
         let position = self.dock.position;

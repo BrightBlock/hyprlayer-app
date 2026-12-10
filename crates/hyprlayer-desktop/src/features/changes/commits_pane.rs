@@ -292,6 +292,7 @@ impl ChangesPanel {
         tracked(
             id.clone(),
             row(SharedString::from(id), Tier::Compact, cx)
+                .w_full()
                 .gap(zpx(8.0))
                 .pl(zpx(26.0))
                 .pr(zpx(4.0))
