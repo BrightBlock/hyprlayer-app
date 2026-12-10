@@ -150,6 +150,29 @@ pub struct PtyAgents {
     empty_reply_cache: Mutex<HashSet<(String, String)>>,
     /// Set once the server stops: exits after it are the server's, so their rows stay to resume.
     stopping: AtomicBool,
+    /// Stored agents ended on purpose, newest last, so a later message says why it can't resume.
+    ended: Mutex<VecDeque<(String, Ended)>>,
+}
+
+/// Remembered per server run; a restart forgets them.
+const ENDED_KEPT: usize = 256;
+
+/// Why a stored agent's row was dropped, so nothing resumes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// Its tab was closed, or its spawner killed it.
+    Closed,
+    /// A new launch resumed its conversation.
+    Superseded,
+}
+
+impl Ended {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Ended::Closed => "was closed (its tab was closed or it was killed)",
+            Ended::Superseded => "was replaced by a new launch resuming its conversation",
+        }
+    }
 }
 
 /// One launch as the agent-control verbs see it, unhooked ones included.
@@ -199,7 +222,23 @@ impl PtyAgents {
             store: PtyStore::spawn(db),
             empty_reply_cache: Mutex::new(HashSet::new()),
             stopping: AtomicBool::new(false),
+            ended: Mutex::new(VecDeque::new()),
         }
+    }
+
+    pub(crate) fn mark_ended(&self, terminal_id: &str, why: Ended) {
+        let mut ended = lock(&self.ended);
+        ended.retain(|(id, _)| id != terminal_id);
+        ended.push_back((terminal_id.to_string(), why));
+        let over = ended.len().saturating_sub(ENDED_KEPT);
+        ended.drain(..over);
+    }
+
+    pub(crate) fn ended(&self, terminal_id: &str) -> Option<Ended> {
+        lock(&self.ended)
+            .iter()
+            .find(|(id, _)| id == terminal_id)
+            .map(|(_, why)| *why)
     }
 
     pub(crate) fn is_empty_reply_cached(&self, terminal_id: &str, session_id: &str) -> bool {

@@ -1063,6 +1063,48 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_message_to_a_closed_agent_says_it_was_closed() {
+            use hyprlayer_models::{AgentCaller, Harness, PermissionMode};
+
+            use super::super::super::AgentIdentity;
+            let root = tempfile::tempdir().unwrap();
+            let rt = test_runtime(root.path()).await;
+            let id = stored_agent(&rt, root.path()).await;
+            let ws_id = rt.db.pty_agent(&id).unwrap().unwrap().workstream_id;
+            let ws = rt.db.get_workstream(&ws_id).unwrap().unwrap();
+            let lead = AgentIdentity {
+                caller: AgentCaller::Session {
+                    session_id: "lead".into(),
+                },
+                workstream_id: ws.id.clone(),
+                project_path: ws.project_path.clone(),
+                depth: 0,
+                parent: None,
+                launch_mode: Some(PermissionMode::Auto),
+                report_only: false,
+                harness: Some(Harness::Claude),
+                lead: true,
+            };
+            let control = rt.agent_control();
+            control.check_terminal(&lead, &id).await.unwrap();
+
+            rt.terminals()
+                .close(CloseTerminalRequest {
+                    terminal_id: id.clone(),
+                })
+                .await
+                .unwrap();
+            let refused = control.check_terminal(&lead, &id).await.unwrap_err();
+            assert!(refused.to_string().contains("was closed"), "{refused}");
+            let never = control.check_terminal(&lead, "never-existed").await;
+            assert!(never
+                .unwrap_err()
+                .to_string()
+                .contains("not a running PTY agent"));
+            rt.shutdown().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn an_archived_workstream_drops_the_agent_unlaunched() {
             let root = tempfile::tempdir().unwrap();
             let rt = test_runtime(root.path()).await;
