@@ -1,122 +1,30 @@
 //! `planTasks.ts` and `SidebarTasksPanel`: the tasks a session tracks, read from its transcript,
 //! in a panel a side column mounts with `tasks_panel`. One collapse flag serves every session.
 
-use std::sync::LazyLock;
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Entity, FontWeight, Global, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
 };
 use hyprlayer_client::session::transcript::{ItemKind, ToolResult, TranscriptItem};
+use hyprlayer_core::task_list;
 use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use super::model::SessionModel;
 use super::store;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Status {
-    Pending,
-    InProgress,
-    Completed,
-    /// A status the harness named that the panel draws as pending.
-    Other(String),
-}
-
-impl Status {
-    fn parse(raw: &str) -> Self {
-        match raw {
-            "pending" => Self::Pending,
-            "in_progress" => Self::InProgress,
-            "completed" => Self::Completed,
-            other => Self::Other(other.to_string()),
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Pending => "pending",
-            Self::InProgress => "in_progress",
-            Self::Completed => "completed",
-            Self::Other(raw) => raw,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Task {
-    /// The harness's id; `None` for a TaskCreate whose result named none.
-    pub id: Option<String>,
-    pub subject: String,
-    pub status: Status,
-}
-
-/// A JS `Map`'s order: setting a key keeps its place, a new or deleted-then-set one goes last.
-#[derive(Default)]
-pub(crate) struct Tracked(Vec<(String, Task)>);
-
-impl Tracked {
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &Task)> {
-        self.0.iter().map(|(k, t)| (k.as_str(), t))
-    }
-
-    fn get(&self, key: &str) -> Option<&Task> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, t)| t)
-    }
-
-    fn set(&mut self, key: String, task: Task) {
-        match self.0.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, slot)) => *slot = task,
-            None => self.0.push((key, task)),
-        }
-    }
-
-    fn delete(&mut self, key: &str) {
-        self.0.retain(|(k, _)| k != key);
-    }
-
-    /// The subject and status a re-set keeps when the call names none.
-    fn kept(&self, key: &str) -> (String, Status) {
-        self.get(key).map_or_else(
-            || (String::new(), Status::Pending),
-            |t| (t.subject.clone(), t.status.clone()),
-        )
-    }
-}
-
-static CREATED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Task #(\d+)\b").expect("a valid pattern"));
-static LISTED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^#(\d+)\s+\[([^\]]+)\]\s+(.*)$").expect("a valid pattern"));
-
-/// `str`: a string as is, a number or a bool as its text, anything else empty.
-fn text(input: Option<&Map<String, Value>>, key: &str) -> String {
-    match input.and_then(|i| i.get(key)) {
-        Some(Value::String(s)) => s.clone(),
-        Some(v @ (Value::Number(_) | Value::Bool(_))) => v.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn or(first: String, then: impl FnOnce() -> String) -> String {
-    if first.is_empty() {
-        then()
-    } else {
-        first
-    }
-}
+pub use hyprlayer_core::task_list::{Status, Task, Tracked};
 
 fn ok_result(result: Option<&ToolResult>) -> Option<&str> {
     result.filter(|r| !r.is_error).map(|r| r.content.as_str())
 }
 
-/// `applyTrackingTool`; `clears` is its `newBatchClears`.
+/// `applyTrackingTool` over a transcript item, which holds its result.
 pub(crate) fn apply(
     tasks: &mut Tracked,
     name: &str,
@@ -125,96 +33,7 @@ pub(crate) fn apply(
     tool_use_id: &str,
     clears: bool,
 ) {
-    match name {
-        "TaskCreate" => {
-            let parsed: Option<Map<String, Value>> = serde_json::from_str(input).ok();
-            let input = parsed.as_ref();
-            let all_done = tasks.0.iter().all(|(_, t)| t.status == Status::Completed);
-            if clears && !tasks.0.is_empty() && all_done {
-                tasks.0.clear();
-            }
-            let id = ok_result(result)
-                .and_then(|c| CREATED.captures(c))
-                .map(|c| c[1].to_string());
-            let key = id
-                .clone()
-                .unwrap_or_else(|| format!("pending:{tool_use_id}"));
-            let (subject, status) = tasks.kept(&key);
-            let subject = or(text(input, "subject"), || subject);
-            tasks.set(
-                key,
-                Task {
-                    id,
-                    subject,
-                    status,
-                },
-            );
-        }
-        "TaskUpdate" => {
-            let parsed: Option<Map<String, Value>> = serde_json::from_str(input).ok();
-            let input = parsed.as_ref();
-            let id = text(input, "taskId");
-            if id.is_empty() {
-                return;
-            }
-            let status = text(input, "status");
-            if status == "deleted" {
-                return tasks.delete(&id);
-            }
-            let (subject, kept) = tasks.kept(&id);
-            let task = Task {
-                id: Some(id.clone()),
-                subject: or(text(input, "subject"), || subject),
-                status: match status.as_str() {
-                    "" => kept,
-                    s => Status::parse(s),
-                },
-            };
-            tasks.set(id, task);
-        }
-        "TaskList" => {
-            let listed = ok_result(result)
-                .into_iter()
-                .flat_map(str::lines)
-                .filter_map(|line| LISTED.captures(line.trim()))
-                .map(|m| {
-                    (
-                        m[1].to_string(),
-                        m[3].trim().to_string(),
-                        Status::parse(m[2].trim()),
-                    )
-                })
-                .collect::<Vec<_>>();
-            for (id, subject, status) in listed {
-                let subject = or(subject, || tasks.kept(&id).0);
-                tasks.set(
-                    id.clone(),
-                    Task {
-                        id: Some(id),
-                        subject,
-                        status,
-                    },
-                );
-            }
-        }
-        "TodoWrite" => {
-            let parsed: Option<Map<String, Value>> = serde_json::from_str(input).ok();
-            let input = parsed.as_ref();
-            tasks.0.clear();
-            let todos = input.and_then(|i| i.get("todos")).and_then(Value::as_array);
-            for (i, todo) in todos.into_iter().flatten().enumerate() {
-                let todo = todo.as_object();
-                let id = (i + 1).to_string();
-                let task = Task {
-                    id: Some(id.clone()),
-                    subject: or(text(todo, "content"), || text(todo, "activeForm")),
-                    status: Status::parse(&or(text(todo, "status"), || "pending".into())),
-                };
-                tasks.set(id, task);
-            }
-        }
-        _ => {}
-    }
+    task_list::apply(tasks, name, input, ok_result(result), tool_use_id, clears);
 }
 
 /// `planTasksFromItems`; a subagent's TodoWrite is its own list, so it is left out.
@@ -230,12 +49,12 @@ pub fn plan_tasks(items: &[TranscriptItem]) -> Vec<Task> {
             ..
         } = &item.kind
         {
-            if !(name == "TodoWrite" && parent_id.is_some()) {
+            if !task_list::is_subagent_todo(name, parent_id.as_deref()) {
                 apply(&mut tasks, name, input, result.as_ref(), tool_use_id, true);
             }
         }
     }
-    tasks.0.into_iter().map(|(_, t)| t).collect()
+    tasks.into_tasks()
 }
 
 /// `tasksCollapsed`, which the shell seeds from and saves to the host's state.

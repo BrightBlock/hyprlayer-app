@@ -1,6 +1,7 @@
 pub mod delivery;
 mod followup;
 mod forwarder;
+mod glance;
 pub(crate) mod goal_loop;
 pub(crate) mod held;
 pub(crate) mod lead_summary;
@@ -17,7 +18,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
 
-use hyprlayer_models::{ClientRef, RuntimeEvent, SessionTurns};
+use hyprlayer_models::{ClientRef, RuntimeEvent, SessionGlance, SessionTurns};
 
 use crate::agent::AgentDriver;
 use crate::claude::SessionEvent;
@@ -49,6 +50,7 @@ pub(crate) struct SessionActors {
     stopping: Arc<AtomicBool>,
     reaper: mpsc::UnboundedSender<String>,
     retiring: StdMutex<Option<mpsc::UnboundedReceiver<String>>>,
+    glances: glance::Glances,
 }
 
 impl SessionActors {
@@ -66,7 +68,25 @@ impl SessionActors {
             stopping: Arc::default(),
             reaper,
             retiring: StdMutex::new(Some(retiring)),
+            glances: Arc::default(),
         }
+    }
+
+    /// The glance its actor last published; `None` before any actor ran for it.
+    pub(crate) fn glance(&self, session_id: &str) -> Option<SessionGlance> {
+        self.glances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .cloned()
+    }
+
+    /// Drops the glances of sessions no longer live.
+    pub(crate) fn retain_glances(&self, live: &[String]) {
+        self.glances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| live.contains(id));
     }
 
     pub(crate) fn server_stopping(&self) {
@@ -84,6 +104,7 @@ impl SessionActors {
             self.attribution.clone(),
             self.stopping.clone(),
             self.reaper.clone(),
+            self.glances.clone(),
         )
     }
 
@@ -333,6 +354,10 @@ impl SessionRuntimeHandle {
     /// actions whose `SessionRevised`/`SessionReset` you want to observe.
     pub fn subscribe_events(&self) -> broadcast::Receiver<RuntimeEvent> {
         self.events.subscribe()
+    }
+
+    pub fn glance(&self, session_id: &str) -> Option<SessionGlance> {
+        self.actors.glance(session_id)
     }
 
     pub async fn reserve_user_turn(

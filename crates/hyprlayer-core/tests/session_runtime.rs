@@ -767,6 +767,81 @@ async fn an_attach_says_when_the_open_turn_began() {
 }
 
 #[tokio::test]
+async fn the_glance_follows_the_turn_and_a_fresh_actor_reads_it_from_the_log() {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    seed_session(&db, "s1");
+    let handle = SessionRuntimeHandle::new(db.clone());
+    let mut events = handle.subscribe_events();
+    let ingress = handle.ingress("s1").await;
+    let glance = |handle: &SessionRuntimeHandle| handle.glance("s1").unwrap_or_default();
+    let before = hyprlayer_core::store::now_ms();
+    ingress
+        .send(SessionEvent::UserMessage {
+            text: "run it".into(),
+            stage: None,
+            prompt_name: None,
+            client_message_id: Some("m1".into()),
+            author: None,
+        })
+        .await
+        .unwrap();
+    for event in [
+        SessionEvent::ToolUse {
+            id: "t1".into(),
+            name: "TodoWrite".into(),
+            input: r#"{"todos":[{"content":"a","status":"completed"},{"content":"b","status":"in_progress"},{"content":"c","status":"pending"},{"content":"d","status":"pending"}]}"#.into(),
+            parent_id: None,
+        },
+        SessionEvent::Usage {
+            context_tokens: 259_000,
+            thread_tokens: None,
+        },
+        SessionEvent::ContextWindow { tokens: 1_000_000 },
+    ] {
+        ingress.send(event).await.unwrap();
+    }
+    assert!(
+        wait_until(Duration::from_secs(5), || glance(&handle).context.is_some()).await,
+        "the glance never took the usage"
+    );
+    let open = glance(&handle);
+    let started = open.turn_started_at.expect("a turn is open");
+    assert!(started >= before && started <= hyprlayer_core::store::now_ms());
+    assert_eq!(open.tasks.map(|t| (t.done, t.total)), Some((1, 4)));
+    assert_eq!(
+        open.context.map(|c| (c.tokens, c.window)),
+        Some((259_000, Some(1_000_000)))
+    );
+
+    ingress.send(turn_done(0.0)).await.unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || glance(&handle)
+            .turn_started_at
+            .is_none())
+        .await,
+        "the turn clock never stopped"
+    );
+    let announced: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            RuntimeEvent::SessionGlance { glance, .. } => Some(glance),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced.last(), Some(&glance(&handle)));
+    assert!(
+        announced.windows(2).all(|pair| pair[0] != pair[1]),
+        "only changes are announced: {announced:?}"
+    );
+
+    let fresh = SessionRuntimeHandle::new(db.clone());
+    fresh.attach("s1", false).await.unwrap();
+    let read = glance(&fresh);
+    assert_eq!(read.turn_started_at, None);
+    assert_eq!(read.tasks, glance(&handle).tasks);
+    assert_eq!(read.context, glance(&handle).context);
+}
+
+#[tokio::test]
 async fn a_user_message_reaches_only_attachments_that_opted_in() {
     let db = Arc::new(Db::open_in_memory().unwrap());
     seed_session(&db, "s1");

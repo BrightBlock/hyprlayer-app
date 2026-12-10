@@ -80,6 +80,8 @@ pub struct FleetItem<'a> {
     pub view: &'a WorkstreamView,
     pub activity: Activity,
     pub session_id: Option<String>,
+    /// The PTY agent that speaks for it, when one does.
+    pub terminal_id: Option<String>,
     pub line: Option<String>,
     pub meter: Option<Meter>,
     pub since: Option<f64>,
@@ -227,7 +229,7 @@ pub fn pick<'a>(
 }
 
 /// The goal's brief first, as `classify` reads it for open sessions.
-fn registry_activity(session: &Session) -> Option<Activity> {
+pub fn registry_activity(session: &Session) -> Option<Activity> {
     goal_activity(session.goal.as_ref()).or(match session.state {
         SessionState::AwaitingPermission | SessionState::AwaitingQuestion => {
             Some(Activity::NeedsYou)
@@ -287,7 +289,7 @@ fn registry_fold(rows: &[ActiveSession]) -> HashMap<&str, Registered<'_>> {
 }
 
 /// `PTY_TO_ACTIVITY[toAgentState(state, false)]`: an unstarted idle agent is idle, never done.
-fn pty_activity(state: PtyAgentState) -> Option<Activity> {
+pub fn pty_activity(state: PtyAgentState) -> Option<Activity> {
     match state {
         PtyAgentState::Working => Some(Activity::Working),
         PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion => {
@@ -298,14 +300,15 @@ fn pty_activity(state: PtyAgentState) -> Option<Activity> {
 }
 
 /// `serverPtyFold`: a background tab never binds, so the server's list is the only source.
-fn pty_fold(agents: &[PtyAgent]) -> HashMap<&str, Activity> {
+fn pty_fold(agents: &[PtyAgent]) -> HashMap<&str, (Activity, &str)> {
     agents
         .iter()
         .filter(|a| a.hooked)
-        .filter_map(|a| pty_activity(a.state).map(|act| (a.workstream_id.as_str(), act)))
-        .fold(HashMap::new(), |mut out, (ws, act)| {
-            if out.get(ws).is_none_or(|cur| act > *cur) {
-                out.insert(ws, act);
+        .filter_map(|a| pty_activity(a.state).map(|act| (a, act)))
+        .fold(HashMap::new(), |mut out, (a, act)| {
+            let ws = a.workstream_id.as_str();
+            if out.get(ws).is_none_or(|(cur, _)| act > *cur) {
+                out.insert(ws, (act, a.terminal_id.as_str()));
             }
             out
         })
@@ -314,15 +317,18 @@ fn pty_fold(agents: &[PtyAgent]) -> HashMap<&str, Activity> {
 const DEFAULT_WINDOW: u32 = 200_000;
 const LONG_WINDOW: u32 = 1_000_000;
 
+/// The window a harness named, else the one its model implies.
+pub fn context_window(window: Option<u32>, model: Option<&str>) -> u32 {
+    window.unwrap_or(if model.is_some_and(|m| m.contains("[1m]")) {
+        LONG_WINDOW
+    } else {
+        DEFAULT_WINDOW
+    })
+}
+
 fn meter(picked: &Picked) -> Option<Meter> {
     let tokens = picked.tokens?;
-    let window = picked.window.unwrap_or(
-        if picked.model.as_deref().is_some_and(|m| m.contains("[1m]")) {
-            LONG_WINDOW
-        } else {
-            DEFAULT_WINDOW
-        },
-    );
+    let window = context_window(picked.window, picked.model.as_deref());
     Some(Meter {
         tokens,
         fraction: (tokens as f32 / window as f32).min(1.0),
@@ -333,7 +339,7 @@ fn meter(picked: &Picked) -> Option<Meter> {
 fn fold_item<'a>(
     view: &'a WorkstreamView,
     picked: Option<&Picked>,
-    pty: Option<Activity>,
+    pty: Option<(Activity, &str)>,
     reg: Option<&Registered>,
 ) -> Option<FleetItem<'a>> {
     enum Source {
@@ -342,20 +348,24 @@ fn fold_item<'a>(
         Reg,
     }
     let store = picked.map(|p| p.activity);
-    let (activity, source) = [(pty, Source::Pty), (reg.map(|r| r.activity), Source::Reg)]
-        .into_iter()
-        .fold((store, Source::Store), |(cur, src), (next, from)| {
-            if next > cur {
-                (next, from)
-            } else {
-                (cur, src)
-            }
-        });
+    let (activity, source) = [
+        (pty.map(|(act, _)| act), Source::Pty),
+        (reg.map(|r| r.activity), Source::Reg),
+    ]
+    .into_iter()
+    .fold((store, Source::Store), |(cur, src), (next, from)| {
+        if next > cur {
+            (next, from)
+        } else {
+            (cur, src)
+        }
+    });
     let activity = activity?;
     let base = FleetItem {
         view,
         activity,
         session_id: None,
+        terminal_id: None,
         line: None,
         meter: None,
         since: None,
@@ -372,6 +382,10 @@ fn fold_item<'a>(
             line: (!p.line.is_empty()).then(|| p.line.clone()),
             meter: meter(p),
             since: p.since,
+            ..base
+        },
+        (Source::Pty, _, _) => FleetItem {
+            terminal_id: pty.map(|(_, terminal)| terminal.to_string()),
             ..base
         },
         _ => base,

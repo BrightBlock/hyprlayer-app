@@ -1860,6 +1860,7 @@ mod tests {
             last_reply_stale: false,
             spawned_by: None,
             status: Default::default(),
+            turn_started_at: None,
         }
     }
 

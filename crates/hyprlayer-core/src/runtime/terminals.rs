@@ -726,6 +726,7 @@ impl TerminalService<'_> {
                 hooked: hooked || screen_read,
                 title,
                 status,
+                turn_started_at: None,
             },
             session: pty.clone(),
             token,

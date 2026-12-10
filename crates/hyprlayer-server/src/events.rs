@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use crate::outbound::{EventPush, EventScope, Outbound};
 
 /// Kinds a released desktop cannot decode; a connection gets one only if it announced it.
-pub const TARGETED_EVENTS: [&str; 14] = [
+pub const TARGETED_EVENTS: [&str; 15] = [
     "SessionRevised",
     "SessionReset",
     "SessionViewers",
@@ -24,6 +24,7 @@ pub const TARGETED_EVENTS: [&str; 14] = [
     "WorkstreamsChanged",
     "LeadQueueChanged",
     "SessionWorking",
+    "SessionGlance",
     "WorkstreamArchiving",
     "SettingsChanged",
     // Session rows, not runtime events.
@@ -448,6 +449,7 @@ fn audience(event: &RuntimeEvent) -> Audience {
         RuntimeEvent::WorkstreamsChanged { .. } => Audience::Announced("WorkstreamsChanged"),
         RuntimeEvent::LeadQueueChanged { .. } => Audience::Announced("LeadQueueChanged"),
         RuntimeEvent::SessionWorking { .. } => Audience::Announced("SessionWorking"),
+        RuntimeEvent::SessionGlance { .. } => Audience::Announced("SessionGlance"),
         RuntimeEvent::WorkstreamArchiving { .. } => Audience::Announced("WorkstreamArchiving"),
         RuntimeEvent::SettingsChanged => Audience::Announced("SettingsChanged"),
         RuntimeEvent::WorktreeChanged { workstream_id } => {
@@ -495,6 +497,7 @@ fn event_kind(event: &hyprlayer_core::models::RuntimeEvent) -> &'static str {
         E::SessionReset { .. } => "SessionReset",
         E::SessionViewers { .. } => "SessionViewers",
         E::SessionWorking { .. } => "SessionWorking",
+        E::SessionGlance { .. } => "SessionGlance",
         E::WorkstreamArchiving { .. } => "WorkstreamArchiving",
         E::SettingsChanged => "SettingsChanged",
         E::ScriptRunChanged { .. } => "ScriptRunChanged",

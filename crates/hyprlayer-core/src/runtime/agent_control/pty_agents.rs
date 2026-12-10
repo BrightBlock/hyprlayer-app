@@ -19,7 +19,7 @@ use super::pty_controls::{footer_mode, ready};
 use super::rollout::RolloutTail;
 use super::TokenGuard;
 use crate::runtime::terminal_registry::TerminalRegistry;
-use crate::store::{Db, PtyAgentRow, PtyAgentSync};
+use crate::store::{now_ms, Db, PtyAgentRow, PtyAgentSync};
 use crate::terminal::screen::Screen;
 use crate::terminal::{PtySession, RingReader};
 
@@ -729,9 +729,7 @@ impl PtyAgents {
             signal,
         );
         entry.reply = whole_reply(entry.reply.take(), &entry.agent, signal);
-        if signal.event == "UserPromptSubmit"
-            || (!mid_turn(before.state) && mid_turn(entry.agent.state))
-        {
+        if fold_turn(&mut entry.agent, before.state, signal, now_ms()) {
             entry.turn += 1;
             // Once the resumed agent runs a new turn, a re-run task matching a pre-restart screen
             // label is a fresh run; transcript task ids stay retired because they are unique.
@@ -1094,6 +1092,9 @@ impl PtyAgents {
     }
 
     fn emit(&self, entry: &mut Entry) {
+        if !mid_turn(entry.agent.state) {
+            entry.agent.turn_started_at = None;
+        }
         entry.emitted_at = Some(Instant::now());
         entry.trailing = false;
         if !entry.agent.hooked {
@@ -1181,6 +1182,18 @@ fn mid_turn(state: PtyAgentState) -> bool {
             | PtyAgentState::AwaitingPermission
             | PtyAgentState::AwaitingQuestion
     )
+}
+
+/// Starts the turn clock on a prompt or on entering a turn from rest, keeps it through asks, and
+/// stops it at rest. True when the signal started a turn.
+fn fold_turn(agent: &mut PtyAgent, before: PtyAgentState, signal: &AgentSignal, now: f64) -> bool {
+    let started =
+        signal.event == "UserPromptSubmit" || (!mid_turn(before) && mid_turn(agent.state));
+    agent.turn_started_at = mid_turn(agent.state).then(|| match started {
+        true => now,
+        false => agent.turn_started_at.unwrap_or(now),
+    });
+    started
 }
 
 /// The row a change leaves, or `None` when it leaves it as it was. A launch or a server's kill
@@ -1635,6 +1648,7 @@ mod tests {
             hooked: true,
             title: None,
             status: Default::default(),
+            turn_started_at: None,
         }
     }
 
@@ -2112,6 +2126,65 @@ mod tests {
             },
         );
         assert!(claude_pending.is_empty(), "{claude_pending:?}");
+    }
+
+    #[test]
+    fn the_turn_clock_starts_on_a_prompt_holds_through_asks_and_stops_at_rest() {
+        let mut agent = agent(PtyAgentState::Idle);
+        let (mut asks, mut captured, mut pending, mut finished) =
+            (Vec::new(), false, Vec::new(), HashSet::new());
+        let mut step = |agent: &mut PtyAgent, event: &str, tool: Option<&str>, now: f64| {
+            let signal = AgentSignal {
+                event: event.into(),
+                tool_name: tool.map(str::to_string),
+                ..Default::default()
+            };
+            let before = agent.state;
+            fold(
+                agent,
+                &mut asks,
+                &mut captured,
+                &mut pending,
+                &HashSet::new(),
+                &mut finished,
+                &signal,
+            );
+            fold_turn(agent, before, &signal, now);
+            agent.turn_started_at
+        };
+        assert_eq!(
+            step(&mut agent, "UserPromptSubmit", None, 1_000.0),
+            Some(1_000.0)
+        );
+        assert_eq!(
+            step(&mut agent, "PreToolUse", Some("Bash"), 2_000.0),
+            Some(1_000.0)
+        );
+        assert_eq!(
+            step(&mut agent, "PermissionRequest", Some("Bash"), 3_000.0),
+            Some(1_000.0)
+        );
+        assert_eq!(
+            step(&mut agent, "PostToolUse", Some("Bash"), 4_000.0),
+            Some(1_000.0)
+        );
+        // A prompt queued mid-turn starts the next turn's clock.
+        assert_eq!(
+            step(&mut agent, "UserPromptSubmit", None, 5_000.0),
+            Some(5_000.0)
+        );
+        assert_eq!(step(&mut agent, "Stop", None, 6_000.0), None);
+        // A turn entered without a prompt (a screen-watched or resumed agent) starts it too.
+        assert_eq!(
+            step(&mut agent, "PreToolUse", Some("Read"), 7_000.0),
+            Some(7_000.0)
+        );
+        assert_eq!(step(&mut agent, "Interrupt", None, 8_000.0), None);
+        assert_eq!(
+            step(&mut agent, "UserPromptSubmit", None, 9_000.0),
+            Some(9_000.0)
+        );
+        assert_eq!(step(&mut agent, "SessionEnd", None, 10_000.0), None);
     }
 
     #[test]

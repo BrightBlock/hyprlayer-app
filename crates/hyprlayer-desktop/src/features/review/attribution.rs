@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use hyprlayer_client::session::transcript::{ItemKind, ToolResult, TranscriptItem};
+use hyprlayer_core::task_list::is_subagent_todo;
 use regex::Regex;
 use serde_json::Value;
 
@@ -42,10 +43,6 @@ static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("a v
 enum Parsed {
     Track,
     Edit(Vec<String>),
-}
-
-fn is_subagent_todo(name: &str, parent: Option<&str>) -> bool {
-    name == "TodoWrite" && parent.is_some()
 }
 
 fn parse(

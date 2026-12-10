@@ -30,7 +30,7 @@ use crate::error::{self, UiError};
 use crate::features::dashboard::fleet;
 use crate::features::dashboard::model::compact_age;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
-use crate::features::projects::{git_chip, pr_items};
+use crate::features::projects::pr_items;
 use crate::features::review::Review;
 use crate::features::session::live;
 use crate::features::session::model::SessionModel;
@@ -38,12 +38,14 @@ use crate::format::now_ms;
 use crate::navigation::Navigation;
 use crate::query::Query;
 use crate::services::Services;
-use crate::state::BoardView as BoardMode;
+use crate::state::{BoardView as BoardMode, TableRows};
 use crate::tabs::tree::SESSION;
 
 mod blank;
 mod card;
 mod picker;
+mod row;
+mod table;
 
 pub use card::Cards;
 use card::{board_columns, merged_card, waited_chip, Placed};
@@ -123,6 +125,7 @@ impl Column {
 pub(super) struct Live {
     pub(super) activity: fleet::Activity,
     pub(super) session: Option<String>,
+    pub(super) terminal: Option<String>,
     pub(super) line: Option<String>,
 }
 
@@ -270,6 +273,8 @@ fn merged_today(archived: &[ArchivedWorkstreamView], project: &str) -> Vec<Archi
 pub struct BoardProps {
     pub project: Option<String>,
     pub view: BoardMode,
+    pub table_rows: TableRows,
+    pub details_hidden: bool,
     pub archiving: BTreeSet<String>,
     pub tab_activity_rev: u64,
     pub tabs_rev: u64,
@@ -290,6 +295,10 @@ pub struct BoardView {
     sync_signal: Entity<()>,
     renders: u64,
     model_observers: HashMap<EntityId, Subscription>,
+    /// Repaints the table once a second while a row's turn runs.
+    table_tick: Option<gpui::Task<()>>,
+    /// The table row the detail column shows: an agent's session or terminal, or a workstream.
+    table_selected: Option<String>,
     #[cfg(test)]
     pub(super) last_lines: std::cell::RefCell<HashMap<String, Option<String>>>,
     #[cfg(test)]
@@ -343,6 +352,8 @@ impl BoardView {
             sync_signal,
             renders: 0,
             model_observers: HashMap::new(),
+            table_tick: None,
+            table_selected: None,
             #[cfg(test)]
             last_lines: std::cell::RefCell::new(HashMap::new()),
             #[cfg(test)]
@@ -523,6 +534,7 @@ impl BoardView {
                     Live {
                         activity: item.activity,
                         session: item.session_id,
+                        terminal: item.terminal_id,
                         line: item.line,
                     },
                 )
@@ -666,6 +678,7 @@ impl BoardView {
         Some(Live {
             activity: item.activity,
             session: item.session_id,
+            terminal: item.terminal_id,
             line: item.line,
         })
     }
@@ -934,69 +947,6 @@ impl BoardView {
             .into_any_element()
     }
 
-    fn render_table(&mut self, frame: &BoardFrame, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
-        let cell = |w: f32, text: String| div().w(zpx(w)).flex_none().truncate().child(text);
-        div()
-            .id("table")
-            .flex_1()
-            .overflow_y_scroll()
-            .p(zpx(16.0))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(zpx(28.0))
-                    .flex()
-                    .items_center()
-                    .gap(zpx(8.0))
-                    .typed(Type::Label)
-                    .text_color(t.ink_dim)
-                    .child(cell(220.0, "WORKSTREAM".into()))
-                    .child(cell(180.0, "BRANCH".into()))
-                    .child(cell(110.0, "PIPELINE".into()))
-                    .child(cell(90.0, "STAGE".into()))
-                    .child(cell(90.0, "DIFF".into()))
-                    .child(cell(60.0, "PR".into())),
-            )
-            .children(frame.shown.iter().map(|w| {
-                let id = w.item.id.clone();
-                let column = column_of(w, frame.needs_you(&id));
-                let key = format!("card:{id}");
-                tracked(
-                    key.clone(),
-                    hyprlayer_ui::rows::row(
-                        SharedString::from(key),
-                        hyprlayer_ui::rows::Tier::Standard,
-                        cx,
-                    )
-                    .gap(zpx(8.0))
-                    .typed(Type::Ui)
-                    .on_click(self.on_open_card(id, cx))
-                    .child(
-                        cell(220.0, w.item.title.clone())
-                            .typed(Type::Body)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(cell(180.0, w.item.branch.clone()).typed(Type::Meta))
-                    .child(cell(110.0, column.label().into()))
-                    .child(cell(90.0, w.item.stage.as_str().into()))
-                    .child(cell(90.0, git_chip(w).unwrap_or_default()).typed(Type::Meta))
-                    .child(
-                        cell(
-                            60.0,
-                            w.item
-                                .pr_number
-                                .map(|n| format!("#{n}"))
-                                .unwrap_or_default(),
-                        )
-                        .typed(Type::Meta),
-                    ),
-                )
-            }))
-            .into_any_element()
-    }
-
     pub(crate) fn dump(&self, project: &str, nav: &Navigation, cx: &App) -> Value {
         let frame = self.board_frame(project, Some(nav), cx);
         let columns: serde_json::Map<String, Value> = frame
@@ -1090,6 +1040,7 @@ impl Render for BoardView {
                     .child(self.render_project_picker(&project, name, window, cx))
                     .children(self.render_lead_chip(&project, cx)),
             )
+            .children((view == BoardMode::Table).then(|| self.render_table_controls(cx)))
             .child(
                 bordered(cx)
                     .child(option("board-view-triage", "Triage", BoardMode::Triage, cx))
@@ -1116,8 +1067,11 @@ impl Render for BoardView {
         let body = match view {
             BoardMode::Board => self.render_columns(&project, &frame, cx),
             BoardMode::Triage => self.render_triage(&frame, cx),
-            BoardMode::Table => self.render_table(&frame, cx),
+            BoardMode::Table => self.render_table(&project, &frame, cx),
         };
+        if view != BoardMode::Table {
+            self.table_tick = None;
+        }
         div()
             .size_full()
             .flex()
@@ -1185,6 +1139,8 @@ impl Navigation {
         BoardProps {
             project: Some(project.to_string()),
             view: self.state.board_view,
+            table_rows: self.state.table_rows,
+            details_hidden: self.state.table_details_hidden,
             archiving: self.archiving.clone(),
             tab_activity_rev: self.tab_activity_rev,
             tabs_rev: self.tabs_rev,

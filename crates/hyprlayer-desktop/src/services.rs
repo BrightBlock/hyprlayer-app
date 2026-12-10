@@ -16,7 +16,7 @@ use hyprlayer_core::runtime::projects::{BootstrapResult, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::Session;
-use hyprlayer_models::{PtyAgent, WorkstreamStatus};
+use hyprlayer_models::{PtyAgent, RuntimeEvent, WorkstreamStatus};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 
@@ -49,6 +49,22 @@ pub struct Services {
 }
 
 impl Global for Services {}
+
+/// `SessionGlance` sets its row's glance, so a turn's progress never re-reads the listing.
+pub fn patch_glance(rows: &mut [ActiveSession], event: &RuntimeEvent) -> bool {
+    let RuntimeEvent::SessionGlance {
+        session_id, glance, ..
+    } = event
+    else {
+        return false;
+    };
+    let Some(row) = rows.iter_mut().find(|row| row.session.id == *session_id) else {
+        return false;
+    };
+    let changed = row.glance.as_ref() != Some(glance);
+    row.glance = Some(glance.clone());
+    changed
+}
 
 impl Services {
     #[allow(clippy::too_many_arguments)]

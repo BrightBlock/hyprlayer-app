@@ -27,6 +27,7 @@ pub use agent_control::{
     PromptAnswer, PromptOption, PtyAgent, PtyAgentContext, PtyAgentState, PtyAgentStatus,
     PtyControlOutcome, RevealTarget, ScreenAsk, ScreenPrompt, SpawnPtyAgentRequest,
     SpawnSessionRequest, SpawnedAgent, UiRequest, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    TOOL_TARGET_CHARS,
 };
 pub use goal::{
     Goal, GoalBrief, GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalDetail,
@@ -42,8 +43,9 @@ pub use runtime::{DocStateChange, RuntimeEvent, ThoughtsIndexUpdateKind};
 pub use script::{RunPhase, ScriptKind, ScriptRuntime, ScriptStatus};
 pub use session::{
     ClientRef, ExitOutcome, LogCursor, Question, QuestionAnswers, QuestionOption, RelaunchReason,
-    RevisedTurn, Session, SessionEvent, SessionLogEntry, SessionOrigin, SessionRev, SessionState,
-    SessionStreamItem, SessionTurns, TurnKind, TurnStatus,
+    RevisedTurn, Session, SessionContext, SessionEvent, SessionGlance, SessionLogEntry,
+    SessionOrigin, SessionRev, SessionState, SessionStreamItem, SessionTurns, TaskProgress,
+    TurnKind, TurnStatus,
 };
 pub use skill::{SkillScope, SkillSourceKind, SkillTarget};
 pub use terminal::{

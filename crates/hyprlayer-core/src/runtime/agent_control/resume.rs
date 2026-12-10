@@ -444,6 +444,7 @@ impl AgentControlService<'_> {
                         controllable: false,
                         ..row.status
                     },
+                    turn_started_at: None,
                 });
             }
             Ok(stopped)

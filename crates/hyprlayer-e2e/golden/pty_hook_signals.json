@@ -133,6 +133,7 @@
               },
               "terminalId": "$CLAUDE_TERMINAL",
               "title": null,
+              "turnStartedAt": null,
               "workstreamId": "$WS"
             }
           },
@@ -254,6 +255,7 @@
               },
               "terminalId": "$CLAUDE_TERMINAL",
               "title": null,
+              "turnStartedAt": null,
               "workstreamId": "$WS"
             },
             "states": [

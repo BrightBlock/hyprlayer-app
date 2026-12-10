@@ -62,6 +62,7 @@ pub mod skills;
 pub mod storage_path;
 pub mod store;
 pub mod system;
+pub mod task_list;
 pub mod terminal;
 pub mod thoughts_repo;
 pub mod worktree;

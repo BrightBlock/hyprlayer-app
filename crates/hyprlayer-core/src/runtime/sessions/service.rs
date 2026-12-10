@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use hyprlayer_models::goal::GoalEndReason;
 use hyprlayer_models::session::QuestionAnswers;
-use hyprlayer_models::{AgentCaller, RelaunchReason, SessionOrigin};
+use hyprlayer_models::{AgentCaller, RelaunchReason, SessionGlance, SessionOrigin};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::agent::{AgentDriver, Harness};
@@ -236,6 +236,9 @@ pub struct ActiveSession {
     /// Between turns with a background task still open. A server before 0.9.6 never says so.
     #[serde(default)]
     pub background_pending: bool,
+    /// Its turn clock, context and task progress; an older server sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glance: Option<SessionGlance>,
 }
 
 /// What a send is checked against and attributed to; the check counts only other authors' turns.
@@ -930,6 +933,8 @@ impl SessionService<'_> {
     /// the whole listing.
     pub async fn list_active(&self) -> Result<Vec<ActiveSession>> {
         let ids = self.list_active_ids().await;
+        let actors = &self.runtime.session_actors;
+        actors.retain_glances(&ids);
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -947,6 +952,7 @@ impl SessionService<'_> {
                     session,
                     workstream,
                     background_pending: false,
+                    glance: None,
                 });
             }
             out.sort_by(|a, b| {
@@ -958,6 +964,9 @@ impl SessionService<'_> {
             Ok(out)
         })
         .await?;
+        for a in active.iter_mut() {
+            a.glance = actors.glance(&a.session.id);
+        }
         for a in active.iter_mut().filter(|a| !a.session.working) {
             a.background_pending = self.background_pending(&a.session.id).await?;
         }

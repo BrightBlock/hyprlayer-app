@@ -120,6 +120,7 @@ fn sample_pty(workstream_id: &str, terminal_id: &str, engine_id: &str) -> PtyAge
         last_reply_stale: false,
         spawned_by: None,
         status: Default::default(),
+        turn_started_at: None,
     }
 }
 
@@ -796,6 +797,7 @@ fn sample_active_session(
         session,
         workstream: workstream.item.clone(),
         background_pending: false,
+        glance: None,
     }
 }
 

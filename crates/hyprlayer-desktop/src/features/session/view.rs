@@ -486,6 +486,7 @@ mod tests {
             },
             workstream: ws,
             background_pending: false,
+            glance: None,
         };
 
         let (view, vcx) = cx.add_window_view(|window, cx| {

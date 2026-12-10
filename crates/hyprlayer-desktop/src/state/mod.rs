@@ -26,6 +26,15 @@ pub enum BoardView {
     Table,
 }
 
+/// What a board table row stands for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TableRows {
+    #[default]
+    Agents,
+    Workstreams,
+}
+
 /// `useDiffMode`'s choice, shared by every diff.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -125,6 +134,9 @@ pub struct HostState {
     pub pins: Vec<String>,
     pub pins_collapsed: bool,
     pub board_view: BoardView,
+    pub table_rows: TableRows,
+    /// The board table's detail column, closed.
+    pub table_details_hidden: bool,
     pub lead_panel_hidden: bool,
     /// The server picker's Dotfiles toggle.
     pub show_dot_files: bool,

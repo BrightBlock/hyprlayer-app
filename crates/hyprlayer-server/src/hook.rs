@@ -9,6 +9,7 @@ use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
 use hyprlayer_core::runtime::agent_control::truncate_last_reply;
 use hyprlayer_models::{
     AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope,
+    TOOL_TARGET_CHARS,
 };
 use serde_json::Value;
 
@@ -19,7 +20,6 @@ use crate::shell::{self, is_name, Command, Item, Part, Script, Simple, Word, KEY
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
 /// Leaves 30 s of claude's 120 s `WorktreeCreate` timeout for the local fallback.
 const CREATE_BUDGET: Duration = Duration::from_secs(90);
-const TOOL_TARGET_CHARS: usize = 80;
 const PROMPT_BYTES: usize = 2 * 1024;
 /// The server keeps a reply whole for `wait_agent` and cuts its own copy for lists and desktops.
 const HOOK_REPLY_BYTES: usize = 1024 * 1024;

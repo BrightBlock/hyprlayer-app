@@ -209,6 +209,8 @@ fn map(handle: &AppHandle, event: RuntimeEvent) {
             }
             .emit(handle);
         }
+        // The Tauri table reads none of it.
+        RuntimeEvent::SessionGlance { .. } => {}
         RuntimeEvent::SessionRevised {
             session_id,
             workstream_id,

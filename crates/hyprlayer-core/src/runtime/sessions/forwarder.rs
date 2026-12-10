@@ -20,6 +20,7 @@ use crate::store::{
 };
 
 use super::delivery::{LiveAttachment, SessionAttachment, SessionDelivery, INGRESS_CAPACITY};
+use super::glance::{GlanceFold, Glances};
 use super::service::blocking;
 use super::workflow_bridge::{self, WorkflowChannel};
 
@@ -335,6 +336,7 @@ pub(crate) fn spawn(
     attribution: Option<Arc<DocAttribution>>,
     server_stopping: Arc<AtomicBool>,
     reaper: mpsc::UnboundedSender<String>,
+    glances: Glances,
 ) -> ActorHandle {
     let (ingress_tx, ingress_rx) = mpsc::channel(INGRESS_CAPACITY);
     let (control_tx, control_rx) = mpsc::unbounded_channel();
@@ -348,8 +350,10 @@ pub(crate) fn spawn(
             server_stopping,
             ingress_sender,
             reaper,
+            glances,
         )
         .await;
+        state.publish_glance();
         run(state, ingress_rx, control_rx).await;
     });
     ActorHandle {
@@ -498,6 +502,17 @@ struct ActorState {
     settle_on_detach: bool,
     server_stopping: Arc<AtomicBool>,
     reaper: mpsc::UnboundedSender<String>,
+    glance: GlanceFold,
+    glances: Glances,
+}
+
+/// The glance folded over the whole log; an unreadable log folds as empty.
+async fn read_glance(db: &Arc<Db>, session_id: &str) -> GlanceFold {
+    let (db, sid) = (db.clone(), session_id.to_string());
+    blocking(move || db.session_log(&sid))
+        .await
+        .map(|log| GlanceFold::from_log(log.iter().map(|entry| &entry.event)))
+        .unwrap_or_default()
 }
 
 /// What a retired actor's successor needs to judge sends the way it would have.
@@ -516,6 +531,8 @@ struct InFlightText {
 }
 
 impl ActorState {
+    // The actor's wiring, as `spawn` hands it on.
+    #[allow(clippy::too_many_arguments)]
     async fn new(
         session_id: String,
         db: Arc<Db>,
@@ -524,7 +541,9 @@ impl ActorState {
         server_stopping: Arc<AtomicBool>,
         ingress_sender: mpsc::Sender<SessionEvent>,
         reaper: mpsc::UnboundedSender<String>,
+        glances: Glances,
     ) -> Self {
+        let glance = read_glance(&db, &session_id).await;
         let sid = session_id.clone();
         let handle = db.clone();
         let (seq, workstream_id, agent_spawned, rev, reset_rev, snapshot) = blocking(move || {
@@ -582,6 +601,8 @@ impl ActorState {
             settle_on_detach: false,
             server_stopping,
             reaper,
+            glance,
+            glances,
         }
     }
 
@@ -824,6 +845,7 @@ impl ActorState {
             }
         }
 
+        self.reseed_glance().await;
         Ok(RewindOutcome {
             live_rewound,
             epoch: self.epoch,
@@ -848,6 +870,7 @@ impl ActorState {
         .await?;
         self.seq = cutoff + removed.len() as i64;
         self.bump_and_reset().await;
+        self.reseed_glance().await;
         Ok(())
     }
 
@@ -948,7 +971,42 @@ impl ActorState {
         .await;
     }
 
-    async fn handle_event(&mut self, mut event: SessionEvent) {
+    async fn handle_event(&mut self, event: SessionEvent) {
+        self.glance.apply(&event);
+        self.handle_event_inner(event).await;
+        self.publish_glance();
+    }
+
+    /// Stores the glance and announces it when it changed.
+    fn publish_glance(&self) {
+        let glance = self.glance.glance(self.turn_started_at());
+        let changed = {
+            let mut glances = self
+                .glances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let stale = glances.get(&self.session_id) != Some(&glance);
+            if stale {
+                glances.insert(self.session_id.clone(), glance.clone());
+            }
+            stale
+        };
+        if changed {
+            let _ = self.events.send(RuntimeEvent::SessionGlance {
+                session_id: self.session_id.clone(),
+                workstream_id: self.workstream_id.clone(),
+                glance,
+            });
+        }
+    }
+
+    /// After the log was cut or restored.
+    async fn reseed_glance(&mut self) {
+        self.glance = read_glance(&self.db, &self.session_id).await;
+        self.publish_glance();
+    }
+
+    async fn handle_event_inner(&mut self, mut event: SessionEvent) {
         self.ordinal += 1;
         let ordinal = self.ordinal;
 
