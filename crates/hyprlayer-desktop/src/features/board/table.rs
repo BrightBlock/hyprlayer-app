@@ -26,17 +26,25 @@ use super::row::{agent_rows, workstream_rows, ContextUse, Inputs, RowState, Tabl
 use super::{BoardFrame, BoardView, TableRows};
 use crate::format::{clock_time, now_ms, running_elapsed, Hour};
 
-/// Column widths in px, in the order the table shows them.
+/// Column widths in px, in the order the table shows them. Each fixed column fits its widest
+/// realistic value or its heading, whichever is wider: mono glyphs are 0.6em, headings add +70
+/// tracking.
 mod width {
-    pub const STATE: f32 = 96.0;
-    pub const TIME: f32 = 58.0;
-    pub const WORKSTREAM: f32 = 200.0;
-    pub const AGENT: f32 = 196.0;
-    pub const TASKS: f32 = 104.0;
-    pub const CONTEXT: f32 = 56.0;
-    /// Shown only while the detail column is closed, with Now taking the rest.
-    /// Wide enough for its heading; the cell shows only the vendor's mark.
-    pub const HARNESS: f32 = 52.0;
+    /// The dot and "Needs you".
+    pub const STATE: f32 = 80.0;
+    /// "59m 59s"; an hour reads "1h 03m".
+    pub const TIME: f32 = 50.0;
+    /// Free text: grows from the min to the max, sharing what's left with Now.
+    pub const WORKSTREAM: (f32, f32) = (120.0, 240.0);
+    /// The min fits the Workstreams view's "AGENT (MOST URGENT)" heading.
+    pub const AGENT: (f32, f32) = (132.0, 280.0);
+    /// The task meter and "12/12".
+    pub const TASKS: f32 = 96.0;
+    /// The meter, and the "CONTEXT" heading.
+    pub const CONTEXT: f32 = 48.0;
+    /// Shown only while the detail column is closed, with Now taking the rest. The cell shows
+    /// only the vendor's mark; the "HARNESS" heading sets the width.
+    pub const HARNESS: f32 = 48.0;
     pub const DETAIL: f32 = 280.0;
     pub const DETAIL_KEY: f32 = 84.0;
 }
@@ -140,6 +148,21 @@ fn cell(width: f32) -> Div {
         .overflow_hidden()
 }
 
+/// A free-text column: shares the row's spare width between `min` and `max`, truncating below.
+fn free_cell((min, max): (f32, f32)) -> Div {
+    div()
+        .flex_1()
+        .min_w(zpx(min))
+        .max_w(zpx(max))
+        .flex()
+        .items_center()
+        .overflow_hidden()
+}
+
+fn free_text_cell(width: (f32, f32), text: impl Into<SharedString>) -> Div {
+    free_cell(width).child(div().min_w_0().truncate().child(text.into()))
+}
+
 fn text_cell(width: f32, text: impl Into<SharedString>) -> Div {
     cell(width).child(div().min_w_0().truncate().child(text.into()))
 }
@@ -166,7 +189,7 @@ fn agent_cell(row: &TableRow, t: &Tokens) -> Div {
         .agent
         .as_ref()
         .map(|a| a.title.clone().unwrap_or_else(|| a.harness.clone()));
-    cell(width::AGENT)
+    free_cell(width::AGENT)
         .gap(zpx(6.0))
         .text_color(t.ink_2)
         .children(title.map(|title| div().min_w_0().truncate().child(title)))
@@ -245,8 +268,8 @@ fn head_row(wide: bool, rows: TableRows, t: &Tokens) -> Div {
         .text_color(t.ink_4)
         .child(head(width::STATE, "STATE"))
         .child(head(width::TIME, "TIME"))
-        .child(head(width::WORKSTREAM, "WORKSTREAM"))
-        .child(head(width::AGENT, agent))
+        .child(free_text_cell(width::WORKSTREAM, "WORKSTREAM"))
+        .child(free_text_cell(width::AGENT, agent))
         .child(head(width::TASKS, "TASKS"))
         .child(head(width::CONTEXT, "CONTEXT"))
         .when(wide, |el| {
@@ -369,7 +392,7 @@ impl BoardView {
                                 .children(time),
                         )
                         .child(
-                            text_cell(width::WORKSTREAM, r.workstream.clone())
+                            free_text_cell(width::WORKSTREAM, r.workstream.clone())
                                 .text_color(t.ink)
                                 .when(r.lead, |el| el.font_weight(FontWeight::SEMIBOLD)),
                         )
