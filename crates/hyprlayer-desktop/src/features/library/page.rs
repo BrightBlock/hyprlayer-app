@@ -384,7 +384,7 @@ impl LibraryPage {
         if !self.active {
             return;
         }
-        let path = self.sync_path(cx);
+        let path = self.target_project(cx);
         self.sync.update(cx, |s, cx| {
             s.follow(path, cx);
             if revisit {
@@ -899,25 +899,6 @@ impl LibraryPage {
             .and_then(|s| s.projects(cx))
             .map(<[_]>::to_vec)
             .unwrap_or_default()
-    }
-
-    /// `resolveSyncProjectPath`: the opener's project, else the scope's (or the last one), else the first.
-    fn sync_path(&self, cx: &App) -> Option<String> {
-        let projects = self.projects(cx);
-        let opener = self
-            .from
-            .as_ref()
-            .filter(|f| projects.iter().any(|p| &p.path == *f));
-        opener.cloned().or_else(|| {
-            let key = self
-                .search
-                .project
-                .as_ref()
-                .or(self.memory.last_project.as_ref());
-            key.and_then(|k| projects.iter().find(|p| &p.thoughts_project == k))
-                .or(projects.first())
-                .map(|p| p.path.clone())
-        })
     }
 
     pub(super) fn project_label(&self, name: &str, cx: &App) -> String {

@@ -25,7 +25,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use self::until::{commands, Build, Until};
-use super::doc::{self, CheckGroup, PlanDoc, RowKind};
 use super::tracker::{
     self, approval, phase_line, progress_label, Approval, Mode, PhaseState, Signal, Tracked,
 };
@@ -37,6 +36,7 @@ use crate::features::goals::Launch;
 use crate::features::session::model::SessionModel;
 use crate::features::session::rows::{self, Plan};
 use crate::features::session::transcript::Transcript;
+use crate::plan_doc::{self as doc, CheckGroup, PlanDoc, RowKind};
 use crate::query::{fetch, Query};
 use crate::seams::{new_plan_lifecycle, PlanLifecycle};
 use crate::services::Services;
@@ -122,10 +122,6 @@ pub struct PlanView {
     #[cfg(test)]
     input_builds: usize,
     _subscriptions: Vec<Subscription>,
-}
-
-pub(super) fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
 impl PlanView {

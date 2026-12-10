@@ -30,7 +30,6 @@ use serde_json::{json, Value};
 
 use super::list::field;
 use crate::error::UiError;
-use crate::features::files::rpc;
 use crate::navigation::{Navigation, ShellServices};
 
 /// What the form holds once its inputs are read.
@@ -202,8 +201,7 @@ impl CreateDoc {
         };
         self.phase = Phase::Creating;
         cx.notify();
-        rpc(
-            &self.services,
+        self.services.call_in(
             move |c| async move { c.create_doc(req).await },
             |this, result, window, cx| {
                 match result {

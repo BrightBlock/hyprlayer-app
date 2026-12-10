@@ -8,11 +8,11 @@ use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{GoalStep, Stage, UiRequest};
 
-use super::notifications::{self, Source};
 use crate::features::goals::notice::{self, Change};
 use crate::features::session::store;
 use crate::features::terminal::TerminalView;
 use crate::navigation::Navigation;
+use crate::notifications::{self, Source};
 use crate::tabs::tree::SESSION;
 
 /// The last change per live goal, so a notice reads one transition.

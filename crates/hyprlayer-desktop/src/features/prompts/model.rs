@@ -308,9 +308,7 @@ pub fn default_preview_target<'a>(
         .copied()
 }
 
-pub fn plural(n: u64, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 pub fn worktree_status_line(view: &WorkstreamView) -> String {
     let git = &view.git;

@@ -16,15 +16,16 @@ use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::until::{manual_titles, Build};
-use super::{header_button, plural, tracked_div, PlanView};
+use super::{header_button, tracked_div, PlanView};
 use crate::features::goals::checks::{criterion_outcome, CommandOutcome};
 use crate::features::goals::GoalRequest;
-use crate::features::plan::doc::{CheckGroup, RowKind};
 use crate::features::plan::tracker::{
     self, phase_line, phases_line, progress_label, Approval, Mode, PhaseState, TaskState, Tracked,
     TrackedPhase,
 };
 use crate::features::plan::widgets::task_box;
+use crate::format::plural;
+use crate::plan_doc::{CheckGroup, RowKind};
 
 impl PlanView {
     pub(super) fn phase_collapsed(

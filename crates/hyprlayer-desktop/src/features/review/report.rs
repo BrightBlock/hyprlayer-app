@@ -172,9 +172,7 @@ pub fn parse(text: &str) -> ValidationSummary {
     }
 }
 
-fn truthy(s: &Option<String>) -> bool {
-    s.as_deref().is_some_and(|s| !s.is_empty())
-}
+use crate::format::truthy;
 
 /// The newest report among the session's own replies, after the validate prompt when it was sent inline.
 pub fn find(items: &[TranscriptItem], after_prompt: bool) -> Option<FoundReport> {

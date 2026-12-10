@@ -26,13 +26,13 @@ use serde_json::{json, Value};
 use super::detail::{detail_frame, rail_row, rail_section, repo_link};
 use super::install::{open_pick_dialog, FlowEvent, InstallFlow, Mode};
 use super::widgets::{empty_note, preview_file_row, spinner};
-use super::{format_bytes, grouped, plural, short_sha, skill_folder, Place, Refresh};
+use super::{grouped, short_sha, skill_folder, Place, Refresh};
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
     empty_state, error_note, frame, list_card_row, list_header, segmented, strip_tab, text_input,
     Btn, Card, Segment,
 };
-use crate::format::compact_count;
+use crate::format::{compact_count, format_bytes, plural};
 use crate::services::Services;
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);

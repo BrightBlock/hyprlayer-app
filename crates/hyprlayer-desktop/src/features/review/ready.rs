@@ -26,7 +26,6 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
 
-use super::checklist::plural;
 use super::flow::{self, open_session, How, Phase as FlowPhase, ValidateFlow};
 use super::goal_actions::{fix_until_met, implement_until_validated};
 use super::handoff::goal_owns_next_step;
@@ -41,6 +40,7 @@ use crate::features::session::cards::ReadyCard;
 use crate::features::session::model::SessionModel;
 use crate::features::session::rows::{self, Plan};
 use crate::features::session::{store, tools};
+use crate::format::plural;
 use crate::io::Io;
 use crate::keymap;
 use crate::query::{fetch, Query};

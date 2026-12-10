@@ -278,7 +278,7 @@ impl ReviewTab {
                         .flex()
                         .gap(zpx(8.))
                         .tabular()
-                        .child(model::plural(total, "file"))
+                        .child(crate::format::plural(total, "file"))
                         .child(
                             div()
                                 .text_color(t.ok)
@@ -747,7 +747,11 @@ impl ReviewTab {
             )
             .when(!file.binary, |d| d.child(counts(file, &t)))
             .when(!open_notes.is_empty(), |d| {
-                d.child(tag(model::plural(open_notes.len(), "note"), Tone::Dim, &t))
+                d.child(tag(
+                    crate::format::plural(open_notes.len(), "note"),
+                    Tone::Dim,
+                    &t,
+                ))
             })
             .when(out_of_scope, |d| {
                 d.child(tag("Outside plan scope", Tone::Accent, &t))
@@ -836,12 +840,10 @@ impl ReviewTab {
             .border_t_1()
             .border_color(t.edge)
             .when(all_viewed, |d| {
-                d.child(
-                    div()
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child(format!("All {} viewed.", model::plural(total, "file"))),
-                )
+                d.child(div().typed(Type::Ui).text_color(t.ink_dim).child(format!(
+                    "All {} viewed.",
+                    crate::format::plural(total, "file")
+                )))
             })
             .when_some(next.filter(|_| !all_viewed), |d, next| {
                 d.child(tracked(

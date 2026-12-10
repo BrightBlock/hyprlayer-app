@@ -93,12 +93,10 @@ pub fn open_counts(threads: &[Thread], notes: &[ReviewNote]) -> HashMap<String, 
 }
 
 pub fn dirname(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+    path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir)
 }
 
-pub fn basename(path: &str) -> &str {
-    path.rsplit_once('/').map_or(path, |(_, name)| name)
-}
+pub use crate::format::basename;
 
 /// `localeCompare` without ICU: case folds first, then bytes break the tie.
 fn collate(a: &str, b: &str) -> Ordering {
@@ -340,13 +338,7 @@ pub fn review_side(side: Side) -> ReviewSide {
     }
 }
 
-pub fn plural(n: usize, word: &str) -> String {
-    if n == 1 {
-        format!("1 {word}")
-    } else {
-        format!("{n} {word}s")
-    }
-}
+use crate::format::plural;
 
 /// An open text box: a new thread on a line, a reply, a note's first reply, or an edit.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

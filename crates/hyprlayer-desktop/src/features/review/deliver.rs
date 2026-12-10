@@ -17,7 +17,6 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::StreamStartOpts;
 
 use super::flow::{harness_label, newest_implement};
-use super::model;
 use super::ReviewTab;
 use crate::error::UiError;
 use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
@@ -506,7 +505,10 @@ pub fn deliver(
                 match &outcome.error {
                     None => n.show_toast(
                         Toast::new(
-                            format!("{} sent to {agent}", model::plural(comments, "comment")),
+                            format!(
+                                "{} sent to {agent}",
+                                crate::format::plural(comments, "comment")
+                            ),
                             Tone::Ok,
                         )
                         .action("Back to chat", move |_, cx| {

@@ -226,9 +226,7 @@ pub fn tasks_done(t: &Tracked) -> bool {
     t.all_done || (!t.phases.is_empty() && t.phases.iter().all(built))
 }
 
-fn plural(n: u32, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 pub fn progress_label(t: &Tracked) -> String {
     let tasks = Count {

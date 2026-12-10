@@ -28,11 +28,12 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{
-    date_group, doc_title, from_label, initials, mail_time, plural, row_stamp, status_label,
-    ticket_label, type_icon, type_label, Filters, Owns, Sort,
+    date_group, doc_title, from_label, initials, mail_time, row_stamp, status_label, ticket_label,
+    type_icon, type_label, Filters, Owns, Sort,
 };
 use super::page::{LibraryPage, Popup, RowMenu};
 use super::{anchor_point, list_scroll_area, probe, spine};
+use crate::format::plural;
 use crate::list::{changed_span, reveal};
 use crate::navigation::ShellServices;
 

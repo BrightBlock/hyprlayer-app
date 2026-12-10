@@ -458,14 +458,7 @@ fn turn_kind(event: &SessionEvent) -> Option<TurnKind> {
     }
 }
 
-pub fn is_commit(event: &SessionEvent) -> bool {
-    matches!(
-        event,
-        SessionEvent::UserMessage { .. }
-            | SessionEvent::AssistantText { .. }
-            | SessionEvent::ToolResult { .. }
-    )
-}
+pub use hyprlayer_client::session::is_commit;
 
 fn is_turn_end(event: &SessionEvent) -> bool {
     matches!(

@@ -53,7 +53,7 @@ fn first_non_empty(values: impl IntoIterator<Item = String>) -> String {
         .unwrap_or_default()
 }
 
-fn first_line(value: &str) -> String {
+pub(super) fn first_line(value: &str) -> String {
     let trimmed = value.trim();
     match trimmed.split_once('\n') {
         Some((head, _)) => format!("{} …", head.trim()),
@@ -953,9 +953,7 @@ pub struct ResultLine {
     pub more: usize,
 }
 
-fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 // claude appends pagination and truncation notes in brackets or parens after the matches.
 fn is_listing(line: &str) -> bool {
@@ -1051,9 +1049,7 @@ pub fn is_plan_path(path: &str) -> bool {
 
 pub use crate::format::doc_title;
 
-fn truthy(id: &Option<String>) -> bool {
-    id.as_deref().is_some_and(|s| !s.is_empty())
-}
+use crate::format::truthy;
 
 fn file_verb(name: &str) -> Option<&'static str> {
     match name {

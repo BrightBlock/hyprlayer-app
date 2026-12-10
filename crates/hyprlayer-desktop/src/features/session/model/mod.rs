@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use hyprlayer_client::client::RpcClient;
@@ -285,11 +285,7 @@ impl StreamGuard {
     }
 }
 
-pub(super) fn now_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
-}
+pub(super) use crate::format::now_ms;
 
 pub(super) fn mint() -> String {
     uuid::Uuid::new_v4().to_string()

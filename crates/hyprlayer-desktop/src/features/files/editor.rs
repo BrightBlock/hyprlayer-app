@@ -29,7 +29,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::{rpc, Save};
+use super::Save;
 use crate::connection::Notice;
 use crate::error::UiError;
 use crate::navigation::ShellServices;
@@ -314,8 +314,7 @@ impl TextEditor {
         }
         self.reading = true;
         let source = self.source.clone();
-        rpc(
-            &self.services.clone(),
+        self.services.call_in(
             move |client| source.read(client),
             move |this, result, window, cx| {
                 this.reading = false;
@@ -490,8 +489,7 @@ impl TextEditor {
         };
         let (source, sent) = (self.source.clone(), self.beside.clone());
         let frontmatter = sent.clone();
-        rpc(
-            &self.services.clone(),
+        self.services.call_in(
             move |client| source.write(client, text, frontmatter, base),
             move |this, result, window, cx| {
                 match result {

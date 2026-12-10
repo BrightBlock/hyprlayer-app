@@ -3,7 +3,7 @@
 //! (`useWorkstreamGitActions`) the steps after it read.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Subscription, WeakEntity};
 use hyprlayer_client::client::RpcClient;
@@ -185,31 +185,16 @@ fn summary_key(session: &str, item: &str) -> String {
     format!("{session}/{item}")
 }
 
-pub fn now_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
-}
+pub use crate::format::now_ms;
 
-/// `harnessLabel`.
+/// `harnessLabel` (lowercase fallback for mid-sentence copy).
 pub fn harness_label(harness: Option<Harness>) -> &'static str {
-    match harness {
-        Some(Harness::Claude) => "Claude Code",
-        Some(Harness::Codex) => "Codex",
-        Some(Harness::Opencode) => "OpenCode",
-        None => "the agent",
-    }
+    harness.map_or("the agent", crate::format::harness_name)
 }
 
 /// `newestImplementSession`.
 pub fn newest_implement(sessions: &[Session]) -> Option<&Session> {
-    sessions
-        .iter()
-        .filter(|s| s.stage == Stage::Implement && s.archived_at.is_none())
-        .fold(None, |newest: Option<&Session>, s| match newest {
-            Some(n) if s.started_at <= n.started_at => Some(n),
-            _ => Some(s),
-        })
+    crate::format::newest_session(sessions.iter(), Stage::Implement)
 }
 
 pub use crate::features::session::live::implement_working;

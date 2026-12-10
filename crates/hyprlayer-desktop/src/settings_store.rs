@@ -312,21 +312,6 @@ pub fn write<E, T, Fut>(
     .detach();
 }
 
-/// Runs `call` on the io thread with the live client, then `done` on `E`, for a tab's one-shot RPCs.
-pub fn call<E, T, Fut>(
-    connection: &Entity<Connection>,
-    io: &Io,
-    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
-    done: impl FnOnce(&mut E, Result<T, UiError>, &mut Context<E>) + 'static,
-    cx: &mut Context<E>,
-) where
-    E: 'static,
-    T: Send + 'static,
-    Fut: Future<Output = Result<T, WireError>> + Send + 'static,
-{
-    crate::services::call_on(connection, io, call, done, cx);
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};

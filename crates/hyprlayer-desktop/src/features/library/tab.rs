@@ -33,7 +33,7 @@ use super::{scroll_area, Doc};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::files::editor::{self, save_status, Edited, TextEditor};
-use crate::features::files::{rpc, Save};
+use crate::features::files::Save;
 use crate::navigation::ShellServices;
 use crate::query::{fetch, Query};
 use crate::tabs::kinds::{TabKind, TabPlace};
@@ -323,8 +323,7 @@ impl DocPreviewTab {
             draft.base_mtime,
         );
         cx.notify();
-        rpc(
-            &self.services,
+        self.services.call_in(
             move |c| async move { c.save_project_memory_file(ws, name, content, base).await },
             |this, result, _, cx| {
                 match result {
@@ -353,8 +352,7 @@ impl DocPreviewTab {
             return editor.clone().update(cx, |e, cx| e.reload(window, cx));
         }
         let id = self.id.clone();
-        rpc(
-            &self.services,
+        self.services.call_in(
             move |c| async move { c.get_doc(id).await },
             |this, result, window, cx| {
                 match result {

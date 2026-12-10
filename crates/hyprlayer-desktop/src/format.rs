@@ -7,6 +7,21 @@ use chrono::{DateTime, Local, Locale, TimeZone, Utc};
 use hyprlayer_models::Harness;
 use regex::Regex;
 
+/// True when an optional string is present and non-empty.
+pub fn truthy(s: &Option<String>) -> bool {
+    s.as_deref().is_some_and(|s| !s.is_empty())
+}
+
+/// Formats a count with a regular English plural (`1 file`, `3 files`).
+pub fn plural(n: impl TryInto<u64> + std::fmt::Display + Copy, word: &str) -> String {
+    let suffix = if n.try_into().ok() == Some(1) {
+        ""
+    } else {
+        "s"
+    };
+    format!("{n} {word}{suffix}")
+}
+
 /// `Date.now()`.
 pub fn now_ms() -> f64 {
     SystemTime::now()
@@ -14,24 +29,41 @@ pub fn now_ms() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64() * 1000.)
 }
 
-/// `formatRelativeTime` for an epoch in milliseconds.
-pub fn relative_time(epoch_ms: f64) -> String {
-    let seconds = ((now_ms() - epoch_ms) / 1000.).max(0.0).floor() as u64;
-    if seconds < 10 {
-        return "just now".into();
-    }
-    let minutes = seconds / 60;
+fn age_token(minutes: u64) -> String {
     let (hours, days) = (minutes / 60, minutes / 1440);
-    let age = match () {
-        _ if seconds < 60 => format!("{seconds}s"),
+    match () {
         _ if minutes < 60 => format!("{minutes}m"),
         _ if hours < 24 => format!("{hours}h"),
         _ if days < 7 => format!("{days}d"),
         _ if days / 7 < 5 => format!("{}w", days / 7),
         _ if days < 365 => format!("{}mo", days / 30),
         _ => format!("{}y", days / 365),
-    };
-    format!("{age} ago")
+    }
+}
+
+/// Compact age token (`4m`, `2h`, `3d`) against an explicit `now` epoch in milliseconds.
+pub fn compact_age_at(epoch_ms: f64, now: f64) -> String {
+    age_token(((now - epoch_ms) / 60_000.0).max(0.0).floor() as u64)
+}
+
+/// Compact age token (`4m`, `2h`, `3d`) for an epoch in milliseconds.
+pub fn compact_age(epoch_ms: f64) -> String {
+    compact_age_at(epoch_ms, now_ms())
+}
+
+/// `formatRelativeTime` against an explicit `now` epoch in milliseconds.
+pub fn relative_time_at(epoch_ms: f64, now: f64) -> String {
+    let seconds = ((now - epoch_ms) / 1000.).max(0.0).floor() as u64;
+    match seconds {
+        0..10 => "just now".into(),
+        10..60 => format!("{seconds}s ago"),
+        _ => format!("{} ago", age_token(seconds / 60)),
+    }
+}
+
+/// `formatRelativeTime` for an epoch in milliseconds.
+pub fn relative_time(epoch_ms: f64) -> String {
+    relative_time_at(epoch_ms, now_ms())
 }
 
 /// `formatElapsed`.
@@ -147,6 +179,33 @@ fn parse_locale(tag: &str) -> Option<Locale> {
     Locale::try_from(format!("{language}_{region}").as_str()).ok()
 }
 
+/// `formatBytes`: decimal units, never "1000 MB" where "1.0 GB" fits.
+pub fn format_bytes(bytes: f64) -> String {
+    const UNITS: [(f64, &str, usize); 4] = [
+        (1e12, "TB", 1),
+        (1e9, "GB", 1),
+        (1e6, "MB", 0),
+        (1e3, "KB", 0),
+    ];
+    if !bytes.is_finite() || bytes <= 0.0 {
+        return "0 B".into();
+    }
+    if bytes < 1e3 {
+        return format!("{} B", bytes.round() as u64);
+    }
+    let at = UNITS
+        .iter()
+        .position(|(size, _, _)| bytes >= *size)
+        .unwrap_or(UNITS.len() - 1);
+    let rounds_up = |i: usize| {
+        let (size, _, digits) = UNITS[i];
+        let scale = 10f64.powi(digits as i32);
+        (bytes / size * scale).round() / scale >= 1000.0
+    };
+    let (size, suffix, digits) = UNITS[if at > 0 && rounds_up(at) { at - 1 } else { at }];
+    format!("{:.*} {suffix}", digits, bytes / size)
+}
+
 /// `formatTokens`: compact token count (`1.2k`, `3.4M`).
 pub fn format_tokens(n: u32) -> String {
     let n = f64::from(n);
@@ -159,13 +218,21 @@ pub fn format_tokens(n: u32) -> String {
     }
 }
 
+/// The last path segment on either `/` or `\` separator.
+pub fn basename(path: &str) -> &str {
+    match path.rsplit(['/', '\\']).next() {
+        Some(name) if !name.is_empty() => name,
+        _ => path,
+    }
+}
+
 /// Human-readable title derived from a thoughts doc path (`YYYY-MM-DD-foo-bar.md` -> `foo bar`).
 pub fn doc_title(path: &str) -> String {
     static DATE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}[-_]?").expect("a valid pattern"));
     static SEPARATORS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[-_]+").expect("a valid pattern"));
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let file = basename(path);
     let stem = file
         .strip_suffix(".md")
         .or_else(|| file.strip_suffix(".MD"))
@@ -181,14 +248,27 @@ pub fn doc_title(path: &str) -> String {
     }
 }
 
-/// Display name for a harness in session/review/ship copy.
-pub fn harness_label(harness: Option<Harness>) -> &'static str {
+/// Full display name for a harness (`Claude Code`, `Codex`, `OpenCode`).
+pub fn harness_name(harness: Harness) -> &'static str {
     match harness {
-        Some(Harness::Codex) => "Codex",
-        Some(Harness::Opencode) => "OpenCode",
-        Some(Harness::Claude) => "Claude Code",
-        None => "The agent",
+        Harness::Codex => "Codex",
+        Harness::Opencode => "OpenCode",
+        Harness::Claude => "Claude Code",
     }
+}
+
+/// Short display name for a harness (`Claude`, `Codex`, `OpenCode`), used in compact chips.
+pub fn harness_short_name(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Codex => "Codex",
+        Harness::Opencode => "OpenCode",
+        Harness::Claude => "Claude",
+    }
+}
+
+/// Display name for a harness in sentence-start copy (`The agent` when unknown).
+pub fn harness_label(harness: Option<Harness>) -> &'static str {
+    harness.map_or("The agent", harness_name)
 }
 
 /// Maps a harness/provider key (`"codex"`, `"opencode"`, `"ollama"`, default Claude) to its brand mark.
@@ -221,6 +301,22 @@ pub fn session_title(s: &hyprlayer_models::Session) -> String {
         .unwrap_or_else(|| stage_label(s.stage).to_string())
 }
 
+/// The newest unarchived session of `stage` (`newestImplementSession`).
+pub fn newest_session<'a>(
+    sessions: impl Iterator<Item = &'a hyprlayer_models::Session>,
+    stage: hyprlayer_core::Stage,
+) -> Option<&'a hyprlayer_models::Session> {
+    sessions
+        .filter(|s| s.stage == stage && s.archived_at.is_none())
+        .fold(
+            None,
+            |newest: Option<&hyprlayer_models::Session>, s| match newest {
+                Some(n) if s.started_at <= n.started_at => Some(n),
+                _ => Some(s),
+            },
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +331,15 @@ mod tests {
             parse_locale(tag).unwrap_or(Locale::en_US),
             hour,
         )
+    }
+
+    #[test]
+    fn basename_splits_unix_and_windows_separators() {
+        assert_eq!(basename("a/b/c.rs"), "c.rs");
+        assert_eq!(basename(r"C:\repo\src\main.rs"), "main.rs");
+        assert_eq!(basename(r"a/b\c.txt"), "c.txt");
+        assert_eq!(basename("plain.rs"), "plain.rs");
+        assert_eq!(basename("/"), "/");
     }
 
     #[test]

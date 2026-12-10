@@ -20,7 +20,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
-use super::super::store;
 use super::super::ui::{self, Choice};
 use super::super::{Ctx, HarnessTab};
 use super::{
@@ -28,6 +27,7 @@ use super::{
     on_pick, patch, primary, providers, query, query_dump, refresh_settings, Op,
 };
 use crate::query::Query;
+use crate::settings_store as store;
 
 const DOCS_URL: &str = "https://ollama.com";
 const ID: &str = "settings:harness:ollama";

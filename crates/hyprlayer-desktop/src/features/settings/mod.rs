@@ -19,7 +19,6 @@ mod models;
 mod notifications;
 pub(crate) mod reauth;
 mod storage;
-pub use crate::settings_store as store;
 mod ui;
 mod updates;
 
@@ -45,8 +44,8 @@ use crate::features::hosts::Hosts;
 use crate::features::hosts::ServersPage;
 use crate::io::Io;
 use crate::navigation::Navigation;
+use crate::settings_store::Settings;
 use crate::workshop_state::Section as WorkshopSection;
-use store::Settings;
 use ui::Menus;
 
 /// `DEFAULT_HARNESS_OPTIONS`: General's radio row and quick settings' dropdown.

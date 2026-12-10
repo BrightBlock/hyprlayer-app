@@ -21,7 +21,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
-use super::super::store;
 use super::super::ui::{self, Choice};
 use super::super::{Ctx, HarnessTab};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
@@ -34,6 +33,7 @@ use super::{
 };
 use crate::catalog::{opencode_catalog, unique};
 use crate::query::Query;
+use crate::settings_store as store;
 
 const DOCS_URL: &str = "https://opencode.ai/docs";
 const ID: &str = "settings:harness:opencode";
@@ -231,7 +231,7 @@ impl OpenCodeTab {
             return;
         }
         self.refreshing = true;
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.opencode_catalog(true).await },
@@ -304,7 +304,7 @@ impl OpenCodeTab {
             return;
         }
         self.removing = Some(provider.clone());
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             move |c| async move { c.opencode_remove_provider(provider).await },
@@ -324,7 +324,7 @@ impl OpenCodeTab {
         if !self.install.start() {
             return;
         }
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.install_opencode().await },
@@ -343,7 +343,7 @@ impl OpenCodeTab {
         if !self.redetect.start() {
             return;
         }
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.redetect_binaries().await },

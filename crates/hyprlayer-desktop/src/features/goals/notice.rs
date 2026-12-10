@@ -12,33 +12,7 @@ pub struct Change {
     pub reason: Option<String>,
 }
 
-/// `GOAL_PAUSE_REASON_LABEL`.
-fn pause_label(reason: GoalPauseReason) -> &'static str {
-    match reason {
-        GoalPauseReason::User => "paused by you",
-        GoalPauseReason::NeedsHuman => "a decision is needed",
-        GoalPauseReason::TurnFailures => "turns kept failing",
-        GoalPauseReason::HarnessCrashes => "the agent kept crashing",
-        GoalPauseReason::RestartLoop => "restarts made no progress",
-        GoalPauseReason::RelaunchFailed => "the session could not relaunch",
-    }
-}
-
-/// `GOAL_END_REASON_LABEL`.
-fn end_label(reason: GoalEndReason) -> &'static str {
-    match reason {
-        GoalEndReason::ChecksPassed => "checks passed",
-        GoalEndReason::IterationLimit => "iteration limit",
-        GoalEndReason::BudgetLimit => "budget limit",
-        GoalEndReason::TokenLimit => "token limit",
-        GoalEndReason::TimeLimit => "time limit",
-        GoalEndReason::Stalled => "no progress",
-        GoalEndReason::ChecksBroken => "checks broken",
-        GoalEndReason::StoppedByUser => "stopped by you",
-        GoalEndReason::SessionEnded => "session ended",
-        GoalEndReason::WorkstreamArchived => "workstream archived",
-    }
-}
+use super::display::{end_label, pause_label};
 
 /// An ended goal sends no more changes.
 pub fn ended(status: GoalStatus) -> bool {

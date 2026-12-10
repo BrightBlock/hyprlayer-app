@@ -23,7 +23,7 @@ use super::{script, ProjectSettings};
 use crate::error::UiError;
 use crate::features::lead::harness::parse_lead_harness;
 use crate::features::library::spine;
-use crate::features::settings::branch_types::{icon_button, row_button};
+use crate::features::settings::branch_types::row_button;
 
 struct Row {
     kind: ScriptKind,
@@ -233,12 +233,7 @@ fn inline_code<const N: usize>(parts: [(&str, bool); N], color: gpui::Hsla) -> S
 
 const DEFAULT_HARNESS: &str = "default";
 
-fn harness_label(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Codex => "Codex",
-        _ => "Claude Code",
-    }
-}
+use crate::format::harness_name as harness_label;
 
 impl ProjectSettings {
     fn on(
@@ -543,9 +538,11 @@ impl ProjectSettings {
                                 cx,
                             )),
                         ))
-                        .child(icon_button(
+                        .child(hyprlayer_ui::button::square_icon_button(
                             "psettings-pattern-add",
                             Key::Add,
+                            32.0,
+                            Size::Md,
                             empty_draft || pending,
                             self.on(|this, window, cx| this.add_pattern(window, cx)),
                             cx,

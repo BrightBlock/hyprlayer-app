@@ -56,39 +56,7 @@ pub(super) fn doc_kind(path: &str) -> Option<&'static str> {
     }
 }
 
-fn seconds_since(ms: f64) -> u64 {
-    let now = chrono::Utc::now().timestamp_millis() as f64;
-    ((now - ms) / 1000.).max(0.).floor() as u64
-}
-
-/// `ageToken`.
-fn age_token(minutes: u64) -> String {
-    let days = minutes / (60 * 24);
-    match minutes {
-        0..60 => format!("{minutes}m"),
-        60..1440 => format!("{}h", minutes / 60),
-        _ => match days {
-            0..7 => format!("{days}d"),
-            7..35 => format!("{}w", days / 7),
-            35..365 => format!("{}mo", days / 30),
-            _ => format!("{}y", days / 365),
-        },
-    }
-}
-
-/// `formatRelativeTime`.
-pub(super) fn relative_time(ms: f64) -> String {
-    match seconds_since(ms) {
-        0..10 => "just now".into(),
-        s @ 10..60 => format!("{s}s ago"),
-        s => format!("{} ago", age_token(s / 60)),
-    }
-}
-
-/// `formatCompactAge`.
-pub(super) fn compact_age(ms: f64) -> String {
-    age_token(seconds_since(ms) / 60)
-}
+pub(super) use crate::format::{compact_age, relative_time};
 
 /// `FileTypeIcon`: a glyph and tone by extension.
 fn file_type(name: &str, t: &Tokens) -> (Key, Hsla) {

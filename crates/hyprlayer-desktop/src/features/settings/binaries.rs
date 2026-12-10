@@ -16,10 +16,10 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::store;
 use super::ui::{self, click};
 use super::{Ctx, Tab};
 use crate::error::UiError;
+use crate::settings_store as store;
 
 fn description(kind: BinaryKind) -> &'static str {
     match kind {
@@ -306,7 +306,7 @@ impl Binaries {
         }
         self.redetecting = true;
         self.error = None;
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.redetect_binaries().await },

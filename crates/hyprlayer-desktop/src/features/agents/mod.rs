@@ -296,7 +296,7 @@ impl AgentLibrary {
         self.scope
             .project
             .as_deref()
-            .map(|p| crate::features::plan::doc::basename(p).to_string())
+            .map(|p| crate::format::basename(p).to_string())
     }
 
     fn live_draft(&self) -> Option<&Draft> {

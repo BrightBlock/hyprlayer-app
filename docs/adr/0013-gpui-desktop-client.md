@@ -292,11 +292,9 @@ ctrl+_ for zoom. `terminal.open` opens a shell tab and `scripts.run` starts or s
 - The unsupported-GPU screen is not built yet.
 - `hosts.json` is read once at launch, so a host switch made in the Tauri client needs a
   relaunch.
-- The Tauri app's quit confirmation (`settings.quit.confirm`) is not built yet.
 - Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
   after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows
   toasts from a build no installer registered read "Windows PowerShell".
 - On Wayland, `visible` stays true while the output is off.
-- Tauri's Appearance alternates (Geist, Geist Mono, IBM Plex Sans, Fira Code) are not embedded.
 - On macOS a volatile `AppleFontSmoothing = 0` stops GPUI's glyph dilation, but CoreGraphics' own
   smoothing stays on, so light text draws a little heavier than Tauri's `antialiased`.

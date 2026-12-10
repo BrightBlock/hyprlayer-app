@@ -156,13 +156,7 @@ pub fn claude_flag(key: &str) -> Option<String> {
 
 pub const HARNESSES: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Opencode];
 
-pub fn harness_label(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => "Claude",
-        Harness::Codex => "Codex",
-        Harness::Opencode => "OpenCode",
-    }
-}
+pub use crate::format::harness_short_name as harness_label;
 
 pub const PERMISSIONS: [PermissionMode; 6] = [
     PermissionMode::Default,

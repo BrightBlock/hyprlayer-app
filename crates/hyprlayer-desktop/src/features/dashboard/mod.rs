@@ -11,7 +11,7 @@ pub(crate) mod model;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -44,11 +44,11 @@ use crate::connection::Connection;
 use crate::events::Topic;
 use crate::features::session::model::SessionModel;
 use crate::features::session::tab::SessionTab;
-use crate::features::settings::store::Settings;
 use crate::io::Io;
 use crate::keymap;
 use crate::navigation::{Navigation, Route};
 use crate::query::{fetch, Query};
+use crate::settings_store::Settings;
 
 const GRAPH_DOC_LIMIT: u32 = 200;
 /// A failed read with nothing before it is empty, as Tauri's `data ?? []` once `isLoading` ends.
@@ -130,11 +130,7 @@ pub struct Dashboard {
     model_syncs: usize,
 }
 
-fn now_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_millis() as f64)
-}
+use crate::format::now_ms;
 
 pub fn new(
     connection: &Entity<Connection>,

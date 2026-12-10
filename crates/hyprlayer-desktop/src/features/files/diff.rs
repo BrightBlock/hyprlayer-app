@@ -19,7 +19,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::{basename, renamed_label, rpc, short_sha};
+use super::{basename, renamed_label, short_sha};
 use crate::connection::{Connection, Notice};
 use crate::error::UiError;
 use crate::navigation::ShellServices;
@@ -205,8 +205,7 @@ impl DiffTab {
         }
         self.reading = true;
         let ws = self.workstream.clone();
-        rpc(
-            &self.services.clone(),
+        self.services.call_in(
             move |c| async move {
                 match key.at {
                     At::Commit(sha) => c.worktree_commit_file_sides(ws, sha, key.path).await,

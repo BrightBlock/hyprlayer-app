@@ -148,13 +148,7 @@ fn check_group(heading: &str) -> Option<CheckGroup> {
     }
 }
 
-/// The last path segment on either separator, as `src/lib/path.ts`'s `basename`.
-pub fn basename(path: &str) -> &str {
-    match path.rsplit(['/', '\\']).next() {
-        Some(name) if !name.is_empty() => name,
-        _ => path,
-    }
-}
+pub use crate::format::basename;
 
 /// A plan's file name without `.md`, what its chip and tab say before the doc is read.
 pub fn stem(path: &str) -> &str {

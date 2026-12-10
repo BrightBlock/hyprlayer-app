@@ -36,13 +36,13 @@ use serde_json::{json, Value};
 
 use super::binaries::BinaryCard;
 use super::reauth;
-use super::store::disconnected;
 use super::ui::{self, Click, Pick};
 use super::{Ctx, HarnessTab, Section, Tab};
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::query::{fetch, Query};
+use crate::settings_store::disconnected;
 
 const TABS: [(HarnessTab, &str, &str); 4] = [
     (HarnessTab::Claude, "claude", "Claude Code"),
@@ -324,7 +324,7 @@ fn query_dump<T: Send + 'static>(q: &Query<(), T>, value: Value) -> Value {
     })
 }
 
-/// `store::call` for a reply that touches an input or a dialog, which need the window.
+/// `services::call_on` for a reply that touches an input or a dialog, which need the window.
 fn call_in<E, T, Fut>(
     ctx: &Ctx,
     call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,

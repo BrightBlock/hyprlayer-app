@@ -34,7 +34,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::store;
 use super::ui::{self, click, pick, Choice};
 use super::Ctx;
 use crate::effects::{self, Effect};
@@ -442,7 +441,7 @@ impl HyprlayerCard {
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
         self.running = Some(op);
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             call,

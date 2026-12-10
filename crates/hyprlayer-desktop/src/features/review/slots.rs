@@ -21,7 +21,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
-use super::model::{self, Compose, Item, Thread};
+use super::model::{Compose, Item, Thread};
 use super::ReviewTab;
 use hyprlayer_ui::diff::Side;
 
@@ -263,7 +263,7 @@ fn thread_card(
 ) -> AnyElement {
     let t = tokens(cx);
     let root = thread.root;
-    let count = model::plural(thread.size(), "comment");
+    let count = crate::format::plural(thread.size(), "comment");
     let folds = root.resolved || outdated;
     if folds && !tab.shown.contains(&root.id) {
         return folded_bar(&root.id, root.resolved, outdated, count, weak, cx);
@@ -490,7 +490,7 @@ fn note_conversation(
     };
     if folds && !composing && !tab.shown.contains(&note.id) {
         let summary = if reply_count > 0 {
-            format!("{kind} · {}", model::plural(reply_count, "comment"))
+            format!("{kind} · {}", crate::format::plural(reply_count, "comment"))
         } else {
             kind.to_string()
         };

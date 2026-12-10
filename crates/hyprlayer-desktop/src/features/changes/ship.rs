@@ -16,7 +16,7 @@ use hyprlayer_core::pr::{PrLookup, PrLookupFailure, PrState};
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_models::review::ReviewCommentState as CommentState;
-use hyprlayer_models::{Session, Workstream};
+use hyprlayer_models::Workstream;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{bare, button, faded_primary, sm, with_icon, Variant};
@@ -29,7 +29,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
 use super::commit::{self, Started};
 use super::ChangesPanel;
-use crate::features::files::basename;
+use crate::format::basename;
 use crate::format::harness_label;
 use crate::keymap;
 use crate::seams::{request_open_review, ReviewGoto as Goto};
@@ -104,15 +104,7 @@ pub(super) fn failure_text(cause: &PrLookupFailure) -> String {
     }
 }
 
-/// The newest unarchived session of `stage` (`newestImplementSession`).
-pub fn newest<'a>(
-    sessions: impl Iterator<Item = &'a Session>,
-    stage: Stage,
-) -> Option<&'a Session> {
-    sessions
-        .filter(|s| s.stage == stage && s.archived_at.is_none())
-        .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
-}
+pub use crate::format::newest_session as newest;
 
 /// Workstreams with a Ship start in flight.
 #[derive(Default)]

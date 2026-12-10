@@ -23,7 +23,7 @@ use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::checklist::{self, plural, review_status_label, summarize};
+use super::checklist::{self, review_status_label, summarize};
 use super::flow::{
     self, known_pr, open_session, sessions_query, How, Phase, Report, SessionsQuery, ValidateFlow,
 };
@@ -36,6 +36,7 @@ use crate::connection::Notice;
 use crate::events::Topic;
 use crate::features::changes::ship;
 use crate::features::goals::{GoalRequest, StartRequest};
+use crate::format::plural;
 use crate::plan_doc::tracker::{phase_line, Tracked};
 use crate::query::{fetch, Query};
 use crate::services::Services;

@@ -19,7 +19,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::error::UiError;
-use crate::features::plan::doc::basename;
+use crate::format::basename;
 use hyprlayer_ui::button::Click;
 use hyprlayer_ui::select::Choice;
 

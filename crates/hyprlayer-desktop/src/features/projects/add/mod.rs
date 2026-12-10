@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use crate::connection::{Connection, Notice};
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::features::plan::doc::basename;
+use crate::format::basename;
 use crate::io::Io;
 use crate::navigation::{Navigation, Route};
 use crate::query::{fetch, Fetch, Query};

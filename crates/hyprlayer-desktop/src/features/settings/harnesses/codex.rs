@@ -22,7 +22,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
-use super::super::store;
 use super::super::ui::{self, Choice, Pick};
 use super::super::Ctx;
 use super::super::HarnessTab;
@@ -172,7 +171,7 @@ impl CodexTab {
         if !self.logout.start() {
             return;
         }
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.codex_logout().await },
@@ -191,7 +190,7 @@ impl CodexTab {
         if !self.redetect.start() {
             return;
         }
-        store::call(
+        crate::services::call_on(
             &self.ctx.connection,
             &self.ctx.io,
             |c| async move { c.redetect_binaries().await },

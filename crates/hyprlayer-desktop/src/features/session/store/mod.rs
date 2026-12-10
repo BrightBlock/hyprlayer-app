@@ -492,9 +492,7 @@ pub fn is_awaiting(view: &SessionView) -> bool {
         || view.pending_question.is_some()
 }
 
-pub(super) fn truthy(s: &Option<String>) -> bool {
-    s.as_deref().is_some_and(|s| !s.is_empty())
-}
+pub(super) use crate::format::truthy;
 
 pub(super) fn epoch_advanced(error: &WireError) -> bool {
     error.code == "session_epoch_advanced"

@@ -21,12 +21,13 @@ use serde_json::{json, Value};
 
 use super::chord;
 use super::model::{
-    effective_builtin_body, first_line, is_builtin_modified, plural, prompt_inputs, sanitize, slug,
+    effective_builtin_body, first_line, is_builtin_modified, prompt_inputs, sanitize, slug,
     BuiltinId, Filter, BUILTIN_PROMPTS,
 };
 use super::parts::{chord_hint, icon_button, mac};
 use super::preview::Preview;
 use crate::connection::Notice;
+use crate::format::plural;
 use crate::services::Services;
 use crate::workshop_state::toast::Toast;
 use crate::workshop_state::WorkshopRequest;

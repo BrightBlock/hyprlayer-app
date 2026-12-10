@@ -106,9 +106,7 @@ pub fn opener(to: Destination, cx: &App) -> Option<Go> {
     cx.try_global::<Destinations>()?.0.get(&to).cloned()
 }
 
-fn plural(n: usize, noun: &str) -> String {
-    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
-}
+use crate::format::plural;
 
 /// `workshopMeta`.
 pub fn workshop_meta(agents: Option<usize>, skills: Option<usize>) -> String {
@@ -136,26 +134,4 @@ pub fn archived_meta(count: usize, bytes: f64) -> String {
     }
 }
 
-/// `formatBytes`: decimal units, never "1000 MB" where "1.0 GB" fits.
-pub fn format_bytes(bytes: f64) -> String {
-    const UNITS: [(f64, &str, usize); 4] = [
-        (1e12, "TB", 1),
-        (1e9, "GB", 1),
-        (1e6, "MB", 0),
-        (1e3, "KB", 0),
-    ];
-    if !bytes.is_finite() || bytes < 1e3 {
-        return format!("{} B", bytes.max(0.0).round());
-    }
-    let at = UNITS
-        .iter()
-        .position(|(size, _, _)| bytes >= *size)
-        .unwrap_or(UNITS.len() - 1);
-    let rounds_up = |i: usize| {
-        let (size, _, digits) = UNITS[i];
-        let scale = 10f64.powi(digits as i32);
-        (bytes / size * scale).round() / scale >= 1000.0
-    };
-    let (size, suffix, digits) = UNITS[if at > 0 && rounds_up(at) { at - 1 } else { at }];
-    format!("{:.*} {suffix}", digits, bytes / size)
-}
+use crate::format::format_bytes;
