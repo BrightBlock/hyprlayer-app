@@ -378,7 +378,7 @@ impl Composer {
                 self.question = self
                     .session
                     .clone()
-                    .map(|model| cx.new(|_| Question::new(model, p)));
+                    .map(|model| cx.new(|cx| Question::new(model, p, cx)));
             }
             None if self.question.is_some() => self.question = None,
             _ => {}

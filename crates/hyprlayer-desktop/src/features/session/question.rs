@@ -5,16 +5,17 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::PendingQuestion;
-use hyprlayer_core::models::QuestionAnswers;
+use hyprlayer_core::models::{Question as Asked, QuestionAnswers};
 use hyprlayer_ui::button::{web_button, Look, Scale};
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
+use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -30,19 +31,40 @@ pub struct Question {
     selections: HashMap<String, Vec<String>>,
     /// An open "Other…" answer per question.
     other: HashMap<String, Entity<InputState>>,
+    /// Each question's text and option descriptions, parsed once as Markdown.
+    prose: markdown::Store,
     submitted: bool,
 }
 
 impl Question {
-    pub fn new(model: Entity<SessionModel>, pending: PendingQuestion) -> Self {
+    pub fn new(model: Entity<SessionModel>, pending: PendingQuestion, cx: &mut App) -> Self {
+        let prose = prose_sources(&pending.questions).into_iter().fold(
+            markdown::Store::default(),
+            |mut store, (key, text)| {
+                store.sync(&key, &text, cx);
+                store
+            },
+        );
         Self {
             model,
             pending,
             step: 0,
             selections: HashMap::new(),
             other: HashMap::new(),
+            prose,
             submitted: false,
         }
+    }
+
+    /// The parsed Markdown for `key`, at `ty`; unselectable inside an option, whose click picks it.
+    fn prose_view(&self, key: &str, text: &str, ty: Type, selectable: bool, cx: &App) -> gpui::Div {
+        let view = self.prose.get(key).map(|state| {
+            markdown::view_typed(state, ty, cx)
+                .selectable(selectable)
+                .mt(-markdown::lead(text))
+        });
+        // A column, so the view's pull-up shortens the block instead of collapsing through it.
+        div().w_full().min_w_0().flex().flex_col().children(view)
     }
 
     pub fn request_id(&self) -> &str {
@@ -276,11 +298,15 @@ impl Render for Question {
                             .child(div().text_color(t.ink).child(opt.label.clone()))
                             .when(!opt.description.is_empty(), |el| {
                                 el.child(
-                                    div()
-                                        .mt(zpx(2.))
-                                        .typed(Type::Ui)
-                                        .text_color(t.ink_dim)
-                                        .child(opt.description.clone()),
+                                    self.prose_view(
+                                        &option_key(self.step, i),
+                                        &opt.description,
+                                        Type::Ui,
+                                        false,
+                                        cx,
+                                    )
+                                    .mt(zpx(2.))
+                                    .text_color(t.ink_dim),
                                 )
                             }),
                     ),
@@ -371,10 +397,9 @@ impl Render for Question {
             )
         })
         .child(
-            div()
+            self.prose_view(&question_key(self.step), &q.question, Type::Body, true, cx)
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(t.ink)
-                .child(q.question.clone()),
+                .text_color(t.ink),
         )
         .when(q.multi_select, |el| {
             el.child(
@@ -434,6 +459,31 @@ impl Render for Question {
     }
 }
 
+fn question_key(step: usize) -> String {
+    format!("q{step}")
+}
+
+fn option_key(step: usize, option: usize) -> String {
+    format!("q{step}:o{option}")
+}
+
+/// Every question's text and non-empty option descriptions, keyed for the prose store, as
+/// Markdown that keeps the agent's line breaks.
+fn prose_sources(questions: &[Asked]) -> Vec<(String, String)> {
+    questions
+        .iter()
+        .enumerate()
+        .flat_map(|(step, q)| {
+            let options = (q.options.iter().enumerate())
+                .filter(|(_, opt)| !opt.description.is_empty())
+                .map(move |(i, opt)| {
+                    (option_key(step, i), markdown::keep_breaks(&opt.description))
+                });
+            std::iter::once((question_key(step), markdown::keep_breaks(&q.question))).chain(options)
+        })
+        .collect()
+}
+
 /// `<Button disabled>`: dimmed, and it takes no click.
 fn action(
     id: String,
@@ -449,5 +499,44 @@ fn action(
         button.opacity(0.5).cursor_not_allowed()
     } else {
         button.on_click(handler)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hyprlayer_core::models::QuestionOption;
+
+    use super::*;
+
+    #[test]
+    fn prose_keeps_markdown_and_line_breaks() {
+        let questions = vec![Asked {
+            question: "Which **plan**?\n- one\n- two\n\n```\ncode\n```".into(),
+            header: String::new(),
+            multi_select: false,
+            options: vec![
+                QuestionOption {
+                    label: "A".into(),
+                    description: "First line\nsecond `line`".into(),
+                },
+                QuestionOption {
+                    label: "B".into(),
+                    description: String::new(),
+                },
+            ],
+        }];
+        assert_eq!(
+            prose_sources(&questions),
+            vec![
+                (
+                    "q0".to_string(),
+                    "Which **plan**?  \n- one  \n- two  \n\n```\ncode\n```".to_string()
+                ),
+                (
+                    "q0:o0".to_string(),
+                    "First line  \nsecond `line`  ".to_string()
+                ),
+            ]
+        );
     }
 }
