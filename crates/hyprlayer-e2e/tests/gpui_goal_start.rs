@@ -70,7 +70,7 @@ fn session_tabs(dump: &Value) -> Vec<(String, String)> {
 
 fn status(path: &Path) -> String {
     let content = std::fs::read_to_string(path).unwrap_or_default();
-    hyprlayer_desktop::features::plan::doc::parse(&content, "")
+    hyprlayer_desktop::plan_doc::parse(&content, "")
         .status
         .unwrap_or_default()
 }

@@ -44,11 +44,11 @@ use crate::connection::Connection;
 use crate::events::Topic;
 use crate::features::session::model::SessionModel;
 use crate::features::session::tab::SessionTab;
-use crate::features::settings::store::Settings;
 use crate::io::Io;
 use crate::keymap;
 use crate::navigation::{Navigation, Route};
 use crate::query::{fetch, Query};
+use crate::settings_store::Settings;
 
 const GRAPH_DOC_LIMIT: u32 = 200;
 /// A failed read with nothing before it is empty, as Tauri's `data ?? []` once `isLoading` ends.

@@ -16,10 +16,10 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::store;
 use super::ui::{self, click};
 use super::{Ctx, Tab};
 use crate::error::UiError;
+use crate::settings_store as store;
 
 fn description(kind: BinaryKind) -> &'static str {
     match kind {

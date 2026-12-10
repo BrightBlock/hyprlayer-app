@@ -20,13 +20,13 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::models;
-use super::store::Settings;
 use super::ui::{self, click, pick};
 use super::{Ctx, Tab, DEFAULT_HARNESSES};
 use crate::config::Editors;
 use crate::error::UiError;
 use crate::navigation::NavEvent;
 use crate::query::Query;
+use crate::settings_store::Settings;
 
 const BROWSER: &str = "settings:general:browser";
 

@@ -36,13 +36,13 @@ use serde_json::{json, Value};
 
 use super::binaries::BinaryCard;
 use super::reauth;
-use super::store::disconnected;
 use super::ui::{self, Click, Pick};
 use super::{Ctx, HarnessTab, Section, Tab};
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::query::{fetch, Query};
+use crate::settings_store::disconnected;
 
 const TABS: [(HarnessTab, &str, &str); 4] = [
     (HarnessTab::Claude, "claude", "Claude Code"),

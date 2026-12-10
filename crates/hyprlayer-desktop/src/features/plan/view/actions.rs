@@ -11,8 +11,8 @@ use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use super::{PlanView, Source};
 use crate::error::UiError;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
-use crate::features::plan::{doc, stem};
 use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
+use crate::plan_doc::{self as doc, stem};
 use crate::tabs::kinds::{self, Change};
 use crate::tabs::tree::{TabSpec, DOC, SESSION};
 

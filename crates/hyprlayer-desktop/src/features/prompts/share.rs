@@ -35,7 +35,7 @@ use super::model::{
 };
 use super::parts::mac;
 use crate::error::UiError;
-use crate::features::settings::store;
+use crate::settings_store as store;
 use hyprlayer_ui::button::Btn;
 
 /// The paths the next file prompts answer with, oldest first, so the drive bridge and the E2E

@@ -1,7 +1,6 @@
 //! The plan surface (`src/features/plan/`): a thoughts plan's phases, progress, approval and
 //! build-until-met, shown as the workstream aside's Plan panel.
 
-pub use crate::plan_doc as doc;
 pub use crate::plan_doc::tracker;
 pub use crate::plan_doc::{chip_label, stem};
 mod view;

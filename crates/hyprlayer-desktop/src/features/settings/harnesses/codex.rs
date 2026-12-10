@@ -22,7 +22,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
-use super::super::store;
 use super::super::ui::{self, Choice, Pick};
 use super::super::Ctx;
 use super::super::HarnessTab;
@@ -36,6 +35,7 @@ use super::{
 };
 use crate::catalog::unique;
 use crate::query::Query;
+use crate::settings_store as store;
 
 const DOCS_URL: &str = "https://developers.openai.com/codex";
 

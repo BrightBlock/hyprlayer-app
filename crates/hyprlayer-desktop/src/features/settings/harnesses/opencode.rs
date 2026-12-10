@@ -21,7 +21,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
-use super::super::store;
 use super::super::ui::{self, Choice};
 use super::super::{Ctx, HarnessTab};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
@@ -34,6 +33,7 @@ use super::{
 };
 use crate::catalog::{opencode_catalog, unique};
 use crate::query::Query;
+use crate::settings_store as store;
 
 const DOCS_URL: &str = "https://opencode.ai/docs";
 const ID: &str = "settings:harness:opencode";

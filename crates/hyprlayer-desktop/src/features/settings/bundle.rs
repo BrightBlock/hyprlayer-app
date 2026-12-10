@@ -34,13 +34,13 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::store;
 use super::ui::{self, click, pick, Choice};
 use super::Ctx;
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::query::{fetch, Query};
+use crate::settings_store as store;
 use crate::workshop_state::Section as WorkshopSection;
 
 const VERSION_ID: &str = "settings:general:bundle-version";
