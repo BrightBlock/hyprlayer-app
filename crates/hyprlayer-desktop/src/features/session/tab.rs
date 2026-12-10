@@ -1851,4 +1851,51 @@ mod tests {
             "XhelloY"
         );
     }
+
+    /// #261: the Lead dock shows the Lead's ask in a card of its own, and a card is built again
+    /// when its view comes back; either way the answers so far must still be there.
+    #[gpui::test]
+    fn question_answers_survive_another_card_for_the_same_ask(cx: &mut TestAppContext) {
+        use gpui::AppContext as _;
+        let ask = |question: &str| hyprlayer_core::models::Question {
+            question: question.into(),
+            header: String::new(),
+            multi_select: false,
+            options: ["Yes", "No"]
+                .map(|label| hyprlayer_core::models::QuestionOption {
+                    label: label.into(),
+                    description: String::new(),
+                })
+                .to_vec(),
+        };
+        let mut events = make_turns(4);
+        events.push(SessionEvent::QuestionAsk {
+            request_id: "q-1".into(),
+            questions: vec![ask("Ship it?"), ask("Tag it?"), ask("Announce it?")],
+            subject: None,
+        });
+        let h = setup(events, true, cx);
+        let (composer, model) = (h.composer.clone(), h.model.clone());
+        let tab_card = composer.read_with(h.vcx, |c, _| {
+            c.question_for_test().expect("question card mounted")
+        });
+        tab_card.update(h.vcx, |q, cx| q.pick_for_test("No", cx));
+
+        let pending = model.read_with(h.vcx, |m, _| {
+            m.entry()
+                .and_then(|e| e.view.pending_question.clone())
+                .expect("the ask is open")
+        });
+        let dock_card = h
+            .vcx
+            .update(|_, cx| cx.new(|cx| super::super::question::Question::new(model, pending, cx)));
+        let dump = dock_card.read_with(h.vcx, |q, cx| q.dump(cx));
+        assert_eq!(dump["step"], 1, "{dump}");
+        assert_eq!(dump["answers"]["Ship it?"], "No", "{dump}");
+
+        dock_card.update(h.vcx, |q, cx| q.pick_for_test("Yes", cx));
+        let dump = tab_card.read_with(h.vcx, |q, cx| q.dump(cx));
+        assert_eq!(dump["step"], 2, "{dump}");
+        assert_eq!(dump["answers"]["Tag it?"], "Yes", "{dump}");
+    }
 }

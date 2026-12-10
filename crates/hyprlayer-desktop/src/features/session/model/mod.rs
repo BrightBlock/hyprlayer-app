@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 
 use super::drafts;
 use super::kept::Kept;
+use super::question::QuestionDraft;
 use super::store::{
     self, Attached, AuthWatch, Fetched, Logins, Meta, Outgoing, QueuedMessage, Read, ReadFor, Revs,
     SessionEntry, Undo, Unsent,
@@ -233,6 +234,8 @@ pub struct SessionModel {
     sending: HashSet<u64>,
     /// Tracked sends whose caller reports their failure, so the composer and the tab don't.
     acks: HashMap<u64, Ack>,
+    /// Each open ask's answers so far, by request id, shared by every card that shows it.
+    question_drafts: HashMap<String, Entity<QuestionDraft>>,
     /// Bumped whenever anything other than an in-place `PartialText` tail append changes.
     structural_rev: u64,
     /// Bumped on every `PartialText`-only batch appending to an already-open tail assistant item.
@@ -393,6 +396,7 @@ impl SessionModel {
             tickets: 0,
             sending: HashSet::new(),
             acks: HashMap::new(),
+            question_drafts: HashMap::new(),
             structural_rev: 0,
             stream_rev: 0,
             tx,
@@ -484,6 +488,7 @@ impl SessionModel {
             tickets: 0,
             sending: HashSet::new(),
             acks: HashMap::new(),
+            question_drafts: HashMap::new(),
             structural_rev: 0,
             stream_rev: 0,
             tx,
