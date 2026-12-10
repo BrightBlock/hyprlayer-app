@@ -864,7 +864,6 @@ impl DocDetail {
             "related": self.related_dump(cx),
             "picker": self.picker_dump(cx),
             "text": editor.base().map(|_| editor.text(cx)),
-            "webUrl": self.web_url(cx),
             "revealed": self.revealed,
         })
     }
