@@ -481,22 +481,26 @@ impl BoardView {
     /// The Workstreams/Agents switch and the Details toggle.
     pub(super) fn render_table_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         let by = self.props.table_rows;
-        let option =
-            |id: &'static str, label: &'static str, this: TableRows, cx: &mut Context<Self>| {
-                tracked(
-                    id,
-                    segment(id, by == this, cx)
-                        .on_click(cx.listener(move |board, _: &ClickEvent, _, cx| {
-                            board.props.table_rows = this;
-                            let _ = board.nav.update(cx, |n, _| {
-                                n.state.table_rows = this;
-                                n.save();
-                            });
-                            cx.notify();
-                        }))
-                        .child(label),
-                )
-            };
+        let option = |id: &'static str,
+                      glyph: Key,
+                      name: &'static str,
+                      this: TableRows,
+                      cx: &mut Context<Self>| {
+            tracked(
+                id,
+                segment(id, by == this, cx)
+                    .tooltip(tip(name))
+                    .on_click(cx.listener(move |board, _: &ClickEvent, _, cx| {
+                        board.props.table_rows = this;
+                        let _ = board.nav.update(cx, |n, _| {
+                            n.state.table_rows = this;
+                            n.save();
+                        });
+                        cx.notify();
+                    }))
+                    .child(icon(glyph, Size::Sm)),
+            )
+        };
         let open = !self.props.details_hidden;
         div()
             .flex()
@@ -507,11 +511,18 @@ impl BoardView {
                 bordered(cx)
                     .child(option(
                         "table-rows-workstreams",
+                        Key::Branch,
                         "Workstreams",
                         TableRows::Workstreams,
                         cx,
                     ))
-                    .child(option("table-rows-agents", "Agents", TableRows::Agents, cx)),
+                    .child(option(
+                        "table-rows-agents",
+                        Key::Agents,
+                        "Agents",
+                        TableRows::Agents,
+                        cx,
+                    )),
             )
             .child(
                 bordered(cx).child(tracked(
