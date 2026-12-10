@@ -1,14 +1,16 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::Context;
+use gpui::{AppContext as _, Context, Entity};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::Attachment;
 use hyprlayer_core::models::QuestionAnswers;
 use hyprlayer_core::{Harness, PermissionMode};
 use hyprlayer_proto::WireError;
 
+use super::super::question::QuestionDraft;
 use super::super::store::{self, Ctx, Effect, Link, Logins, Outgoing, QueuedMessage, SessionEntry};
 use super::{mint, now_ms, Ack, Delivery, Msg, SessionModel, SessionNotice, AUTH_POLL};
 use crate::error::UiError;
@@ -203,9 +205,33 @@ impl SessionModel {
         answers: QuestionAnswers,
         cx: &mut Context<Self>,
     ) {
+        self.question_drafts.remove(request_id);
         self.step(cx, |e, ctx| {
             store::answer_question(e, request_id, answers, ctx)
         });
+    }
+
+    /// The ask's answers so far, made on first want. Drafts of asks no longer open are dropped.
+    pub fn question_draft(
+        &mut self,
+        request_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<QuestionDraft> {
+        let open: HashSet<&str> = (self.entry.iter())
+            .flat_map(|e| {
+                e.view
+                    .pending_question
+                    .iter()
+                    .chain(&e.view.queued_questions)
+            })
+            .map(|q| q.request_id.as_str())
+            .collect();
+        self.question_drafts
+            .retain(|id, _| id == request_id || open.contains(id.as_str()));
+        self.question_drafts
+            .entry(request_id.to_string())
+            .or_insert_with(|| cx.new(|_| QuestionDraft::default()))
+            .clone()
     }
 
     pub fn interrupt(&mut self, cx: &mut Context<Self>) {

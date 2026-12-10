@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::PendingQuestion;
@@ -24,20 +25,40 @@ use serde_json::{json, Value};
 
 use super::model::SessionModel;
 
-pub struct Question {
-    model: Entity<SessionModel>,
-    pending: PendingQuestion,
+/// One ask's answers so far. The session's model holds it, so a card built again, or the same
+/// ask shown in the Lead dock and in its tab, picks up where the user left it.
+#[derive(Default)]
+pub struct QuestionDraft {
     step: usize,
     selections: HashMap<String, Vec<String>>,
-    /// An open "Other…" answer per question.
-    other: HashMap<String, Entity<InputState>>,
-    /// Each question's text and option descriptions, parsed once as Markdown.
-    prose: markdown::Store,
+    /// An open "Other…" answer's text per question.
+    other: HashMap<String, String>,
     submitted: bool,
 }
 
+struct Editor {
+    input: Entity<InputState>,
+    /// The draft's text this editor last agreed with; a different one came from another card.
+    seen: String,
+}
+
+pub struct Question {
+    model: Entity<SessionModel>,
+    pending: PendingQuestion,
+    draft: Entity<QuestionDraft>,
+    /// This card's editor per open "Other…" answer.
+    inputs: HashMap<String, Editor>,
+    /// Each question's text and option descriptions, parsed once as Markdown.
+    prose: markdown::Store,
+    _draft: Subscription,
+}
+
 impl Question {
-    pub fn new(model: Entity<SessionModel>, pending: PendingQuestion, cx: &mut App) -> Self {
+    pub fn new(
+        model: Entity<SessionModel>,
+        pending: PendingQuestion,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let prose = prose_sources(&pending.questions).into_iter().fold(
             markdown::Store::default(),
             |mut store, (key, text)| {
@@ -45,14 +66,15 @@ impl Question {
                 store
             },
         );
+        let draft = model.update(cx, |m, cx| m.question_draft(&pending.request_id, cx));
+        let observe = cx.observe(&draft, |_, _, cx| cx.notify());
         Self {
             model,
             pending,
-            step: 0,
-            selections: HashMap::new(),
-            other: HashMap::new(),
+            draft,
+            inputs: HashMap::new(),
             prose,
-            submitted: false,
+            _draft: observe,
         }
     }
 
@@ -79,8 +101,13 @@ impl Question {
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         self.toggle_other(window, cx);
-        let key = &self.pending.questions[self.step].question;
-        let input = self.other.get(key).expect("other input opened").clone();
+        let key = &self.pending.questions[self.draft.read(cx).step].question;
+        let input = self
+            .inputs
+            .get(key)
+            .expect("other input opened")
+            .input
+            .clone();
         input.update(cx, |s, cx| {
             s.set_value(value, window, cx);
             s.focus(window, cx);
@@ -88,24 +115,32 @@ impl Question {
         input
     }
 
+    #[cfg(test)]
+    pub(crate) fn pick_for_test(&mut self, label: &str, cx: &mut Context<Self>) {
+        self.toggle(label, cx);
+        self.advance(cx);
+    }
+
     pub fn dump(&self, cx: &gpui::App) -> Value {
+        let draft = self.draft.read(cx);
         json!({
             "requestId": self.pending.request_id,
-            "step": self.step,
+            "step": draft.step,
             "questions": self.pending.questions.len(),
             "answers": self.answers(cx).0,
-            "submitted": self.submitted,
+            "submitted": draft.submitted,
         })
     }
 
     /// `buildQuestionAnswers`: each question's picks, then its own answer, joined.
     fn answers(&self, cx: &gpui::App) -> QuestionAnswers {
+        let draft = self.draft.read(cx);
         let answers = (self.pending.questions.iter())
             .filter_map(|q| {
-                let own = (self.other.get(&q.question))
-                    .map(|other| other.read(cx).value().trim().to_string())
+                let own = (draft.other.get(&q.question))
+                    .map(|text| text.trim().to_string())
                     .filter(|text| !text.is_empty());
-                let picked = self.selections.get(&q.question).into_iter().flatten();
+                let picked = draft.selections.get(&q.question).into_iter().flatten();
                 let picks: Vec<String> = picked.cloned().chain(own).collect();
                 (!picks.is_empty()).then(|| (q.question.clone(), picks.join(", ")))
             })
@@ -114,85 +149,170 @@ impl Question {
     }
 
     fn send(&mut self, answers: QuestionAnswers, cx: &mut Context<Self>) {
-        if self.submitted {
+        if self.draft.read(cx).submitted {
             return;
         }
-        self.submitted = true;
+        self.draft.update(cx, |d, cx| {
+            d.submitted = true;
+            cx.notify();
+        });
         let rid = self.pending.request_id.clone();
         self.model
             .update(cx, |m, cx| m.answer_question(&rid, answers, cx));
-        cx.notify();
     }
 
     fn answered(&self, question: &str, cx: &gpui::App) -> bool {
-        self.selections.get(question).is_some_and(|s| !s.is_empty())
-            || self
+        let draft = self.draft.read(cx);
+        draft
+            .selections
+            .get(question)
+            .is_some_and(|s| !s.is_empty())
+            || draft
                 .other
                 .get(question)
-                .is_some_and(|o| !o.read(cx).value().trim().is_empty())
+                .is_some_and(|o| !o.trim().is_empty())
+    }
+
+    fn current(&self, cx: &gpui::App) -> Option<&hyprlayer_core::models::Question> {
+        self.pending.questions.get(self.draft.read(cx).step)
     }
 
     fn toggle(&mut self, label: &str, cx: &mut Context<Self>) {
-        let Some(q) = self.pending.questions.get(self.step) else {
+        let Some(q) = self.current(cx).cloned() else {
             return;
         };
-        let picks = self.selections.entry(q.question.clone()).or_default();
-        if q.multi_select {
-            match picks.iter().position(|l| l == label) {
-                Some(at) => {
-                    picks.remove(at);
+        self.draft.update(cx, |d, cx| {
+            let picks = d.selections.entry(q.question.clone()).or_default();
+            if q.multi_select {
+                match picks.iter().position(|l| l == label) {
+                    Some(at) => {
+                        picks.remove(at);
+                    }
+                    None => picks.push(label.to_string()),
                 }
-                None => picks.push(label.to_string()),
+            } else {
+                *picks = vec![label.to_string()];
+                d.other.remove(&q.question);
             }
-        } else {
-            *picks = vec![label.to_string()];
-            self.other.remove(&q.question);
-        }
-        cx.notify();
+            cx.notify();
+        });
     }
 
     fn toggle_other(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(q) = self.pending.questions.get(self.step) else {
+        let Some(q) = self.current(cx).cloned() else {
             return;
         };
         let key = q.question.clone();
-        if self.other.remove(&key).is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type your answer…"));
-            input.update(cx, |s, cx| s.focus(window, cx));
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
-            cx.subscribe(&input, |this, _, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    this.advance(cx);
+        let opened = self.draft.update(cx, |d, cx| {
+            let opened = d.other.remove(&key).is_none();
+            if opened {
+                d.other.insert(key.clone(), String::new());
+                if !q.multi_select {
+                    d.selections.insert(key.clone(), Vec::new());
                 }
-            })
-            .detach();
-            self.other.insert(key.clone(), input);
-            if !q.multi_select {
-                self.selections.insert(key, Vec::new());
             }
+            cx.notify();
+            opened
+        });
+        if opened {
+            let input = self.input(&key, "", window, cx);
+            input.update(cx, |s, cx| s.focus(window, cx));
         }
-        cx.notify();
+    }
+
+    /// This card's editor for a question's "Other…" answer; what it types goes to the draft.
+    fn input(
+        &mut self,
+        key: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(editor) = self.inputs.get(key) {
+            return editor.input.clone();
+        }
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("Type your answer…");
+            s.set_value(text, window, cx);
+            s
+        });
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        let question = key.to_string();
+        cx.subscribe(&input, move |this, input, e: &InputEvent, cx| match e {
+            InputEvent::PressEnter { .. } => this.advance(cx),
+            InputEvent::Change => {
+                let text = input.read(cx).value().to_string();
+                if let Some(editor) = this.inputs.get_mut(&question) {
+                    editor.seen = text.clone();
+                }
+                this.draft
+                    .update(cx, |d, cx| match d.other.get_mut(&question) {
+                        Some(open) if *open != text => {
+                            *open = text;
+                            cx.notify();
+                        }
+                        _ => {}
+                    });
+            }
+            _ => {}
+        })
+        .detach();
+        let editor = Editor {
+            input: input.clone(),
+            seen: text.to_string(),
+        };
+        self.inputs.insert(key.to_string(), editor);
+        input
+    }
+
+    /// The shown question's editor, given what another card typed into the draft.
+    fn shown_input(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<InputState>> {
+        let Some(text) = self.draft.read(cx).other.get(key).cloned() else {
+            self.inputs.remove(key);
+            return None;
+        };
+        let input = self.input(key, &text, window, cx);
+        let editor = self.inputs.get_mut(key)?;
+        if editor.seen != text {
+            editor.seen = text.clone();
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        Some(input)
     }
 
     fn advance(&mut self, cx: &mut Context<Self>) {
-        let Some(q) = self.pending.questions.get(self.step) else {
+        let Some(q) = self.current(cx).cloned() else {
             return;
         };
-        if self.submitted || !self.answered(&q.question, cx) {
+        if self.draft.read(cx).submitted || !self.answered(&q.question, cx) {
             return;
         }
-        if self.step + 1 == self.pending.questions.len() {
+        if self.draft.read(cx).step + 1 == self.pending.questions.len() {
             let answers = self.answers(cx);
             self.send(answers, cx);
         } else {
-            self.step += 1;
-            cx.notify();
+            self.draft.update(cx, |d, cx| {
+                d.step += 1;
+                cx.notify();
+            });
         }
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.draft.update(cx, |d, cx| {
+            d.step = d.step.saturating_sub(1);
+            cx.notify();
+        });
     }
 }
 
 impl Render for Question {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let rid = self.pending.request_id.clone();
         let id = |suffix: &str| format!("question:{rid}:{suffix}");
@@ -208,7 +328,11 @@ impl Render for Question {
             .shadow(elevation::card(cx))
             .typed(Type::Body);
         let total = self.pending.questions.len();
-        let Some(q) = self.pending.questions.get(self.step).cloned() else {
+        let (step, submitted) = {
+            let draft = self.draft.read(cx);
+            (draft.step, draft.submitted)
+        };
+        let Some(q) = self.pending.questions.get(step).cloned() else {
             let skip = id("skip");
             return card
                 .flex_row()
@@ -221,24 +345,17 @@ impl Render for Question {
                 )
                 .child(tracked(
                     skip.clone(),
-                    action(
-                        skip,
-                        "Dismiss",
-                        Look::Ghost,
-                        self.submitted,
-                        cx,
-                        |this, cx| this.send(QuestionAnswers::default(), cx),
-                    ),
+                    action(skip, "Dismiss", Look::Ghost, submitted, cx, |this, cx| {
+                        this.send(QuestionAnswers::default(), cx)
+                    }),
                 ));
         };
-        let chosen = self
-            .selections
-            .get(&q.question)
+        let chosen = (self.draft.read(cx).selections.get(&q.question))
             .cloned()
             .unwrap_or_default();
-        let other = self.other.get(&q.question).cloned();
+        let other = self.shown_input(&q.question, window, cx);
         let answered = self.answered(&q.question, cx);
-        let last = self.step + 1 == total;
+        let last = step + 1 == total;
         let mark = |on: bool| {
             let mut m = div()
                 .mt(zpx(2.))
@@ -284,8 +401,8 @@ impl Render for Question {
                     .px(zpx(12.))
                     .py(zpx(8.))
                     .when(!selected, |el| el.hover(move |s| s.bg(t.edge.opacity(0.5))))
-                    .when(self.submitted, |el| el.opacity(0.5))
-                    .when(!self.submitted, |el| {
+                    .when(submitted, |el| el.opacity(0.5))
+                    .when(!submitted, |el| {
                         el.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&label, cx)))
                     })
@@ -299,7 +416,7 @@ impl Render for Question {
                             .when(!opt.description.is_empty(), |el| {
                                 el.child(
                                     self.prose_view(
-                                        &option_key(self.step, i),
+                                        &option_key(step, i),
                                         &opt.description,
                                         Type::Ui,
                                         false,
@@ -334,7 +451,7 @@ impl Render for Question {
                 .when(other.is_none(), |el| {
                     el.hover(move |s| s.bg(t.edge.opacity(0.5)))
                 })
-                .when(self.submitted, |el| el.opacity(0.5))
+                .when(submitted, |el| el.opacity(0.5))
                 .child(
                     div()
                         .id(SharedString::from(id("other:toggle")))
@@ -383,7 +500,7 @@ impl Render for Question {
                             .ml_auto()
                             .typed(Type::Ui)
                             .text_color(t.ink_dim)
-                            .child(format!("{} of {total}", self.step + 1)),
+                            .child(format!("{} of {total}", step + 1)),
                     )
                 }),
         )
@@ -397,7 +514,7 @@ impl Render for Question {
             )
         })
         .child(
-            self.prose_view(&question_key(self.step), &q.question, Type::Body, true, cx)
+            self.prose_view(&question_key(step), &q.question, Type::Body, true, cx)
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(t.ink),
         )
@@ -425,12 +542,11 @@ impl Render for Question {
                 .flex()
                 .items_center()
                 .gap(zpx(8.))
-                .when(self.step > 0, |el| {
+                .when(step > 0, |el| {
                     el.child(tracked(
                         back.clone(),
-                        action(back, "Back", Look::Ghost, self.submitted, cx, |this, cx| {
-                            this.step = this.step.saturating_sub(1);
-                            cx.notify();
+                        action(back, "Back", Look::Ghost, submitted, cx, |this, cx| {
+                            this.back(cx)
                         }),
                     ))
                 })
@@ -444,14 +560,14 @@ impl Render for Question {
                             (true, false) => "Submit answer",
                         },
                         Look::Primary,
-                        !answered || self.submitted,
+                        !answered || submitted,
                         cx,
                         |this, cx| this.advance(cx),
                     ),
                 ))
                 .child(tracked(
                     skip.clone(),
-                    action(skip, "Skip", Look::Ghost, self.submitted, cx, |this, cx| {
+                    action(skip, "Skip", Look::Ghost, submitted, cx, |this, cx| {
                         this.send(QuestionAnswers::default(), cx)
                     }),
                 )),
