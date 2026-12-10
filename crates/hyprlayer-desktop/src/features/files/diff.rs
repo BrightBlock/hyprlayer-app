@@ -128,9 +128,11 @@ pub struct DiffTab {
     sides: Option<Arc<FileSides>>,
     view: Option<Entity<DiffView>>,
     error: Option<UiError>,
+    mode: DiffMode,
     reading: bool,
     again: bool,
     _notices: Subscription,
+    _nav: Option<Subscription>,
 }
 
 impl DiffTab {
@@ -141,6 +143,17 @@ impl DiffTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let notices = cx.subscribe_in(&services.connection, window, Self::on_notice);
+        let (mode, nav) = match services.nav.upgrade() {
+            Some(nav) => {
+                let mode = nav.read(cx).state.diff_mode;
+                let sub = cx.observe(&nav, |this, nav, cx| {
+                    let mode = nav.read(cx).state.diff_mode;
+                    this.sync_mode(mode, cx);
+                });
+                (mode, Some(sub))
+            }
+            None => (DiffMode::default(), None),
+        };
         let mut this = Self {
             services,
             workstream: place.workstream.clone(),
@@ -148,9 +161,11 @@ impl DiffTab {
             sides: None,
             view: None,
             error: None,
+            mode,
             reading: false,
             again: false,
             _notices: notices,
+            _nav: nav,
         };
         this.read(window, cx);
         this
@@ -273,20 +288,31 @@ impl DiffTab {
             .unwrap_or_default()
     }
 
-    fn choose(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
-        if !self.toggles() {
+    fn sync_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
             return;
         }
-        if let Some(nav) = self.services.nav.upgrade() {
-            nav.update(cx, |n, _| {
-                n.state.diff_mode = mode;
-                n.save();
-            });
-        }
+        self.mode = mode;
         if let Some(view) = &self.view {
             view.update(cx, |v, cx| v.set_mode(mode.into(), cx));
         }
         cx.notify();
+    }
+
+    fn choose(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if !self.toggles() {
+            return;
+        }
+        self.sync_mode(mode, cx);
+        if let Some(nav) = self.services.nav.upgrade() {
+            nav.update(cx, |n, cx| {
+                if n.state.diff_mode != mode {
+                    n.state.diff_mode = mode;
+                    n.save();
+                    cx.notify();
+                }
+            });
+        }
     }
 
     fn painted_mode(&self, cx: &App) -> Option<Mode> {
