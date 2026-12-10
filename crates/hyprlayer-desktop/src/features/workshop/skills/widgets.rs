@@ -175,6 +175,6 @@ pub fn preview_file_row(
                 .flex_none()
                 .typed(Type::Meta)
                 .text_color(t.ink_dim)
-                .child(super::format_bytes(bytes)),
+                .child(crate::format::format_bytes(bytes)),
         )
 }

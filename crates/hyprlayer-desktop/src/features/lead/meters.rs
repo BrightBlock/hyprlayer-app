@@ -106,28 +106,7 @@ pub fn format_percent(percent: f32) -> String {
     }
 }
 
-/// `formatBytes`: decimal units, as Finder reports sizes; never "1000 MB".
-pub fn format_bytes(bytes: f64) -> String {
-    const UNITS: [(f64, &str, usize); 4] = [
-        (1e12, "TB", 1),
-        (1e9, "GB", 1),
-        (1e6, "MB", 0),
-        (1e3, "KB", 0),
-    ];
-    if !bytes.is_finite() || bytes < 1e3 {
-        return format!("{} B", bytes.max(0.0).round());
-    }
-    let at = UNITS
-        .iter()
-        .position(|u| bytes >= u.0)
-        .unwrap_or(UNITS.len() - 1);
-    let rounded = |i: usize| format!("{:.*}", UNITS[i].2, bytes / UNITS[i].0);
-    let at = match rounded(at).parse::<f64>() {
-        Ok(v) if at > 0 && v >= 1000.0 => at - 1,
-        _ => at,
-    };
-    format!("{} {}", rounded(at), UNITS[at].1)
-}
+use crate::format::format_bytes;
 
 /// "11.9 of 62.4 GB", or "433 MB of 125 GB" when the units differ.
 fn of_total(used: f64, total: f64) -> String {

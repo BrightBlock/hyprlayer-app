@@ -157,6 +157,33 @@ fn parse_locale(tag: &str) -> Option<Locale> {
     Locale::try_from(format!("{language}_{region}").as_str()).ok()
 }
 
+/// `formatBytes`: decimal units, never "1000 MB" where "1.0 GB" fits.
+pub fn format_bytes(bytes: f64) -> String {
+    const UNITS: [(f64, &str, usize); 4] = [
+        (1e12, "TB", 1),
+        (1e9, "GB", 1),
+        (1e6, "MB", 0),
+        (1e3, "KB", 0),
+    ];
+    if !bytes.is_finite() || bytes <= 0.0 {
+        return "0 B".into();
+    }
+    if bytes < 1e3 {
+        return format!("{} B", bytes.round() as u64);
+    }
+    let at = UNITS
+        .iter()
+        .position(|(size, _, _)| bytes >= *size)
+        .unwrap_or(UNITS.len() - 1);
+    let rounds_up = |i: usize| {
+        let (size, _, digits) = UNITS[i];
+        let scale = 10f64.powi(digits as i32);
+        (bytes / size * scale).round() / scale >= 1000.0
+    };
+    let (size, suffix, digits) = UNITS[if at > 0 && rounds_up(at) { at - 1 } else { at }];
+    format!("{:.*} {suffix}", digits, bytes / size)
+}
+
 /// `formatTokens`: compact token count (`1.2k`, `3.4M`).
 pub fn format_tokens(n: u32) -> String {
     let n = f64::from(n);

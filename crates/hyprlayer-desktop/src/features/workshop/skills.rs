@@ -349,29 +349,7 @@ pub fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-/// `formatBytes`: decimal units, as Finder reports sizes.
-pub fn format_bytes(bytes: f64) -> String {
-    const UNITS: [(f64, &str, usize); 4] = [
-        (1e12, "TB", 1),
-        (1e9, "GB", 1),
-        (1e6, "MB", 0),
-        (1e3, "KB", 0),
-    ];
-    if !bytes.is_finite() || bytes < 1e3 {
-        return format!("{} B", bytes.max(0.0).round() as u64);
-    }
-    let at = UNITS.iter().position(|u| bytes >= u.0).unwrap_or(3);
-    let rounded = |i: usize| {
-        let (size, _, digits) = UNITS[i];
-        format!("{:.*}", digits, bytes / size)
-    };
-    let unit = if at > 0 && rounded(at).parse::<f64>().unwrap_or(0.0) >= 1000.0 {
-        at - 1
-    } else {
-        at
-    };
-    format!("{} {}", rounded(unit), UNITS[unit].1)
-}
+use crate::format::format_bytes;
 
 /// `n.toLocaleString()` in en-US.
 pub fn grouped(n: f64) -> String {
