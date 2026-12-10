@@ -460,54 +460,58 @@ impl PlanView {
                 )
             }
             (_, Some(spec)) => {
-                for command in &listed {
-                    met = met.child(
+                let start = self.sheet_request(phases.clone(), manual.clone(), Some(spec.clone()));
+                let label = format!("Review {}", plural(listed.len(), "command"));
+                met = met
+                    .children(listed.iter().map(|command| {
                         div()
                             .typed(Type::Meta)
                             .text_color(t.ink)
-                            .child(command.clone()),
-                    );
-                }
-                let start = self.sheet_request(phases.clone(), manual.clone(), Some(spec.clone()));
-                let label = format!("Review {}", plural(listed.len(), "command"));
-                met = met.child(div().mt(zpx(6.0)).flex().child(track::tracked(
-                    "plan-review",
-                    button("plan-review", label, Variant::Subtle, cx).on_click(
-                        cx.listener(move |this, _, _, cx| this.open_sheet(start.clone(), cx)),
-                    ),
-                )));
+                            .child(command.clone())
+                    }))
+                    .child(div().mt(zpx(6.0)).flex().child(track::tracked(
+                        "plan-review",
+                        button("plan-review", label, Variant::Subtle, cx).on_click(
+                            cx.listener(move |this, _, _, cx| this.open_sheet(start.clone(), cx)),
+                        ),
+                    )));
             }
         }
 
-        let mut limits = div().flex().flex_wrap().items_center().gap(zpx(16.0));
-        if let Some((_, inputs)) = &until.inputs {
-            for (limit, input, _) in inputs {
-                let label = match limit {
-                    Limit::Iterations => "Iterations",
-                    Limit::Budget if usd => "Budget $",
-                    Limit::Budget => "Tokens",
-                    Limit::Minutes => "Active time",
-                };
-                let id = format!("plan-limit:{}", limit.key());
-                limits = limits.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child(label)
-                        .child(track::tracked(
-                            id,
-                            div()
-                                .relative()
-                                .w(zpx(72.0))
-                                .child(Input::new(input).typed(Type::Meta)),
-                        ))
-                        .when(*limit == Limit::Minutes, |el| el.child("min")),
-                );
-            }
-        }
+        let limits = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(zpx(16.0))
+            .children(
+                until
+                    .inputs
+                    .iter()
+                    .flat_map(|(_, inputs)| inputs.iter())
+                    .map(|(limit, input, _)| {
+                        let label = match limit {
+                            Limit::Iterations => "Iterations",
+                            Limit::Budget if usd => "Budget $",
+                            Limit::Budget => "Tokens",
+                            Limit::Minutes => "Active time",
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(6.0))
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .child(label)
+                            .child(track::tracked_with(
+                                || format!("plan-limit:{}", limit.key()),
+                                div()
+                                    .relative()
+                                    .w(zpx(72.0))
+                                    .child(Input::new(input).typed(Type::Meta)),
+                            ))
+                            .when(*limit == Limit::Minutes, |el| el.child("min"))
+                    }),
+            );
 
         let agent = [
             Some(harness_label(launch.harness).to_string()),

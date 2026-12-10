@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, EntityId,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
@@ -782,7 +783,7 @@ impl BoardView {
             .unwrap_or_default();
         let lead = self.lead_wait(project, frame, cx);
         let ask = frame.ask.as_ref();
-        let mut row = div()
+        div()
             .id("board")
             .flex_1()
             .min_h_0()
@@ -791,204 +792,209 @@ impl BoardView {
             .px(zpx(24.0))
             .pt(zpx(12.0))
             .pb(zpx(20.0))
-            .overflow_x_scroll();
-        for column in Column::ALL {
-            let cards = columns.get(&column).map_or(&[][..], Vec::as_slice);
-            let extra = match column {
-                Column::Merged => merged.len(),
-                Column::Waiting => usize::from(lead.is_some()),
-                _ => 0,
-            };
-            let count = cards.len() + extra;
-            let header = div()
-                .mb(zpx(10.0))
-                .px(zpx(4.0))
-                .flex()
-                .items_center()
-                .gap(zpx(8.0))
-                .child(column.header_dot(count, t))
-                .child(
-                    div()
-                        .flex_1()
-                        .typed(Type::Ui)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.ink)
-                        .child(column.label()),
-                )
-                .child(
-                    div()
-                        .font_family(fonts::MONO)
-                        .typed(Type::Meta)
-                        .text_color(column.count(t))
-                        .child(count.to_string()),
-                );
-            let mut list = div()
-                .id(SharedString::from(format!("column-list:{}", column.key())))
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .gap(zpx(10.0))
-                .overflow_y_scroll();
-            if column == Column::Waiting {
-                list = list.children(lead.as_ref().map(|w| self.render_lead_card(w, cx)));
-            }
-            list = list.children(cards.iter().map(|placed| {
-                let ask = ask.filter(|a| a.subject == placed.view.item.id);
-                self.card(placed, column, frame, ask, cx)
-            }));
-            if column == Column::Merged {
-                let nav = self.nav.clone();
-                list = list.children(merged.iter().take(MERGED_VISIBLE).map(|a| {
-                    let key = format!("merged:{}", a.item.id);
-                    let nav = nav.clone();
-                    tracked(
-                        key.clone(),
-                        merged_card(&a.item.title, &a.item.branch, cx)
-                            .id(SharedString::from(key))
-                            .relative()
-                            .cursor_pointer()
-                            .on_click(move |_, window, cx| {
-                                let _ = nav.update(cx, |n, cx| n.open_archive(window, cx));
-                            }),
-                    )
-                }));
-                if merged.len() > MERGED_VISIBLE {
-                    let more = format!("+{} more today", merged.len() - MERGED_VISIBLE);
-                    let ink = t.ink;
-                    let nav = self.nav.clone();
-                    list = list.child(
+            .overflow_x_scroll()
+            .children(Column::ALL.into_iter().map(|column| {
+                let cards = columns.get(&column).map_or(&[][..], Vec::as_slice);
+                let extra = match column {
+                    Column::Merged => merged.len(),
+                    Column::Waiting => usize::from(lead.is_some()),
+                    _ => 0,
+                };
+                let count = cards.len() + extra;
+                let header = div()
+                    .mb(zpx(10.0))
+                    .px(zpx(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .child(column.header_dot(count, t))
+                    .child(
                         div()
-                            .id("merged-more")
-                            .py(zpx(6.0))
-                            .flex()
-                            .justify_center()
-                            .cursor_pointer()
+                            .flex_1()
+                            .typed(Type::Ui)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.ink)
+                            .child(column.label()),
+                    )
+                    .child(
+                        div()
                             .font_family(fonts::MONO)
                             .typed(Type::Meta)
-                            .text_color(t.ink_4)
-                            .hover(move |s| s.text_color(ink))
-                            .on_click(move |_, window, cx| {
-                                let _ = nav.update(cx, |n, cx| n.open_archive(window, cx));
-                            })
-                            .child(more),
+                            .text_color(column.count(t))
+                            .child(count.to_string()),
                     );
-                }
-            }
-            let col = div()
-                .relative()
-                .flex_1()
-                .min_w(zpx(200.0))
-                .flex()
-                .flex_col()
-                .child(header)
-                .child(list);
-            row = row.child(tracked_with(|| format!("column:{}", column.key()), col));
-        }
-        row.into_any_element()
+                let list = div()
+                    .id(SharedString::from(format!("column-list:{}", column.key())))
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(10.0))
+                    .overflow_y_scroll()
+                    .when(column == Column::Waiting, |list| {
+                        list.children(lead.as_ref().map(|w| self.render_lead_card(w, cx)))
+                    })
+                    .children(cards.iter().map(|placed| {
+                        let ask = ask.filter(|a| a.subject == placed.view.item.id);
+                        self.card(placed, column, frame, ask, cx)
+                    }))
+                    .when(column == Column::Merged, |list| {
+                        let nav = self.nav.clone();
+                        list.children(merged.iter().take(MERGED_VISIBLE).map(|a| {
+                            let key = format!("merged:{}", a.item.id);
+                            let nav = nav.clone();
+                            tracked(
+                                key.clone(),
+                                merged_card(&a.item.title, &a.item.branch, cx)
+                                    .id(SharedString::from(key))
+                                    .relative()
+                                    .cursor_pointer()
+                                    .on_click(move |_, window, cx| {
+                                        let _ = nav.update(cx, |n, cx| n.open_archive(window, cx));
+                                    }),
+                            )
+                        }))
+                        .when(merged.len() > MERGED_VISIBLE, |list| {
+                            let more = format!("+{} more today", merged.len() - MERGED_VISIBLE);
+                            let ink = t.ink;
+                            let nav = self.nav.clone();
+                            list.child(
+                                div()
+                                    .id("merged-more")
+                                    .py(zpx(6.0))
+                                    .flex()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .font_family(fonts::MONO)
+                                    .typed(Type::Meta)
+                                    .text_color(t.ink_4)
+                                    .hover(move |s| s.text_color(ink))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = nav.update(cx, |n, cx| n.open_archive(window, cx));
+                                    })
+                                    .child(more),
+                            )
+                        })
+                    });
+                let col = div()
+                    .relative()
+                    .flex_1()
+                    .min_w(zpx(200.0))
+                    .flex()
+                    .flex_col()
+                    .child(header)
+                    .child(list);
+                tracked_with(|| format!("column:{}", column.key()), col)
+            }))
+            .into_any_element()
     }
 
     fn render_triage(&mut self, frame: &BoardFrame, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let mut body = div()
+        div()
             .id("triage")
             .flex_1()
             .overflow_y_scroll()
             .p(zpx(16.0))
             .flex()
             .flex_col()
-            .gap(zpx(12.0));
-        for group in Triage::ALL {
-            let members: Vec<&WorkstreamView> = frame
-                .shown
-                .iter()
-                .filter(|w| {
-                    Triage::of(frame.live_of(&w.item.id).map(|live| live.activity)) == group
-                })
-                .collect();
-            if members.is_empty() {
-                continue;
-            }
-            body = body.child(
-                div()
-                    .typed(Type::Ui)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.ink_dim)
-                    .child(group.label()),
-            );
-            body = body.children(members.into_iter().map(|w| {
-                let placed = Placed {
-                    view: w.clone(),
-                    parent_title: None,
-                    children: Vec::new(),
-                };
-                self.card(&placed, frame.column(w), frame, None, cx)
-            }));
-        }
-        body.into_any_element()
+            .gap(zpx(12.0))
+            .children(Triage::ALL.into_iter().flat_map(|group| {
+                let members: Vec<&WorkstreamView> = frame
+                    .shown
+                    .iter()
+                    .filter(|w| {
+                        Triage::of(frame.live_of(&w.item.id).map(|live| live.activity)) == group
+                    })
+                    .collect();
+                (!members.is_empty())
+                    .then(|| {
+                        std::iter::once(
+                            div()
+                                .typed(Type::Ui)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.ink_dim)
+                                .child(group.label())
+                                .into_any_element(),
+                        )
+                        .chain(members.into_iter().map(|w| {
+                            let placed = Placed {
+                                view: w.clone(),
+                                parent_title: None,
+                                children: Vec::new(),
+                            };
+                            self.card(&placed, frame.column(w), frame, None, cx)
+                                .into_any_element()
+                        }))
+                        .collect::<Vec<_>>()
+                    })
+                    .into_iter()
+                    .flatten()
+            }))
+            .into_any_element()
     }
 
     fn render_table(&mut self, frame: &BoardFrame, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let cell = |w: f32, text: String| div().w(zpx(w)).flex_none().truncate().child(text);
-        let mut body = div()
+        div()
             .id("table")
             .flex_1()
             .overflow_y_scroll()
             .p(zpx(16.0))
             .flex()
-            .flex_col();
-        body = body.child(
-            div()
-                .h(zpx(28.0))
-                .flex()
-                .items_center()
-                .gap(zpx(8.0))
-                .typed(Type::Label)
-                .text_color(t.ink_dim)
-                .child(cell(220.0, "WORKSTREAM".into()))
-                .child(cell(180.0, "BRANCH".into()))
-                .child(cell(110.0, "PIPELINE".into()))
-                .child(cell(90.0, "STAGE".into()))
-                .child(cell(90.0, "DIFF".into()))
-                .child(cell(60.0, "PR".into())),
-        );
-        for w in &frame.shown {
-            let id = w.item.id.clone();
-            let column = column_of(w, frame.needs_you(&id));
-            let key = format!("card:{id}");
-            body = body.child(tracked(
-                key.clone(),
-                hyprlayer_ui::rows::row(
-                    SharedString::from(key),
-                    hyprlayer_ui::rows::Tier::Standard,
-                    cx,
-                )
-                .gap(zpx(8.0))
-                .typed(Type::Ui)
-                .on_click(self.on_open_card(id, cx))
-                .child(
-                    cell(220.0, w.item.title.clone())
-                        .typed(Type::Body)
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(cell(180.0, w.item.branch.clone()).typed(Type::Meta))
-                .child(cell(110.0, column.label().into()))
-                .child(cell(90.0, w.item.stage.as_str().into()))
-                .child(cell(90.0, git_chip(w).unwrap_or_default()).typed(Type::Meta))
-                .child(
-                    cell(
-                        60.0,
-                        w.item
-                            .pr_number
-                            .map(|n| format!("#{n}"))
-                            .unwrap_or_default(),
+            .flex_col()
+            .child(
+                div()
+                    .h(zpx(28.0))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .typed(Type::Label)
+                    .text_color(t.ink_dim)
+                    .child(cell(220.0, "WORKSTREAM".into()))
+                    .child(cell(180.0, "BRANCH".into()))
+                    .child(cell(110.0, "PIPELINE".into()))
+                    .child(cell(90.0, "STAGE".into()))
+                    .child(cell(90.0, "DIFF".into()))
+                    .child(cell(60.0, "PR".into())),
+            )
+            .children(frame.shown.iter().map(|w| {
+                let id = w.item.id.clone();
+                let column = column_of(w, frame.needs_you(&id));
+                let key = format!("card:{id}");
+                tracked(
+                    key.clone(),
+                    hyprlayer_ui::rows::row(
+                        SharedString::from(key),
+                        hyprlayer_ui::rows::Tier::Standard,
+                        cx,
                     )
-                    .typed(Type::Meta),
-                ),
-            ));
-        }
-        body.into_any_element()
+                    .gap(zpx(8.0))
+                    .typed(Type::Ui)
+                    .on_click(self.on_open_card(id, cx))
+                    .child(
+                        cell(220.0, w.item.title.clone())
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(cell(180.0, w.item.branch.clone()).typed(Type::Meta))
+                    .child(cell(110.0, column.label().into()))
+                    .child(cell(90.0, w.item.stage.as_str().into()))
+                    .child(cell(90.0, git_chip(w).unwrap_or_default()).typed(Type::Meta))
+                    .child(
+                        cell(
+                            60.0,
+                            w.item
+                                .pr_number
+                                .map(|n| format!("#{n}"))
+                                .unwrap_or_default(),
+                        )
+                        .typed(Type::Meta),
+                    ),
+                )
+            }))
+            .into_any_element()
     }
 
     pub(crate) fn dump(&self, project: &str, nav: &Navigation, cx: &App) -> Value {
