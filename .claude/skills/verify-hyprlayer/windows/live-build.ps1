@@ -8,7 +8,7 @@ $env:ZIG = "$env:LOCALAPPDATA\mise\installs\zig\0.16.0\zig.exe"
 $env:CARGO_TARGET_DIR = "$Root\target"
 if (-not (Test-Path "$Root\src")) { git clone -q "$Root\src.bundle" "$Root\src" }
 Set-Location "$Root\src"; git checkout -q $Branch; git pull -q --ff-only "$Root\src.bundle" $Branch; "commit $(git rev-parse --short HEAD)"
-rustup toolchain install | Out-Null
+rustup toolchain install --no-self-update | Out-Null
 cargo build --locked --release -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server `
   -p hyprlayer-e2e --bin hyprlayer-native --bin hyprlayer-server --bin goal_claude 2>&1 | Select-Object -Last 3 | % { "$_" }
 "build rc=$LASTEXITCODE"

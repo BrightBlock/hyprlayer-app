@@ -39,7 +39,7 @@ tar -xmzf (Join-Path $work 'hyprlayer-src.tgz') -C $src; Check 'tar'
 Set-Location $src
 
 # rustup installs the toolchain rust-toolchain.toml pins, when there is one.
-if (Test-Path 'rust-toolchain.toml') { rustup toolchain install; Check 'rustup toolchain install' }
+if (Test-Path 'rust-toolchain.toml') { rustup toolchain install --no-self-update; Check 'rustup toolchain install' }
 if (-not ((rustup target list --installed) -contains $triple)) { rustup target add $triple; Check 'rustup target add' }
 Step "rustc: $(rustc -V)"
 
