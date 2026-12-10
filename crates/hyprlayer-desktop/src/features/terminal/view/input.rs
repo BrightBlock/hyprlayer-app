@@ -327,6 +327,7 @@ impl TerminalView {
             return;
         }
         let Some(cell) = self.cell_at(e.position) else {
+            self.hover_cell = None;
             return;
         };
         if self.dragging && e.pressed_button == Some(MouseButton::Left) {
@@ -339,6 +340,10 @@ impl TerminalView {
             }
             return;
         }
+        if self.hover_cell == Some(cell) {
+            return;
+        }
+        self.hover_cell = Some(cell);
         let hover = self.link_at(cell).map(|(_, h)| h);
         if hover != self.link_hover {
             self.link_hover = hover;
@@ -430,6 +435,7 @@ impl TerminalView {
             self.send(bytes, cx);
             return;
         }
+        self.hover_cell = None;
         self.scroll(-(steps as isize), cx);
     }
 }

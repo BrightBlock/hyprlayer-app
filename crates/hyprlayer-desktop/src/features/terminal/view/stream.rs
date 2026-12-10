@@ -277,6 +277,7 @@ impl TerminalView {
                 if owner.is_some() {
                     self.owner = owner;
                 }
+                self.hover_cell = None;
                 let _ = self.screen.resize(cols, rows);
             }
             RawTerminalEvent::Output {
@@ -289,6 +290,7 @@ impl TerminalView {
                     crate::perf::EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     crate::perf::handled();
                 }
+                self.hover_cell = None;
                 probe!(NS_WRITE, self.screen.write(&data));
                 self.frames += 1;
                 #[cfg(feature = "perf-probe")]

@@ -194,6 +194,7 @@ pub struct TerminalView {
     selection: Option<select::Selection>,
     dragging: bool,
     pressed_at: Option<Point>,
+    hover_cell: Option<(u16, u16)>,
     link_hover: Option<Highlight>,
     /// Mouse buttons held while the program tracks the mouse.
     reporting: Option<MouseButton>,
@@ -313,6 +314,7 @@ impl TerminalView {
             selection: None,
             dragging: false,
             pressed_at: None,
+            hover_cell: None,
             link_hover: None,
             reporting: None,
             preedit: None,
