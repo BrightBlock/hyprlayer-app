@@ -446,8 +446,13 @@ impl TerminalView {
         })
     }
 
+    pub(super) fn invalidate_hover(&mut self) {
+        self.hover_cell = None;
+    }
+
     /// `Clear output`: a full reset of the screen and its history, as xterm's `reset()`.
     pub fn clear(&mut self) {
+        self.invalidate_hover();
         self.screen.write(b"\x1bc");
         self.selection = None;
     }
@@ -466,6 +471,7 @@ impl Render for TerminalView {
         let family = hyprlayer_ui::fonts::mono().family;
         if self.font != font || self.family != family {
             (self.font, self.family) = (font, family);
+            self.invalidate_hover();
             self.metrics = Some(Metrics::new(gpui::px(font), window));
         }
         let metrics = self.metrics.clone().expect("measured above");
@@ -589,5 +595,125 @@ impl Render for TerminalView {
                     ))
                 }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size, AppContext as _, Modifiers, MouseMoveEvent, TestAppContext};
+    use hyprlayer_ui::theme;
+
+    #[gpui::test]
+    fn hover_cell_cache_invalidates_on_scroll_follow_output_and_clear(cx: &mut TestAppContext) {
+        let _dir = crate::test_support::TempDir::new("hl-terminal-hover-test");
+        let config =
+            crate::config::Config::new("test".into(), _dir.app_paths(), None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+
+        let mut lines = Vec::new();
+        lines.push("https://example.com/top".to_string());
+        for i in 0..120 {
+            lines.push(format!("plain line {i}"));
+        }
+        lines.push("https://example.com/bottom".to_string());
+        let text = lines.join("\n");
+
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            TerminalView::new(
+                Kind::Output { text },
+                None,
+                None,
+                connection,
+                io,
+                window,
+                cx,
+            )
+        });
+
+        // Two draws: first layout runs `laid_out` -> `start` (resizes & writes output), second paints it.
+        let win_size = size(px(500.), px(160.));
+        for _ in 0..2 {
+            vcx.draw(point(px(0.), px(0.)), win_size, |_, _| {
+                div().size_full().flex().child(view.clone())
+            });
+            vcx.run_until_parked();
+        }
+
+        // Locate the cell showing the bottom link and pick two pixel positions inside that same cell.
+        let (cell, pos_a, pos_b) = view.read_with(vcx, |v, _| {
+            let bounds = v.bounds.expect("bounds populated after draw");
+            let metrics = v.metrics.as_ref().expect("metrics populated after draw");
+            let (_, rows) = v.screen.size().expect("screen size");
+            let link_row = (0..rows)
+                .find(|&row| v.link_at((5, row)).is_some())
+                .expect("bottom URL must be visible on initial draw");
+            let origin_x = bounds.origin.x + metrics.cell.width * 5.0;
+            let origin_y = bounds.origin.y + metrics.cell.height * f32::from(link_row);
+            let pos_a = point(origin_x + px(1.0), origin_y + px(1.0));
+            let pos_b = point(origin_x + px(2.0), origin_y + px(1.0));
+            assert_eq!(v.cell_at(pos_a), Some((5, link_row)));
+            assert_eq!(v.cell_at(pos_b), Some((5, link_row)));
+            ((5, link_row), pos_a, pos_b)
+        });
+
+        let move_to = |vcx: &mut gpui::VisualTestContext, pos| {
+            vcx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let event = MouseMoveEvent {
+                        position: pos,
+                        pressed_button: None,
+                        modifiers: Modifiers::none(),
+                    };
+                    v.on_mouse_move(&event, window, cx);
+                });
+            });
+        };
+
+        // 1. Hover the bottom link cell.
+        move_to(vcx, pos_a);
+        assert!(
+            view.read_with(vcx, |v, _| v.link_hover.is_some()),
+            "hovering the link cell must highlight it"
+        );
+        assert_eq!(view.read_with(vcx, |v, _| v.hover_cell), Some(cell));
+
+        // 2. Keyboard scroll moves plain text under the stationary pointer; moving 1px inside the
+        //    same cell must recompute `link_hover` and clear the stale highlight.
+        view.update(vcx, |v, cx| v.scroll(-10, cx));
+        assert!(
+            view.read_with(vcx, |v, _| v.link_at(cell).is_none()),
+            "after scrolling up, the cell must hold plain text"
+        );
+        move_to(vcx, pos_b);
+        assert!(
+            view.read_with(vcx, |v, _| v.link_hover.is_none()),
+            "moving within the same cell after keyboard scroll must clear stale link_hover"
+        );
+
+        // 3. `follow_output()` jumps back to the bottom link; a 1px move inside the same cell must
+        //    re-highlight the link.
+        view.update(vcx, |v, _| v.follow_output());
+        assert!(view.read_with(vcx, |v, _| v.link_at(cell).is_some()));
+        move_to(vcx, pos_a);
+        assert!(
+            view.read_with(vcx, |v, _| v.link_hover.is_some()),
+            "moving within the same cell after follow_output must restore link_hover"
+        );
+
+        // 4. `clear()` resets the screen; a 1px move inside the same cell must clear `link_hover`.
+        view.update(vcx, |v, _| v.clear());
+        move_to(vcx, pos_b);
+        assert!(
+            view.read_with(vcx, |v, _| v.link_hover.is_none()),
+            "moving within the same cell after clear must clear link_hover"
+        );
     }
 }

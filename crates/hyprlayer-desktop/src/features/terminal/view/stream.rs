@@ -110,6 +110,7 @@ impl TerminalView {
             let _ = self.screen.resize(cols, rows);
             self.screen
                 .write(format!("{}\x1b[?25l", text.replace('\n', "\r\n")).as_bytes());
+            self.invalidate_hover();
             return;
         }
         let (Some((cols, rows)), Some(client)) = (self.fit, self.client(cx)) else {
@@ -277,7 +278,7 @@ impl TerminalView {
                 if owner.is_some() {
                     self.owner = owner;
                 }
-                self.hover_cell = None;
+                self.invalidate_hover();
                 let _ = self.screen.resize(cols, rows);
             }
             RawTerminalEvent::Output {
@@ -290,7 +291,7 @@ impl TerminalView {
                     crate::perf::EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     crate::perf::handled();
                 }
-                self.hover_cell = None;
+                self.invalidate_hover();
                 probe!(NS_WRITE, self.screen.write(&data));
                 self.frames += 1;
                 #[cfg(feature = "perf-probe")]
@@ -338,6 +339,7 @@ impl TerminalView {
                 if (self.terminal.as_deref()).is_some_and(|t| Swap::holds(t, cx)) {
                     self.swapping = true;
                 } else {
+                    self.invalidate_hover();
                     self.screen.write(exit_notice(&self.kind));
                 }
                 cx.emit(Lifecycle::Exited);
@@ -377,6 +379,7 @@ impl TerminalView {
         if resumed {
             self.attach_relaunched(cx);
         } else if self.exited.is_some() {
+            self.invalidate_hover();
             self.screen.write(exit_notice(&self.kind));
             cx.notify();
         }
@@ -511,6 +514,7 @@ impl TerminalView {
         if !self.started {
             self.start(cx);
         } else if matches!(self.kind, Kind::Output { .. }) {
+            self.invalidate_hover();
             let _ = self.screen.resize(fit.0, fit.1);
         } else {
             self.resize_pty(fit.0, fit.1, cx);

@@ -54,7 +54,7 @@ impl TerminalView {
         }
     }
 
-    fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<(u16, u16)> {
+    pub(super) fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<(u16, u16)> {
         let (bounds, m) = (self.bounds?, self.metrics.as_ref()?);
         let (cols, rows) = self.screen.size().ok()?;
         let local = position - bounds.origin;
@@ -113,7 +113,7 @@ impl TerminalView {
         )
     }
 
-    fn link_at(&self, cell: (u16, u16)) -> Option<(String, Highlight)> {
+    pub(super) fn link_at(&self, cell: (u16, u16)) -> Option<(String, Highlight)> {
         hyprlayer_ui::terminal::links::link_at(self.screen.terminal(), cell)
     }
 
@@ -180,12 +180,14 @@ impl TerminalView {
 
     /// Input goes to the program: the view returns to its output and drops a selection the output
     /// may change under.
-    fn follow_output(&mut self) {
+    pub(super) fn follow_output(&mut self) {
         self.selection = None;
+        self.invalidate_hover();
         self.screen.terminal_mut().scroll_viewport_bottom();
     }
 
-    fn scroll(&mut self, rows: isize, cx: &mut Context<Self>) {
+    pub(super) fn scroll(&mut self, rows: isize, cx: &mut Context<Self>) {
+        self.invalidate_hover();
         self.screen.terminal_mut().scroll_viewport_delta(rows);
         cx.notify();
     }
@@ -435,7 +437,6 @@ impl TerminalView {
             self.send(bytes, cx);
             return;
         }
-        self.hover_cell = None;
         self.scroll(-(steps as isize), cx);
     }
 }
