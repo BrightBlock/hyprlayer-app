@@ -56,25 +56,27 @@ case "$MODE" in
   *) RUN=("$IMAGE") ;;
 esac
 CONTAINER=(docker run --rm --init --env TINI_KILL_PROCESS_GROUP=1 --label "$RUN_LABEL" --platform "$BUILDER_PLATFORM")
-# The Windows desktop is compiled into $STAGE, then signed and packed by a second container.
+# The Windows desktop is compiled natively on the Windows build host into $STAGE, so gpui's shaders come from
+# fxc.exe, then signed and packed by a container.
 STAGE=
 if [[ $PLATFORM == windows && $MODE == --desktop ]]; then
   # A half-configured signing setup fails here rather than after the compile.
   scripts/desktop/windows-signing.sh >/dev/null
   STAGE="$(mktemp -d)"
   trap 'rm -rf "$IN" "$STAGE"' EXIT
-  RUN=(--volume "$STAGE:/stage" "${RUN[@]}")
+  scripts/builders/windows/compile-native.sh "$IN/hyprlayer-src.tgz" "$STAGE"
+else
+  # A variable unset here passes nothing, so each builder keeps its default.
+  "${CONTAINER[@]}" \
+    --env HYPRLAYER_DESKTOP_FEATURES --env CARGO_BUILD_JOBS \
+    --volume "$IN:/in:ro" \
+    --volume "$OUT:/out" \
+    --volume "hyprlayer-builder-$PLATFORM-target:/target" \
+    --volume "hyprlayer-builder-$PLATFORM-cargo:/usr/local/cargo/registry" \
+    --volume "hyprlayer-builder-$PLATFORM-pnpm:/pnpm-store" \
+    --volume "hyprlayer-builder-$PLATFORM-cache:/root/.cache" \
+    "${RUN[@]}"
 fi
-# A variable unset here passes nothing, so each builder keeps its default.
-"${CONTAINER[@]}" \
-  --env HYPRLAYER_DESKTOP_FEATURES --env CARGO_BUILD_JOBS \
-  --volume "$IN:/in:ro" \
-  --volume "$OUT:/out" \
-  --volume "hyprlayer-builder-$PLATFORM-target:/target" \
-  --volume "hyprlayer-builder-$PLATFORM-cargo:/usr/local/cargo/registry" \
-  --volume "hyprlayer-builder-$PLATFORM-pnpm:/pnpm-store" \
-  --volume "hyprlayer-builder-$PLATFORM-cache:/root/.cache" \
-  "${RUN[@]}"
 
 if [[ -n $STAGE ]]; then
   # Only this container gets the signing credentials, by name, so they stay out of every argument list and

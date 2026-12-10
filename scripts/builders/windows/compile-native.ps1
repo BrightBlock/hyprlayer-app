@@ -1,0 +1,81 @@
+# Runs on the Windows build host, driven over ssh by compile-native.sh: compiles the GPUI desktop and
+# hyprlayer-server in release from the source tarball beside it, as scripts/desktop/compile.sh does elsewhere, and
+# leaves both exes in out\. A native build lets gpui's build script compile the HLSL with fxc.exe, as upstream does.
+param([string]$Features = 'packaged', [switch]$NoFeatures, [string]$Jobs = '')
+$ProgressPreference = 'SilentlyContinue'
+
+$work = $PSScriptRoot
+$src = Join-Path $work 'src'
+$out = Join-Path $work 'out'
+$triple = 'x86_64-pc-windows-msvc'
+# Outside $work's per-run dirs, so it stays warm across releases.
+$env:CARGO_TARGET_DIR = Join-Path (Split-Path $work) 'release-target'
+if ($NoFeatures) { $Features = '' }
+if ($Jobs) { $env:CARGO_BUILD_JOBS = $Jobs }
+
+function Step($msg) { Write-Host "==> $msg" }
+function Die($msg) { Write-Host "error: $msg"; exit 1 }
+function Check($what) { if ($LASTEXITCODE) { Die "$what failed (exit $LASTEXITCODE)" } }
+
+# One build at a time in the target dir; the handle closes when this process exits.
+New-Item -ItemType Directory -Force $env:CARGO_TARGET_DIR | Out-Null
+$lockPath = Join-Path $env:CARGO_TARGET_DIR '.hyprlayer-build.lock'
+$lock = $null
+while (-not $lock) {
+  try { $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
+  catch { Step 'Waiting for another build in the target dir'; Start-Sleep 15 }
+}
+
+Step 'Extracting the source tarball'
+if (Test-Path $src) { Remove-Item -Recurse -Force $src }
+if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+New-Item -ItemType Directory $src, $out -ErrorAction Stop | Out-Null
+# -m stamps every file now: cargo judges workspace crates by mtime, and the tarball's commit times could
+# pass a build of another tree off as current.
+tar -xmzf (Join-Path $work 'hyprlayer-src.tgz') -C $src; Check 'tar'
+Set-Location $src
+
+# rustup installs the toolchain rust-toolchain.toml pins, when there is one.
+if (Test-Path 'rust-toolchain.toml') { rustup toolchain install; Check 'rustup toolchain install' }
+if (-not ((rustup target list --installed) -contains $triple)) { rustup target add $triple; Check 'rustup target add' }
+Step "rustc: $(rustc -V)"
+
+# mise.toml's Zig first on PATH, and vendor\zig-pkg in its package cache, as scripts/zig.sh does on Unix.
+$pin = (Select-String -Path mise.toml -Pattern '^zig = "(.*)"').Matches[0].Groups[1].Value
+$mise = (Get-Command mise -ErrorAction SilentlyContinue).Source
+if (-not $mise) { $mise = "$env:LOCALAPPDATA\Microsoft\WinGet\Links\mise.exe" }
+$zigDir = if ($env:ZIG) { Split-Path $env:ZIG } else { (& $mise where "zig@$pin" 2>$null) }
+if (-not $zigDir -or -not (Test-Path (Join-Path $zigDir 'zig.exe'))) {
+  Die "Zig $pin (mise.toml's pin) is not installed: run ``mise install zig@$pin`` on this host, or set ZIG"
+}
+$env:PATH = "$zigDir;$env:PATH"
+$zigVersion = zig version
+if ($zigVersion -ne $pin) { Die "zig on PATH is $zigVersion, not $pin" }
+$cache = ((zig env | Select-String '\.global_cache_dir = "(.*)"').Matches[0].Groups[1].Value) -replace '\\\\', '\'
+New-Item -ItemType Directory -Force "$cache\p" | Out-Null
+Get-ChildItem vendor\zig-pkg\*.tar.gz | Where-Object { -not (Test-Path "$cache\p\$($_.Name)") } |
+  Copy-Item -Destination "$cache\p"
+Step "zig: $zigVersion"
+
+Step "Compiling the desktop (features: $(if ($Features) { $Features } else { 'none' })) and hyprlayer-server for $triple"
+$started = Get-Date
+# compile.sh's two builds, kept in step with it. PowerShell 5.1 drops an empty argument to a native command,
+# so no features means no --features flag.
+$env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static".Trim()
+$desktop = @('build', '--release', '--locked', '--target', $triple, '-p', 'hyprlayer-desktop')
+if ($Features) { $desktop += '--features', $Features }
+cargo @desktop; Check 'cargo build -p hyprlayer-desktop'
+cargo build --release --locked --target $triple -p hyprlayer-server; Check 'cargo build -p hyprlayer-server'
+Step ("Compiled in {0:N0}s" -f ((Get-Date) - $started).TotalSeconds)
+
+# The shipped shaders must be fxc's: its /Fh headers sit in gpui's OUT_DIR only when this build ran it.
+$header = Get-ChildItem "$env:CARGO_TARGET_DIR\$triple\release\build" -Directory -Filter 'gpui*' |
+  ForEach-Object { Join-Path $_.FullName 'out\quad_vs.h' } | Where-Object { Test-Path $_ } |
+  Sort-Object { (Get-Item $_).LastWriteTime } | Select-Object -Last 1
+if (-not $header) { Die "no fxc output (quad_vs.h) under gpui's build dirs: the shaders were not compiled here" }
+$fxcLine = Get-Content $header | Where-Object { $_ -match 'HLSL Shader Compiler' } | Select-Object -First 1
+Step "fxc: $header ($($fxcLine.Trim(' /')))"
+
+$bin = "$env:CARGO_TARGET_DIR\$triple\release"
+Copy-Item "$bin\hyprlayer-native.exe", "$bin\hyprlayer-server.exe" $out -ErrorAction Stop
+Get-ChildItem $out | ForEach-Object { "SHA256 $((Get-FileHash $_.FullName).Hash.ToLower()) $($_.Name)" }

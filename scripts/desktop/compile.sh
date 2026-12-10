@@ -2,6 +2,7 @@
 # Compiles hyprlayer-native and hyprlayer-server in release for one target, as every desktop package ships them:
 #   compile.sh <target-triple> [features]   (features default to packaged)
 # The binaries land in ${CARGO_TARGET_DIR:-target}/<triple>/release.
+# scripts/builders/windows/compile-native.ps1 repeats these two builds for the native Windows release.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
