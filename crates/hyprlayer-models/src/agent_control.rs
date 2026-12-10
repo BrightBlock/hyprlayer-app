@@ -191,6 +191,9 @@ impl PtyAgentState {
     }
 }
 
+/// How much of a tool call's target an agent's activity line keeps.
+pub const TOOL_TARGET_CHARS: usize = 80;
+
 /// A server-launched PTY agent whose engine reports through hooks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -218,6 +221,10 @@ pub struct PtyAgent {
     pub title: Option<String>,
     #[serde(default)]
     pub status: PtyAgentStatus,
+    /// Epoch ms the running turn started, through its asks; `None` between turns. A server that
+    /// predates it never sends it.
+    #[serde(default)]
+    pub turn_started_at: Option<f64>,
 }
 
 /// What a hooked PTY agent's own CLI last reported about its settings; never an app-side estimate.

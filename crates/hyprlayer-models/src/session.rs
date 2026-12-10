@@ -450,6 +450,42 @@ impl SessionOrigin {
     }
 }
 
+/// A session's state at a glance, as its actor folds events: what a table row shows without the
+/// transcript.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionGlance {
+    /// Epoch ms the open turn started; `None` between turns.
+    pub turn_started_at: Option<f64>,
+    /// The open turn's latest tool call, `Tool target` as a PTY agent's `activity` reads.
+    pub activity: Option<String>,
+    pub context: Option<SessionContext>,
+    /// `None` until the agent keeps a task list.
+    pub tasks: Option<TaskProgress>,
+}
+
+/// Context use from the harness's last usage report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionContext {
+    pub tokens: u32,
+    /// `None` until the harness names its window; the model then implies one.
+    pub window: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct TaskProgress {
+    pub done: u32,
+    pub total: u32,
+    /// The subject of the task in progress, if one is.
+    #[serde(default)]
+    pub active: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]

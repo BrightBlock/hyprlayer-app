@@ -1811,6 +1811,11 @@ export type PtyAgent = {
 	/**  Generated from its first prompt; set once. */
 	title?: string | null,
 	status?: PtyAgentStatus,
+	/**
+	 *  Epoch ms the running turn started, through its asks; `None` between turns. A server that
+	 *  predates it never sends it.
+	 */
+	turnStartedAt?: number | null,
 };
 
 export type PtyAgentChanged = {

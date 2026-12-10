@@ -872,6 +872,7 @@ impl AgentControlService<'_> {
                 hooked: launched.hooked,
                 title: None,
                 status: Default::default(),
+                turn_started_at: None,
             },
             |s| s.agent.clone(),
         );

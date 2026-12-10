@@ -153,6 +153,9 @@ impl Desktop {
             &io,
             cx,
         );
+        sessions.update(cx, |query, _| {
+            query.set_patch(|rows, event| crate::services::patch_glance(rows, event))
+        });
         let ptys = list(
             &[Topic::PtyAgents, Topic::Workstreams],
             fetch(|c, ()| async move { c.list_pty_agents(None).await }),

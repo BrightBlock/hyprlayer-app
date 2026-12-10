@@ -20,6 +20,8 @@ use crate::io::Io;
 pub type Fetched<T> = Pin<Box<dyn Future<Output = Result<T, UiError>> + Send>>;
 pub type Fetch<K, T> = Arc<dyn Fn(Arc<RpcClient>, K) -> Fetched<T> + Send + Sync>;
 pub type Scope = Box<dyn Fn(&RuntimeEvent) -> bool>;
+/// Applies an event to the held value; true when it changed it.
+pub type Patch<T> = fn(&mut T, &RuntimeEvent) -> bool;
 
 pub fn fetch<K, T, Fut>(
     call: impl Fn(Arc<RpcClient>, K) -> Fut + Send + Sync + 'static,
@@ -55,6 +57,7 @@ pub struct Query<K, T> {
     key: K,
     topics: &'static [Topic],
     scope: Option<Scope>,
+    patch: Option<Patch<T>>,
     fetch: Fetch<K, T>,
     connection: Entity<Connection>,
     io: Io,
@@ -93,6 +96,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             let wanted = match notice {
                 Notice::Connected | Notice::EventsMissed => true,
                 Notice::Runtime(event) => {
+                    this.apply_patch(event, cx);
                     topics_for(event).iter().any(|t| this.topics.contains(t))
                         && this.scope.as_ref().is_none_or(|matches| matches(event))
                 }
@@ -106,6 +110,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             key,
             topics,
             scope: None,
+            patch: None,
             fetch,
             connection,
             io,
@@ -129,6 +134,21 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
     pub fn with_scope(mut self, scope: impl Fn(&RuntimeEvent) -> bool + 'static) -> Self {
         self.scope = Some(Box::new(scope));
         self
+    }
+
+    /// Folds events that carry their own change into the held value, with no re-read.
+    pub fn set_patch(&mut self, patch: Patch<T>) {
+        self.patch = Some(patch);
+    }
+
+    fn apply_patch(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        let changed = match (self.patch, self.value.as_mut()) {
+            (Some(patch), Some((_, value))) => patch(value, event),
+            _ => false,
+        };
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Pauses or resumes background refetches for off-screen views; invalidations received while

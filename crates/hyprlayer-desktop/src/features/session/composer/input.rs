@@ -489,6 +489,7 @@ async fn start(
             session,
             workstream,
             background_pending: false,
+            glance: None,
         },
         stream,
     ))

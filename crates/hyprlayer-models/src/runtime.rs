@@ -4,7 +4,7 @@ use crate::agent_control::{PtyAgentState, PtyAgentStatus, UiRequest};
 use crate::goal::{GoalEndReason, GoalPauseReason, GoalStatus, GoalStep};
 use crate::project::{CreateStep, StepStatus};
 use crate::script::{RunPhase, ScriptKind};
-use crate::session::{ClientRef, RevisedTurn, SessionState};
+use crate::session::{ClientRef, RevisedTurn, SessionGlance, SessionState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -93,6 +93,12 @@ pub enum RuntimeEvent {
         session_id: String,
         workstream_id: String,
         working: bool,
+    },
+    /// A session's glance changed: its turn clock, context or task progress.
+    SessionGlance {
+        session_id: String,
+        workstream_id: String,
+        glance: SessionGlance,
     },
     SessionViewers {
         session_id: String,

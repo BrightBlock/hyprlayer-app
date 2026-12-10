@@ -753,6 +753,7 @@ impl SessionTab {
                             session,
                             workstream,
                             background_pending: false,
+                            glance: None,
                         },
                         focus,
                         window,
@@ -1447,6 +1448,7 @@ mod tests {
             },
             workstream: ws,
             background_pending: false,
+            glance: None,
         };
 
         let shared = Rc::new(Shared {
