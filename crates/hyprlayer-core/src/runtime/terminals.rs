@@ -25,7 +25,7 @@ use super::agent_control::claude_tasks::ClaudeTaskTail;
 use super::agent_control::codex_remote;
 use super::agent_control::codex_remote::CodexRemote;
 use super::agent_control::pty_agents::{
-    is_terminal_reply, CodexGate, PtyLaunchEntry, ANTIGRAVITY_ENGINE, CLAUDE_ENGINE,
+    is_terminal_reply, CodexGate, Ended, PtyLaunchEntry, ANTIGRAVITY_ENGINE, CLAUDE_ENGINE,
 };
 use super::agent_control::{antigravity, inject, resume, spawn, AgentIdentity};
 use super::HyprlayerRuntime;
@@ -325,18 +325,36 @@ impl TerminalService<'_> {
             .pty_resume_locks
             .acquire(&req.terminal_id)
             .await;
-        self.end_agent(&req.terminal_id).await
+        self.end_agent(&req.terminal_id, Ended::Closed).await
     }
 
     /// Kills it and drops its row, so no server resumes it; the caller holds its resume lock.
-    async fn end_agent(&self, terminal_id: &str) -> Result<()> {
+    async fn end_agent(&self, terminal_id: &str, why: Ended) -> Result<()> {
         if let Some(s) = self.runtime.terminals.remove(terminal_id).await {
             s.kill();
         }
+        let (agents, db, id) = (
+            self.runtime.pty_agents.clone(),
+            self.runtime.db.clone(),
+            terminal_id.to_string(),
+        );
+        let stored = blocking(move || {
+            agents.flush_store();
+            db.pty_agent(&id)
+        })
+        .await?
+        .is_some();
         // Not left to the exit watcher: a PTY that never started or never reports its exit would stay listed.
         let agents = self.runtime.pty_agents.clone();
         agents.release(terminal_id);
         agents.forget(terminal_id);
+        if stored {
+            tracing::info!(
+                "terminal {terminal_id}: dropped its stored agent, which {}, so nothing resumes it",
+                why.reason()
+            );
+            agents.mark_ended(terminal_id, why);
+        }
         blocking(move || {
             agents.flush_store();
             Ok(())
@@ -367,7 +385,7 @@ impl TerminalService<'_> {
             "terminal {}: replaced by a new launch resuming its conversation",
             row.terminal_id
         );
-        self.end_agent(&row.terminal_id).await?;
+        self.end_agent(&row.terminal_id, Ended::Superseded).await?;
         let owed = row.needs_restart_resume() && (!live || row.resumes > 0);
         Ok(owed.then_some(if row.working {
             SupersededNudge::MidTurn

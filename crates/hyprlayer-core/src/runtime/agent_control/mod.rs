@@ -582,7 +582,13 @@ impl AgentControlService<'_> {
 
     async fn pty_target(&self, identity: &AgentIdentity, terminal_id: &str) -> Result<PtySnapshot> {
         let Some(snapshot) = self.runtime.pty_agents.snapshot(terminal_id) else {
-            return Err(denied("that is not a running PTY agent"));
+            return Err(match self.runtime.pty_agents.ended(terminal_id) {
+                Some(why) => denied(&format!(
+                    "that agent {}, so it cannot be resumed; spawn a new one",
+                    why.reason()
+                )),
+                None => denied("that is not a running PTY agent"),
+            });
         };
         self.check_workstream(identity, &snapshot.agent.workstream_id)
             .await?;
