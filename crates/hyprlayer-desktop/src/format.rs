@@ -7,6 +7,11 @@ use chrono::{DateTime, Local, Locale, TimeZone, Utc};
 use hyprlayer_models::Harness;
 use regex::Regex;
 
+/// True when an optional string is present and non-empty.
+pub fn truthy(s: &Option<String>) -> bool {
+    s.as_deref().is_some_and(|s| !s.is_empty())
+}
+
 /// Formats a count with a regular English plural (`1 file`, `3 files`).
 pub fn plural(n: impl TryInto<u64> + std::fmt::Display + Copy, word: &str) -> String {
     let suffix = if n.try_into().ok() == Some(1) {

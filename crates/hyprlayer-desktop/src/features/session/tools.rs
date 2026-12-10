@@ -1049,9 +1049,7 @@ pub fn is_plan_path(path: &str) -> bool {
 
 pub use crate::format::doc_title;
 
-fn truthy(id: &Option<String>) -> bool {
-    id.as_deref().is_some_and(|s| !s.is_empty())
-}
+use crate::format::truthy;
 
 fn file_verb(name: &str) -> Option<&'static str> {
     match name {
