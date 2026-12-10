@@ -274,9 +274,22 @@ impl Transcript {
     }
 
     /// `on_scroll`: notifies only when stuck, away, pagination or divider visibility transitions.
-    pub(super) fn on_scroll(&mut self, _: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let before = (self.stuck, self.away);
         let follow = self.follow();
+        if self.stuck
+            && event.delta.pixel_delta(window.line_height()).y > gpui::px(0.)
+            && f32::from(self.scroll.max_offset().y + self.scroll.offset().y) > 2.
+        {
+            self.stuck = false;
+            self.away = Some((self.local_rev, self.divider_seq));
+            self.last_offset = f32::from(self.scroll.offset().y);
+        }
         match follow {
             Some(Follow::Page) => self.page_down(cx),
             Some(Follow::Restuck) => self.restuck(cx),
@@ -314,15 +327,15 @@ impl Transcript {
     /// or pages down while turns are held below.
     pub(super) fn follow(&mut self) -> Option<Follow> {
         let (offset, max) = (self.scroll.offset().y, self.scroll.max_offset().y);
-        let (offset, gap) = (f32::from(offset), f32::from(max + offset));
+        let (offset, max, gap) = (f32::from(offset), f32::from(max), f32::from(max + offset));
         let moved = offset - self.last_offset;
-        self.last_offset = offset;
-        if self.stuck && moved > 1. && gap > 2. {
+        let next = if self.stuck && moved > 1. && gap > 2. {
             self.stuck = false;
             self.away = Some((self.local_rev, self.divider_seq));
             None
         } else if !self.stuck && moved < 0. && gap < RESTICK {
             if self.built.hidden() {
+                self.last_offset = offset;
                 return Some(Follow::Page);
             }
             self.stuck = true;
@@ -331,7 +344,10 @@ impl Transcript {
             Some(Follow::Restuck)
         } else {
             None
-        }
+        };
+        // While stuck, render pins the scroll handle back to `-max`.
+        self.last_offset = if self.stuck { -max } else { offset };
+        next
     }
 
     pub(super) fn show_earlier(&mut self, cx: &mut Context<Self>) {
