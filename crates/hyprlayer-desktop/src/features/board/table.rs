@@ -5,14 +5,15 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use hyprlayer_models::{Stage, TaskProgress};
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::meter::{meter, segments, Fill, Palette};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
@@ -30,7 +31,7 @@ mod width {
     pub const TIME: f32 = 58.0;
     pub const WORKSTREAM: f32 = 200.0;
     pub const AGENT: f32 = 196.0;
-    pub const TASKS: f32 = 52.0;
+    pub const TASKS: f32 = 104.0;
     pub const CONTEXT: f32 = 56.0;
     /// Shown only while the detail column is closed, with Now taking the rest.
     pub const HARNESS: f32 = 60.0;
@@ -40,11 +41,10 @@ mod width {
 
 const GAP: f32 = 16.0;
 const DOT: f32 = 7.0;
-const PILL: (f32, f32) = (46.0, 18.0);
-const METER: (f32, f32) = (48.0, 6.0);
-/// Context use reads amber from this percent, red from the next.
-const CONTEXT_WARN: u32 = 70;
-const CONTEXT_FULL: u32 = 90;
+/// One segment per task up to this many; a longer list falls back to a ticked proportional fill.
+const MAX_SEGMENTS: u32 = 12;
+const TASK_METER_W: f32 = 56.0;
+const CONTEXT_METER_W: f32 = 48.0;
 
 /// `1m 09s` since the turn began; `None` between turns.
 fn time_text(turn_started_at: Option<f64>, now: f64) -> Option<String> {
@@ -57,6 +57,11 @@ fn tasks_text(tasks: &TaskProgress) -> String {
 
 fn task_share(tasks: &TaskProgress) -> f32 {
     (tasks.done as f32 / tasks.total.max(1) as f32).min(1.0)
+}
+
+/// Whether each task gets its own segment.
+fn whole_segments(tasks: &TaskProgress) -> bool {
+    (1..=MAX_SEGMENTS).contains(&tasks.total)
 }
 
 /// `259,059`.
@@ -86,21 +91,6 @@ fn context_exact(context: ContextUse) -> String {
 
 fn context_tip(context: ContextUse) -> String {
     format!("{}% of the context window used", context.percent)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fill {
-    Calm,
-    Warn,
-    Full,
-}
-
-fn fill(percent: u32) -> Fill {
-    match percent {
-        p if p >= CONTEXT_FULL => Fill::Full,
-        p if p >= CONTEXT_WARN => Fill::Warn,
-        _ => Fill::Calm,
-    }
 }
 
 /// `claude · opus 5.5`.
@@ -185,58 +175,34 @@ fn agent_cell(row: &TableRow, t: &Tokens) -> Div {
         }))
 }
 
-fn tasks_cell(tasks: Option<&TaskProgress>, t: &Tokens) -> Div {
+fn tasks_cell(tasks: Option<&TaskProgress>, p: Palette, t: &Tokens) -> Div {
     cell(width::TASKS).children(tasks.map(|tasks| {
+        let bar = if whole_segments(tasks) {
+            segments(tasks.done.min(tasks.total), tasks.total, p.ok, p)
+        } else {
+            meter(task_share(tasks) * 100.0, None, Fill::Solid(p.ok), p)
+        };
         div()
-            .relative()
-            .flex_none()
-            .w(zpx(PILL.0))
-            .h(zpx(PILL.1))
-            .rounded(zpx(3.0))
-            .overflow_hidden()
-            .bg(t.edge)
             .flex()
             .items_center()
-            .justify_center()
+            .gap(zpx(6.0))
+            .child(bar.w(zpx(TASK_METER_W)).flex_none())
             .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(relative(task_share(tasks)))
-                    .bg(t.ok.opacity(0.32)),
-            )
-            .child(
-                mono(div().relative())
+                mono(div().flex_none())
                     .text_color(t.ink)
                     .child(tasks_text(tasks)),
             )
     }))
 }
 
-fn context_cell(key: &str, context: Option<ContextUse>, t: &Tokens) -> Div {
+fn context_cell(key: &str, context: Option<ContextUse>, p: Palette) -> Div {
     cell(width::CONTEXT).children(context.map(|context| {
-        let bar = match fill(context.percent) {
-            Fill::Calm => t.ink_dim,
-            Fill::Warn => t.warn,
-            Fill::Full => t.bad,
-        };
         div()
             .id(SharedString::from(format!("table-context:{key}")))
             .flex_none()
-            .w(zpx(METER.0))
-            .h(zpx(METER.1))
-            .rounded(zpx(METER.1 / 2.0))
-            .overflow_hidden()
-            .bg(t.edge)
+            .w(zpx(CONTEXT_METER_W))
             .tooltip(tip(context_tip(context)))
-            .child(
-                div()
-                    .h_full()
-                    .w(relative(context.percent.min(100) as f32 / 100.0))
-                    .bg(bar),
-            )
+            .child(meter(context.percent as f32, None, Fill::Gradient, p).w_full())
     }))
 }
 
@@ -321,6 +287,7 @@ impl BoardView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
+        let meters = Palette::current(cx);
         let now = now_ms();
         let rows = self.table_rows(project, frame, cx);
         let ticking = (rows.iter()).any(|r| {
@@ -385,8 +352,8 @@ impl BoardView {
                                 .when(r.lead, |el| el.font_weight(FontWeight::SEMIBOLD)),
                         )
                         .child(agent_cell(r, &t))
-                        .child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), &t))
-                        .child(context_cell(&r.key, agent.and_then(|a| a.context), &t))
+                        .child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), meters, &t))
+                        .child(context_cell(&r.key, agent.and_then(|a| a.context), meters))
                         .when(wide, |el| {
                             el.child(
                                 mono(text_cell(
@@ -650,6 +617,9 @@ mod tests {
         assert_eq!(tasks_text(&tasks(1, 4, None)), "1/4");
         assert_eq!(task_share(&tasks(1, 4, None)), 0.25);
         assert_eq!(task_share(&tasks(0, 0, None)), 0.0);
+        assert!(whole_segments(&tasks(3, 12, None)));
+        assert!(!whole_segments(&tasks(3, 13, None)));
+        assert!(!whole_segments(&tasks(0, 0, None)));
         assert_eq!(tasks_line(&tasks(9, 14, None)), "9/14");
         assert_eq!(
             tasks_line(&tasks(1, 4, Some("Wire the glance"))),
@@ -671,10 +641,6 @@ mod tests {
             context_tip(context(1, 1, 26)),
             "26% of the context window used"
         );
-        assert_eq!(fill(69), Fill::Calm);
-        assert_eq!(fill(CONTEXT_WARN), Fill::Warn);
-        assert_eq!(fill(89), Fill::Warn);
-        assert_eq!(fill(CONTEXT_FULL), Fill::Full);
     }
 
     #[test]
