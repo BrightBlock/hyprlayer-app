@@ -173,17 +173,6 @@ pub fn row_button(
     )
 }
 
-/// `IconButton`: 32px square around a `md` glyph.
-pub fn icon_button(
-    id: impl Into<SharedString>,
-    key: Key,
-    disabled: bool,
-    on: ui::Click,
-    cx: &App,
-) -> Stateful<Div> {
-    hyprlayer_ui::button::square_icon_button(id, key, 32.0, Size::Md, disabled, on, cx)
-}
-
 /// Label, prefix, keywords.
 struct Inputs {
     fields: [Entity<InputState>; 3],
@@ -793,7 +782,15 @@ impl Render for BranchTypes {
         let add = if settings {
             ui::icon_button(self.key("add"), Key::Add, add_disabled, on_add, cx).size(zpx(32.0))
         } else {
-            icon_button(self.key("add"), Key::Add, add_disabled, on_add, cx)
+            hyprlayer_ui::button::square_icon_button(
+                self.key("add"),
+                Key::Add,
+                32.0,
+                Size::Md,
+                add_disabled,
+                on_add,
+                cx,
+            )
         };
         // The Settings page pads each header cell; the dialog pads the header row.
         let label = |text: &'static str, w: Option<f32>| {

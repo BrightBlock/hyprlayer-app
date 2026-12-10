@@ -78,16 +78,8 @@ pub fn code_chip(text: impl Into<SharedString>, tint: Hsla) -> Div {
 /// The list header's 24px icon buttons.
 pub fn icon_button(id: &'static str, glyph: Key, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
-    div()
-        .id(id)
-        .relative()
-        .size(zpx(24.0))
-        .flex()
-        .items_center()
-        .justify_center()
+    hyprlayer_ui::button::small_icon_button(id, false, cx)
         .rounded(zpx(4.0))
-        .text_color(t.ink_dim)
-        .cursor_pointer()
         .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
         .child(icon(glyph, Size::Sm))
 }

@@ -808,19 +808,9 @@ fn clipped(scroll: &ScrollHandle) -> (bool, bool) {
 }
 
 /// A 24px icon button (`grid h-6 w-6 rounded`).
-fn icon_button(id: &'static str, key: Key, t: Tokens) -> Stateful<Div> {
-    div()
-        .id(id)
-        .relative()
-        .flex_none()
-        .size(zpx(24.0))
+fn icon_button(id: &'static str, key: Key, cx: &App) -> Stateful<Div> {
+    hyprlayer_ui::button::small_icon_button(id, false, cx)
         .rounded(zpx(4.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .text_color(t.ink_dim)
-        .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
         .child(icon(key, Size::Sm))
 }
 
@@ -1003,7 +993,7 @@ impl DockView {
                 } else {
                     Key::ChevronDown
                 },
-                t,
+                cx,
             )
             .tooltip(tip(match (right, folded) {
                 (true, true) => "Expand",
@@ -1029,7 +1019,7 @@ impl DockView {
             icon_button(
                 "scripts-dock:position",
                 if right { Key::PanelBottom } else { Key::Panels },
-                t,
+                cx,
             )
             .tooltip(tip(if right {
                 "Dock to bottom"
@@ -1113,7 +1103,7 @@ impl DockView {
         }
         let new_terminal = tracked(
             "scripts-dock:new-terminal",
-            icon_button("scripts-dock:new-terminal", Key::Add, t)
+            icon_button("scripts-dock:new-terminal", Key::Add, cx)
                 .tooltip(tip("New terminal"))
                 .on_click(cx.listener(|this, _, window, cx| this.add_shell(window, cx))),
         );
@@ -1165,7 +1155,7 @@ impl DockView {
                 || self.output(kind, cx).is_some();
             tracked(
                 "scripts-dock:clear",
-                icon_button("scripts-dock:clear", Key::Clear, t)
+                icon_button("scripts-dock:clear", Key::Clear, cx)
                     .when(!can, |el| el.opacity(0.4).cursor_default())
                     .when(can, |el| {
                         el.tooltip(tip("Clear output"))

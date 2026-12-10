@@ -23,7 +23,7 @@ use super::{script, ProjectSettings};
 use crate::error::UiError;
 use crate::features::lead::harness::parse_lead_harness;
 use crate::features::library::spine;
-use crate::features::settings::branch_types::{icon_button, row_button};
+use crate::features::settings::branch_types::row_button;
 
 struct Row {
     kind: ScriptKind,
@@ -538,9 +538,11 @@ impl ProjectSettings {
                                 cx,
                             )),
                         ))
-                        .child(icon_button(
+                        .child(hyprlayer_ui::button::square_icon_button(
                             "psettings-pattern-add",
                             Key::Add,
+                            32.0,
+                            Size::Md,
                             empty_draft || pending,
                             self.on(|this, window, cx| this.add_pattern(window, cx)),
                             cx,

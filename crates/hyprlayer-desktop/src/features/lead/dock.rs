@@ -303,9 +303,7 @@ fn header_line(summary: Option<&str>, reply: Option<&str>, age: &str, t: Tokens)
     StyledText::new(text).with_highlights(marks)
 }
 
-fn icon_button(id: impl Into<SharedString>, active: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
-    hyprlayer_ui::button::small_icon_button(id, active, cx)
-}
+use hyprlayer_ui::button::small_icon_button as icon_button;
 
 impl LeadDockView {
     pub(crate) fn new(
