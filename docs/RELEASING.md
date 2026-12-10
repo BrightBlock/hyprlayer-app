@@ -338,8 +338,9 @@ build on the host.
 
 The build host is `HYPRLAYER_WIN_BUILD_HOST`, or `HL_WINDOWS_HOST` (the Windows test host below) when that
 is unset. The build works in `%USERPROFILE%\.cache\hl-run\release` and keeps its cargo target dir warm in
-`%USERPROFILE%\.cache\hl-run\release-target`. A cold build takes the longest on a 2-CPU VM. A lock
-on the target dir keeps two builds from overlapping. Besides the test host's setup below, the host needs:
+`%USERPROFILE%\.cache\hl-run\release-target`. On a 2-CPU VM a cold compile takes about 30 minutes, and a
+warm one about 20: the tarball's fresh mtimes rebuild the workspace crates. A lock on the target dir
+keeps two builds from overlapping. Besides the test host's setup below, the host needs:
 
 - **Visual Studio 2022 or its Build Tools** with the *Desktop development with C++* workload, which
   brings the MSVC linker and the Windows SDK, and the SDK brings `fxc.exe`.
