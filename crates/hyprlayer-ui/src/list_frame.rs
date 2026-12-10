@@ -249,8 +249,10 @@ pub fn frame(list: impl IntoElement, detail: impl IntoElement, cx: &App) -> Div 
                 .child(
                     canvas(
                         |bounds, window, cx| {
-                            let width = f32::from(bounds.size.width);
-                            if cx.default_global::<DetailWidth>().0.replace(width) != Some(width) {
+                            let width = f32::from(bounds.size.width).round();
+                            let slot = &mut cx.default_global::<DetailWidth>().0;
+                            if slot.is_none_or(|prev| (prev - width).abs() >= 1.0) {
+                                *slot = Some(width);
                                 window.refresh();
                             }
                         },
