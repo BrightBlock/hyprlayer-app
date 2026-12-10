@@ -1,7 +1,7 @@
 # Cross-builds the Windows NSIS installers at the host's native speed (arm64 or
 # amd64): cargo-xwin supplies the MSVC CRT and Windows SDK, and Debian's
 # makensis works where the macOS arm64 one crashes.
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.1
 FROM rust:${RUST_VERSION}-slim-trixie
 
 ARG LLVM_VERSION=19

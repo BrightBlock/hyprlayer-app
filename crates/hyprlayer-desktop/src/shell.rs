@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use gpui::{
-    actions, point, px, size, App, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem,
-    OsAction, PlatformDisplay, SystemMenuType, TitlebarOptions, Window, WindowBounds, WindowHandle,
-    WindowOptions,
+    actions, point, px, size, App, AppContext as _, AsyncApp, Bounds, Entity, KeyBinding, Menu,
+    MenuItem, OsAction, PlatformDisplay, SystemMenuType, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions,
 };
 use gpui_component::{Root, TitleBar};
 use hyprlayer_client::geometry::{
@@ -97,29 +97,35 @@ pub fn run(config: Config, io: Io, instance: Guard, relaunch_args: Vec<String>) 
                 args: relaunch_args.clone(),
             });
             bind(cx);
-            let (window, desktop) = match open(config.clone(), io.clone(), cx) {
-                Ok(opened) => opened,
-                Err(e) => {
-                    log::error!("could not open the window: {e}");
-                    cx.quit();
-                    return;
-                }
-            };
-            follow_focus_requests(focus_requests, window, cx);
-            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-            crate::drive::serve(&config, window.into(), desktop, &io, cx);
-            #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
-            drop(desktop);
-            cx.activate(true);
+            cx.spawn(async move |cx| {
+                let (window, desktop) = match open(config.clone(), io.clone(), cx).await {
+                    Ok(opened) => opened,
+                    Err(e) => {
+                        log::error!("could not open the window: {e}");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
+                cx.update(|cx| {
+                    follow_focus_requests(focus_requests, window, cx);
+                    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+                    crate::drive::serve(&config, window.into(), desktop, &io, cx);
+                    #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
+                    drop(desktop);
+                    cx.activate(true);
+                });
+            })
+            .detach();
         });
 }
 
-pub fn open(
+pub async fn open(
     config: Config,
     io: Io,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> gpui::Result<(WindowHandle<Root>, Entity<Desktop>)> {
     let state = config.paths.config.join(WINDOW_STATE);
+    let bounds = cx.update(|cx| restore(&state, cx));
     let options = WindowOptions {
         // The taskbar and Alt-Tab read it; macOS hides it under the transparent title bar.
         titlebar: Some(TitlebarOptions {
@@ -127,7 +133,7 @@ pub fn open(
             traffic_light_position: Some(traffic_lights(1.0)),
             ..TitleBar::title_bar_options()
         }),
-        window_bounds: Some(restore(&state, cx)),
+        window_bounds: Some(bounds),
         window_min_size: Some(size(px(MIN_W as f32), px(MIN_H as f32))),
         app_id: Some(app_id(&config.identifier)),
         #[cfg(target_os = "linux")]
@@ -137,20 +143,25 @@ pub fn open(
         inactive_frame_interval: None,
         ..TitleBar::window_options()
     };
-    let mut desktop = None;
-    let window = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| Desktop::new(config, io, window, cx));
-        desktop = Some(view.clone());
-        cx.new(|cx| Root::new(view, window, cx))
-    })?;
+    let desktop = std::rc::Rc::new(std::cell::Cell::new(None));
+    let built = desktop.clone();
+    let window = cx
+        .open_window(options, move |window, cx| {
+            let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+            built.set(Some(view.clone()));
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .await?;
     // `cx.quit()` runs quit observers but no destructors, so `kill_on_drop` never ends a relay.
-    cx.on_app_quit(move |cx| {
-        let _ = window.update(cx, |_, window, _| save(&state, window));
-        supervisor::stop_relays();
-        async {}
-    })
-    .detach();
-    let desktop = desktop.expect("the window builds its root view");
+    cx.update(|cx| {
+        cx.on_app_quit(move |cx| {
+            let _ = window.update(cx, |_, window, _| save(&state, window));
+            supervisor::stop_relays();
+            async {}
+        })
+        .detach()
+    });
+    let desktop = desktop.take().expect("the window builds its root view");
     Ok((window, desktop))
 }
 

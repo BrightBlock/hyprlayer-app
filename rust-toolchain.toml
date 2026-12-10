@@ -1,0 +1,6 @@
+# Bump to each new stable (docs/RELEASING.md). Targets stay out: the scripts that cross-build add
+# their own, so a builder container never fetches a std it does not build.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
