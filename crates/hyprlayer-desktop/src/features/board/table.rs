@@ -327,6 +327,22 @@ fn detail(label: &'static str, value: Option<Div>, t: &Tokens) -> Option<Div> {
     })
 }
 
+/// What changed the detail column, for the log.
+struct Trigger {
+    control: &'static str,
+    input: &'static str,
+}
+
+impl Trigger {
+    fn of(control: &'static str, event: &ClickEvent) -> Self {
+        let input = match event {
+            ClickEvent::Keyboard(_) => "keyboard",
+            _ => "click",
+        };
+        Self { control, input }
+    }
+}
+
 impl BoardView {
     fn table_rows(&self, project: &str, frame: &BoardFrame, cx: &App) -> Vec<TableRow> {
         let settings = self.services.app_settings(cx);
@@ -484,7 +500,9 @@ impl BoardView {
             .gap_x(zpx(6.0))
             .child(row.workstream.clone())
             .child(mono(div()).text_color(t.ink_4).child(row.branch.clone()));
-        let close = cx.listener(|board, _: &ClickEvent, _, cx| board.set_details_hidden(true, cx));
+        let close = cx.listener(|board, event: &ClickEvent, _, cx| {
+            board.set_details_hidden(true, Trigger::of("close button", event), cx)
+        });
         div()
             .id("table-detail")
             .w(zpx(width::DETAIL))
@@ -626,8 +644,9 @@ impl BoardView {
                     "table-details",
                     segment("table-details", open, cx)
                         .gap(zpx(6.0))
-                        .on_click(cx.listener(move |board, _: &ClickEvent, _, cx| {
-                            board.set_details_hidden(open, cx)
+                        .on_click(cx.listener(|board, event: &ClickEvent, _, cx| {
+                            let hidden = !board.props.details_hidden;
+                            board.set_details_hidden(hidden, Trigger::of("toggle", event), cx)
                         }))
                         .child(icon(Key::Panels, Size::Xs))
                         .child("Details"),
@@ -636,7 +655,13 @@ impl BoardView {
             .into_any_element()
     }
 
-    fn set_details_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+    fn set_details_hidden(&mut self, hidden: bool, by: Trigger, cx: &mut Context<Self>) {
+        log::info!(
+            "table details {} by {} {}",
+            if hidden { "closed" } else { "opened" },
+            by.control,
+            by.input
+        );
         self.props.details_hidden = hidden;
         let _ = self.nav.update(cx, |n, _| {
             n.state.table_details_hidden = hidden;
