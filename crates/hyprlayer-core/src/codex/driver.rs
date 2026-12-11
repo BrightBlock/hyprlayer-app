@@ -1416,6 +1416,66 @@ mod tests {
             waiter.send(reply).unwrap();
             request["params"].clone()
         }
+
+        async fn skip_notification(&mut self, method: &str) {
+            let line = self.requests.recv().await.expect("a notification");
+            let notification: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(notification["method"], json!(method));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_thread_rewinds_with_revert_on_the_floor_and_current_codex() {
+        // codex 0.155.1's and 0.174.0's real thread/start replies, abridged: both default a new
+        // thread to paginated, and 0.174 has no thread/rollback at all.
+        for version in ["0.155.1", "0.174.0"] {
+            let (driver, mut codex) = fake_driver(false, Translator::default());
+            let started = json!({
+                "thread": { "id": "t1", "historyMode": "paginated", "turns": [] },
+                "model": "gpt-6-luna",
+            });
+            let config = spawn_config(PermissionMode::Default, None, None);
+            let replies = async {
+                codex.answer("initialize", Ok(json!({}))).await;
+                codex.skip_notification("initialized").await;
+                codex.answer("thread/start", Ok(started)).await
+            };
+            let (handshake, start_params) = tokio::join!(driver.handshake(&config), replies);
+            let (_, _, paginated) = handshake.unwrap();
+            assert!(
+                start_params.get("historyMode").is_none(),
+                "{version}: codex's paginated default must stand"
+            );
+            assert!(paginated, "{version}");
+
+            let driver = CodexDriver {
+                paginated,
+                ..driver
+            };
+            {
+                let mut state = driver.state.lock().unwrap();
+                state.set_root_thread_id("t1".into());
+                for turn in ["a", "b"] {
+                    let turn_params = json!({ "threadId": "t1", "turn": { "id": turn } });
+                    state.notification("turn/started", &turn_params);
+                    state.notification(
+                        "item/completed",
+                        &json!({ "threadId": "t1", "item": { "type": "userMessage", "id": turn, "content": [] } }),
+                    );
+                    state.notification("turn/completed", &turn_params);
+                }
+            }
+            let (rewound, params) = tokio::join!(
+                driver.rewind_to_ordinal(2),
+                codex.answer("thread/revert", Ok(json!({ "thread": { "id": "t1" } })))
+            );
+            rewound.unwrap();
+            assert_eq!(
+                params,
+                json!({ "threadId": "t1", "beforeTurnId": "b" }),
+                "{version}"
+            );
+        }
     }
 
     #[tokio::test]
