@@ -21,6 +21,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
 use super::super::tools::base_name;
 use super::{Composer, ComposerEvent};
+use crate::features::statusbar::default_harness;
 
 const FILE_LIMIT: u32 = 20;
 
@@ -200,7 +201,7 @@ impl Composer {
     }
 
     pub(super) fn custom_prompts<'a>(&self, cx: &'a App) -> &'a [CustomPrompt] {
-        self.prompts.read(cx).last().map_or(&[], Vec::as_slice)
+        (self.settings.read(cx).last()).map_or(&[], |s| s.prompts.custom.as_slice())
     }
 
     pub(super) fn offered<'a>(&self, cx: &'a App) -> Vec<(String, &'a CustomPrompt)> {
@@ -217,7 +218,7 @@ impl Composer {
                 let launch = self.launch.as_ref()?;
                 launch(self.stage, cx).map(|l| l.harness)
             })
-            .unwrap_or_default()
+            .unwrap_or_else(|| default_harness(self.settings.read(cx).last()))
     }
 
     fn commands(&self, cx: &App) -> Vec<Command> {

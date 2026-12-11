@@ -13,7 +13,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::Attachment;
 use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_core::settings::CustomPrompt;
+use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::skills::SlashCommand;
 use hyprlayer_models::{Harness, Session, Stage, Workstream};
 use hyprlayer_proto::WireError;
@@ -135,9 +135,10 @@ pub struct Composer {
     attachments: Vec<Attachment>,
     /// The library dialog's dump callback while it is open.
     pub library: Option<LibraryDump>,
-    /// The workstream's `/` commands and the custom prompts, re-read on every reconnect.
+    /// The workstream's `/` commands and the app settings (custom prompts, default harness),
+    /// re-read on every reconnect.
     slash: Entity<Query<String, Vec<SlashCommand>>>,
-    prompts: Entity<Query<(), Vec<CustomPrompt>>>,
+    settings: Entity<Query<(), AppSettings>>,
     menu: Menu,
     question: Option<Entity<Question>>,
     error: Option<String>,
@@ -198,10 +199,8 @@ impl Composer {
                 cx,
             )
         });
-        let prompts = cx.new(|cx| {
-            let fetch = fetch(|c, ()| async move {
-                c.get_bootstrap().await.map(|b| b.settings.prompts.custom)
-            });
+        let settings = cx.new(|cx| {
+            let fetch = fetch(|c, ()| async move { c.get_bootstrap().await.map(|b| b.settings) });
             let topics = &[Topic::Bootstrap, Topic::Settings];
             Query::new((), topics, fetch, connection.clone(), io.clone(), cx)
         });
@@ -221,7 +220,7 @@ impl Composer {
                     }
                 }),
                 cx.observe(&slash, |_, _, cx| cx.notify()),
-                cx.observe(&prompts, |_, _, cx| cx.notify()),
+                cx.observe(&settings, |_, _, cx| cx.notify()),
                 cx.subscribe(&connection, |this, _, notice: &connection::Notice, cx| {
                     if matches!(notice, connection::Notice::Connected) {
                         this.reconnected(cx);
@@ -245,7 +244,7 @@ impl Composer {
             attachments: Vec::new(),
             library: None,
             slash,
-            prompts,
+            settings,
             menu: Menu::default(),
             question: None,
             error: None,
@@ -824,6 +823,23 @@ mod tests {
             error.as_deref(),
             Some("/vim only works in the Claude Code terminal UI.")
         );
+    }
+
+    /// A tab nobody picked for starts on the default harness, so its `/` list is that harness's.
+    #[gpui::test]
+    fn an_unpicked_tab_lists_the_default_harness_commands(cx: &mut TestAppContext) {
+        let mut t = setup(cx);
+        let mut settings = AppSettings::default();
+        settings.providers.default_harness = Some("opencode".into());
+        t.composer.update(t.vcx, |c, cx| {
+            c.settings.update(cx, |q, cx| q.seed(settings, cx))
+        });
+        t.composer
+            .update_in(t.vcx, |c, window, cx| c.type_text("/", window, cx));
+        t.draw();
+        let rows = menu_rows(&mut t);
+        assert!(rows.iter().any(|r| r == "undo"), "{rows:?}");
+        assert!(!rows.iter().any(|r| r == "rewind"), "{rows:?}");
     }
 
     /// A composer built while the server was down lists `/` commands once the link is back.

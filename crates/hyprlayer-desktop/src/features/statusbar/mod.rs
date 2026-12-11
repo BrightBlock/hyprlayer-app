@@ -26,6 +26,7 @@ mod goal_chip;
 
 pub(crate) use cluster::Menu;
 pub use cluster::SessionControls;
+pub(crate) use controls::default_harness;
 pub use goal_chip::GoalChip;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
