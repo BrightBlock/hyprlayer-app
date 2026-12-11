@@ -589,6 +589,73 @@ async fn archive_moves_a_worktree_a_terminal_is_still_running_in() {
     f.runtime.shutdown().await;
 }
 
+// Windows PowerShell 5.1 runs a stray `-l` as a command and exits, so the tab's shell must still
+// answer a typed line. The command builds its marker so the echoed input cannot match it.
+#[tokio::test]
+async fn a_shell_tab_opens_a_prompt_that_runs_typed_commands() {
+    use base64::Engine;
+    use hyprlayer_core::runtime::terminals::{OpenTerminalRequest, WriteTerminalRequest};
+    use hyprlayer_core::terminal::TerminalChunk;
+
+    let (f, repo) = fixture(Some(0)).await;
+    let created = f
+        .runtime
+        .workstreams()
+        .create(isolated_request(&repo, "Shell"))
+        .await
+        .unwrap();
+    let mut terminal = f
+        .runtime
+        .terminals()
+        .open(OpenTerminalRequest {
+            workstream_id: created.item.id.clone(),
+            cols: 120,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+    let command = if cfg!(windows) {
+        "Write-Output ('hl-shell-' + 'ok-' + $PSVersionTable.PSVersion.Major)\r"
+    } else {
+        "printf 'hl-shell-%s\\n' ok\r"
+    };
+    f.runtime
+        .terminals()
+        .write(WriteTerminalRequest {
+            terminal_id: terminal.terminal_id.clone(),
+            data: base64::engine::general_purpose::STANDARD.encode(command),
+            viewer: None,
+        })
+        .await
+        .unwrap();
+
+    let mut output = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(chunk) = terminal.live.recv().await {
+            match chunk {
+                TerminalChunk::Output { bytes, .. } => {
+                    output.push_str(&String::from_utf8_lossy(&bytes));
+                    if output.contains("hl-shell-ok") {
+                        return true;
+                    }
+                }
+                TerminalChunk::Exited { .. } => return false,
+                TerminalChunk::Resized { .. } => {}
+            }
+        }
+        false
+    })
+    .await;
+    eprintln!("shell tab output:\n{output}");
+    assert_eq!(
+        read,
+        Ok(true),
+        "the shell must run the typed line, not exit: {output}"
+    );
+
+    f.runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn failed_archive_move_keeps_the_worktree_watched() {
     let (f, repo) = fixture(Some(0)).await;
