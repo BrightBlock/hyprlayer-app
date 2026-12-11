@@ -130,7 +130,7 @@ build at hand, so a stable release whose server first shipped in an rc points at
 9. pushes the AUR packages: an rc goes to `hyprlayer-desktop-rc-bin`, a stable release to both, plus
    `hyprlayer-server-bin` when its server is newer.
 
-It needs Docker, the Windows build host reachable over ssh (`HYPRLAYER_WIN_BUILD_HOST`, default
+It needs Docker, the Windows build host reachable over ssh (`HL_WIN_BUILD_HOST`, default
 `HL_WINDOWS_HOST`), Node with npm, gh signed in, the AUR ssh key loaded, and:
 
 | Variable | What |

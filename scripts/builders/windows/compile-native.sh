@@ -4,7 +4,7 @@
 # hyprlayer-native.exe and hyprlayer-server.exe back into <stage-dir> for package-desktop.sh.
 #   scripts/builders/windows/compile-native.sh <source.tgz> <stage-dir>
 # With --check it only confirms the host answers over ssh.
-# The host is HYPRLAYER_WIN_BUILD_HOST, default HL_WINDOWS_HOST (scripts/hosts.env.example). HYPRLAYER_DESKTOP_FEATURES
+# The host is HL_WIN_BUILD_HOST, default HL_WINDOWS_HOST (scripts/hosts.env.example). HYPRLAYER_DESKTOP_FEATURES
 # (default packaged) and CARGO_BUILD_JOBS pass through. With the host unreachable it fails: nothing cross-compiles instead.
 set -euo pipefail
 
@@ -18,16 +18,13 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 # shellcheck source=scripts/hosts.sh
 . scripts/hosts.sh
-HOST="${HYPRLAYER_WIN_BUILD_HOST:-${HL_WINDOWS_HOST:-}}"
+HOST="${HL_WIN_BUILD_HOST:-${HL_WINDOWS_HOST:-}}"
 [[ -n $HOST ]] || { hl_need HL_WINDOWS_HOST; exit 1; }
 
-# sshd's shell on the host is cmd.exe, started in %USERPROFILE%, which is also where scp's relative paths land.
-REMOTE='.cache\hl-run\release'
-REMOTE_SCP='.cache/hl-run/release'
 SSH=(ssh -o BatchMode=yes -o ServerAliveInterval=30)
 
 "${SSH[@]}" -o ConnectTimeout=20 "$HOST" "echo ok" >/dev/null 2>&1 \
-  || die "the Windows build host $HOST is unreachable over ssh. The Windows release compiles only there: start it, or point HYPRLAYER_WIN_BUILD_HOST at another (docs/RELEASING.md)"
+  || die "the Windows build host $HOST is unreachable over ssh. The Windows release compiles only there: start it, or point HL_WIN_BUILD_HOST at another (docs/RELEASING.md)"
 [[ ${1:-} != --check ]] || exit 0
 
 SRC_TGZ="${1:?$USAGE}"
@@ -38,27 +35,32 @@ STAGE="${2:?$USAGE}"
 [[ $FEATURES =~ ^[A-Za-z0-9_,/-]*$ ]] || die "HYPRLAYER_DESKTOP_FEATURES has characters a feature list never has: $FEATURES"
 [[ $JOBS =~ ^[0-9]*$ ]] || die "CARGO_BUILD_JOBS is not a number: $JOBS"
 
+# sshd's shell on the host is cmd.exe, started in %USERPROFILE%, which is also where scp's relative paths land.
+# Each run has its own dir, so two runs never share a tarball or out\; they share only the warm target dir.
+RUN_ID="$(date +%s)-$$"
+REMOTE=".cache\\hl-run\\release\\$RUN_ID"
+REMOTE_SCP=".cache/hl-run/release/$RUN_ID"
+LOG="$(mktemp)"
+BUILT=
+# Windows' sshd leaves the build running when this side stops, so a run that ends before its build finished
+# kills that build there. However it ends, its dir (pid file included) goes.
+cleanup() {
+  rm -f "$LOG"
+  local pid_file="$REMOTE\\build.pid"
+  local kill="(if exist $pid_file for /f %p in ($pid_file) do taskkill /T /F /PID %p)"
+  "${SSH[@]}" -o ConnectTimeout=20 "$HOST" \
+    "$([[ -n $BUILT ]] || echo "$kill & ")if exist $REMOTE rmdir /s /q $REMOTE" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
 echo "==> Sending the source to $HOST"
-"${SSH[@]}" "$HOST" "if not exist $REMOTE mkdir $REMOTE"
+"${SSH[@]}" "$HOST" "mkdir $REMOTE"
 scp -q -o BatchMode=yes "$SRC_TGZ" "$HOST:$REMOTE_SCP/hyprlayer-src.tgz"
 scp -q -o BatchMode=yes scripts/builders/windows/compile-native.ps1 "$HOST:$REMOTE_SCP/compile-native.ps1"
 
 ARGS=$([[ -n $FEATURES ]] && echo "-Features $FEATURES" || echo "-NoFeatures")
 [[ -z $JOBS ]] || ARGS+=" -Jobs $JOBS"
-RUN_ID="$(date +%s)-$$"
-ARGS+=" -RunId $RUN_ID"
-LOG="$(mktemp)"
-BUILT=
-# Windows' sshd leaves the build running when this side stops, so an interrupted run kills its own build there;
-# a build that ended on its own has removed its pid file.
-stop_remote() {
-  rm -f "$LOG"
-  local pid_file="$REMOTE\\build-$RUN_ID.pid"
-  [[ -n $BUILT ]] || "${SSH[@]}" -o ConnectTimeout=20 "$HOST" \
-    "if exist $pid_file (for /f %p in ($pid_file) do taskkill /T /F /PID %p) & del $pid_file" >/dev/null 2>&1 || true
-}
-trap stop_remote EXIT
-trap 'exit 130' INT TERM
 "${SSH[@]}" "$HOST" "powershell -NoProfile -ExecutionPolicy Bypass -File $REMOTE\\compile-native.ps1 $ARGS" 2>&1 | tee "$LOG" \
   || die "the native Windows compile failed on $HOST (see above)"
 BUILT=1
