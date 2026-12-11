@@ -21,7 +21,9 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 HOST="${HL_WIN_BUILD_HOST:-${HL_WINDOWS_HOST:-}}"
 [[ -n $HOST ]] || { hl_need HL_WINDOWS_HOST; exit 1; }
 
-SSH=(ssh -o BatchMode=yes -o ServerAliveInterval=30)
+# Its own connection, never a shared ControlMaster one: keepalives come from whichever ssh opened the master, and
+# without them a proxy with an idle timeout (nc -w) drops the session while rustc works silently for minutes.
+SSH=(ssh -o BatchMode=yes -o ServerAliveInterval=30 -o ControlPath=none)
 
 "${SSH[@]}" -o ConnectTimeout=20 "$HOST" "echo ok" >/dev/null 2>&1 \
   || die "the Windows build host $HOST is unreachable over ssh. The Windows release compiles only there: start it, or point HL_WIN_BUILD_HOST at another (docs/RELEASING.md)"
