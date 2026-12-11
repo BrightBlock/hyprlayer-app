@@ -40,7 +40,8 @@ step pnpm install --frozen-lockfile --silent
 # Copied out of target/debug: the test build relinks that one with the workspace's features.
 # scripts/desktop/gate.sh runs the GPUI E2E tier against this copy too.
 step cargo build -p hyprlayer-server
-TARGET="${CARGO_TARGET_DIR:-$PWD/target}"
+# Absolute: a relative CARGO_TARGET_DIR would break once the E2E tests run the server from their sandboxes.
+TARGET="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"
 mkdir -p "$TARGET/gate"
 cp "$TARGET/debug/hyprlayer-server" "$TARGET/gate/hyprlayer-server.tmp"
 mv -f "$TARGET/gate/hyprlayer-server.tmp" "$TARGET/gate/hyprlayer-server"

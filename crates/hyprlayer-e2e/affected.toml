@@ -183,6 +183,8 @@
 "scripts/sweep-target-volumes.sh" = []
 "scripts/vendor-zig-pkg.sh" = []
 "scripts/gate-tests.sh" = []
+"scripts/gate-tests-tauri.sh" = []
+"scripts/gate-lock.pl" = []
 "scripts/build-server-sidecar.mjs" = []
 "scripts/smoke.sh" = []
 "scripts/stage-server-binary.sh" = []
