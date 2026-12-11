@@ -427,3 +427,134 @@ fn changes_list_rows_do_not_overlap_and_span_panel_width(cx: &mut TestAppContext
         );
     });
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// `list_all_workstreams` over one worktree: the server's `item_view`, its git status read live.
+fn list_of(worktree: std::path::PathBuf) -> Fetch<(), Vec<WorkstreamView>> {
+    Arc::new(move |_, ()| {
+        let git = hyprlayer_core::worktree::status(&worktree, "main", None, None);
+        let view = serde_json::from_value(serde_json::json!({
+            "item": {
+                "id": "ws-test",
+                "projectPath": worktree,
+                "title": "Badge",
+                "slug": "badge",
+                "branch": "main",
+                "worktreePath": worktree,
+                "baseBranch": "main",
+                "worktreeMode": "isolated",
+                "stage": "general",
+                "status": "active",
+                "prNumber": null,
+                "createdAt": 1_760_000_000_000.0,
+                "updatedAt": 1_760_000_000_000.0,
+                "archivedAt": null,
+            },
+            "git": git,
+            "seed": null,
+        }))
+        .map_err(|e| UiError::from(hyprlayer_proto::WireError::protocol(e.to_string())));
+        Box::pin(async move { view.map(|v| vec![v]) })
+    })
+}
+
+fn live_query<T: Send + 'static>(
+    fetch: Fetch<(), T>,
+    connection: &Entity<Connection>,
+    io: &Io,
+    cx: &mut TestAppContext,
+) -> Entity<Query<(), T>> {
+    let (connection, io) = (connection.clone(), io.clone());
+    cx.new(|cx| Query::new((), &[Topic::Workstreams], fetch, connection, io, cx))
+}
+
+/// #368: a commit made from the git CLI while its workstream was not the watched one reaches the
+/// desktop as no event, so the sidebar's row keeps its diff. Opening the workstream must re-read
+/// the list along with the Changes tab.
+#[test]
+fn opening_a_workstream_rereads_a_diff_committed_while_away() {
+    let io = Io::start();
+    let mut cx = TestAppContext::single();
+    cx.executor().allow_parking();
+    let (dir, connection) = crate::query::tests::connected_test_env(&mut cx, &io);
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    std::fs::write(repo.join("a.txt"), "one\n2\nthree\nfour\n").unwrap();
+
+    let look = crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        theme::install(look.mode, look.tokens, cx);
+    });
+    let workstreams = live_query(list_of(repo.clone()), &connection, &io, &mut cx);
+    let sessions = live_query(
+        fetch(|c: Arc<RpcClient>, ()| async move { c.list_active_sessions().await }),
+        &connection,
+        &io,
+        &mut cx,
+    );
+    let bootstrap = live_query(
+        fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+        &connection,
+        &io,
+        &mut cx,
+    );
+    let settle = |cx: &mut TestAppContext| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            cx.run_until_parked();
+            if workstreams.read_with(cx, |q, _| q.settled()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let diff = |cx: &TestAppContext| {
+        workstreams.read_with(cx, |q, _| {
+            q.last()
+                .map(|views| (views[0].git.additions, views[0].git.deletions))
+        })
+    };
+    settle(&mut cx);
+    assert_eq!(diff(&cx), Some((2, 1)));
+
+    git(&repo, &["commit", "-q", "-am", "edit"]);
+    settle(&mut cx);
+    assert_eq!(diff(&cx), Some((2, 1)), "no event, so no read yet");
+
+    let services = ShellServices {
+        nav: WeakEntity::new_invalid(),
+        connection: connection.clone(),
+        io: io.clone(),
+    };
+    let _panel = cx.new(|cx| {
+        let settings = cx.new(|cx| Settings::new(bootstrap, connection.clone(), io.clone(), cx));
+        ChangesPanel::new(
+            services,
+            "ws-test".into(),
+            false,
+            workstreams.clone(),
+            sessions,
+            settings,
+            cx,
+        )
+    });
+    settle(&mut cx);
+    assert_eq!(diff(&cx), Some((0, 0)));
+    let _ = std::fs::remove_dir_all(&dir);
+}

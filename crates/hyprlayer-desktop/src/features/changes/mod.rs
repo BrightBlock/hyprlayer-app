@@ -520,6 +520,9 @@ impl ChangesPanel {
         };
         this.last_gate = this.ship_gate(cx);
         this.watch(cx);
+        // Only the shown workstream is watched, so its sidebar row may predate a commit made while
+        // it was away: read the list with this panel's first status, or the two disagree.
+        this.workstreams.update(cx, |q, cx| q.invalidate(cx));
         if folder {
             this.open_dir(String::new(), cx);
         }

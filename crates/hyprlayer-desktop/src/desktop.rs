@@ -149,6 +149,11 @@ impl Desktop {
             &io,
             cx,
         );
+        // react-query's 30s staleTime on Tauri's list: rows whose worktree no watch covers catch up
+        // when the window is back from a terminal.
+        workstreams.update(cx, |q, cx| {
+            q.reread_on_focus(|_| std::time::Duration::from_secs(30), cx)
+        });
         let sessions = list(
             &[Topic::ActiveSessions, Topic::Workstreams],
             fetch(|c, ()| async move { c.list_active_sessions().await }),
