@@ -270,6 +270,7 @@ impl DocDetail {
                 )
             });
             hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 div()
                     .id(SharedString::from(format!("{key}:list")))
                     .absolute()

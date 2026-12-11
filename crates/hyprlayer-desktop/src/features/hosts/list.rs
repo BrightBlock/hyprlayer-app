@@ -495,6 +495,7 @@ impl HostList {
                 // A portal, as `Popover` is: the dialog's scroll area would clip it.
                 let menu = (self.menu_for == Some(i)).then(|| {
                     hyprlayer_ui::popover::layer(
+                        hyprlayer_ui::popover::Layer::Menu,
                         anchored()
                             .anchor(Anchor::TopRight)
                             .snap_to_window()

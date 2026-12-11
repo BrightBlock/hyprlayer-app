@@ -24,15 +24,35 @@ pub fn popover(id: impl Into<ElementId>) -> Popover {
     Popover::new(id).anchor(Anchor::TopLeft).offset(px(4.0))
 }
 
-/// The deferred priority every floating panel paints at: gpui-component's popups', above the
-/// app's own layers (hosts, quit, toasts) and its dialogs. A panel opened inside another is
-/// deferred a round later, so at the same priority it paints over its parent.
+/// Panels that stay up with the page: over its content, under every modal (dialogs from 10, the
+/// Navigation overlay, hosts, quit, toasts), so a modal that opens on its own covers them.
+pub const PAGE_LAYER: usize = 5;
+/// Menus a click opens inside a dialog or modal layer: gpui-component's popup priority, over it.
 pub const FLOAT_LAYER: usize = gpui_base::POPUP_PRIORITY;
 
-/// Lifts `el` out of its parent's paint order and clip: it paints after the whole window, at
-/// `FLOAT_LAYER`, wherever its parent sits in a scroll area or an `overflow_hidden` card.
-pub fn layer(el: impl IntoElement) -> Deferred {
-    deferred(el).with_priority(FLOAT_LAYER)
+/// Which of the two layers a floating panel paints on. A panel opened inside another on the same
+/// layer is deferred a round later, so it paints over its parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// `PAGE_LAYER`: anything shown from the page, the shell's bars and its docks.
+    Page,
+    /// `FLOAT_LAYER`: a menu opened from inside a dialog or modal layer.
+    Menu,
+}
+
+impl Layer {
+    pub fn priority(self) -> usize {
+        match self {
+            Layer::Page => PAGE_LAYER,
+            Layer::Menu => FLOAT_LAYER,
+        }
+    }
+}
+
+/// Lifts `el` out of its parent's paint order and clip onto `on`: it paints after the window's
+/// tree, wherever its parent sits in a scroll area or an `overflow_hidden` card.
+pub fn layer(on: Layer, el: impl IntoElement) -> Deferred {
+    deferred(el).with_priority(on.priority())
 }
 
 /// The corner of its trigger a floating panel hangs from, and the way it opens.
@@ -50,10 +70,10 @@ pub enum Place {
     Before,
 }
 
-/// A floating panel as a child of its trigger's `.relative()` wrapper, on `FLOAT_LAYER`: hung from
+/// A floating panel as a child of its trigger's `.relative()` wrapper, on `on`: hung from
 /// `place`'s side `gap` away, flipped to the other side of the trigger when that side has more
 /// room, then snapped inside the window with `MARGIN` to spare.
-pub fn float(place: Place, gap: Rems, panel: impl IntoElement) -> impl IntoElement {
+pub fn float(on: Layer, place: Place, gap: Rems, panel: impl IntoElement) -> impl IntoElement {
     let mut panel = Some(panel.into_any_element());
     // The trigger's bounds exist only from prepaint, so the panel is laid out there.
     canvas(
@@ -67,6 +87,7 @@ pub fn float(place: Place, gap: Rems, panel: impl IntoElement) -> impl IntoEleme
                 Place::Before => (Anchor::TopLeft, Anchor::TopRight, point(-gap, px(0.))),
             };
             let mut placed = layer(
+                on,
                 anchored()
                     .attach(trigger, corner)
                     .anchor(anchor)
@@ -85,14 +106,17 @@ pub fn float(place: Place, gap: Rems, panel: impl IntoElement) -> impl IntoEleme
 }
 
 /// The window-sized catcher under a click-opened panel: a press outside it calls `dismiss`
-/// and reaches nothing below. Render it before the panel, which then paints over it.
+/// and reaches nothing below. Render it before the panel, on the panel's layer, so the panel
+/// paints over it and a modal over both still takes its own clicks.
 pub fn backdrop(
+    on: Layer,
     id: impl Into<SharedString>,
     dismiss: impl Fn(&mut Window, &mut App) + 'static,
     window: &Window,
 ) -> Deferred {
     let viewport = window.viewport_size();
     layer(
+        on,
         anchored().position(point(px(0.), px(0.))).child(
             div()
                 .id(ElementId::Name(id.into()))
@@ -157,7 +181,8 @@ pub fn pop_shadow(dark: bool) -> Vec<BoxShadow> {
 
 /// `Popover align="end"`, as a child of the trigger's positioned wrapper: `panel` hangs `offset`
 /// below it with its right edge on the trigger's, over a backdrop that takes any press outside
-/// and calls `dismiss`. Given the trigger's width, `caret` draws a notch over its centre.
+/// and calls `dismiss`. Given the trigger's width, `caret` draws a notch over its centre. On
+/// `Layer::Page`: every caller opens it from the shell's bars or a page.
 pub fn end_aligned(
     id: &str,
     caret: Option<Rems>,
@@ -188,8 +213,13 @@ pub fn end_aligned(
         .absolute()
         .top_full()
         .right_0()
-        .child(backdrop(format!("{id}:backdrop"), dismiss, window))
-        .child(layer(placed))
+        .child(backdrop(
+            Layer::Page,
+            format!("{id}:backdrop"),
+            dismiss,
+            window,
+        ))
+        .child(layer(Layer::Page, placed))
 }
 
 /// The notch over the panel's top border. Tauri's lands 1px right of the trigger's centre, since
@@ -340,7 +370,7 @@ pub fn menu_item(
     )
 }
 
-/// A `Popover` menu under its trigger: a click outside closes it.
+/// A `Popover` menu under its trigger, on `Layer::Page`: a click outside closes it.
 pub fn menu(
     id: &'static str,
     min_width: f32,
@@ -374,8 +404,9 @@ fn placed_menu(
     cx: &App,
 ) -> Div {
     let t = tokens(cx);
-    let backdrop = backdrop(format!("{id}-backdrop"), on_dismiss, window);
+    let backdrop = backdrop(Layer::Page, format!("{id}-backdrop"), on_dismiss, window);
     let panel = layer(
+        Layer::Page,
         anchored()
             .when(above, |a| a.anchor(Anchor::BottomLeft))
             .snap_to_window_with_margin(px(8.0))
@@ -468,8 +499,6 @@ mod tests {
         assert!(!fallback_opened.get());
     }
 
-    /// A card that clips, holding a trigger whose panel hangs below it, then a later sibling
-    /// under the panel: the case where a plain absolute child painted behind the next card.
     /// Where the probe's trigger sits in the window.
     #[derive(Clone, Copy, PartialEq)]
     enum Spot {
@@ -479,6 +508,8 @@ mod tests {
         Bottom,
     }
 
+    /// A card that clips, holding a trigger whose panel hangs below it, then a later sibling
+    /// under the panel: the case where a plain absolute child painted behind the next card.
     struct FloatProbe {
         place: Place,
         spot: Spot,
@@ -507,7 +538,7 @@ mod tests {
                 .relative()
                 .size(px(20.))
                 .when(self.spot == Spot::TopRight, |el| el.ml_auto())
-                .child(float(self.place, Rems(0.25), panel));
+                .child(float(Layer::Page, self.place, Rems(0.25), panel));
             let card = div().flex().h(px(40.)).overflow_hidden().child(trigger);
             let sibling = div()
                 .id("sibling")
@@ -603,5 +634,68 @@ mod tests {
             trigger_top - px(4.),
             "4px over the trigger, not on it"
         );
+    }
+
+    /// A panel on `on` and, after it, a modal's window-sized scrim at the hosts layer's 30.
+    struct ScrimProbe {
+        on: Layer,
+        panel_pressed: Rc<Cell<bool>>,
+        scrim_pressed: Rc<Cell<bool>>,
+    }
+
+    impl Render for ScrimProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (panel, scrim) = (self.panel_pressed.clone(), self.scrim_pressed.clone());
+            div()
+                .size_full()
+                .child(layer(
+                    self.on,
+                    div()
+                        .id("panel")
+                        .absolute()
+                        .top(px(10.))
+                        .left(px(10.))
+                        .size(px(100.))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, move |_, _, _| panel.set(true)),
+                ))
+                .child(
+                    deferred(
+                        div()
+                            .id("scrim")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, move |_, _, _| scrim.set(true)),
+                    )
+                    .with_priority(30),
+                )
+        }
+    }
+
+    fn press_under_scrim(on: Layer, cx: &mut TestAppContext) -> (bool, bool) {
+        let panel_pressed = Rc::new(Cell::new(false));
+        let scrim_pressed = Rc::new(Cell::new(false));
+        let probe = ScrimProbe {
+            on,
+            panel_pressed: panel_pressed.clone(),
+            scrim_pressed: scrim_pressed.clone(),
+        };
+        let (_, cx) = cx.add_window_view(|_, _| probe);
+        cx.run_until_parked();
+        let at = point(px(50.), px(50.));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        (panel_pressed.get(), scrim_pressed.get())
+    }
+
+    #[gpui::test]
+    fn a_page_panel_stays_under_a_modal_that_opens_over_it(cx: &mut TestAppContext) {
+        assert_eq!(press_under_scrim(Layer::Page, cx), (false, true));
+    }
+
+    #[gpui::test]
+    fn a_menu_opened_inside_a_modal_paints_over_it(cx: &mut TestAppContext) {
+        assert_eq!(press_under_scrim(Layer::Menu, cx), (true, false));
     }
 }

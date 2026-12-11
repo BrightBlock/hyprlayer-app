@@ -472,6 +472,7 @@ fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, up: bool, cx: &App) -> Op
             .when(up, |d| d.top_0())
             .when(!up, |d| d.bottom_0())
             .child(hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 anchored().anchor(anchor).snap_to_window().child(placed),
             ))
             .into_any_element(),

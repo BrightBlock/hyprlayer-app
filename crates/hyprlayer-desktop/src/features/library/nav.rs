@@ -707,6 +707,7 @@ impl LibraryPage {
         );
         Some(
             hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 anchored()
                     .position(at)
                     .snap_to_window_with_margin(gpui::px(8.0))

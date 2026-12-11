@@ -215,6 +215,7 @@ pub fn context_menu(
     let size = window.viewport_size();
     div()
         .child(hyprlayer_ui::popover::layer(
+            hyprlayer_ui::popover::Layer::Page,
             anchored()
                 .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
                 .child(
@@ -227,6 +228,7 @@ pub fn context_menu(
                 ),
         ))
         .child(hyprlayer_ui::popover::layer(
+            hyprlayer_ui::popover::Layer::Page,
             anchored()
                 .position(at)
                 .snap_to_window_with_margin(gpui::px(8.0))
@@ -419,6 +421,7 @@ impl Render for FolderCombo {
                 })
                 .collect();
             hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 anchored().snap_to_window_with_margin(gpui::px(8.0)).child(
                     div()
                         .id(SharedString::from(format!("{id}-folders")))

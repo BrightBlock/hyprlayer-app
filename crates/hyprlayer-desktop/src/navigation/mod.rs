@@ -75,6 +75,9 @@ pub use toast::{Toast, Tone};
 
 /// Above the hosts layer's 30, so a blocking overlay never covers a toast.
 const TOAST_LAYER: usize = 40;
+/// Search, Archive and the prompt palette: over `popover::PAGE_LAYER`'s panels, under the
+/// dialogs they open, which start at 10.
+const OVERLAY_LAYER: usize = 8;
 
 pub use drawer::Drawer;
 
@@ -2357,14 +2360,20 @@ impl Render for Navigation {
             )
             .child(self.system.clone())
             .when_some(overlay, |el, overlay| {
-                el.child(tracked(
-                    "overlay",
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .key_context("Overlay")
-                        .child(overlay),
-                ))
+                el.child(
+                    deferred(tracked(
+                        "overlay",
+                        // Modal: a press outside the panel closes it and reaches nothing below.
+                        div()
+                            .id("overlay")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .key_context("Overlay")
+                            .child(overlay),
+                    ))
+                    .with_priority(OVERLAY_LAYER),
+                )
             })
     }
 }

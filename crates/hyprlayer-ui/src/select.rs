@@ -323,7 +323,7 @@ pub fn select_as(
                 ),
         )
         // gpui-base's POPUP_PRIORITY: dialogs defer at 10 and up, and a list in one must paint over it.
-        .with_priority(100)
+        .with_priority(crate::popover::FLOAT_LAYER)
     });
     tracked(
         id.clone(),

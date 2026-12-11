@@ -93,6 +93,7 @@ impl BoardView {
             let margin = zpx(8.0).to_pixels(rem);
             // `Popover`'s modal backdrop: a click anywhere outside the panel closes it.
             let backdrop = hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 anchored()
                     .position(point(gpui::px(0.0), gpui::px(0.0)))
                     .child(
@@ -108,6 +109,7 @@ impl BoardView {
                     ),
             );
             let panel = hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 anchored()
                     .attach(trigger, Anchor::BottomLeft)
                     .offset(point(px(0.0), zpx(4.0).to_pixels(rem)))

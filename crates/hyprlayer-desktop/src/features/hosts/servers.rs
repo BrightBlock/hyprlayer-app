@@ -13,7 +13,7 @@ use hyprlayer_client::hosts::{Host, HostsFile};
 use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
-use hyprlayer_ui::popover::{self, Place};
+use hyprlayer_ui::popover::{self, Layer, Place};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -300,27 +300,27 @@ impl ServersPage {
             });
         };
         let panel = tracked(
-                "servers-info-popover",
-                div()
-                    .id("servers-info-popover")
-                    .w(zpx(320.0))
-                    .p(zpx(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(8.0))
-                    .rounded(zpx(5.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .shadow_md()
-                    .occlude()
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim)
-                    .child(p("This machine's server is found automatically."))
-                    .child(p("Hyprlayer runs `ssh <destination>` with your SSH config and agent, so keys, ports and jump hosts come from ~/.ssh/config. It stores only the destination and label."))
-                    .child(p("When ssh needs a password or a new host's key trusted, Hyprlayer asks here and stores neither. One connection per host is shared for 10 minutes after its last use, unless your config sets its own ControlPath."))
-                    .child(p("If the host has no Hyprlayer server, Test offers to install one.")),
-            );
+            "servers-info-popover",
+            div()
+                .id("servers-info-popover")
+                .w(zpx(320.0))
+                .p(zpx(12.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .rounded(zpx(5.0))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel)
+                .shadow_md()
+                .occlude()
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child(p("This machine's server is found automatically."))
+                .child(p("Hyprlayer runs `ssh <destination>` with your SSH config and agent, so keys, ports and jump hosts come from ~/.ssh/config. It stores only the destination and label."))
+                .child(p("When ssh needs a password or a new host's key trusted, Hyprlayer asks here and stores neither. One connection per host is shared for 10 minutes after its last use, unless your config sets its own ControlPath."))
+                .child(p("If the host has no Hyprlayer server, Test offers to install one.")),
+        );
         div()
             .relative()
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
@@ -332,8 +332,18 @@ impl ServersPage {
             }))
             .child(tracked("servers-info", toggle))
             .when(self.info_open, |el| {
-                el.child(popover::backdrop("servers-info:backdrop", dismiss, window))
-                    .child(popover::float(Place::BelowEnd, zpx(4.0), panel))
+                el.child(popover::backdrop(
+                    Layer::Page,
+                    "servers-info:backdrop",
+                    dismiss,
+                    window,
+                ))
+                .child(popover::float(
+                    Layer::Page,
+                    Place::BelowEnd,
+                    zpx(4.0),
+                    panel,
+                ))
             })
             .into_any_element()
     }

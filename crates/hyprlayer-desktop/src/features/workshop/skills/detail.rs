@@ -689,6 +689,7 @@ impl SkillDetail {
         .flatten();
         let size = window.viewport_size();
         let backdrop = hyprlayer_ui::popover::layer(
+            hyprlayer_ui::popover::Layer::Page,
             anchored()
                 .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
                 .child(
@@ -707,6 +708,7 @@ impl SkillDetail {
                 ),
         );
         let panel = hyprlayer_ui::popover::layer(
+            hyprlayer_ui::popover::Layer::Page,
             anchored()
                 .snap_to_window_with_margin(gpui::px(8.0))
                 .child(tracked(

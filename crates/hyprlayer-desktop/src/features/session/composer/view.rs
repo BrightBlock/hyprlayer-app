@@ -486,7 +486,12 @@ impl Render for Composer {
                         }))
                         .child(self.drawer.clone())
                         .when_some(strip, |el, s| el.child(s))
-                        .when_some(dropdown, |el, d| el.child(hyprlayer_ui::popover::layer(d)))
+                        .when_some(dropdown, |el, d| {
+                            el.child(hyprlayer_ui::popover::layer(
+                                hyprlayer_ui::popover::Layer::Page,
+                                d,
+                            ))
+                        })
                         .when_some(staged, |el, c| el.child(c))
                         .child(
                             div()

@@ -324,6 +324,7 @@ impl ReviewTab {
                             .children(self.submit.as_ref().map(|s| {
                                 div().absolute().right_0().top_full().child(
                                     hyprlayer_ui::popover::layer(
+                                        hyprlayer_ui::popover::Layer::Page,
                                         anchored().anchor(Anchor::TopRight).snap_to_window().child(
                                             div().mt(zpx(4.)).child(s.render(self, weak, cx)),
                                         ),

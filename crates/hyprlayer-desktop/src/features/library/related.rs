@@ -602,6 +602,7 @@ impl DocDetail {
         );
         Some(
             hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 anchored()
                     .anchor(gpui::Anchor::TopLeft)
                     .position(at)

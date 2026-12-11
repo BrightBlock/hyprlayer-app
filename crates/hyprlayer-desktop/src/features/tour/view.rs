@@ -1277,6 +1277,7 @@ impl Tour {
                 .child(button)
                 .children(popover.map(|popover| {
                     hyprlayer_ui::popover::layer(
+                        hyprlayer_ui::popover::Layer::Page,
                         div().absolute().inset_0().child(popover).child(
                             // A sibling, so it centres on the button whatever its `n/m` width.
                             caret_glyph(Side::Top, t)

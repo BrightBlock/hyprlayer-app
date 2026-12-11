@@ -151,7 +151,9 @@ pub fn stack(composer: &Entity<Composer>, cx: &App) -> Option<AnyElement> {
         let (click, hover) = (composer.clone(), composer.clone());
         div()
             .relative()
-            .children(preview.map(|p| popover::float(Place::Before, zpx(8.), p)))
+            .children(
+                preview.map(|p| popover::float(popover::Layer::Page, Place::Before, zpx(8.), p)),
+            )
             .child(
                 div()
                     .id(SharedString::from(format!("history:{i}")))
