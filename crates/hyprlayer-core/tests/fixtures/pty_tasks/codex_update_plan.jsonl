@@ -1,5 +1,0 @@
-{"timestamp":"2026-12-10T10:00:00.000Z","type":"session_meta","payload":{"id":"t1","originator":"codex-tui","cli_version":"0.172.0"}}
-{"timestamp":"2026-12-10T10:00:00.100Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"### `update_plan`\nUpdates the task plan.\ndeclare const tools: { update_plan(args: { plan: Array<{ step: string; status: string }> }): Promise<unknown>; };"}]}}
-{"timestamp":"2026-12-10T10:00:01.000Z","type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":"{\"explanation\":\"Start\",\"plan\":[{\"step\":\"Read the code\",\"status\":\"in_progress\"},{\"step\":\"Write the fix\",\"status\":\"pending\"},{\"step\":\"Run the tests\",\"status\":\"pending\"}]}","call_id":"call_1"}}
-{"timestamp":"2026-12-10T10:00:01.100Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"Plan updated"}}
-{"timestamp":"2026-12-10T10:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":20000},"model_context_window":272000}}}

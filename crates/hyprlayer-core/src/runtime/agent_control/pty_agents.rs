@@ -7,8 +7,8 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
-    AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionMode, PtyAgent,
-    PtyAgentState, PtyAgentStatus, RuntimeEvent, UiRequest,
+    AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionMode, PlanStep, PtyAgent,
+    PtyAgentState, PtyAgentStatus, RuntimeEvent, TaskProgress, UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -18,8 +18,10 @@ use super::links::AgentLinks;
 use super::pty_controls::{footer_mode, ready};
 use super::rollout::RolloutTail;
 use super::TokenGuard;
+use crate::codex::protocol::plan_events;
 use crate::runtime::terminal_registry::TerminalRegistry;
 use crate::store::{now_ms, Db, PtyAgentRow, PtyAgentSync};
+use crate::task_list::EventFold;
 use crate::terminal::screen::Screen;
 use crate::terminal::{PtySession, RingReader};
 
@@ -372,6 +374,7 @@ impl PtyAgents {
                 last_reply_stale: row.last_reply_stale,
                 status: Some(persisted_status(&row.status)),
                 pending_tasks: row.pending_tasks.clone(),
+                tasks: row.tasks.clone(),
             };
             self.store.send(StoreOp::Upsert(Box::new(row)));
             saved
@@ -737,12 +740,11 @@ impl PtyAgents {
         }
         let hook_mode = remote.as_ref().is_none_or(|r| !r.mode_reported());
         fold_status(&mut entry.agent, signal, hook_mode);
-        // Over an app-server the API reports the settings, but only the rollout holds the plan.
         let rollout = signal
             .transcript_path
             .as_ref()
-            .filter(|_| entry.agent.engine_id == "codex")
-            .map(|path| (entry.rollout.clone(), PathBuf::from(path), remote.is_none()));
+            .filter(|_| entry.agent.engine_id == "codex" && remote.is_none())
+            .map(|path| (entry.rollout.clone(), PathBuf::from(path)));
         let claude_tasks = signal
             .transcript_path
             .as_ref()
@@ -761,8 +763,8 @@ impl PtyAgents {
             self.save(entry);
         }
         drop(entries);
-        if let Some((tail, path, settings)) = rollout {
-            self.read_rollout(terminal_id, tail, path, settings);
+        if let Some((tail, path)) = rollout {
+            self.read_rollout(terminal_id, tail, path);
         }
         if let Some((tail, path)) = claude_tasks {
             self.read_claude_tasks(terminal_id, tail, path);
@@ -909,20 +911,18 @@ impl PtyAgents {
         screen.rows().as_deref().and_then(footer_mode)
     }
 
-    /// Off the async runtime: a first read walks the whole rollout. `settings` is false when the
-    /// app-server reports them, which leaves only the task list to take.
+    /// Off the async runtime: a first read walks the whole rollout.
     fn read_rollout(
         self: &Arc<Self>,
         terminal_id: &str,
         tail: Arc<Mutex<RolloutTail>>,
         path: PathBuf,
-        settings: bool,
     ) {
         let agents = self.clone();
         let id = terminal_id.to_string();
         tokio::task::spawn_blocking(move || {
             let mut tail = lock(&tail);
-            let mut delta = match tail.read(&path) {
+            let delta = match tail.read(&path) {
                 Ok(delta) => delta,
                 Err(e) => {
                     tracing::debug!("codex rollout {} unread: {e}", path.display());
@@ -932,12 +932,7 @@ impl PtyAgents {
             let mut entries = lock(&agents.entries);
             if let Some(entry) = entries.get_mut(&id) {
                 let before = entry.agent.clone();
-                if let Some(tasks) = delta.tasks.take() {
-                    entry.agent.tasks = tasks;
-                }
-                if settings {
-                    delta.apply(&mut entry.agent.status);
-                }
+                delta.apply(&mut entry.agent.status);
                 agents.publish(entry, &id, &before);
             }
         });
@@ -1160,8 +1155,10 @@ impl PtyAgents {
             turn_done: false,
             ..next
         });
-        self.store
-            .send(StoreOp::Sync(entry.agent.terminal_id.clone(), sync));
+        self.store.send(StoreOp::Sync(
+            entry.agent.terminal_id.clone(),
+            Box::new(sync),
+        ));
     }
 }
 
@@ -1179,6 +1176,7 @@ fn context_only_change(saved: &PtyAgentSync, next: &PtyAgentSync) -> bool {
         && next.last_reply == saved.last_reply
         && next.last_reply_stale == saved.last_reply_stale
         && next.pending_tasks == saved.pending_tasks
+        && next.tasks == saved.tasks
         && without_context(&next.status) == without_context(&saved.status)
 }
 
@@ -1196,6 +1194,17 @@ fn mid_turn(state: PtyAgentState) -> bool {
             | PtyAgentState::AwaitingPermission
             | PtyAgentState::AwaitingQuestion
     )
+}
+
+/// A codex plan's progress, read the way a native chat reads the same plan.
+fn plan_progress(plan: &[PlanStep]) -> Option<TaskProgress> {
+    let mut list = EventFold::default();
+    plan_events(&serde_json::json!({ "plan": plan }))
+        .iter()
+        .for_each(|event| {
+            list.apply(event);
+        });
+    list.tasks().progress()
 }
 
 /// Starts the turn clock on a prompt or on entering a turn from rest, keeps it through asks, and
@@ -1249,6 +1258,7 @@ fn next_saved(
         last_reply_stale,
         status,
         pending_tasks: tasks,
+        tasks: agent.tasks.clone(),
     };
     let unchanged = next.provider_session_id == saved.provider_session_id
         && next.title == saved.title
@@ -1256,13 +1266,14 @@ fn next_saved(
         && next.last_reply == saved.last_reply
         && next.last_reply_stale == saved.last_reply_stale
         && next.status == saved.status
-        && next.pending_tasks == saved.pending_tasks;
+        && next.pending_tasks == saved.pending_tasks
+        && next.tasks == saved.tasks;
     (!unchanged).then_some(next)
 }
 
 enum StoreOp {
     Upsert(Box<PtyAgentRow>),
-    Sync(String, PtyAgentSync),
+    Sync(String, Box<PtyAgentSync>),
     Delete(String),
     Flush(mpsc::SyncSender<()>),
 }
@@ -1396,6 +1407,7 @@ fn fold(
                 agent.last_reply = None;
                 agent.last_reply_stale = false;
                 agent.status.context = None;
+                agent.tasks = None;
                 pending_tasks.clear();
                 finished_task_ids.clear();
             }
@@ -1405,6 +1417,9 @@ fn fold(
     } else if signal.event == "SessionStart" && *session_id_captured {
         agent.provider_session_id = None;
         *session_id_captured = false;
+    }
+    if let Some(plan) = &signal.plan {
+        agent.tasks = plan_progress(plan);
     }
     match signal.event.as_str() {
         "SessionStart" => {
@@ -1677,6 +1692,7 @@ mod tests {
             last_reply_stale: false,
             status: Some(Default::default()),
             pending_tasks: Vec::new(),
+            tasks: None,
         }
     }
 
@@ -2285,6 +2301,7 @@ mod tests {
             last_reply_stale: false,
             status: initial.status.clone(),
             pending_tasks: Vec::new(),
+            tasks: None,
         };
         rt.pty_agents.register(PtyLaunchEntry {
             agent: initial,
@@ -2539,27 +2556,174 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_codex_agents_update_plan_reaches_its_listed_tasks() {
+    async fn a_codex_update_plan_hook_sets_its_tasks_and_the_next_one_replaces_them() {
         let dir = tempfile::tempdir().unwrap();
         let rt = tasked_agent(dir.path(), "t-codex", "codex", None).await;
         let agents = &rt.pty_agents;
-        let rollout = dir.path().join("rollout.jsonl");
-        std::fs::write(
-            &rollout,
-            include_str!("../../../tests/fixtures/pty_tasks/codex_update_plan.jsonl"),
-        )
-        .unwrap();
+        agents.apply(
+            "t-codex",
+            &plan_signal(&[
+                ("in_progress", "Inspect"),
+                ("pending", "Fix"),
+                ("pending", "Test"),
+            ]),
+        );
+        assert_eq!(
+            listed_progress(agents),
+            Some((0, 3, Some("Inspect".into())))
+        );
+        agents.apply(
+            "t-codex",
+            &plan_signal(&[("completed", "Inspect"), ("completed", "Fix")]),
+        );
+        assert_eq!(
+            listed_progress(agents),
+            Some((2, 2, None)),
+            "the whole plan is replaced"
+        );
         agents.apply(
             "t-codex",
             &AgentSignal {
                 event: "PostToolUse".into(),
                 tool_name: Some("update_plan".into()),
-                transcript_path: Some(rollout.display().to_string()),
                 ..Default::default()
             },
         );
-        assert_eq!(listed_tasks(agents, Some((0, 3))).await, Some((0, 3)));
+        assert_eq!(
+            listed_progress(agents),
+            Some((2, 2, None)),
+            "no plan leaves the last one"
+        );
+        agents.apply(
+            "t-codex",
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("p2".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            listed_progress(agents),
+            None,
+            "a new session starts with no plan"
+        );
         rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_plan_is_stored_and_listed_again_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let ws = rt
+            .db
+            .insert_workstream(crate::store::NewWorkstream {
+                project_path: dir.path().display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: dir.path().display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: hyprlayer_models::WorktreeMode::Inplace,
+            })
+            .unwrap();
+        let pty = crate::terminal::PtySession::spawn(crate::terminal::SpawnTerminal {
+            shell: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: dir.path().to_path_buf(),
+            cols: 80,
+            rows: 24,
+            env: Vec::new(),
+            workstream_id: ws.id.clone(),
+        })
+        .unwrap();
+        let mut initial = agent(PtyAgentState::Working);
+        initial.terminal_id = "t-kept".into();
+        initial.workstream_id = ws.id.clone();
+        initial.engine_id = "codex".into();
+        let record = PtyAgentRow {
+            terminal_id: "t-kept".into(),
+            workstream_id: ws.id,
+            engine_id: "codex".into(),
+            launch: Default::default(),
+            spawned_by: None,
+            depth: 0,
+            mode: None,
+            provider_session_id: Some("p1".into()),
+            title: None,
+            working: true,
+            resumes: 0,
+            last_reply: None,
+            last_reply_stale: false,
+            status: Default::default(),
+            pending_tasks: Vec::new(),
+            tasks: None,
+        };
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: pty,
+            token: None,
+            remote: None,
+            record: Some(record),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        rt.pty_agents.apply(
+            "t-kept",
+            &plan_signal(&[("completed", "Inspect"), ("in_progress", "Fix")]),
+        );
+        rt.pty_agents.flush_store();
+        let kept = Some(TaskProgress {
+            done: 1,
+            total: 2,
+            active: Some("Fix".into()),
+        });
+        assert_eq!(rt.db.pty_agent("t-kept").unwrap().unwrap().tasks, kept);
+        rt.shutdown().await;
+        drop(rt);
+
+        let restarted = super::super::test_runtime(dir.path()).await;
+        let stopped = restarted
+            .agent_control()
+            .list_stopped_pty_agents()
+            .await
+            .unwrap();
+        assert_eq!(
+            stopped
+                .iter()
+                .find(|a| a.terminal_id == "t-kept")
+                .map(|a| a.tasks.clone()),
+            Some(kept)
+        );
+        restarted.shutdown().await;
+    }
+
+    fn plan_signal(steps: &[(&str, &str)]) -> AgentSignal {
+        AgentSignal {
+            event: "PostToolUse".into(),
+            tool_name: Some("update_plan".into()),
+            plan: Some(
+                steps
+                    .iter()
+                    .map(|(status, step)| PlanStep {
+                        step: step.to_string(),
+                        status: status.to_string(),
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    fn listed_progress(agents: &PtyAgents) -> Option<(u32, u32, Option<String>)> {
+        agents
+            .list(None)
+            .into_iter()
+            .next()
+            .and_then(|a| a.tasks)
+            .map(|t| (t.done, t.total, t.active))
     }
 
     #[cfg(unix)]

@@ -294,6 +294,14 @@ pub struct AgentTask {
     pub label: String,
 }
 
+/// One step of a codex `update_plan` call, as its hook payload carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct PlanStep {
+    pub step: String,
+    pub status: String,
+}
+
 /// One hook call's payload, already trimmed by the `hook` face.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -326,6 +334,8 @@ pub struct AgentSignal {
     pub task_stopped: Option<String>,
     /// Pending background tasks read from the harness transcript at `Stop`.
     pub pending_tasks: Option<Vec<AgentTask>>,
+    /// The whole plan a codex `update_plan` call set, replacing any before it.
+    pub plan: Option<Vec<PlanStep>>,
 }
 
 /// A claude worktree hook, which the server answers rather than folds into its agent's state.

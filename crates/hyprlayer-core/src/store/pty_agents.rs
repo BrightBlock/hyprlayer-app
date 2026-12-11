@@ -1,4 +1,6 @@
-use hyprlayer_models::{AgentCaller, AgentTask, PermissionMode, PtyAgentStatus, PtyLaunchSession};
+use hyprlayer_models::{
+    AgentCaller, AgentTask, PermissionMode, PtyAgentStatus, PtyLaunchSession, TaskProgress,
+};
 use rusqlite::{params, OptionalExtension, Row};
 
 use super::Db;
@@ -6,7 +8,7 @@ use crate::error::Result;
 
 const COLUMNS: &str = "terminal_id, workstream_id, engine_id, launch, spawned_by, depth, mode, \
                        provider_session_id, title, working, resumes, last_reply, \
-                       last_reply_stale, status, pending_tasks";
+                       last_reply_stale, status, pending_tasks, tasks";
 
 /// A server-launched PTY agent as the next server needs it to resume one in place.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +33,8 @@ pub struct PtyAgentRow {
     pub status: PtyAgentStatus,
     /// Background tasks started by this agent that had not finished yet.
     pub pending_tasks: Vec<AgentTask>,
+    /// Its task list's progress when last heard from.
+    pub tasks: Option<TaskProgress>,
 }
 
 impl PtyAgentRow {
@@ -51,6 +55,7 @@ pub struct PtyAgentSync {
     pub last_reply_stale: bool,
     pub status: Option<PtyAgentStatus>,
     pub pending_tasks: Vec<AgentTask>,
+    pub tasks: Option<TaskProgress>,
 }
 
 impl PtyAgentSync {
@@ -65,6 +70,7 @@ fn row(r: &Row) -> rusqlite::Result<PtyAgentRow> {
     let mode: Option<String> = r.get(6)?;
     let status: Option<String> = r.get(13)?;
     let pending_tasks: Option<String> = r.get(14)?;
+    let tasks: Option<String> = r.get(15)?;
     let mut status: PtyAgentStatus = status
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -87,6 +93,7 @@ fn row(r: &Row) -> rusqlite::Result<PtyAgentRow> {
         pending_tasks: pending_tasks
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default(),
+        tasks: tasks.and_then(|s| serde_json::from_str(&s).ok()),
     })
 }
 
@@ -96,6 +103,10 @@ fn persisted_status_json(status: &PtyAgentStatus) -> Option<String> {
         ..status.clone()
     };
     serde_json::to_string(&clean).ok()
+}
+
+fn tasks_json(tasks: Option<&TaskProgress>) -> Option<String> {
+    tasks.and_then(|t| serde_json::to_string(t).ok())
 }
 
 impl Db {
@@ -115,12 +126,13 @@ impl Db {
         let status = persisted_status_json(&agent.status);
         let pending_tasks =
             serde_json::to_string(&agent.pending_tasks).unwrap_or_else(|_| "[]".into());
+        let tasks = tasks_json(agent.tasks.as_ref());
         self.with(|conn| {
             conn.execute(
                 "INSERT INTO pty_agents (terminal_id, workstream_id, engine_id, launch, spawned_by,
                                          depth, mode, provider_session_id, title, working, resumes,
-                                         last_reply, last_reply_stale, status, pending_tasks)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                                         last_reply, last_reply_stale, status, pending_tasks, tasks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  ON CONFLICT(terminal_id) DO UPDATE SET
                     launch = excluded.launch,
                     provider_session_id = COALESCE(excluded.provider_session_id, provider_session_id),
@@ -142,6 +154,7 @@ impl Db {
                     agent.last_reply_stale,
                     status,
                     pending_tasks,
+                    tasks,
                 ],
             )?;
             Ok(())
@@ -152,6 +165,7 @@ impl Db {
         let status = sync.status.as_ref().and_then(persisted_status_json);
         let pending_tasks =
             serde_json::to_string(&sync.pending_tasks).unwrap_or_else(|_| "[]".into());
+        let tasks = tasks_json(sync.tasks.as_ref());
         self.with(|conn| {
             conn.execute(
                 "UPDATE pty_agents SET
@@ -162,7 +176,8 @@ impl Db {
                     last_reply = COALESCE(?6, last_reply),
                     last_reply_stale = ?7,
                     status = COALESCE(?8, status),
-                    pending_tasks = ?9
+                    pending_tasks = ?9,
+                    tasks = ?10
                  WHERE terminal_id = ?1",
                 params![
                     terminal_id,
@@ -174,6 +189,7 @@ impl Db {
                     sync.last_reply_stale,
                     status,
                     pending_tasks,
+                    tasks,
                 ],
             )?;
             Ok(())
@@ -293,6 +309,7 @@ mod tests {
             last_reply_stale: false,
             status: Default::default(),
             pending_tasks: Vec::new(),
+            tasks: None,
         }
     }
 

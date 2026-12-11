@@ -684,6 +684,7 @@ impl TerminalService<'_> {
                 last_reply_stale: false,
                 status: Default::default(),
                 pending_tasks: superseded_tasks,
+                tasks: None,
             },
         });
         if let Some(lineage) = req.lineage {
@@ -727,7 +728,7 @@ impl TerminalService<'_> {
                 title,
                 status,
                 turn_started_at: None,
-                tasks: None,
+                tasks: resume_of.as_ref().and_then(|row| row.tasks.clone()),
             },
             session: pty.clone(),
             token,
