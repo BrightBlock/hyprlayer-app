@@ -471,9 +471,9 @@ impl PlanView {
                     }))
                     .child(div().mt(zpx(6.0)).flex().child(track::tracked(
                         "plan-review",
-                        button("plan-review", label, Variant::Subtle, cx).on_click(
-                            cx.listener(move |this, _, _, cx| this.open_sheet(start.clone(), cx)),
-                        ),
+                        button("plan-review", label, Variant::Subtle, cx).on_click(cx.listener(
+                            move |this, _, _, cx| this.open_start_tab(start.clone(), cx),
+                        )),
                     )));
             }
         }
@@ -532,8 +532,9 @@ impl PlanView {
             .map(|s| self.sheet_request(phases.clone(), manual.clone(), Some(s.clone())));
         let change = button("plan-change", "Change", Variant::Subtle, cx);
         let change = match change_start {
-            Some(start) => change
-                .on_click(cx.listener(move |this, _, _, cx| this.open_sheet(start.clone(), cx))),
+            Some(start) => change.on_click(
+                cx.listener(move |this, _, _, cx| this.open_start_tab(start.clone(), cx)),
+            ),
             None => change.opacity(0.5),
         };
 

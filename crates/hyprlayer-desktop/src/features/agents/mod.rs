@@ -1580,26 +1580,27 @@ mod move_target_tests {
     }
 
     /// gpui-component keeps its dialog stack private: a dialog opened around `dialog::open` is
-    /// one `PopupsUnderModals` can't see open over another.
+    /// one `PopupsUnderModals` can't see open over another. Any mention of gpui-component's
+    /// openers, as a method, a path or a split call, fails; the app names none of its own so.
     #[test]
     fn every_dialog_opens_through_the_counting_wrapper() {
+        // Built at run time, so this file doesn't match itself.
+        let openers = ["dialog", "alert_dialog", "sheet", "sheet_at"].map(|n| format!("open_{n}"));
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut stack = vec![src];
         let mut bypass = Vec::new();
         while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
+            for path in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()) {
                 if path.is_dir() {
                     stack.push(path);
                 } else if path.extension().is_some_and(|e| e == "rs") {
                     let text = std::fs::read_to_string(&path).unwrap();
-                    // Built at run time, so this file doesn't match itself.
-                    if ["dialog(cx,", "sheet(cx,", "alert_dialog("]
-                        .iter()
-                        .any(|call| text.contains(&format!(".open_{call}")))
-                    {
-                        bypass.push(path);
-                    }
+                    bypass.extend(
+                        openers
+                            .iter()
+                            .filter(|name| names_word(&text, name))
+                            .map(|name| format!("{}: {name}", path.display())),
+                    );
                 }
             }
         }
@@ -1607,5 +1608,22 @@ mod move_target_tests {
             bypass.is_empty(),
             "use hyprlayer_ui::dialog::open: {bypass:?}"
         );
+    }
+
+    /// Whether `word` appears in `text` as a whole identifier.
+    fn names_word(text: &str, word: &str) -> bool {
+        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        text.match_indices(word).any(|(at, _)| {
+            !text[..at].chars().next_back().is_some_and(ident)
+                && !text[at + word.len()..].chars().next().is_some_and(ident)
+        })
+    }
+
+    #[test]
+    fn a_whole_word_match_skips_longer_names() {
+        assert!(names_word("w.show_list_at(x)", "show_list_at"));
+        assert!(!names_word("w.show_list_at(x)", "show_list"));
+        assert!(!names_word("reshow_list()", "show_list"));
+        assert!(names_word("Ext::show_list(\n", "show_list"));
     }
 }

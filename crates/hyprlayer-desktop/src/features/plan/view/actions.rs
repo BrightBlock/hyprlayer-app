@@ -290,7 +290,7 @@ impl PlanView {
         );
     }
 
-    pub(super) fn open_sheet(&self, start: StartRequest, cx: &mut App) {
+    pub(super) fn open_start_tab(&self, start: StartRequest, cx: &mut App) {
         self.open_tab(GoalRequest::Start(Box::new(start)).tab(), cx);
     }
 

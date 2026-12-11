@@ -427,7 +427,7 @@ impl ServersPage {
                         .small(true)
                         .render(
                             Some(Box::new(move |_, _, cx| {
-                                hosts.update(cx, |h, cx| h.open_dialog(cx))
+                                hosts.update(cx, |h, cx| h.show_dialog(cx))
                             })),
                             cx,
                         )
