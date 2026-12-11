@@ -76,7 +76,7 @@ FAIL mut-relay AttachedIsLive
 PASS mut-svcpinned TypeOK
 PASS mut-svcpinned NoSwapUnderWork
 FAIL mut-svcpinned NoSwapUnderPtys
-PASS mut-svcpinned NoEvictLoop
+FAIL mut-svcpinned NoEvictLoop
 PASS mut-svcpinned OneServer
 PASS mut-svcpinned NoDeadSwap
 PASS mut-svcpinned AttachedIsLive
@@ -85,7 +85,7 @@ PASS mut-svcpinned HonestToast
 PASS mut-svcrace TypeOK
 PASS mut-svcrace NoSwapUnderWork
 FAIL mut-svcrace NoSwapUnderPtys
-PASS mut-svcrace NoEvictLoop
+FAIL mut-svcrace NoEvictLoop
 PASS mut-svcrace OneServer
 PASS mut-svcrace NoDeadSwap
 PASS mut-svcrace AttachedIsLive

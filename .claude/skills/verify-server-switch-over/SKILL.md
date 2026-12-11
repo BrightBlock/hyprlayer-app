@@ -172,6 +172,10 @@ numbers in findings 1–4 are at `70f3bc0e`.
    keeps its server. **Guarded by:** `SvcFollowsSwap`, so the launcher is the record's
    choice before the stop and the kept server once a target fails, and a restart policy
    that leaves a clean exit alone.
+   Both mutations also fail `NoEvictLoop`, through a path the code doesn't have: a confirmed
+   restart sets the model's `replaced` to the running version, so the second Check after
+   the revert isn't declined. The code writes no swap record on a restart, and `may_update`
+   declines that update, which leaves the host stuck on v1 (`NoRevert`).
 
 `OneServer` and `AttachedIsLive` hold in the code; `mut-nolock` and `mut-relay` show each
 failing without the mechanism that keeps it.
