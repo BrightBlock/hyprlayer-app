@@ -17,6 +17,7 @@ use crate::hosts::Host;
 use crate::server_version::{self, SERVER_VERSION};
 use crate::ssh::Ssh;
 use crate::supervisor;
+use crate::swap_record::SwapRecord;
 use hyprlayer_server::IF_IDLE_BUSY;
 
 const RELEASE_BASE: &str = "https://github.com/BrightBlock/hyprlayer-app/releases/download";
@@ -150,23 +151,65 @@ pub fn logs_command(version: &str) -> String {
 /// to go, so the next relay starts `version` rather than reattaching to it.
 /// Nothing running is success; a server still answering after 10s is not.
 /// `when_idle` stops it only if no agent is in progress; otherwise the script prints
-/// `IF_IDLE_BUSY` and leaves it running.
-fn stop_script(version: &str, when_idle: bool) -> String {
+/// `IF_IDLE_BUSY` and leaves it running. Before the stop it records `record` as the host's
+/// swap record, and puts the previous one back if the server keeps running.
+fn stop_script(version: &str, when_idle: bool, record: Option<&SwapRecord>) -> String {
     let bin = remote_binary(version);
+    let restore = "{ if [ -f \"$r/swap.prev\" ]; then mv \"$r/swap.prev\" \"$r/swap\"; \
+                   else rm -f \"$r/swap\"; fi; }";
     let stop = if when_idle {
         format!(
-            "out=\"$({bin} stop --if-idle)\" || exit 1; \
-             [ \"$out\" = '{IF_IDLE_BUSY}' ] && {{ echo '{IF_IDLE_BUSY}'; exit 0; }}"
+            "out=\"$({bin} stop --if-idle)\" || {{ {restore}; exit 1; }}; \
+             [ \"$out\" = '{IF_IDLE_BUSY}' ] && {{ {restore}; echo '{IF_IDLE_BUSY}'; exit 0; }}"
         )
     } else {
-        format!("{bin} stop >&2")
+        format!("{bin} stop >&2 || {{ {restore}; exit 1; }}")
+    };
+    let write = match record {
+        Some(record) => format!(
+            "if [ -f \"$r/swap\" ]; then cp \"$r/swap\" \"$r/swap.prev\"; \
+             else rm -f \"$r/swap.prev\"; fi; printf '%s' '{}' > \"$r/swap\"; ",
+            record.render()
+        ),
+        // Nothing to put back either.
+        None => {
+            "rm -f \"$r/swap.prev\"; [ -f \"$r/swap\" ] && cp \"$r/swap\" \"$r/swap.prev\"; ".into()
+        }
     };
     format!(
-        "{bin} status >/dev/null 2>&1 || exit 0; {stop}; i=0; \
+        "r=\"$HOME/.hyprlayer/server\"; {bin} status >/dev/null 2>&1 || exit 0; \
+         {write}{stop}; i=0; \
          while {bin} status >/dev/null 2>&1; do \
          [ $i -ge 50 ] && {{ echo 'the server did not stop within 10s' >&2; exit 1; }}; \
          sleep 0.2; i=$((i+1)); done; exit 0"
     )
+}
+
+/// Marks the host's swap record failed if `version` is its target, so the next relay starts
+/// the version it replaced and the auto-update does not try it again.
+fn mark_failed_script(version: &str) -> String {
+    format!(
+        "r=\"$HOME/.hyprlayer/server\"; grep -qx 'target={version}' \"$r/swap\" 2>/dev/null \
+         && ! grep -qx failed \"$r/swap\" && echo failed >> \"$r/swap\"; exit 0"
+    )
+}
+
+pub(crate) async fn mark_failed(host: &Host, version: &str, ssh: &Ssh) {
+    if let Err(e) = supervisor::ssh_capture(host, &mark_failed_script(version), ssh).await {
+        log::warn!(
+            "could not record on {} that server {version} failed to start: {}",
+            host.destination,
+            e.message
+        );
+    }
+}
+
+/// A version a host's shell gets inside single quotes.
+fn shell_safe(version: &str) -> bool {
+    !version.is_empty()
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
 }
 
 /// What `stop_script` printed: `AppError::server_busy` when it left the server running.
@@ -177,15 +220,28 @@ fn stopped(stdout: &str) -> Result<(), AppError> {
     }
 }
 
+/// Why `update` stops a host's server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StopFor {
+    /// Settings' Restart server: the next relay starts what it would anyway.
+    Restart,
+    /// This client's server replaces `running`, which the host records first. `when_idle`
+    /// leaves it running if an agent is in progress there.
+    Update {
+        when_idle: bool,
+        running: Option<String>,
+    },
+}
+
 /// Installs this client's server if the host lacks it, then stops whatever is
-/// running there. Ends every session and terminal on that host, unless `when_idle`
-/// and an agent is in progress there: then `AppError::server_busy`.
+/// running there. Ends every session and terminal on that host, unless an
+/// idle-only stop finds an agent in progress there: then `AppError::server_busy`.
 pub async fn update(
     host: &Host,
     app_data_dir: &Path,
     on_step: impl Fn(ProvisionStep),
     ssh: &Ssh,
-    when_idle: bool,
+    stop: StopFor,
 ) -> Result<(), AppError> {
     let ready = readiness(host, app_data_dir, ssh).await?;
     if ready.state != HostServerState::Ready {
@@ -195,7 +251,20 @@ pub async fn update(
         "stopping the server on {} to start {SERVER_VERSION}; its sessions and terminals end",
         host.destination
     );
-    stopped(&supervisor::ssh_capture(host, &stop_script(SERVER_VERSION, when_idle), ssh).await?)?;
+    let (when_idle, record) = match stop {
+        StopFor::Restart => (false, None),
+        StopFor::Update { when_idle, running } => (
+            when_idle,
+            Some(SwapRecord {
+                target: SERVER_VERSION.to_string(),
+                replaced: running.filter(|v| shell_safe(v)),
+                path: None,
+                failed: false,
+            }),
+        ),
+    };
+    let script = stop_script(SERVER_VERSION, when_idle, record.as_ref());
+    stopped(&supervisor::ssh_capture(host, &script, ssh).await?)?;
     on_step(ProvisionStep::Done);
     Ok(())
 }
@@ -235,6 +304,7 @@ fn inspect_script(version: &str) -> String {
          echo \"@sha $({{ sha256sum \"$b\" || shasum -a 256 \"$b\"; }} 2>/dev/null \
          | awk '{{print $1}}')\"; fi; \
          ls \"$r\" 2>/dev/null | while read -r d; do [ -d \"$r/$d\" ] && echo \"@version $d\"; done; \
+         [ -f \"$r/swap\" ] && while read -r l; do echo \"@swap $l\"; done < \"$r/swap\"; \
          exit 0"
     )
 }
@@ -244,6 +314,7 @@ struct Inspected {
     installed: bool,
     sha: Option<String>,
     versions: Vec<String>,
+    swap: Option<SwapRecord>,
 }
 
 fn parse_inspect(stdout: &str) -> Inspected {
@@ -251,9 +322,13 @@ fn parse_inspect(stdout: &str) -> Inspected {
     let mut installed = false;
     let mut sha = None;
     let mut versions = Vec::new();
+    let mut swap = String::new();
     for line in stdout.lines() {
         let line = line.trim();
-        if line == "@installed" {
+        if let Some(entry) = line.strip_prefix("@swap ") {
+            swap.push_str(entry);
+            swap.push('\n');
+        } else if line == "@installed" {
             installed = true;
         } else if let Some(hex) = line.strip_prefix("@sha ") {
             sha = Some(hex.trim())
@@ -275,6 +350,7 @@ fn parse_inspect(stdout: &str) -> Inspected {
         installed,
         sha,
         versions,
+        swap: SwapRecord::parse(&swap),
     }
 }
 
@@ -339,16 +415,20 @@ pub async fn readiness(
     app_data_dir: &Path,
     ssh: &Ssh,
 ) -> Result<HostProvisioning, AppError> {
-    Ok(inspect(host, app_data_dir, ssh).await?.0)
+    Ok(inspect(host, app_data_dir, ssh).await?.provisioning)
+}
+
+/// What `inspect` read off a host in its one round trip.
+pub struct Inspection {
+    pub provisioning: HostProvisioning,
+    /// The hash of this client's version directory's binary.
+    pub host_sha: Option<String>,
+    pub swap: Option<SwapRecord>,
 }
 
 /// `readiness`, plus the hash of the binary the relay will run — what a
-/// server that relay attaches to should report as its build.
-pub async fn inspect(
-    host: &Host,
-    app_data_dir: &Path,
-    ssh: &Ssh,
-) -> Result<(HostProvisioning, Option<String>), AppError> {
+/// server that relay attaches to should report as its build — and the host's swap record.
+pub async fn inspect(host: &Host, app_data_dir: &Path, ssh: &Ssh) -> Result<Inspection, AppError> {
     let stdout = supervisor::ssh_capture(host, &inspect_script(SERVER_VERSION), ssh).await?;
     let seen = parse_inspect(&stdout);
     let triple = supervisor::triple_for_uname(host, &seen.uname)?;
@@ -368,7 +448,11 @@ pub async fn inspect(
             .map(|found| found.source)
             .unwrap_or(BinarySource::Download),
     };
-    Ok((provisioning, seen.sha))
+    Ok(Inspection {
+        provisioning,
+        host_sha: seen.sha,
+        swap: seen.swap,
+    })
 }
 
 /// Identify, resolve, push, install (plan Phase 7 §3). Nothing upgrades in
@@ -734,7 +818,7 @@ mod tests {
         }
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(stop_script("0.8.3", false))
+            .arg(stop_script("0.8.3", false, None))
             .env("HOME", home.path())
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .output()
@@ -760,13 +844,25 @@ mod tests {
             ),
         );
         std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let previous = "target=0.8.2\nreplaced=0.8.1\n";
+        let swap = home.path().join(".hyprlayer/server/swap");
+        std::fs::write(&swap, previous).unwrap();
+        let record = SwapRecord {
+            target: "0.8.3".into(),
+            ..Default::default()
+        };
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(stop_script("0.8.3", true))
+            .arg(stop_script("0.8.3", true, Some(&record)))
             .env("HOME", home.path())
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0));
+        assert_eq!(
+            std::fs::read_to_string(&swap).unwrap(),
+            previous,
+            "a refused stop leaves the host's swap record as it was"
+        );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
             stopped(&stdout).unwrap_err().code,
@@ -778,6 +874,54 @@ mod tests {
             ["status", "stop --if-idle"]
         );
         assert!(stopped("").is_ok());
+    }
+
+    /// Whoever finds the server gone must already be able to read what replaces it.
+    #[cfg(unix)]
+    #[test]
+    fn an_update_records_its_target_before_it_stops_the_server() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".hyprlayer/server");
+        let server = root.join("0.8.3/hyprlayer-server");
+        let gone = home.path().join("gone");
+        let seen = home.path().join("seen");
+        write(
+            &server,
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n status) [ -f {gone} ] && exit 1; exit 0;;\n \
+                 stop) cat {swap} > {seen}; touch {gone};;\nesac\nexit 0\n",
+                gone = gone.display(),
+                swap = root.join("swap").display(),
+                seen = seen.display(),
+            ),
+        );
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let record = SwapRecord {
+            target: "0.8.3".into(),
+            replaced: Some("0.8.2".into()),
+            ..Default::default()
+        };
+        for when_idle in [false, true] {
+            let _ = std::fs::remove_file(&gone);
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(stop_script("0.8.3", when_idle, Some(&record)))
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(0), "{out:?}");
+            assert_eq!(std::fs::read_to_string(&seen).unwrap(), record.render());
+        }
+        let inspected = parse_inspect(&format!(
+            "Linux x86_64\n@version 0.8.3\n{}",
+            record
+                .render()
+                .lines()
+                .map(|l| format!("@swap {l}\n"))
+                .collect::<String>()
+        ));
+        assert_eq!(inspected.swap, Some(record));
     }
 
     #[test]

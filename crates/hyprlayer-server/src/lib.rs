@@ -404,6 +404,10 @@ async fn stop_when_unattended_and_missing_binaries(
     }
 }
 
+/// How a relay's stderr starts when it could not reach or start a server: a client reads it as
+/// the version it relayed failing to start.
+pub const RELAY_FAILED: &str = "relay failed";
+
 /// The desktop's remote transport: `ssh <host> hyprlayer-server relay`, with
 /// this process's stdin/stdout as the connection (ADR-0009, plan Phase 5 §1).
 async fn relay() -> i32 {
@@ -417,7 +421,7 @@ async fn relay() -> i32 {
         Err(e) => {
             tracing::error!("relay failed: {e}");
             // Reaches the desktop as ssh's stderr.
-            eprintln!("relay failed: {e}");
+            eprintln!("{RELAY_FAILED}: {e}");
             1
         }
     }
