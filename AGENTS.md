@@ -15,8 +15,10 @@ Run all of these before pushing. There is no CI (releases are built locally), so
 unformatted code or a drifted `bindings.ts` stays in the tree until someone trips on
 it. The release gate, `scripts/release.sh`, runs the Rust tests as one `cargo nextest
 run --run-ignored all`, which adds the container tier and the desktop's ssh sign-in. On macOS that Rust half,
-`scripts/gate-tests.sh`, runs on the Linux test host and brings `bindings.ts` back; `GATE_HOST=local` runs it here, which
-needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
+`scripts/gate-tests.sh`, runs on the Linux test host; `GATE_HOST=local` runs it here, which
+needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`). It tests the server's crates, not Tauri
+(`hyprlayer-app`) or the GPUI crates, so it no longer regenerates `bindings.ts`: `cargo test` still does.
+One gate runs per host at a time: `scripts/gate-lock.pl` refuses a second while one holds its lock.
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any

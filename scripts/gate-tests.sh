@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
-# The release gate's Rust half: one cargo nextest run with local and container E2E, and the library targets.
-# release.sh runs it on the Linux test host from macOS (GATE_HOST=local runs it here); it regenerates src/lib/bindings.ts.
+# The release gate's Rust half: one cargo nextest run with local and container E2E, and the library targets, for the
+# server's crates. Tauri (hyprlayer-app) and the GPUI crates stay out: Tauri is retired, and scripts/desktop/gate.sh
+# tests GPUI after this (ADR-0013). release.sh runs it on the Linux test host from macOS (GATE_HOST=local runs it here).
+# --dry-run takes the host's gate lock, prints the package set and stops.
 set -euo pipefail
 
+[[ ${HL_GATE_LOCKED:-} == 1 ]] || HL_GATE_LOCKED=1 exec perl "$(dirname "$0")/gate-lock.pl" run bash "$0" "$@"
 cd "$(dirname "$0")/.."
+EXCLUDED=(hyprlayer-app hyprlayer-ui hyprlayer-desktop)
+WORKSPACE=(--workspace "${EXCLUDED[@]/#/--exclude=}")
+if [[ ${1:-} == --dry-run ]]; then
+  echo "gate packages (cargo nextest run ${WORKSPACE[*]}):"
+  cargo metadata --no-deps --format-version 1 | node -e '
+    const skip = new Set(process.argv.slice(1));
+    const { packages } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    for (const { name } of packages) if (!skip.has(name)) console.log("  " + name);' "${EXCLUDED[@]}"
+  exit 0
+fi
 . scripts/zig.sh
 hl_zig "$PWD"
 # The container E2E tier reaches a Linux host over real SSH, the path remote
@@ -12,7 +25,7 @@ if ! docker info >/dev/null 2>&1; then
   echo "✗ Docker is not running — the E2E container tier needs it. Start Docker and re-run."
   exit 1
 fi
-# Checked here because nextest's own floor (.config/nextest.toml) only bites after the sidecar build.
+# Checked here because nextest's own floor (.config/nextest.toml) only bites after the server build.
 NEXTEST_MIN="$(sed -n 's/^nextest-version = { required = "\(.*\)" }$/\1/p' .config/nextest.toml)"
 [[ -n "$NEXTEST_MIN" ]] || { echo "✗ .config/nextest.toml has no nextest-version"; exit 1; }
 NEXTEST_HAVE="$(cargo nextest --version 2>/dev/null | sed -n '1s/^cargo-nextest \([0-9.]*\).*/\1/p' || true)"
@@ -21,25 +34,19 @@ if [[ -z "$NEXTEST_HAVE" ]] || ! printf '%s\n%s\n' "$NEXTEST_MIN" "$NEXTEST_HAVE
   echo "  brew install cargo-nextest   (or: cargo install --locked cargo-nextest)"
   exit 1
 fi
-# The test build rewrites target/debug/Hyprlayer with the prod identifier and ends a live `tauri dev` here.
-for pid in $(pgrep -f 'tauri(\.js)? dev' || true); do
-  if [[ "$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" == "$(pwd -P)" ]]; then
-    echo "✗ tauri dev from this checkout is running (pid $pid) — quit it and re-run."
-    exit 1
-  fi
-done
 step() { local start=$SECONDS; "$@"; echo "  ⏱ $*: $((SECONDS - start))s"; }
 # shared_terminal_screen renders with @xterm/headless, and the test host's synced tree has no node_modules.
 step pnpm install --frozen-lockfile --silent
-# tauri-build refuses to compile the app without the externalBin sidecar, and
-# src-tauri/binaries/ is gitignored, so a clean checkout has none.
-step node scripts/build-server-sidecar.mjs --debug
-# The staged copy: the test build replaces target/debug/hyprlayer-server with its own build of it.
-export HYPRLAYER_E2E_SERVER_BIN="$PWD/src-tauri/binaries/hyprlayer-server-$(rustc -vV | sed -n 's/^host: //p')"
+# Copied out of target/debug: the test build relinks that one with the workspace's features.
+# scripts/desktop/gate.sh runs the GPUI E2E tier against this copy too.
+step cargo build -p hyprlayer-server
+TARGET="${CARGO_TARGET_DIR:-$PWD/target}"
+mkdir -p "$TARGET/gate"
+cp "$TARGET/debug/hyprlayer-server" "$TARGET/gate/hyprlayer-server.tmp"
+mv -f "$TARGET/gate/hyprlayer-server.tmp" "$TARGET/gate/hyprlayer-server"
+export HYPRLAYER_E2E_SERVER_BIN="$TARGET/gate/hyprlayer-server"
 # Core's ignored smoke, migration and watcher tests and Linux's screen baseline stay out; nextest can't filter on #[ignore].
 GATE_FILTER='not (binary_id(hyprlayer-core::claude_driver_smoke) | binary_id(hyprlayer-core::codex_driver_smoke) | binary_id(hyprlayer-core::opencode_driver_smoke) | binary_id(hyprlayer-core::orphan_reap_real_server) | binary_id(hyprlayer-core::real_machine_smoke) | (binary_id(hyprlayer-e2e::shared_terminal_screen) & test(=baseline::shared_terminal_screen_baseline)) | (binary_id(hyprlayer-core) & test(/(backfills_a_copied_profile|reaches_latest_on_a_copied_profile|watches_external_git_dir_and_fires_on_index_write|reading_the_git_index_does_not_fire|reading_a_watched_file_does_not_fire_the_callback|an_append_under_a_new_run_directory_fires_the_callback)$/)))'
-# The GPUI crates stay out: a broken one would otherwise fail the server's gate (ADR-0013).
-WORKSPACE=(--workspace --exclude hyprlayer-ui --exclude hyprlayer-desktop)
 step cargo nextest run "${WORKSPACE[@]}" --profile gate --run-ignored all -E "$GATE_FILTER" --no-run   # build, timed on its own
 # `<binary-id> <test>` for each test a `cargo nextest list -T json` run matched.
 matching() {
