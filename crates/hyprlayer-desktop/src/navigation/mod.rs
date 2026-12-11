@@ -331,6 +331,8 @@ pub struct Navigation {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
+    /// The archive panel's restores, deletes and purge in flight, and its last failure.
+    pub archive_work: crate::features::archive::ArchiveWork,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
     pub seeds: Seeds,
     /// The shown workstream's newest written docs, for a tab's suggested chip.
@@ -730,6 +732,7 @@ impl Navigation {
             workstreams,
             sessions,
             archived,
+            archive_work: Default::default(),
             leads,
             seeds: Seeds::default(),
             written: None,
