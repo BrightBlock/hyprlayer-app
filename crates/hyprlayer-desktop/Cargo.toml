@@ -2,7 +2,7 @@
 name = "hyprlayer-desktop"
 description = "The Hyprlayer GPUI desktop client"
 # Its own line while Tauri still ships: an RC never moves the Tauri app's version.
-version = "0.10.0-rc.3"
+version = "0.10.0-rc.3.1"
 edition.workspace = true
 # gpui-pre 0.3.16 calls `str::trim_prefix`, stable from 1.100.
 rust-version = "1.100"
