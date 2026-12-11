@@ -43,17 +43,17 @@ one goes in the spec and in this table, with how archive confirms it is gone.
 | Holder | Released by | Confirmed by |
 |---|---|---|
 | `watch` | `WatchHandle::release`, index/watcher.rs:33 | `configure` after the unwatches; notify's Windows thread answers it only after closing their handles (watcher.rs:43) |
-| `terminal` | `TerminalRegistry::remove_for_workstream` (terminal_registry.rs:103) → `PtySession::kill` (terminal/mod.rs:802) ends the terminal's job | `PtySession::released` (terminal/mod.rs:823): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2135) |
-| `script` | `ScriptRegistry::clear_workstream` (script_registry.rs:153), a `PtySession` | as `terminal` |
-| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2125) | `SupervisedChild::wait` (process/mod.rs:533) returns only once the harness's job is empty, before the session leaves the registry |
+| `terminal` | `TerminalRegistry::remove_for_workstream` (runtime/terminal_registry.rs:103) → `PtySession::kill` (terminal/mod.rs:802) ends the terminal's job | `PtySession::released` (terminal/mod.rs:823): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2207) |
+| `script` | `ScriptRegistry::clear_workstream` (runtime/script_registry.rs:153), a `PtySession` | as `terminal` |
+| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2198) | `SupervisedChild::wait` (process/mod.rs:533) returns only once the harness's job is empty, before the session leaves the registry |
 
 | Model action | Code |
 |---|---|
-| `Start` | `stop_for_archive`, workstreams.rs:2107, then the watch release at workstreams.rs:1985 |
+| `Start` | `stop_for_archive`, workstreams.rs:2180 (called at 1995), then the watch release at workstreams.rs:2052 |
 | `Released(h)` | the OS closing the handles: a job emptying, notify's thread closing a directory handle |
 | `Stopped` | the waits above |
-| `Move` with retries | `move_worktree`, worktree/manager.rs:572; `MOVE_RETRY_BACKOFFS` (manager.rs:16) |
-| rollback re-arm | `watch.insert` on a failed move, workstreams.rs:2003 |
+| `Move` with retries | `move_worktree`, worktree/manager.rs:619; `MOVE_RETRY_BACKOFFS` (manager.rs:16) |
+| rollback re-arm | `watch.insert` on a failed move, workstreams.rs:2074 |
 
 ## What it leaves out
 
@@ -80,4 +80,4 @@ one goes in the spec and in this table, with how archive confirms it is gone.
    wait) and see `check.sh` report it, then undo the break.
 3. Run `check.sh`, and update `expected.txt` only for verdicts the change meant to move.
 
-Last confirmed against: `d890e31b`.
+Last confirmed against: `9d36afc67ae2ea3f0f98ef9081369675aa1bbe77`.

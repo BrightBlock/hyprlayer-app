@@ -39,7 +39,9 @@ non-zero when they differ. Each passing rule explores about 18 M states (about
 counterexample. `OUT=dir` keeps the logs. Each rule's TLC output is in
 `$OUT/<Rule>/tlc.out`.
 
-**Read every result with the pstack `/statechart` skill.** Give it this spec and
+**Run the pstack `/statechart` skill only when a rule fails or the output differs
+from `expected.txt`,** after `check.sh` finishes and as the host's one heavy job: on
+a pass of a large model it only reruns TLC on one worker and draws nothing. Give it this spec and
 the view module `statechart-view.ts` beside it, which labels the states and steps in the user's words. Add a label there for any new action. It prints each
 broken rule as its shortest path in plain words. Use it for the report to the
 user, not as the verdict: past the first break it bounds each run at 100,000
@@ -109,7 +111,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-git diff --stat e9c026d23f548661d26a5fd3c7b384718e81ae4f -- \
+git diff --stat 9d36afc67ae2ea3f0f98ef9081369675aa1bbe77 -- \
   crates/hyprlayer-core/src/runtime/goals/mod.rs \
   crates/hyprlayer-core/src/runtime/sessions/goal_loop.rs \
   crates/hyprlayer-core/src/runtime/sessions/wake.rs
@@ -125,20 +127,20 @@ check commands, prompts, spend arithmetic or `decide_boundary`'s order beyond
 |---|---|
 | `Spawn` | `GoalRunners::spawn`, goals/mod.rs:389 (no-op on a live runner; chain after a finishing one) |
 | `RunnerChain` | the `earlier.changed()` wait in `spawn`'s task |
-| `RunnerOpen` | `Run::open`, goal_loop.rs:597 (under `transitions`: marks finishing and exits when status ≠ running); `run` (565) concludes a `control_request` straight after |
-| `RunnerResume` | `Run::resume`, goal_loop.rs:707 |
-| `RunnerApply` | `apply`/`request_pause`, goal_loop.rs:1537/1557, from `drain_controls` (1518) or the selects in `working` (1018) and `check` (1390) |
-| `RunnerToGate`, `RunnerGate` | `boundary` (813) → `gate` (847; ends at `max_iterations`) → `send` (951) |
-| `RunnerTurnEnds` | `after` → `close_iteration(.., Some(Checking))`, goal_loop.rs:1142 |
-| `RunnerJudge` | `judge` (1232) → `decide_boundary` → `follow` |
-| `RunnerFinishing` … `RunnerWrite` | `conclude`, goal_loop.rs:1635 (`finishing`, `transition`, read `control_request`, write; the write clears it) |
-| `RunnerLift`, `RunnerExit` | `lift_cap` (1656); `Registration::drop`, goals/mod.rs:370 |
-| `Pause*` | `GoalService::pause` (699) → `try_pause` (1056; writes `control_request` on `Delivered`), `wait_exit` (453) |
-| `Stop*` | `stop` (748) → `end` (1042) → `try_end` (1091; writes `control_request` on `Delivered`) |
-| `Resume*` | `GoalService::resume` (714), `running_again` (303) |
-| `Restart` | server exit + `stop_all`; `spawn_after_restart` (wake.rs:28, from runtime/mod.rs:506) runs the `Srv*` steps, then the waker's |
+| `RunnerOpen` | `Run::open`, goal_loop.rs:670 (under `transitions`: marks finishing and exits when status ≠ running); `run` (638) concludes a `control_request` straight after |
+| `RunnerResume` | `Run::resume`, goal_loop.rs:780 |
+| `RunnerApply` | `apply`/`request_pause`, goal_loop.rs:1606/1626, from `drain_controls` (1587) or the selects in `working` (1091) and `check` (1463) |
+| `RunnerToGate`, `RunnerGate` | `boundary` (886) → `gate` (920; ends at `max_iterations`) → `send` (1024) |
+| `RunnerTurnEnds` | `after` (1215) → `close_iteration(.., Some(Checking))`, goal_loop.rs:1232 |
+| `RunnerJudge` | `judge` (1305) → `decide_boundary` → `follow` |
+| `RunnerFinishing` … `RunnerWrite` | `conclude`, goal_loop.rs:1704 (`finishing`, `transition`, read `control_request`, write; the write clears it) |
+| `RunnerLift`, `RunnerExit` | `lift_cap` (1725); `Registration::drop`, goals/mod.rs:370 |
+| `Pause*` | `GoalService::pause` (708) → `try_pause` (1065; writes `control_request` on `Delivered`), `wait_exit` (453) |
+| `Stop*` | `stop` (757) → `end` (1051) → `try_end` (1100; writes `control_request` on `Delivered`) |
+| `Resume*` | `GoalService::resume` (723), `running_again` (303) |
+| `Restart` | server exit + `stop_all`; `spawn_after_restart` (wake.rs:29, from runtime/mod.rs:527) runs the `Srv*` steps, then the waker's (`held::sweep_after_restart` after them, and the PTY agents' `resume_after_restart` beside them, are not modeled) |
 | `Srv*` | `resume_running` (474) → `resume_one` (515) |
-| `WakerCheck`, `WakerWake` | `wake::check`, wake.rs:152–159 (skips a running goal's session); `wake_one` (189) |
+| `WakerCheck`, `WakerWake` | `wake::check`, wake.rs:159–167 (skips a running goal's session); `wake_one` (197; skips a session a person stopped, wake.rs:207, and records the wake before sending it, 220) |
 
 Granularity: an action is one step only where the code makes it one. That means
 a section under the `live` mutex (`spawn`, `send`, `finishing`,
@@ -154,7 +156,11 @@ holds `transitions`, during which only the runner's `conclude` could change
   stall, spend and time limits (the iteration limit stands in for them),
   `Reload`/`UserInterrupt` controls, `Waiting` (merged into `Working`), the
   `restart_resumes` counter (its pause after 3 never triggers within 2 restarts),
-  `stop_for_workstream` and `note_session_killed`, multiple goals and sessions,
+  `stop_for_workstream` and `note_session_killed` (with the person-stop mark a
+  person's `kill_session` sets, which `wake_one` reads; `RestartWake.tla` in
+  verify-native-chat models that), which subagent events reopen an iteration's
+  turn or void its checks (`IterationWatch`, `supersedes_checks`: the model's turn
+  end and judge are free choices), multiple goals and sessions,
   and timing. A `wait_exit` timeout and every select race are free choices, so
   the model allows more orders than the code produces, never fewer.
 - A PASS covers these bounds only.
@@ -182,4 +188,4 @@ what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the model describes it.
 
-Last confirmed against: `e9c026d23f548661d26a5fd3c7b384718e81ae4f`.
+Last confirmed against: `9d36afc67ae2ea3f0f98ef9081369675aa1bbe77`.

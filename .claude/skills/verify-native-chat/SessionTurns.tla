@@ -165,6 +165,18 @@ ClientAnswer(r) ==
                  eofSeen, gone, live, procs, exits, inTurn, stored, vLive, streaming, vOpen, chip,
                  sends, accepted, failed, delivered, interrupts, droppedStop>>
 
+\* ClaudeDriver::reply_as: a spawner answering this session's ask (answer_prompt,
+\* answer_question: prompts.rs) or the server answering the question that relays a child's
+\* ask once the child's is settled (notices.rs). It takes the ask only while
+\* pending_permissions holds it, emits the resolution, then writes; else it does nothing.
+AgentAnswer(r) ==
+  /\ r \in pending /\ live /\ stdinOpen
+  /\ pending' = pending \ {r} /\ bus' = Append(bus, <<"resolved", r>>)
+  /\ WriteOk(<<"answer", r>>)
+  /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, out, dBusy, lifecycle, waiting,
+                 eofSeen, gone, live, procs, exits, inTurn, stored, vLive, streaming, vOpen, clicked,
+                 chip, sends, accepted, failed, delivered, interrupts, droppedStop>>
+
 \* SessionService::interrupt from anyone: the composer's stop (which declines a parked ask
 \* first), an agent's stop_agent, a goal.
 Interrupt ==
@@ -463,7 +475,7 @@ Frame(A) == A /\ UNCHANGED <<dropped, resendDue, stopped, resolves, checking, ch
 Next ==
   \/ \E m \in Composer : ClientSend(m)
   \/ \E m \in Agent : AgentCheck(m) \/ AgentHold(m)
-  \/ \E r \in Asks : Frame(ClientAnswer(r) \/ ClaudeAsk(r) \/ ClaudeRemoteAnswer(r) \/ ClaudeToolDone(r))
+  \/ \E r \in Asks : Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ ClaudeAsk(r) \/ ClaudeRemoteAnswer(r) \/ ClaudeToolDone(r))
   \/ Interrupt
   \/ Frame(ClaudeRead \/ ClaudeTakeQueued \/ ClaudeFinish \/ ClaudeStartQueued \/ ClaudeExit)
   \/ Frame(DriverRead \/ ClientReload \/ ClientResume)

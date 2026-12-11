@@ -175,6 +175,18 @@ ClientAnswer(r) ==
                  streaming, vSeq, chip, sends, accepted, failed, delivered, interrupts,
                  droppedStop>>
 
+\* CodexDriver::reply_as: a spawner's answer_prompt / answer_question, or the server's answer to
+\* a question relaying a child's ask. Only an approval the Translator still holds is taken,
+\* resolved and replied to; any other id does nothing.
+AgentAnswer(r) ==
+  /\ r \in pending /\ live /\ stdinOpen
+  /\ pending' = pending \ {r} /\ bus' = Append(bus, <<"resolved", r>>)
+  /\ WriteOk(<<"answer", r>>)
+  /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, asked, starting, otherTools, out,
+                 dActive, dReq, waiting, dStarts, dIntr, live, procs, exits, inTurn, stored, vLive,
+                 streaming, clicked, vSeq, chip, sends, accepted, failed, delivered, interrupts,
+                 droppedStop>>
+
 \* CodexDriver::interrupt sends turn/interrupt only for the turn turn/started named. Before
 \* that, while a turn/start is unanswered or its response named the turn, the stop waits
 \* (deferred_interrupt); with neither it returns Ok and sends nothing, though codex may
@@ -469,7 +481,7 @@ Frame(A) == A /\ UNCHANGED <<dropped, resendDue, stopped, checking, checkProc, r
 Next ==
   \/ \E m \in Composer : ClientSend(m)
   \/ \E m \in Agent : AgentCheck(m) \/ AgentHold(m)
-  \/ \E r \in Asks : Frame(ClientAnswer(r) \/ CodexAsk(r))
+  \/ \E r \in Asks : Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ CodexAsk(r))
   \/ Interrupt
   \/ Frame(CodexRead \/ CodexBegin \/ CodexOtherTool \/ CodexCommitSteer \/ CodexFinish \/ CodexExit)
   \/ Frame(DriverRead \/ ClientReload \/ ClientResume)

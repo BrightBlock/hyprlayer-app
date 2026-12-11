@@ -32,6 +32,7 @@ const labels: Record<string, string> = {
   AgentCheck: "an agent's send finds the session live",
   AgentHold: "the send records the message and hands it to the driver",
   ClientAnswer: "you answer the ask",
+  AgentAnswer: "the agent that spawned it answers the ask",
   Interrupt: "someone presses stop",
   CodexRead: "codex reads a request",
   CodexBegin: "codex starts the turn",
