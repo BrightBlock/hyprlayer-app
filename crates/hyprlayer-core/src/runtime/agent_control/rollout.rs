@@ -114,19 +114,22 @@ fn plans(payload: &Payload) -> Vec<Value> {
                 .into_iter()
                 .collect()
         }
-        Some("custom_tool_call") => text(&payload.input)
-            .map(|script| {
-                script
-                    .match_indices(PLAN_CALL)
-                    .filter_map(|(at, _)| {
-                        serde_json::Deserializer::from_str(&script[at + PLAN_CALL.len()..])
-                            .into_iter::<Value>()
-                            .next()?
-                            .ok()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        // Only code mode's script runs the plan tool: an `apply_patch` may carry the same text.
+        Some("custom_tool_call") if text(&payload.name).as_deref() == Some("exec") => {
+            text(&payload.input)
+                .map(|script| {
+                    script
+                        .match_indices(PLAN_CALL)
+                        .filter_map(|(at, _)| {
+                            serde_json::Deserializer::from_str(&script[at + PLAN_CALL.len()..])
+                                .into_iter::<Value>()
+                                .next()?
+                                .ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
         _ => Vec::new(),
     }
 }
@@ -309,6 +312,31 @@ mod tests {
             progress(&tail.read(&plain).unwrap()),
             Some(None),
             "a resumed or cleared session starts its list over"
+        );
+    }
+
+    #[test]
+    fn only_an_exec_script_sets_the_plan() {
+        let script = r#"await tools.update_plan({"plan":[{"step":"a","status":"completed"}]});"#;
+        let line = |name: &str| {
+            serde_json::json!({
+                "type": "response_item",
+                "payload": { "type": "custom_tool_call", "name": name, "input": script },
+            })
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        append(&path, &format!("{}\n", line("apply_patch")));
+        let mut tail = RolloutTail::default();
+        assert_eq!(
+            progress(&tail.read(&path).unwrap()),
+            None,
+            "a patch that mentions the plan tool sets no plan"
+        );
+        append(&path, &format!("{}\n", line("exec")));
+        assert_eq!(
+            progress(&tail.read(&path).unwrap()),
+            Some(Some((1, 1, None)))
         );
     }
 
