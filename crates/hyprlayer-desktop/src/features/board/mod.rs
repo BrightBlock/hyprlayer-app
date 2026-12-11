@@ -275,6 +275,9 @@ pub struct BoardProps {
     pub view: BoardMode,
     pub table_rows: TableRows,
     pub details_hidden: bool,
+    /// The page's width beside the rail and sidebar, in whole px: the table picks its columns
+    /// from it.
+    pub page_width: u32,
     pub archiving: BTreeSet<String>,
     pub tab_activity_rev: u64,
     pub tabs_rev: u64,
@@ -1163,6 +1166,7 @@ impl Navigation {
             view: self.state.board_view,
             table_rows: self.state.table_rows,
             details_hidden: self.state.table_details_hidden,
+            page_width: self.board_width().max(0.0).round() as u32,
             archiving: self.archiving.clone(),
             tab_activity_rev: self.tab_activity_rev,
             tabs_rev: self.tabs_rev,
