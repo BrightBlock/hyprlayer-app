@@ -214,6 +214,15 @@ mod tests {
                 Some("0.10.0-rc.10"),
             ),
             (
+                "a point release rc.3.1 is above rc.3",
+                Rc,
+                "0.10.0-rc.3",
+                Some("0.9.4"),
+                Some("0.10.0-rc.3.1"),
+                Nsis,
+                Some("0.10.0-rc.3.1"),
+            ),
+            (
                 "an equal version is no offer",
                 Rc,
                 "0.10.0-rc.2",

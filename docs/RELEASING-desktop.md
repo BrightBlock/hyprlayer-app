@@ -31,6 +31,9 @@ Tags are `v<version>`, shared with the Tauri line's past tags, and the newest on
 | AUR `pkgver` | `0.10.0rc1` |
 | NSIS `VIProductVersion` | `0.10.0.0` |
 
+A point release of a candidate, `0.10.0-rc.3.1`, sorts between `rc.3` and `rc.4` and is an rc everywhere
+(deb `0.10.0~rc.3.1`, AUR `0.10.0rc3.1`); cut it by name: `release.sh 0.10.0-rc.3.1`.
+
 `scripts/desktop/version.sh` owns these spellings and the asset names; `version.test.sh` checks them.
 
 A stable release writes `updates/latest.json`; a release candidate writes `updates/rc.json`. The app on
@@ -91,8 +94,9 @@ node scripts/changelog-entry.mjs 9.9.9 --since v0.9.4 --dry-run   # add --promot
 
 Then it runs `check-server-compat.mjs` and the gate, `scripts/desktop/gate.sh`: `cargo fmt --check`,
 clippy and nextest for `hyprlayer-client`, `hyprlayer-ui` and `hyprlayer-desktop`, a `packaged` build check,
-the GPUI E2E scenarios, and `scripts/gate-tests.sh`, the Tauri gate's Rust tests (server, core, the rest of
-the workspace and the container tier, so it needs Docker). On the Mac the gate runs on the Linux test host (`GATE_HOST=local` runs it
+the GPUI E2E scenarios, and `scripts/gate-tests.sh`, the server's Rust tests (server, core, client, E2E and
+the container tier, so it needs Docker; Tauri stays out). One gate runs per host at a time: a second one
+exits at once with the running gate's pid; re-run it once that gate finishes. On the Mac the gate runs on the Linux test host (`GATE_HOST=local` runs it
 here). `RELEASE_SKIP_CHECKS=1` skips the gate but not the compat check.
 
 Last, it sets the version in `crates/hyprlayer-desktop/Cargo.toml` and `Cargo.lock`, commits
