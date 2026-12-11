@@ -224,27 +224,27 @@ impl PtyControlService<'_> {
             .await?
             .ok_or_else(|| failed("claude's footer shows no permission mode"))?;
         let reached = if start == want {
-            true
+            Ok(true)
         } else if want == "plan" {
             drive.command("/plan").await?;
             drive
                 .until(PLAN_CONFIRM, |rows| footer_mode(rows) == Some(want))
-                .await?
+                .await
         } else {
-            drive.cycle_to(start, want).await?
+            drive.cycle_to(start, want).await
         };
-        // Every mode shift+tab passed through took effect, so the bar shows where it stopped.
+        // Every mode shift+tab passed through took effect, so the bar shows where it stopped,
+        // a cycle cut short included.
         if let Ok(Some(now)) = drive.settled_some(footer_mode).await {
             self.runtime
                 .pty_agents
                 .set_permission_mode(terminal_id, now);
         }
-        if reached {
-            Ok(())
-        } else {
-            Err(failed(format!(
+        match reached? {
+            true => Ok(()),
+            false => Err(failed(format!(
                 "claude's shift+tab cycle never reached {want} in this session"
-            )))
+            ))),
         }
     }
 
@@ -404,8 +404,10 @@ impl Drive {
         }
     }
 
-    /// One key once `on` holds, then the new value `read` settles on, or the old one when nothing
-    /// moved within `SCREEN_WAIT`.
+    /// One key once `on` holds, then the new value `read` settles on. A screen that hasn't moved
+    /// within `SCREEN_WAIT` is an error, never a cue to press again: the key may only be late, and
+    /// a second one would land past the target, where the route's next Enter or key would pick
+    /// whatever it reaches.
     async fn press<T: PartialEq>(
         &self,
         key: &[u8],
@@ -422,7 +424,9 @@ impl Drive {
                 return self.settled_some(&read).await;
             }
             if Instant::now() >= deadline {
-                return Ok(before);
+                return Err(failed(
+                    "claude didn't show a key's effect in time, so the change stopped there",
+                ));
             }
         }
     }
