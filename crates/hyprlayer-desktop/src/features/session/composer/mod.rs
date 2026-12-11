@@ -842,6 +842,29 @@ mod tests {
         assert!(!rows.iter().any(|r| r == "rewind"), "{rows:?}");
     }
 
+    /// Esc closes the `/` menu for that token only: deleted and typed again, it opens.
+    #[gpui::test]
+    fn a_dismissed_menu_opens_again_once_its_token_is_retyped(cx: &mut TestAppContext) {
+        let mut t = setup(cx);
+        let mut settings = AppSettings::default();
+        settings.providers.default_harness = Some("opencode".into());
+        t.composer.update(t.vcx, |c, cx| {
+            c.settings.update(cx, |q, cx| q.seed(settings, cx))
+        });
+        t.composer
+            .update_in(t.vcx, |c, window, cx| c.type_text("/", window, cx));
+        t.draw();
+        assert!(!menu_rows(&mut t).is_empty(), "/ opens the menu");
+        t.press("escape");
+        assert!(menu_rows(&mut t).is_empty(), "Esc closes it");
+        t.press("backspace");
+        assert_eq!(t.composer.read_with(&*t.vcx, |c, cx| c.text(cx)), "");
+        t.composer
+            .update_in(t.vcx, |c, window, cx| c.type_text("/", window, cx));
+        t.draw();
+        assert!(!menu_rows(&mut t).is_empty(), "a retyped / opens it again");
+    }
+
     /// A composer built while the server was down lists `/` commands once the link is back.
     #[gpui::test]
     fn command_menu_fills_again_after_a_reconnect(cx: &mut TestAppContext) {

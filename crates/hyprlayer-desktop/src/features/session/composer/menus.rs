@@ -177,7 +177,7 @@ pub(super) struct Menu {
     pub(super) scroll: ScrollHandle,
     /// The trigger key last rendered while open, so changing tokens resets active and scroll.
     pub(super) last_trigger: Option<String>,
-    /// The trigger Esc closed the menu on; it stays closed until the token changes.
+    /// The trigger Esc closed the menu on; it stays closed until an edit changes or removes the token.
     pub(super) dismissed: Option<String>,
     /// Search results for `files_for`'s query.
     files: Vec<String>,
