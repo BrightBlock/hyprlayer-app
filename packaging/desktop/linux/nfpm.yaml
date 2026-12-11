@@ -4,7 +4,7 @@ name: @LINUX_PACKAGE@
 arch: amd64
 platform: linux
 version: @VERSION@
-# Splits x.y.z-rc.N into the prerelease nfpm spells x.y.z~rc.N, which sorts below x.y.z in dpkg and rpm.
+# Splits x.y.z-rc.N[.M] into the prerelease nfpm spells x.y.z~rc.N[.M], which sorts below x.y.z in dpkg and rpm.
 version_schema: semver
 maintainer: BrightBlock
 description: @DESCRIPTION@

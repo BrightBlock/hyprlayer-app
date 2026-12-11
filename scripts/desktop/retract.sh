@@ -38,7 +38,7 @@ while (($#)); do
 done
 [[ -n $VERSION ]] || usage
 V=scripts/desktop/version.sh
-"$V" check "$VERSION" || die "'$VERSION' is no x.y.z[-rc.N]"
+"$V" check "$VERSION" || die "'$VERSION' is no x.y.z[-rc.N[.M]]"
 if ((DRY_RUN)); then
   [[ -n $FIXTURES && -d $FIXTURES/site/.git ]] || die "--dry-run needs --fixtures <dir> with a clone of the website at <dir>/site"
 else

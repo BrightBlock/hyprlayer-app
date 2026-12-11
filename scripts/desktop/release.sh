@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Cuts a desktop release: checks, sets crates/hyprlayer-desktop's version, then commits and tags it locally.
-#   scripts/desktop/release.sh [--yes] <rc|promote|patch|minor|major|x.y.z[-rc.N]>
-# rc cuts the next minor's -rc.1, or -rc.N+1 after an rc. promote turns the newest rc into its final and
-# refuses if anything but the changelog and the version changed since. Pushes nothing: publish.sh does.
+#   scripts/desktop/release.sh [--yes] <rc|promote|patch|minor|major|x.y.z[-rc.N[.M]]>
+# rc cuts the next minor's -rc.1, or -rc.N+1 after an rc (rc.N.M included); a point release x.y.z-rc.N.M is named
+# explicitly. promote turns the newest rc into its final and refuses if anything but the changelog and the
+# version changed since. Pushes nothing: publish.sh does.
 # --yes, or stdin that is not a terminal, runs headless: a missing changelog entry is written by claude.
 set -euo pipefail
 

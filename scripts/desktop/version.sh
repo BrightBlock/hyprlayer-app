@@ -1,34 +1,34 @@
 #!/usr/bin/env bash
 # The desktop release's version spellings, so every build and publish script names versions and assets alike.
 #   version.sh current              crates/hyprlayer-desktop/Cargo.toml's version
-#   version.sh check <v>            fails unless <v> is x.y.z or x.y.z-rc.N
-#   version.sh is-rc <v>            succeeds for x.y.z-rc.N
-#   version.sh pkgver <v>           AUR pkgver: 0.10.0-rc.1 -> 0.10.0rc1, which vercmp orders below 0.10.0
+#   version.sh check <v>            fails unless <v> is x.y.z, x.y.z-rc.N or x.y.z-rc.N.M (a point release of rc.N)
+#   version.sh is-rc <v>            succeeds for x.y.z-rc.N and x.y.z-rc.N.M
+#   version.sh pkgver <v>           AUR pkgver: 0.10.0-rc.1 -> 0.10.0rc1, 0.10.0-rc.3.1 -> 0.10.0rc3.1; vercmp orders both below 0.10.0
 #   version.sh numeric <v>          x.y.z, for NSIS's four-part VIProductVersion (x.y.z.0)
 #   version.sh cmp <a> <b>          -1, 0 or 1 by semver precedence
-#   version.sh newest               the greatest x.y.z[-rc.N] on stdin, one per line; other lines are skipped
-#   version.sh next <bump> <newest> what a cut of <bump> (rc|promote|patch|minor|major|x.y.z[-rc.N]) makes after <newest>
+#   version.sh newest               the greatest x.y.z[-rc.N[.M]] on stdin, one per line; other lines are skipped
+#   version.sh next <bump> <newest> what a cut of <bump> (rc|promote|patch|minor|major|x.y.z[-rc.N[.M]]) makes after <newest>
 #   version.sh asset <kind> <v>     a release asset's file name: dmg|app-tarball|setup|deb|rpm
 set -euo pipefail
 export LC_ALL=C
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.([1-9][0-9]*))?$'
+SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.([1-9][0-9]*)(\.([1-9][0-9]*))?)?$'
 
 die() { echo "version.sh: $*" >&2; exit 1; }
 
 parse() {
-  [[ $1 =~ $SEMVER ]] || die "'$1' is not x.y.z or x.y.z-rc.N"
-  MAJ=${BASH_REMATCH[1]} MIN=${BASH_REMATCH[2]} PAT=${BASH_REMATCH[3]} RC=${BASH_REMATCH[5]}
+  [[ $1 =~ $SEMVER ]] || die "'$1' is not x.y.z, x.y.z-rc.N or x.y.z-rc.N.M"
+  MAJ=${BASH_REMATCH[1]} MIN=${BASH_REMATCH[2]} PAT=${BASH_REMATCH[3]} RC=${BASH_REMATCH[5]} RCPOINT=${BASH_REMATCH[7]}
 }
 
-# Fixed-width, so plain string order is precedence order; a final sorts above its RCs.
+# Fixed-width, so plain string order is precedence order: rc.N < rc.N.1 < rc.N+1, and a final sorts above its RCs.
 sort_key() {
   parse "$1"
   if [[ -n $RC ]]; then
-    printf '%06d.%06d.%06d.0.%06d\n' "$MAJ" "$MIN" "$PAT" "$RC"
+    printf '%06d.%06d.%06d.0.%06d.%06d\n' "$MAJ" "$MIN" "$PAT" "$RC" "${RCPOINT:-0}"
   else
-    printf '%06d.%06d.%06d.1.000000\n' "$MAJ" "$MIN" "$PAT"
+    printf '%06d.%06d.%06d.1.000000.000000\n' "$MAJ" "$MIN" "$PAT"
   fi
 }
 
@@ -45,7 +45,7 @@ newest() {
     [[ $v =~ $SEMVER ]] || continue
     if [[ -z $best || $(cmp "$v" "$best") == 1 ]]; then best=$v; fi
   done
-  [[ -n $best ]] || die "no x.y.z or x.y.z-rc.N version on stdin"
+  [[ -n $best ]] || die "no x.y.z[-rc.N[.M]] version on stdin"
   echo "$best"
 }
 
@@ -101,7 +101,7 @@ case $cmd in
   current) current ;;
   check) parse "${1:-}" ;;
   is-rc) parse "${1:-}"; [[ -n $RC ]] ;;
-  pkgver) parse "${1:-}"; echo "$MAJ.$MIN.$PAT${RC:+rc$RC}" ;;
+  pkgver) parse "${1:-}"; echo "$MAJ.$MIN.$PAT${RC:+rc$RC}${RCPOINT:+.$RCPOINT}" ;;
   numeric) parse "${1:-}"; echo "$MAJ.$MIN.$PAT" ;;
   cmp) [[ $# == 2 ]] || die "usage: cmp <a> <b>"; cmp "$1" "$2" ;;
   newest) newest ;;
