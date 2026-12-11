@@ -9,12 +9,16 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::Sizable as _;
+use hyprlayer_client::autostart::Status as AutostartStatus;
 use hyprlayer_client::hosts::{Host, HostsFile};
+use hyprlayer_ui::button::click;
+use hyprlayer_ui::card::row;
 use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::popover::{self, Layer, Place};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::switch::switch;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -269,7 +273,27 @@ impl ServersPage {
                 "detail": detail(r, r.host.as_ref().and_then(|x| h.checks.get(&x.destination)), (self.worktrees)(cx).filter(|_| r.is_connected)),
                 "actions": actions(r, &link, h.installing.as_ref().is_some_and(|(d, _)| *d == r.key)),
             })).collect::<Vec<_>>(),
+            "autostart": {
+                "on": h.autostart_on,
+                "detail": autostart_detail(h.autostart_on, h.autostart.as_ref()),
+            },
         })
+    }
+
+    fn render_autostart(&self, cx: &mut Context<Self>) -> AnyElement {
+        let h = self.hosts.read(cx);
+        let on = h.autostart_on;
+        let detail = autostart_detail(on, h.autostart.as_ref());
+        let hosts = self.hosts.clone();
+        let flip = click(move |_, cx| hosts.update(cx, |h, cx| h.set_autostart(!on, cx)));
+        card(cx)
+            .child(div().px(zpx(16.0)).py(zpx(12.0)).child(row(
+                "Start servers at login",
+                Some(&detail),
+                switch("servers-autostart", on, false, flip, cx),
+                cx,
+            )))
+            .into_any_element()
     }
 
     fn render_info(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -724,8 +748,22 @@ impl Render for ServersPage {
                 .gap(zpx(14.0))
                 .children(save_error.map(|e| error_note("servers-save-error", &e, cx)))
                 .child(add_card)
-                .child(list_card),
+                .child(list_card)
+                .child(self.render_autostart(cx)),
         )
+    }
+}
+
+/// What the autostart switch says under its title.
+fn autostart_detail(on: bool, status: Option<&AutostartStatus>) -> String {
+    match (on, status) {
+        (false, _) => "Your servers start when Hyprlayer opens.".into(),
+        (true, Some(AutostartStatus::Unavailable(why))) => {
+            format!("This machine's server can't start at login: {why}.")
+        }
+        (true, _) => "This machine's server starts when you log in, and agents that were \
+                      working pick up where they stopped."
+            .into(),
     }
 }
 
@@ -928,6 +966,21 @@ mod tests {
             page.read_with(vcx, |p, _| p.edit_builds),
             1,
             "rendering ServersPage must not rebuild edit fields"
+        );
+    }
+
+    #[test]
+    fn the_autostart_switch_says_where_it_stands() {
+        assert_eq!(
+            autostart_detail(false, Some(&AutostartStatus::On)),
+            "Your servers start when Hyprlayer opens."
+        );
+        assert!(autostart_detail(true, None)
+            .starts_with("This machine's server starts when you log in"));
+        let why = AutostartStatus::Unavailable("systemd isn't running".into());
+        assert_eq!(
+            autostart_detail(true, Some(&why)),
+            "This machine's server can't start at login: systemd isn't running."
         );
     }
 }

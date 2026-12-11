@@ -3,6 +3,7 @@
 
 pub mod account;
 pub mod attachments;
+pub mod autostart;
 pub mod client;
 pub mod client_identity;
 pub mod diagnostics;

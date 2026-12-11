@@ -21,6 +21,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Child;
 use tokio::task::JoinHandle;
 
+use crate::autostart;
 use crate::client::{self, ConnectError, RpcClient};
 use crate::error::AppError;
 use crate::hosts::{self, Host, Target};
@@ -1115,6 +1116,39 @@ fn server_to_start(own: OwnServer, record: Option<&SwapRecord>, app_data_dir: &P
     find(&version).unwrap_or(own)
 }
 
+/// The binary an installed autostart launcher runs: `server_to_start`'s choice, from its kept
+/// copy when there is one, since the app's own binary moves with the app (an AppImage mount, a
+/// new macOS bundle or scoop directory).
+fn autostart_target(own: OwnServer, app_data_dir: &Path) -> PathBuf {
+    let chosen = server_to_start(own, SwapRecord::read(app_data_dir).as_ref(), app_data_dir);
+    kept_server::find(app_data_dir, &chosen.version).unwrap_or(chosen.path)
+}
+
+/// Re-points this profile's autostart launcher, if one is installed, after the swap record or
+/// the kept server changed, so the service never starts a server the desktop wouldn't.
+fn point_autostart(own: &OwnServer, app_data_dir: &Path) {
+    if autostart::installed(app_data_dir) {
+        point_autostart_at(app_data_dir, &autostart_target(own.clone(), app_data_dir));
+    }
+}
+
+fn point_autostart_at(app_data_dir: &Path, bin: &Path) {
+    match autostart::point(app_data_dir, bin) {
+        Ok(true) => log::info!("autostart now starts {}", bin.display()),
+        Ok(false) => {}
+        Err(e) => log::warn!("could not point autostart at {}: {e}", bin.display()),
+    }
+}
+
+/// Points a launcher `autostart` just installed at the server running, `running`, when a copy
+/// of it is kept here, or else at the server this profile would start.
+pub fn point_local_autostart(app_data_dir: &Path, running: Option<&str>) {
+    match running.and_then(|v| kept_server::find(app_data_dir, v)) {
+        Some(kept) => point_autostart_at(app_data_dir, &kept),
+        None => point_autostart(&own_server(), app_data_dir),
+    }
+}
+
 /// Records, before an update stops this profile's server, that it puts this app's server in
 /// place of `running`. Returns the record it replaced, for `restore_local_swap`.
 pub fn record_local_swap(app_data_dir: &Path, running: Option<&str>) -> Option<SwapRecord> {
@@ -1133,14 +1167,15 @@ fn record_swap(app_data_dir: &Path, own: OwnServer, running: Option<&str>) -> Op
         }
     });
     let record = SwapRecord {
-        target: own.version,
+        target: own.version.clone(),
         replaced,
-        path: Some(own.path),
+        path: Some(own.path.clone()),
         failed: false,
     };
     if let Err(e) = record.write(app_data_dir) {
         log::warn!("could not record the server update: {e}");
     }
+    point_autostart(&own, app_data_dir);
     previous
 }
 
@@ -1157,7 +1192,9 @@ async fn keep_own_server(
     };
     let (data, own, build) = (app_data_dir.to_path_buf(), own.clone(), build.to_string());
     let kept = tokio::task::spawn_blocking(move || {
-        kept_server::keep(&data, &own.version, &own.path, &build)
+        let kept = kept_server::keep(&data, &own.version, &own.path, &build);
+        point_autostart(&own, &data);
+        kept
     })
     .await;
     if let Ok(Err(e)) = kept {
@@ -1206,6 +1243,8 @@ fn own_update_failed_outcome(own: &OwnServer) -> Outcome {
 
 /// The stop did not happen, so the record goes back to what it was.
 pub fn restore_local_swap(app_data_dir: &Path, previous: Option<SwapRecord>) {
+    // The server the record said it replaced keeps running, so autostart goes back to it.
+    let running = SwapRecord::read(app_data_dir).and_then(|r| r.replaced);
     match previous {
         Some(record) => {
             if let Err(e) = record.write(app_data_dir) {
@@ -1214,6 +1253,7 @@ pub fn restore_local_swap(app_data_dir: &Path, previous: Option<SwapRecord>) {
         }
         None => SwapRecord::remove(app_data_dir),
     }
+    point_local_autostart(app_data_dir, running.as_deref());
 }
 
 /// How long the update waits on the new server's `--version` before it stops the old one.
@@ -1238,6 +1278,7 @@ pub async fn preflight_local_swap(
         if let Err(e) = record.write(app_data_dir) {
             log::warn!("could not record the failed server update: {e}");
         }
+        point_autostart(&own, app_data_dir);
     })
 }
 
@@ -1469,6 +1510,7 @@ async fn start_own(
         Spawned::Failed { outcome, child } => (outcome, child),
     };
     SwapRecord::mark_failed(app_data_dir, &chosen.version);
+    point_autostart(&own, app_data_dir);
     let fallback = server_to_start(own, SwapRecord::read(app_data_dir).as_ref(), app_data_dir);
     if fallback.version == chosen.version {
         return outcome;
@@ -1919,6 +1961,159 @@ mod tests {
         assert_eq!(
             chosen.path,
             kept_server::find(data.path(), "0.9.8").unwrap()
+        );
+    }
+
+    /// What `autostart` writes before its first `point`: a launcher, so `installed` holds.
+    fn install_launcher(data: &Path) {
+        std::fs::create_dir_all(autostart::launcher(data).parent().unwrap()).unwrap();
+        std::fs::write(autostart::launcher(data), "").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_autostart_launcher_follows_the_swap_to_its_target_and_back_to_the_kept_server() {
+        let root = tempfile::tempdir().unwrap();
+        let (data, src) = (root.path().join("data"), root.path().join("src"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        keep_script(&data, &src, "0.9.8", "exit 3");
+        let kept = kept_server::find(&data, "0.9.8").unwrap();
+        install_launcher(&data);
+        point_autostart(&own("0.9.8"), &data);
+        assert_eq!(autostart::target(&data), Some(kept.clone()));
+
+        let target = OwnServer {
+            path: script(&src, "new", "[ \"$1\" = --version ] && echo 0.9.9; exit 3"),
+            version: "0.9.9".into(),
+        };
+        let previous = record_swap(&data, target.clone(), Some("0.9.8"));
+        assert_eq!(
+            autostart::target(&data),
+            Some(target.path.clone()),
+            "before the stop, so a service start mid-swap starts the target too"
+        );
+        restore_local_swap(&data, previous.clone());
+        assert_eq!(
+            autostart::target(&data),
+            Some(kept.clone()),
+            "a refused stop"
+        );
+
+        record_swap(&data, target.clone(), Some("0.9.8"));
+        start_own(target, root.path(), &data, root.path()).await;
+        assert_eq!(
+            autostart::target(&data),
+            Some(kept),
+            "the target failed to serve: the service starts the kept server it replaced"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_launcher_moves_to_the_kept_copy_once_the_new_server_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let (data, src) = (root.path().join("data"), root.path().join("src"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        keep_script(&data, &src, "0.9.8", "exit 3");
+        install_launcher(&data);
+        let new = OwnServer {
+            path: script(&src, "new", "exit 3"),
+            version: "0.9.9".into(),
+        };
+        record_swap(&data, new.clone(), Some("0.9.8"));
+        let build = provision::sha256_file_sync(&new.path).unwrap();
+        kept_server::keep(&data, "0.9.9", &new.path, &build).unwrap();
+        point_autostart(&new, &data);
+        assert_eq!(
+            autostart::target(&data),
+            kept_server::find(&data, "0.9.9"),
+            "the app's own binary moves with the app; the kept copy stays"
+        );
+    }
+
+    #[test]
+    fn a_desktop_that_never_installed_autostart_writes_no_launcher() {
+        let data = tempfile::tempdir().unwrap();
+        record_swap(data.path(), own("0.9.9"), Some("0.9.8"));
+        point_autostart(&own("0.9.9"), data.path());
+        assert!(!autostart::installed(data.path()));
+        assert_eq!(autostart::target(data.path()), None);
+    }
+
+    /// The server a service starts after a reboot is the one `server_to_start` picks, so the
+    /// desktop on either side of the update reads it as it would a server it started itself.
+    #[test]
+    fn neither_desktop_replaces_the_server_the_service_brought_back() {
+        let landed = SwapRecord {
+            target: "0.9.9".into(),
+            replaced: Some("0.9.8".into()),
+            path: None,
+            failed: false,
+        };
+        let rolled_back = SwapRecord {
+            failed: true,
+            ..landed.clone()
+        };
+        let started = |record: &SwapRecord| swap_record::start("0.9.9", Some(record), |_| true);
+        let fit = |running: &str, own: &str| server_version::exact_fit_against(Some(running), own);
+
+        // The update landed: the service starts 0.9.9.
+        assert_eq!(started(&landed), "0.9.9");
+        assert_eq!(fit("0.9.9", "0.9.9"), Fit::Current, "the new desktop");
+        assert_eq!(fit("0.9.9", "0.9.8"), Fit::Current, "the old desktop");
+
+        // The target failed: the service starts the kept 0.9.8, which the new desktop uses
+        // flagged outdated and doesn't replace, and which the old desktop ships.
+        assert_eq!(started(&rolled_back), "0.9.8");
+        assert!(!swap_record::may_update(
+            "0.9.9",
+            "0.9.8",
+            Some(&rolled_back)
+        ));
+        let failed = own_update_failed(&own("0.9.9"), Some(&rolled_back));
+        assert_eq!(replacement(false, false, failed), Replacement::Keep);
+        assert_eq!(fit("0.9.8", "0.9.8"), Fit::Current, "the old desktop");
+
+        // A launcher left on 0.9.8 after the update landed would bring back a server the
+        // auto-update then never replaces (the model's NoRevert, mut-svcpinned).
+        assert!(!swap_record::may_update("0.9.9", "0.9.8", Some(&landed)));
+    }
+
+    /// What the service runs at boot: the launcher, with the profile's dirs, exec'ing the target.
+    #[cfg(unix)]
+    #[test]
+    fn the_launcher_starts_the_target_serving_this_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths {
+            config: root.path().join("config"),
+            data: root.path().join("da'ta"),
+            log: root.path().join("logs"),
+        };
+        std::fs::create_dir_all(&paths.data).unwrap();
+        let server = script(
+            root.path(),
+            "server",
+            "printf '%s %s' \"$1\" \"$HYPRLAYER_APP_DATA_DIR\" > \"$HYPRLAYER_APP_DATA_DIR/served\"",
+        );
+        let launcher = autostart::launcher(&paths.data);
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        let script_text =
+            autostart::render_sh_launcher(&paths, &launcher.parent().unwrap().join("target"))
+                .unwrap();
+        std::fs::write(&launcher, script_text).unwrap();
+        autostart::point(&paths.data, &server).unwrap();
+
+        let status = std::process::Command::new("sh")
+            .arg(&launcher)
+            .status()
+            .unwrap();
+
+        assert!(status.success());
+        assert_eq!(
+            std::fs::read_to_string(paths.data.join("served")).unwrap(),
+            format!("serve {}", paths.data.display())
         );
     }
 
