@@ -1246,10 +1246,7 @@ fn next_saved(
     let active_before = saved.active();
     let active_after = working || !tasks.is_empty();
     let status = Some(persisted_status(&agent.status));
-    let last_reply = agent
-        .last_reply
-        .clone()
-        .or_else(|| saved.last_reply.clone());
+    let last_reply = agent.last_reply.clone();
     let last_reply_stale = match agent.state {
         PtyAgentState::Starting | PtyAgentState::Exited => saved.last_reply_stale,
         _ => agent.last_reply_stale && last_reply.is_some(),
@@ -2574,6 +2571,73 @@ mod tests {
             "the next call's ask is still on screen"
         );
         assert_eq!(agents.snapshot("t-asks").unwrap().asks, vec!["Bash"]);
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_session_drops_the_stored_last_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let ws = rt
+            .db
+            .insert_workstream(crate::store::NewWorkstream {
+                project_path: dir.path().display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: dir.path().display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: hyprlayer_models::WorktreeMode::Inplace,
+            })
+            .unwrap();
+        let mut initial = agent(PtyAgentState::Starting);
+        initial.terminal_id = "t-clear".into();
+        initial.workstream_id = ws.id.clone();
+        initial.engine_id = CLAUDE_ENGINE.into();
+        initial.provider_session_id = Some("s0".into());
+        initial.last_reply = Some("the old conversation's reply".into());
+        let record = PtyAgentRow {
+            terminal_id: "t-clear".into(),
+            workstream_id: ws.id.clone(),
+            engine_id: CLAUDE_ENGINE.into(),
+            launch: Default::default(),
+            spawned_by: None,
+            depth: 0,
+            mode: None,
+            provider_session_id: Some("s0".into()),
+            title: None,
+            working: false,
+            resumes: 0,
+            last_reply: initial.last_reply.clone(),
+            last_reply_stale: false,
+            status: Default::default(),
+            pending_tasks: Vec::new(),
+            tasks: None,
+        };
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: sleeping_pty(dir.path(), &ws.id),
+            token: None,
+            remote: None,
+            record: Some(record),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        rt.pty_agents
+            .apply("t-clear", &hook("SessionStart", None, None));
+        rt.pty_agents.flush_store();
+        assert_eq!(
+            rt.pty_agents.snapshot("t-clear").unwrap().agent.last_reply,
+            None
+        );
+        assert_eq!(
+            rt.db.pty_agent("t-clear").unwrap().unwrap().last_reply,
+            None,
+            "/clear's new session has no reply yet, so a restart must not show the old one"
+        );
         rt.shutdown().await;
     }
 
