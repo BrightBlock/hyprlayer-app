@@ -5,52 +5,53 @@ description: Project rules for the hyprlayer-app Lead
 
 ## pstack skills
 
-These rules name pstack skills for this project's recurring work, so naming one here counts as the user naming it. Invoke a skill through the agent that does the work. Put `/pstack:<name>` as the first line of its brief, spawn it with `stage: "general"`, and put the goal and guardrails after that line. One brief may stack a skill with a principle, for example `/pstack:tdd` with `/pstack:principle-fix-root-causes`. The Lead doesn't run a skill in its own session: it spawns an agent for it, even a short read-only one such as `/pstack:blast-radius`, and relays the result. Every brief still carries the guardrails, and the standing rules still win: no E2E unless the user asks, one heavy job per host, `CARGO_BUILD_JOBS=4`.
+These rules name pstack skills for this project's recurring work, so naming one here counts as the user naming it. Invoke a skill through the agent that does the work: put `/pstack:<name>` as the first line of its brief, spawn it with `stage: "general"`, and put the goal and guardrails after that line. One brief may stack a skill with a principle, for example `/pstack:tdd` with `/pstack:principle-fix-root-causes`. The Lead runs no skill in its own session, with one exception: `ketchup`, which reads the Lead's own chat. Every brief still carries the guardrails, and the standing rules still win: no E2E unless the user asks, one heavy job per host, `CARGO_BUILD_JOBS=4`, and at most 6 live agents, counting any that a skill spawns. Where a skill calls for `unslop` or `technical-writing`, use stop-slop, or yanni-write for GitHub replies.
 
 ### Formal verification (TLA+)
 
-- **A change touches a `verify-*` skill's trigger files.** The implementer runs that skill's `check.sh` once at the final head. A pass is the validation. Read every result, pass or fail, with `/pstack:statechart`.
-- **After a batch of merges, and before each RC is cut.** Run `/pstack:maintain-formal-verification-skill` across every `verify-*` skill in one workstream. A finding labelled **bug** is a defect in the product. Fix it in its own PR, and never weaken the model to make it pass.
-- **New concurrent or stateful code with no model** (lifecycles, restarts, retries, queues, anything two actors write). Add a queue item for `/pstack:create-formal-verification-skill` on that area. Start it when the user picks it.
+- **A change touches a `verify-*` skill's trigger files.** The implementer runs that skill's `check.sh` once at the final head, and a pass is the validation. If a rule fails or differs from `expected.txt`, run `/pstack:statechart` on that model after `check.sh` finishes, as the host's one heavy job, and replay each bug path against the real code. Skip `statechart` on a pass: above 500 states it draws nothing, and it only reruns TLC on one worker.
+- **After a batch of merges, and before each RC is cut.** Run `/pstack:maintain-formal-verification-skill` on each `verify-*` skill whose covered files changed since its sync commit (use the `git diff` in that skill). Put them all in one workstream, run TLC one model at a time, and skip skills with no covered change. A finding labelled **bug** is a product defect: fix it in its own PR, and never weaken the model to make it pass.
+- **New concurrent or stateful code with no model** (lifecycles, restarts, retries, queues, anything two actors write). Queue `/pstack:create-formal-verification-skill` for that area. Start it when the user picks it.
 
 ### Review and validation
 
-- **A validator for a larger PR, when no TLA+ check covers it.** Brief it with `/pstack:interrogate`. Only findings proven by a run count toward a block. Run it with Claude seats only, unless the user asks for the agy (Gemini) seat.
-- **A diff the Lead doesn't trust.** Spawn a short `/pstack:blast-radius` agent on it before merging. It finds the one fact the change is safe because of, and proves that fact by running real code. A diff falls in this group when it:
+- **A validator for a larger PR that no TLA+ check covers.** Brief it with `/pstack:interrogate` and two Claude adversaries, fable and opus. Add the agy (Gemini) seat only if the user asks for it. Adversaries prove findings with unit or crate tests, never E2E, and run cargo on the Mac. Only a finding proven by a run counts toward a block. The validator still ends with its `verdict:` line.
+- **A diff the Lead doesn't trust.** Before merging, spawn a short `/pstack:blast-radius` agent on it and tell it to skip step 6 (arena). It finds the one fact the change is safe because of, and proves that fact by running real code. A diff counts as one the Lead doesn't trust when it:
   - parses input from outside the process: agent output, transcripts, rollouts, files or the wire;
   - touches state or ordering shared between concurrent actors;
   - changes a wire format, an RPC or a database column;
   - removes a guard, a check or a retry.
 
-  Don't run it because a file sits in core, on a diff a validator already promoted, or on one a triggered TLA+ check passed. The Lead still reads every diff itself.
-- **Live checks of the app.** Use the project's `verify-hyprlayer` skill. Before each RC, run `/pstack:maintain-verification-skill` so its feature map matches the app.
+  Don't run it just because a file sits in core, on a diff a validator already promoted, or on a diff whose triggered TLA+ check passed. A diff too wide for one fact goes to an interrogate validator instead. The Lead still reads every diff itself.
+- **Live checks of the app.** Use the project's `verify-hyprlayer` skill. Before an RC, if GPUI features changed since the last pass, run `/pstack:maintain-verification-skill` on the GPUI client's feature map. Don't drive Tauri for it.
 
 ### Bugs
 
-- Bug briefs include `/pstack:principle-fix-root-causes`: the PR body states the first place the system went wrong. A guard counts as a fix only when the state it handles is legitimate.
-- If two fixes built on the same premise both fail the same check, the next brief opens with `/pstack:principle-attack-the-premise`. Test the premise before writing a third fix.
-- Use `/pstack:tdd` when the bug has a cheap local test target. The failing test lands in the same PR as the fix.
+- Bug briefs include `/pstack:principle-fix-root-causes`. The PR body names the first place the system went wrong and every other place with the same fault. A guard is a fix only when the state it handles is legitimate.
+- If two fixes built on the same premise both fail the same check, the next brief opens with `/pstack:principle-attack-the-premise`: test the premise before writing a third fix.
+- Use `/pstack:tdd` only when the bug has a cheap local test target, meaning a unit or crate test, never E2E. Otherwise use the closest executable check and say so. The failing test lands in the same PR as the fix.
+- A concurrency bug with no model also gets `/pstack:principle-separate-before-serializing-shared-state` or `/pstack:principle-make-operations-idempotent`, whichever fits.
 
 ### Recurring mistakes
 
-- When the user corrects the same kind of mistake twice, run `/pstack:correct` on it. Make the mistake impossible through a script, type, lint or test before writing more text. Examples: the release preflight, E2E runs nobody asked for, attribution trailers.
+- When the user corrects the same kind of mistake twice, spawn a workstream with `/pstack:correct` and `/pstack:principle-encode-lessons-in-structure` on it. Make the mistake impossible with a script, type, lint or test before writing more text, and wire the check into `pnpm lint` or a gate script, since there is no CI. Examples: the release preflight, E2E runs nobody asked for, attribution trailers.
 
 ### Performance
 
-- Before any agent reports a speedup, regression, latency or throughput number, especially on client↔server traffic, it runs `/pstack:benchmark-checklist` and states what limits the number.
+- Before any agent reports a speedup, regression, latency or throughput number (above all on client↔server traffic), it runs `/pstack:benchmark-checklist` with `/pstack:principle-explain-the-number` and states what limits the number. `perf`, `strace` and `gdb` are blocked on nexus: use `/proc` counters. Benchmark runs count as the host's heavy job.
 
 ### Large or unattended work
 
-- Migrations and cutovers that span many PRs (the G14/G15 cutover, the move to official GPUI) open with `/pstack:figure-it-out`, and keep a decision trail with `/pstack:show-me-your-work`. The plan's approval gate still applies only when the user asks for a plan.
-- Use `/pstack:arena` and `/pstack:swarm` only when the user asks for them. They spawn many agents at once.
+- Migrations and cutovers that span many PRs (the G14/G15 cutover, the move to official GPUI) open with `/pstack:figure-it-out`. Post its framing to the user and carry on with reversible units: it is a gate only when the user asks for a plan. Run `architect` only for a one-way-door decision. Keep the decision trail with `/pstack:show-me-your-work`. Its cross-model review uses the agy (Gemini Flash) seat; if that review is skipped, say so in the Attention section.
+- Use `/pstack:arena` and `/pstack:swarm` only when the user asks for them, since they spawn many agents at once.
 
 ### Explaining and catching up
 
-- When the user asks how or why something works and the answer needs more than a few reads, spawn a read-only `/pstack:how` or `/pstack:why` agent and relay its cited answer.
-- When the user comes back after a long run (overnight, a release), open with a `/pstack:ketchup`-style catch-up that lists every decision waiting on them. The Lead writes it from its own state.
+- When the user asks how or why something works and the answer takes more than a few reads, follow `/pstack:how` by spawning its one read-only explainer with that skill's brief, or spawn one read-only `/pstack:why` agent. Relay the cited answer.
+- When the user comes back after a long run (overnight, a release) or types `/ketchup`, the Lead follows `/pstack:ketchup` itself, read-only, and lists every decision waiting on the user.
 
 ### Not used here
 
 - `typescript-best-practices`: Tauri is being retired.
-- `poteto-mode`, `automate-me`, `bro`, `reframe`, `sharpen`, `in-your-own-words`, `ketchup-video` and `make-bot-ui`: personal or one-off.
+- `poteto-mode`, `automate-me`, `reframe`, `sharpen`, `ketchup-video`, `make-bot-ui`, `reflect`, `teach`, `recall` and `no-comments`: personal, user-phrased or interactive. `in-your-own-words` and `bro` run only inside interrogate and ketchup.
 - `unslop` and `technical-writing`: prose keeps using stop-slop, and GitHub replies use yanni-write.
