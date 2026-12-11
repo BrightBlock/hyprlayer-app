@@ -518,7 +518,7 @@ impl PtyControls {
             let mode = key.to_string();
             self.call(
                 move |c| async move { c.pty_agent_set_permission_mode(terminal, mode).await },
-                "Permission mode not changed",
+                "Permission mode",
                 cx,
             );
             return;
@@ -589,7 +589,8 @@ impl PtyControls {
                     }
                 }
                 Ok(Ok(PtyControlOutcome::Applied)) => {}
-                _ => this.toast("Model not changed", cx),
+                Ok(Err(e)) => this.toast(&not_changed("Model", Some(&e.message)), cx),
+                Err(_) => this.toast(&not_changed("Model", None), cx),
             });
         })
         .detach();
@@ -599,7 +600,7 @@ impl PtyControls {
         if let Some(terminal) = f.terminal.clone() {
             self.call(
                 move |c| async move { c.pty_agent_set_effort(terminal, effort).await },
-                "Effort not changed",
+                "Effort",
                 cx,
             );
         }
@@ -668,7 +669,7 @@ impl PtyControls {
     fn call<Fut>(
         &self,
         run: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
-        failed: &'static str,
+        what: &'static str,
         cx: &mut Context<Self>,
     ) where
         Fut: std::future::Future<Output = Result<(), hyprlayer_proto::WireError>> + Send + 'static,
@@ -681,11 +682,24 @@ impl PtyControls {
         };
         let done = io.spawn(async move { run(client).await });
         cx.spawn(async move |this, cx| {
-            if !matches!(done.await, Ok(Ok(()))) {
-                let _ = this.update(cx, |this, cx| this.toast(failed, cx));
-            }
+            let reason = match done.await {
+                Ok(Ok(())) => return,
+                Ok(Err(e)) => Some(e.message),
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.toast(&not_changed(what, reason.as_deref()), cx)
+            });
         })
         .detach();
+    }
+}
+
+/// The toast for a change the server refused, with its reason when it gave one.
+fn not_changed(what: &str, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("{what} not changed: {reason}"),
+        None => format!("{what} not changed"),
     }
 }
 
@@ -741,6 +755,16 @@ mod tests {
 
     fn session(launch: Option<AgentLaunch>) -> Option<String> {
         launch.and_then(|l| l.session)
+    }
+
+    /// The server's reason reaches the toast: a bare "Model not changed" read as no error at all.
+    #[test]
+    fn a_refused_change_toasts_the_servers_reason() {
+        assert_eq!(
+            not_changed("Model", Some("Opus 4.1 isn't in claude's /model list")),
+            "Model not changed: Opus 4.1 isn't in claude's /model list"
+        );
+        assert_eq!(not_changed("Effort", None), "Effort not changed");
     }
 
     #[test]

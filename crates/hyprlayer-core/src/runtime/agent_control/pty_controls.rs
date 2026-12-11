@@ -1,5 +1,5 @@
 //! Changes a hooked claude PTY's model, effort and mode from the status bar, session-only, by
-//! driving its TUI as a person would (recipe observed on claude 2.1.322 to 2.1.330). A digit or
+//! driving its TUI as a person would (recipe observed on claude 2.1.322 to 2.1.345). A digit or
 //! Enter in a picker, and a typed `/model <x>` or `/effort <x>`, each save a default (the model one
 //! on the user's claude account), so none is ever sent. A codex over its own app-server goes
 //! through the API instead.
@@ -32,13 +32,21 @@ const DIALOG_CONFIRM: Duration = Duration::from_secs(3);
 const PLAN_CONFIRM: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(50);
 const MAX_PRESSES: usize = 6;
+/// Keys one `/model` route may press: every row of an expanded list and its scroll, both ways.
+const MAX_ROUTE: usize = 48;
 
 /// A picker footer's hint for `s`, the only part the driver relies on: 2.1.330 reorders the rest
 /// and renames Enter's action to "save". The second is `/effort`'s before 2.1.330. The leading
 /// space keeps a note like `Set model to opus for this session only` from reading as one.
 const SESSION_HINTS: [&str; 2] = [" s to use this session only", " s for this session only"];
-/// The `/model` picker's footer while "More models" is highlighted.
-const MORE_FOOTER: &str = "Enter to expand · Esc to cancel";
+/// The `/model` picker's footer while "More models" is highlighted, folded and unfolded; 2.1.345
+/// lowercases it.
+const MORE_FOOTERS: [&str; 4] = [
+    "Enter to expand · Esc to cancel",
+    "enter to expand · esc to cancel",
+    "Enter to collapse · Esc to cancel",
+    "enter to collapse · esc to cancel",
+];
 const MODEL_TITLE: &str = "Select model";
 const SWITCH_DIALOG: &str = "Switch model?";
 const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -54,7 +62,7 @@ const BACKSPACE: &[u8] = b"\x7f";
 const SESSION_ONLY: &[u8] = b"s";
 
 static MODEL_ROW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:❯\s+)?\d\.\s+(?P<label>\S.*?)(?:\s+✔)?\s{2,}(?P<hint>\S.*)$")
+    Regex::new(r"^\s*(?:❯\s+)?\d+\.\s+(?P<label>\S.*?)(?:\s+✔)?\s{2,}(?P<hint>\S.*)$")
         .expect("model row regex")
 });
 static FOOTER_MODE: LazyLock<Regex> = LazyLock::new(|| {
@@ -109,7 +117,9 @@ impl PtyControlService<'_> {
             {
                 return Err(failed("claude's /model picker didn't open"));
             }
-            drive.highlight(&label).await?;
+            if !drive.highlight(&label).await? {
+                return Ok(Picked::Unlisted);
+            }
             // An earlier switch's note for this model would confirm this one before claude acts.
             let screen_confirms = !switch_noted(&drive.rows()?, &label);
             let _pending = PendingSwitch::arm(&drive.agents, terminal_id);
@@ -119,17 +129,22 @@ impl PtyControlService<'_> {
                     SESSION_ONLY,
                 )
                 .await?;
-            drive.confirm_model(&label, screen_confirms).await
+            Ok(match drive.confirm_model(&label, screen_confirms).await? {
+                true => Picked::Confirmed,
+                false => Picked::Unconfirmed,
+            })
         }
         .await;
-        match picked {
-            Ok(true) => return Ok(PtyControlOutcome::Applied),
-            Ok(false) => drive.dismiss().await,
+        let missed = match picked {
+            Ok(Picked::Confirmed) => return Ok(PtyControlOutcome::Applied),
+            Ok(missed) => missed,
             Err(e) => {
                 drive.dismiss().await;
                 return Err(e);
             }
-        }
+        };
+        drive.dismiss().await;
+        // `--model` takes what the picker doesn't list, as the picker itself says.
         match self.runtime.pty_agents.snapshot(terminal_id) {
             Some(now)
                 if now.agent.state == PtyAgentState::Idle
@@ -137,9 +152,12 @@ impl PtyControlService<'_> {
             {
                 Ok(PtyControlOutcome::Relaunch)
             }
-            _ => Err(failed(format!(
-                "claude didn't confirm the switch to {label}"
-            ))),
+            _ => Err(failed(match missed {
+                Picked::Unlisted => format!(
+                    "{label} isn't in claude's /model list, and claude is busy, so it can't restart on it"
+                ),
+                _ => format!("claude didn't confirm the switch to {label}"),
+            })),
         }
     }
 
@@ -453,47 +471,34 @@ impl Drive {
         true
     }
 
-    /// Arrows wrap through every row and "More models", one press per re-read. The route never
-    /// lands on "More models": Enter there would expand it, and claude's footer changes under it.
-    async fn highlight(&self, label: &str) -> Result<()> {
-        for pressed in 0..=MAX_PRESSES {
+    /// Walks the highlight to `label` as `step` reads each screen; false when the list doesn't
+    /// hold it. Enter goes only on a lit, folded "More models".
+    async fn highlight(&self, label: &str) -> Result<bool> {
+        let lit = |rows: &[String]| model_picker(rows).and_then(|p| p.lit().cloned());
+        let mut scan = DOWN;
+        for _ in 0..MAX_ROUTE {
             let picker = self
                 .settled_some(|rows| model_picker(rows).filter(|p| p.highlighted.is_some()))
                 .await?
                 .ok_or_else(|| failed("claude's /model picker closed"))?;
-            let target = picker
-                .labels
-                .iter()
-                .position(|l| l == label)
-                .ok_or_else(|| failed(format!("{label} isn't in claude's /model list")))?;
-            let at = picker
-                .highlighted
-                .ok_or_else(|| failed("claude's /model picker shows no highlighted row"))?;
-            if at == target {
-                return Ok(());
+            match step(&picker, label, &mut scan) {
+                Step::Here => return Ok(true),
+                Step::Missing => return Ok(false),
+                Step::Unfold => {
+                    let on_fold =
+                        |rows: &[String]| model_picker(rows).is_some_and(|p| p.lit_folded());
+                    self.key_soon(on_fold, ENTER).await?;
+                    let unfolded =
+                        |rows: &[String]| model_picker(rows).is_some_and(|p| p.unfolded());
+                    if !self.until(SCREEN_WAIT, unfolded).await? {
+                        return Err(failed("claude's /model picker didn't open More models"));
+                    }
+                }
+                Step::Key(key) => {
+                    self.press(key, |rows| model_picker(rows).is_some(), lit)
+                        .await?;
+                }
             }
-            let more = picker.more.then_some(picker.labels.len());
-            if Some(at) == more {
-                return Err(failed("claude's /model picker landed on More models"));
-            }
-            if pressed == MAX_PRESSES {
-                break;
-            }
-            let ring = picker.labels.len() + usize::from(picker.more);
-            let down = (target + ring - at) % ring;
-            // Exactly one way round passes "More models"; with none, the shorter way.
-            let key = match more {
-                Some(m) if (m + ring - at) % ring < down => UP,
-                Some(_) => DOWN,
-                None if down <= ring - down => DOWN,
-                None => UP,
-            };
-            self.press(
-                key,
-                |rows| model_picker(rows).is_some(),
-                |rows| model_picker(rows).and_then(|p| p.highlighted),
-            )
-            .await?;
         }
         Err(failed(format!(
             "claude's /model picker didn't reach {label}"
@@ -651,48 +656,139 @@ impl Drop for PendingSwitch<'_> {
     }
 }
 
-#[derive(PartialEq)]
+enum Picked {
+    Confirmed,
+    Unconfirmed,
+    Unlisted,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PickerRow {
+    /// The model the row picks, as `display_name` names it.
+    Model(String),
+    /// "More models", folded (`▸`) or not (`▾`); unfolded, its models follow it.
+    More { open: bool },
+}
+
+#[derive(Debug, PartialEq)]
 struct ModelPicker {
-    /// The model each row picks, as `display_name` names it.
-    labels: Vec<String>,
-    /// A "More models" row follows the numbered ones in the arrow cycle.
-    more: bool,
-    /// In cycle order: `labels.len()` is the "More models" row.
+    /// The rows the screen shows, in arrow order.
+    rows: Vec<PickerRow>,
     highlighted: Option<usize>,
+    /// "↑ N more" or "↓ N more": a long list scrolled, with rows off screen that way.
+    above: bool,
+    below: bool,
+}
+
+impl ModelPicker {
+    fn position(&self, label: &str) -> Option<usize> {
+        (self.rows.iter()).position(|r| matches!(r, PickerRow::Model(l) if l == label))
+    }
+
+    fn folded(&self) -> Option<usize> {
+        (self.rows.iter()).position(|r| *r == PickerRow::More { open: false })
+    }
+
+    fn unfolded(&self) -> bool {
+        self.rows.contains(&PickerRow::More { open: true })
+    }
+
+    fn lit(&self) -> Option<&PickerRow> {
+        self.rows.get(self.highlighted?)
+    }
+
+    fn lit_folded(&self) -> bool {
+        self.lit() == Some(&PickerRow::More { open: false })
+    }
+
+    #[cfg(test)]
+    fn labels(&self) -> Vec<&str> {
+        (self.rows.iter())
+            .filter_map(|r| match r {
+                PickerRow::Model(l) => Some(l.as_str()),
+                PickerRow::More { .. } => None,
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Here,
+    Key(&'static [u8]),
+    /// Enter on the lit, folded "More models".
+    Unfold,
+    Missing,
+}
+
+/// The next move toward `label`, one arrow at a time and never round the wrap: to its row, else
+/// to a folded "More models" to open it, else down a clipped list to its end and then back up.
+/// `scan` holds that last direction across reads.
+fn step(picker: &ModelPicker, label: &str, scan: &mut &'static [u8]) -> Step {
+    let Some(at) = picker.highlighted else {
+        return Step::Missing;
+    };
+    let toward = |to: usize| Step::Key(if to > at { DOWN } else { UP });
+    match (picker.position(label), picker.folded()) {
+        (Some(target), _) if target == at => Step::Here,
+        (Some(target), _) => toward(target),
+        (None, Some(more)) if more == at => Step::Unfold,
+        (None, Some(more)) => toward(more),
+        (None, None) if *scan == DOWN && picker.below => Step::Key(DOWN),
+        (None, None) if picker.above => {
+            *scan = UP;
+            Step::Key(UP)
+        }
+        (None, None) => Step::Missing,
+    }
 }
 
 fn model_picker(rows: &[String]) -> Option<ModelPicker> {
     if input_line(rows).is_some() {
         return None;
     }
-    let footer = session_footer(rows).max(rfind_wrapped(rows, MORE_FOOTER))?;
+    let more_footer = MORE_FOOTERS
+        .iter()
+        .filter_map(|footer| rfind_wrapped(rows, footer))
+        .max();
+    let footer = session_footer(rows).max(more_footer)?;
     // Neither footer is this picker's alone: 2.1.330's `/effort` offers the same `s`.
     let top = rows[..footer]
         .iter()
         .rposition(|r| r.trim() == MODEL_TITLE)?
         + 1;
     let mut picker = ModelPicker {
-        labels: Vec::new(),
-        more: false,
+        rows: Vec::new(),
         highlighted: None,
+        above: false,
+        below: false,
     };
-    let mut more_lit = false;
     for row in &rows[top..footer] {
         let lit = row.trim_start().starts_with('❯');
-        if let Some(caps) = MODEL_ROW.captures(row) {
-            if lit {
-                picker.highlighted = Some(picker.labels.len());
+        let bare = row.trim_start().trim_start_matches('❯').trim();
+        let read = match MODEL_ROW.captures(row) {
+            Some(caps) => Some(PickerRow::Model(row_model(&caps["label"], &caps["hint"]))),
+            None if row.contains("More models") => Some(PickerRow::More {
+                open: bare.starts_with('▾'),
+            }),
+            None => {
+                picker.above |= bare.starts_with("↑ ") && bare.ends_with(" more");
+                picker.below |= bare.starts_with("↓ ") && bare.ends_with(" more");
+                None
             }
-            picker.labels.push(row_model(&caps["label"], &caps["hint"]));
-        } else if row.contains("More models") {
-            picker.more = true;
-            more_lit = lit;
+        };
+        if let Some(read) = read {
+            if lit {
+                picker.highlighted = Some(picker.rows.len());
+            }
+            picker.rows.push(read);
         }
     }
-    if more_lit {
-        picker.highlighted = Some(picker.labels.len());
-    }
-    (!picker.labels.is_empty()).then_some(picker)
+    picker
+        .rows
+        .iter()
+        .any(|r| matches!(r, PickerRow::Model(_)))
+        .then_some(picker)
 }
 
 /// A row's label, or its hint's leading name where the label is only that name's family: logged-out
@@ -1054,8 +1150,10 @@ fn has_draft(rows: &[String], bright: &[String]) -> bool {
 /// The model row the `/model` picker highlights while its footer offers `s`; `None` on "More models".
 fn highlighted(rows: &[String]) -> Option<String> {
     session_footer(rows)?;
-    let picker = model_picker(rows)?;
-    picker.labels.get(picker.highlighted?).cloned()
+    match model_picker(rows)?.lit()? {
+        PickerRow::Model(label) => Some(label.clone()),
+        PickerRow::More { .. } => None,
+    }
 }
 
 /// The prompt's own `❯` and the no-break space after it are not input.
@@ -1264,7 +1362,7 @@ mod tests {
             match model_picker(&rows) {
                 None => fail("no /model picker read"),
                 Some(picker) => {
-                    if picker.labels
+                    if picker.labels()
                         != [
                             "Default (recommended)",
                             "Opus 5.5",
@@ -1273,9 +1371,9 @@ mod tests {
                             "Haiku 5.5",
                         ]
                     {
-                        fail(&format!("rows read as {:?}", picker.labels));
+                        fail(&format!("rows read as {:?}", picker.labels()));
                     }
-                    if picker.more {
+                    if picker.folded().is_some() || picker.unfolded() {
                         fail("a More models row read where none shows");
                     }
                 }
@@ -1294,6 +1392,194 @@ mod tests {
             }
         }
         report(failures);
+    }
+
+    /// A logged-in 2.1.345's `/model` screen, as `tmux capture-pane` printed it.
+    fn text_screen(name: &str) -> Vec<String> {
+        let path = format!(
+            "{}/tests/fixtures/claude_tui/model-2.1.345-{name}.txt",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).expect("read the capture");
+        text.lines().map(str::to_string).collect()
+    }
+
+    const BASE: [&str; 5] = [
+        "Default (recommended)",
+        "Opus 5.5",
+        "Fable 5.2",
+        "Sonnet 5.5",
+        "Haiku 5.5",
+    ];
+    const MORE: [&str; 9] = [
+        "Fable 5.1",
+        "Haiku 4.5",
+        "Sonnet 5",
+        "Opus 5",
+        "Fable 5",
+        "Opus 4.8",
+        "Opus 4.7",
+        "Opus 4.6",
+        "Sonnet 4.6",
+    ];
+
+    #[test]
+    fn claude_2_1_345_reads_its_folded_and_unfolded_model_list() {
+        let mut failures = Vec::new();
+        for size in ["120x45", "68x30"] {
+            let mut fail = |what: String| failures.push(format!("{size}: {what}"));
+            let read = |state: &str| {
+                let rows = text_screen(&format!("{state}-{size}"));
+                (
+                    model_picker(&rows),
+                    highlighted(&rows),
+                    showing_picker(&rows),
+                )
+            };
+            match read("row1") {
+                (Some(p), Some(lit), true) if p.labels() == BASE && p.folded() == Some(5) => {
+                    if lit != BASE[0] {
+                        fail(format!("row1 lit {lit}"));
+                    }
+                }
+                (p, lit, shown) => fail(format!("row1 read {p:?} {lit:?} {shown}")),
+            }
+            match read("more") {
+                (Some(p), None, true) if p.lit_folded() => {}
+                (p, lit, shown) => fail(format!("more read {p:?} {lit:?} {shown}")),
+            }
+            match read("open-more") {
+                (Some(p), None, true)
+                    if p.unfolded() && p.lit() == Some(&PickerRow::More { open: true }) => {}
+                (p, lit, shown) => fail(format!("open-more read {p:?} {lit:?} {shown}")),
+            }
+            for (state, want) in [("open-row6", "Fable 5.1"), ("open-row14", "Sonnet 4.6")] {
+                match read(state) {
+                    (Some(p), Some(lit), true) if lit == want && p.unfolded() => {}
+                    (p, lit, shown) => fail(format!("{state} read {p:?} {lit:?} {shown}")),
+                }
+            }
+            let clips = |state: &str| {
+                model_picker(&text_screen(&format!("{state}-{size}"))).map(|p| (p.above, p.below))
+            };
+            let narrow = size == "68x30";
+            for (state, want) in [
+                ("open-row6", (false, narrow)),
+                ("open-row14", (narrow, false)),
+            ] {
+                if clips(state) != Some(want) {
+                    fail(format!("{state} clipped {:?}, not {want:?}", clips(state)));
+                }
+            }
+        }
+        report(failures);
+    }
+
+    /// claude's `/model` list as it behaves: arrows wrap, Enter on "More models" folds or unfolds
+    /// it, and a list longer than `view` rows scrolls to keep the lit row shown.
+    struct Picker {
+        open: bool,
+        cursor: usize,
+        top: usize,
+        view: usize,
+    }
+
+    impl Picker {
+        fn list(&self) -> Vec<PickerRow> {
+            let model = |l: &&str| PickerRow::Model(l.to_string());
+            (BASE.iter().map(model))
+                .chain([PickerRow::More { open: self.open }])
+                .chain(MORE.iter().filter(|_| self.open).map(model))
+                .collect()
+        }
+
+        fn shown(&self) -> ModelPicker {
+            let list = self.list();
+            let end = (self.top + self.view).min(list.len());
+            ModelPicker {
+                rows: list[self.top..end].to_vec(),
+                highlighted: Some(self.cursor - self.top),
+                above: self.top > 0,
+                below: end < list.len(),
+            }
+        }
+
+        fn key(&mut self, key: &[u8]) {
+            let len = self.list().len();
+            self.cursor = match key {
+                DOWN => {
+                    assert!(self.cursor + 1 < len, "pressed down round the wrap");
+                    self.cursor + 1
+                }
+                UP => {
+                    assert!(self.cursor > 0, "pressed up round the wrap");
+                    self.cursor - 1
+                }
+                _ => unreachable!(),
+            };
+            self.top = self
+                .top
+                .min(self.cursor)
+                .max((self.cursor + 1).saturating_sub(self.view));
+        }
+
+        fn route(&mut self, label: &str) -> Option<String> {
+            let mut scan = DOWN;
+            for _ in 0..MAX_ROUTE {
+                match step(&self.shown(), label, &mut scan) {
+                    Step::Here => {
+                        return Some(format!("{:?}", self.list()[self.cursor]));
+                    }
+                    Step::Missing => return None,
+                    Step::Unfold => {
+                        assert_eq!(self.list()[self.cursor], PickerRow::More { open: false });
+                        self.open = true;
+                    }
+                    Step::Key(key) => self.key(key),
+                }
+            }
+            panic!("no route to {label} within {MAX_ROUTE} keys");
+        }
+    }
+
+    /// Haiku 4.5 sits under a folded "More models" on 2.1.345; the route opens it and reaches it
+    /// from any row, in a tall terminal or a scrolling one, and says when a model isn't listed.
+    #[test]
+    fn the_model_route_reaches_every_listed_model_and_misses_the_rest() {
+        for view in [20, 8] {
+            for open in [false, true] {
+                let len = Picker {
+                    open,
+                    cursor: 0,
+                    top: 0,
+                    view,
+                }
+                .list()
+                .len();
+                for start in 0..len {
+                    for label in BASE.iter().chain(&MORE) {
+                        let mut picker = Picker {
+                            open,
+                            cursor: start,
+                            top: start.saturating_sub(view - 1),
+                            view,
+                        };
+                        assert_eq!(
+                            picker.route(label),
+                            Some(format!("{:?}", PickerRow::Model(label.to_string()))),
+                            "view {view}, open {open}, from row {start}"
+                        );
+                    }
+                    let mut picker = Picker {
+                        open,
+                        cursor: start,
+                        top: start.saturating_sub(view - 1),
+                        view,
+                    };
+                    assert_eq!(picker.route("Opus 4.1"), None);
+                }
+            }
+        }
     }
 
     #[test]
