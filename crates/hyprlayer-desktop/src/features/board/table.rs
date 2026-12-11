@@ -37,9 +37,10 @@ mod width {
     /// "59m 59s"; an hour reads "1h 03m".
     pub const TIME: f32 = 50.0;
     /// Workstream's and Agent's basis, about 30 characters of a title; they shrink alike to
-    /// `FREE_MIN`, truncating.
+    /// `FREE_MIN` and grow alike to `FREE_MAX`, truncating.
     pub const FREE: f32 = 220.0;
     pub const FREE_MIN: f32 = 120.0;
+    pub const FREE_MAX: f32 = 360.0;
 
     /// The task meter and "12/12".
     pub const TASKS: f32 = 96.0;
@@ -228,13 +229,20 @@ impl Columns {
     }
 }
 
+/// Workstream's and Agent's share of spare width against Now's 1: Now takes most of it, and
+/// once both reach `FREE_MAX` all of it.
+const FREE_GROW: f32 = 0.2;
+const _: () = assert!(width::FREE_MIN < width::FREE && width::FREE < width::FREE_MAX);
+const _: () = assert!(FREE_GROW > 0.0 && FREE_GROW < 1.0);
+
 /// Workstream and Agent, on the heading and every row: one basis, shrinking alike to the least.
 fn free_cell() -> Div {
     div()
         .flex_basis(zpx(width::FREE))
-        .flex_grow_0()
+        .flex_grow(FREE_GROW)
         .flex_shrink_1()
         .min_w(zpx(width::FREE_MIN))
+        .max_w(zpx(width::FREE_MAX))
         .flex()
         .items_center()
         .overflow_hidden()
