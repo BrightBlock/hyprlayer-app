@@ -482,6 +482,9 @@ impl Render for Composer {
                             cx.stop_propagation();
                             cx.notify();
                         }))
+                        // A submitting textarea passes Enter up; unhandled, the key then reaches the
+                        // text as a newline, which stays in a draft the send keeps.
+                        .on_action(cx.listener(|_, _: &Enter, _, _| {}))
                         // With no turn to stop, Esc goes on to `Dismiss`, as `LeadDock`'s minimize hears it.
                         .on_action(cx.listener(|this, _: &Escape, _, cx| {
                             if !this.interrupt(cx) {
