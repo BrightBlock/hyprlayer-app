@@ -1756,3 +1756,151 @@ fn archiving_workstream_drops_its_views_and_live_session_model(cx: &mut gpui::Te
         );
     });
 }
+
+/// The panel hugs its rows and ends at its footer: the list stops at 420px, or sooner on a short
+/// window, where it leaves the footer above the status bar (`CHROME_PX + STATUS_BAR_HEIGHT`).
+#[gpui::test]
+fn archive_panel_is_header_capped_list_and_footer(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, Bounds, Pixels};
+    use hyprlayer_core::runtime::workstreams::ArchivedPr;
+    let (h, vcx) = setup_shell(vec![], vec![], vec![], vec![], cx);
+    let seed = |vcx: &mut VisualTestContext, n: usize| {
+        let list: Vec<_> = (0..n)
+            .map(|i| {
+                crate::features::archive::tests::archived(
+                    i,
+                    &format!("feature/branch-{i:03}"),
+                    ArchivedPr::Merged { number: i as u32 },
+                    56e6,
+                )
+            })
+            .collect();
+        vcx.update(|_, cx| {
+            h.nav
+                .update(cx, |n, cx| n.archived.update(cx, |q, cx| q.seed(list, cx)))
+        });
+        draw(vcx);
+    };
+    let find = |vcx: &mut VisualTestContext, id: &str| -> Bounds<Pixels> {
+        vcx.update(|_, cx| Tracker::find(cx, id))
+            .unwrap_or_else(|| panic!("{id} is painted"))
+    };
+    // Bounds snap to whole pixels, so neighbours may differ by one.
+    let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
+    let ends_at_footer = |vcx: &mut VisualTestContext| {
+        let (panel, list, footer) = (
+            find(vcx, "archive"),
+            find(vcx, "archive-list"),
+            find(vcx, "archive-footer"),
+        );
+        assert!(
+            near(panel.bottom(), footer.bottom() + px(1.)),
+            "the panel ends at its footer: {panel:?} {footer:?}"
+        );
+        assert!(
+            near(footer.origin.y, list.bottom()),
+            "the footer sits right under the list: {footer:?} {list:?}"
+        );
+        (panel, list)
+    };
+    vcx.simulate_resize(size(px(1200.), px(1400.)));
+    vcx.update(|window, cx| h.nav.update(cx, |n, cx| n.open_archive(window, cx)));
+    seed(vcx, 3);
+    let (_, three) = ends_at_footer(vcx);
+    assert!(
+        three.size.height > px(0.) && three.size.height < px(420.),
+        "3 rows take their own height: {three:?}"
+    );
+
+    seed(vcx, 40);
+    let (_, list) = ends_at_footer(vcx);
+    assert_eq!(list.size.height, px(420.), "40 rows stop at 420px");
+
+    vcx.simulate_resize(size(px(1200.), px(500.)));
+    draw(vcx);
+    let (panel, list) = ends_at_footer(vcx);
+    assert!(
+        near(list.size.height, px(500. - 211.)),
+        "a short window shrinks the list: {list:?}"
+    );
+    assert!(
+        panel.bottom() <= px(500. - 34.),
+        "the footer stays above the status bar: {panel:?}"
+    );
+
+    vcx.update(|_, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.archive_error("Permission denied (os error 13)", cx)
+        })
+    });
+    draw(vcx);
+    let (panel, with_error) = ends_at_footer(vcx);
+    find(vcx, "archive-error");
+    assert!(
+        with_error.size.height < list.size.height,
+        "the error note takes its room from the list: {with_error:?}"
+    );
+    assert!(
+        panel.bottom() <= px(500. - 34.),
+        "an error note keeps the footer above the status bar: {panel:?}"
+    );
+}
+
+#[gpui::test]
+fn a_purge_that_empties_the_list_keeps_its_result(cx: &mut gpui::TestAppContext) {
+    use hyprlayer_core::runtime::workstreams::ArchivedPr;
+    let (h, vcx) = setup_shell(vec![], vec![], vec![], vec![], cx);
+    let rows: Vec<_> = (0..5)
+        .map(|i| {
+            crate::features::archive::tests::archived(
+                i,
+                &format!("feature/branch-{i:03}"),
+                ArchivedPr::Merged { number: i as u32 },
+                56e6,
+            )
+        })
+        .collect();
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.archived.update(cx, |q, cx| q.seed(rows.clone(), cx));
+            n.open_archive(window, cx);
+        })
+    });
+    draw(vcx);
+    vcx.update(|_, cx| h.nav.update(cx, |n, cx| n.purged_all(&rows, cx)));
+    draw(vcx);
+    let painted =
+        |vcx: &mut VisualTestContext, id: &str| vcx.update(|_, cx| Tracker::find(cx, id)).is_some();
+    assert!(painted(vcx, "archive-empty"), "every archive went");
+    assert!(
+        painted(vcx, "archive-purge-result"),
+        "the result line outlives the list"
+    );
+    let dump = vcx.update(|_, cx| {
+        let n = h.nav.read(cx);
+        match &n.overlay {
+            Some(super::Overlay::Archive(p)) => p.read(cx).dump(n, cx),
+            _ => panic!("the archive is open"),
+        }
+    });
+    assert_eq!(dump["purged"], "Deleted 5 · 280 MB freed");
+}
+
+#[gpui::test]
+fn search_palette_hugs_its_results(cx: &mut gpui::TestAppContext) {
+    use gpui::px;
+    let (h, vcx) = setup_shell(vec![], vec![], vec![], vec![], cx);
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.on_search(&crate::keymap::SearchOpen, window, cx)
+        })
+    });
+    draw(vcx);
+    let panel = vcx
+        .update(|_, cx| Tracker::find(cx, "search"))
+        .expect("search is painted");
+    assert!(
+        panel.size.height < px(200.),
+        "one hint line, not the 420px cap: {panel:?}"
+    );
+}

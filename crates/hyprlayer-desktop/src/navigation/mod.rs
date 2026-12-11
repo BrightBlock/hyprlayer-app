@@ -1723,6 +1723,7 @@ impl Navigation {
     pub fn open_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let nav = cx.entity().downgrade();
         let panel = cx.new(|cx| ArchivePanel::new(nav, window, cx));
+        self.archive_work.clear_purged();
         self.close_popovers(window, cx);
         self.set_overlay(Some(Overlay::Archive(panel)));
         // The list re-reads only when the sweep changed something.
@@ -2138,9 +2139,9 @@ impl Render for Navigation {
         let page = self.render_page(window, cx).into_any_element();
         let overlay = match &self.overlay {
             Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
-            Some(Overlay::Archive(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::Prompts(p, _)) => Some(p.clone().into_any_element()),
-            None => None,
+            // Hangs off the settings gear, as Tauri's does: `QuickSettings` draws it.
+            Some(Overlay::Archive(_)) | None => None,
         };
         div()
             .id("shell")
