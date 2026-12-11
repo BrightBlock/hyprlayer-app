@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    anchored, deferred, div, list, AnyElement, App, Context, FontWeight, InteractiveElement as _,
+    anchored, div, list, AnyElement, App, Context, FontWeight, InteractiveElement as _,
     IntoElement, KeyDownEvent, ListState, MouseButton, MouseDownEvent, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
@@ -1044,14 +1044,14 @@ fn floating(
     corner: gpui::Anchor,
     body: impl IntoElement,
 ) -> AnyElement {
-    deferred(
+    hyprlayer_ui::popover::layer(
+        hyprlayer_ui::popover::Layer::Page,
         anchored()
             .anchor(corner)
             .position(at)
             .snap_to_window_with_margin(gpui::px(8.0))
             .child(body),
     )
-    .with_priority(1)
     .into_any_element()
 }
 

@@ -77,7 +77,7 @@ pub fn attach_pr_dialog(services: Services, workstream: &str, window: &mut Windo
     let workstream = workstream.to_string();
     let view = cx.new(|cx| AttachPr::new(services, workstream, window, cx));
     let first = Rc::new(Cell::new(true));
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         if first.replace(false) {
             view.read(cx)
                 .input

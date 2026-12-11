@@ -227,7 +227,7 @@ impl Navigation {
         let subscriptions = Rc::new(subscriptions);
         let name = plan.name.clone();
         let shell = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let _keep = &subscriptions;
             if first.replace(false) {
                 if let Some(input) = &focus {

@@ -1,7 +1,6 @@
 //! Archived worktrees (`ArchivedWorktreesPopover`, `archiveStatus.ts`): filter, restore (to a
 //! new path when the old one is taken), keep, delete and purge merged, each confirm in-app.
 
-#[cfg(test)]
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -10,12 +9,12 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, uniform_list, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ListSizingBehavior,
+    div, px, uniform_list, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ListSizingBehavior,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, UniformListScrollHandle, WeakEntity, Window,
 };
-use gpui_component::tooltip::Tooltip;
+use gpui_component::dialog::DialogId;
 use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_server::rpc::ArchivedWorkstreamView;
@@ -24,9 +23,10 @@ use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, spinner, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::note;
+use hyprlayer_ui::popover;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{tracked, tracked_with};
+use hyprlayer_ui::track::{self, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -39,6 +39,14 @@ const PURGE_WARN_DAYS: f64 = 7.0;
 const ROW: &str = "archive-row";
 /// Restore and Delete, 24px each with a 4px gap: every row's actions line up.
 const ACTIONS_W: f32 = 52.0;
+pub const WIDTH: f32 = 440.0;
+/// `CHROME_PX + STATUS_BAR_HEIGHT`: the window header, the caret gap, the panel's header, filter
+/// row, footer and margin, and the status bar. The list scrolls within what is left.
+const CHROME: f32 = 40.0 + 10.0 + 38.0 + 38.0 + 43.0 + 8.0 + 34.0;
+/// The title bar, the gap under the gear and the status bar: the panel ends above the last.
+const AROUND: f32 = 40.0 + 10.0 + 34.0;
+/// About ten rows. Tauri lets the list grow to the window; here it stops sooner, on purpose.
+const LIST_MAX_H: f32 = 420.0;
 
 fn days_to_purge(a: &ArchivedWorkstreamView) -> f64 {
     (a.info.purge_in_ms / DAY_MS).ceil().max(0.0)
@@ -269,14 +277,20 @@ impl Purge {
         }
     }
 
-    fn outcome(&self) -> Option<String> {
-        (self.failed > 0).then(|| {
-            format!(
-                "{} of {} could not be deleted.",
-                self.failed,
-                self.queue.len()
-            )
-        })
+    /// The finished run's line: "Deleted 4 · 240 MB freed · 1 could not be deleted".
+    fn result(&self) -> String {
+        let deleted = self.at - self.failed;
+        [
+            Some(format!("Deleted {deleted}")),
+            size(Some(self.freed))
+                .filter(|_| self.freed > 0.0)
+                .map(|freed| format!("{freed} freed")),
+            (self.failed > 0).then(|| format!("{} could not be deleted", self.failed)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
     }
 }
 
@@ -293,14 +307,38 @@ pub enum RowWork {
     Queued,
 }
 
+/// A confirm dialog of ours: `id` closes it and no other, and `open` turns false once it is gone.
+struct Opened {
+    id: DialogId,
+    open: Rc<Cell<bool>>,
+}
+
+impl Opened {
+    fn is_open(&self) -> bool {
+        self.open.get()
+    }
+}
+
+/// Lives in the dialog's builder, which gpui-component drops when the dialog goes.
+struct Gone(Rc<Cell<bool>>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 /// What the archive is doing, held on `Navigation` so a reopened panel still shows it.
 #[derive(Default)]
 pub struct ArchiveWork {
     restoring: Option<String>,
     deleting: Option<String>,
     delete_error: Option<UiError>,
+    delete_confirm: Option<Opened>,
     keeping: HashSet<String>,
     purge: Option<Purge>,
+    /// The last purge, shown until the panel reopens, the filter changes or another action starts.
+    purged: Option<Purge>,
     /// Deleted here: hidden at once, before the list re-reads without them.
     gone: HashSet<String>,
     error: Option<UiError>,
@@ -322,6 +360,10 @@ impl ArchiveWork {
             _ if self.busy() => RowWork::Locked,
             _ => RowWork::Idle,
         }
+    }
+
+    pub fn clear_purged(&mut self) -> bool {
+        self.purged.take().is_some()
     }
 
     fn shown(&self, all: &[ArchivedWorkstreamView]) -> Vec<ArchivedWorkstreamView> {
@@ -374,7 +416,7 @@ fn action(
         .justify_center()
         .rounded(zpx(3.0))
         .text_color(ink)
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tooltip(track::tip(tip))
         .map(|el| match act {
             Act::Busy => el.child(spinner(IconSize::Sm, ink)),
             Act::Off => el.opacity(0.4).child(icon(key, IconSize::Sm)),
@@ -416,7 +458,7 @@ impl ArchivePanel {
         let changed = cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.active = 0;
-                cx.notify();
+                this.filter_changed(cx);
             }
         });
         Self {
@@ -435,24 +477,31 @@ impl ArchivePanel {
     fn rows(&self, nav: &Navigation, cx: &App) -> Vec<ArchiveRow> {
         let q = self.filter.read(cx).value().to_string();
         let work = &nav.archive_work;
-        nav.archived
-            .read(cx)
-            .last()
+        work.shown(nav.archived.read(cx).last().map_or(&[], |l| l.as_slice()))
             .into_iter()
-            .flatten()
-            .filter(|a| !work.gone.contains(&a.item.id))
             .filter_map(|a| {
                 let project = nav
                     .project(&a.item.project_path, cx)
                     .map(|p| p.mapped_name)
                     .unwrap_or_else(|| basename(&a.item.project_path).to_string());
-                matches(a, &project, &q, self.merged_only).then(|| ArchiveRow {
+                matches(&a, &project, &q, self.merged_only).then(|| ArchiveRow {
                     work: work.row(&a.item.id),
-                    view: a.clone(),
+                    view: a,
                     project,
                 })
             })
             .collect()
+    }
+
+    fn filter_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(nav) = self.nav.upgrade() {
+            nav.update(cx, |n, cx| {
+                if n.archive_work.clear_purged() {
+                    cx.notify();
+                }
+            });
+        }
+        cx.notify();
     }
 
     pub fn dump(&self, nav: &Navigation, cx: &App) -> Value {
@@ -479,6 +528,7 @@ impl ArchivePanel {
             "meta": header_meta(&all),
             "rows": rows,
             "purge": nav.archive_work.purge.as_ref().map(Purge::progress),
+            "purged": nav.archive_work.purged.as_ref().map(Purge::result),
             "error": nav.archive_work.error.as_ref().map(|e| e.message.clone()),
         })
     }
@@ -709,7 +759,7 @@ impl ArchivePanel {
         )
         .with_sizing_behavior(ListSizingBehavior::Infer)
         .w_full()
-        .max_h(zpx(420.0))
+        .min_h_0()
         .track_scroll(&self.scroll)
         .into_any_element()
     }
@@ -780,7 +830,7 @@ impl Render for ArchivePanel {
         let Some(nav) = self.nav.upgrade() else {
             return div().into_any_element();
         };
-        let (loaded, all, rows, work_busy, progress, error) = {
+        let (loaded, all, rows, work_busy, progress, purged, error) = {
             let n = nav.read(cx);
             let listed = n.archived.read(cx).last().cloned();
             let all = n.archive_work.shown(listed.as_deref().unwrap_or_default());
@@ -790,6 +840,10 @@ impl Render for ArchivePanel {
                 self.rows(n, cx),
                 n.archive_work.busy(),
                 n.archive_work.purge.as_ref().map(Purge::progress),
+                n.archive_work
+                    .purged
+                    .as_ref()
+                    .map(|p| (p.result(), p.failed > 0)),
                 n.archive_work.error.clone(),
             )
         };
@@ -806,165 +860,187 @@ impl Render for ArchivePanel {
             .collect();
         let can_purge = !purge_ids.is_empty() && !work_busy;
         let merged_only = self.merged_only;
-        let close = self.nav.clone();
-        div()
-            .id("archive-backdrop")
-            .size_full()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                if let Some(nav) = close.upgrade() {
-                    nav.update(cx, |n, cx| n.close_overlay(window, cx));
-                }
-            })
-            .child(tracked(
-                "archive",
-                div()
-                    .id("archive")
-                    .absolute()
-                    .top(zpx(48.0))
-                    .right(zpx(16.0))
-                    .w(zpx(440.0))
-                    .rounded(zpx(5.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
+        let rem = window.rem_size();
+        // `100dvh`: the window less the client-side frame's shadow, which Linux draws inside it.
+        let sides = gpui_component::window_paddings(window);
+        let viewport =
+            window.viewport_size() - gpui::size(sides.left + sides.right, sides.top + sides.bottom);
+        let list_max_h = (viewport.height - zpx(CHROME).to_pixels(rem))
+            .min(zpx(LIST_MAX_H).to_pixels(rem))
+            .max(px(0.));
+        let has_footer = !all.is_empty() || purged.is_some();
+        tracked(
+            "archive",
+            popover::panel(cx)
+                .id("archive")
+                .p_0()
+                .w(zpx(WIDTH))
+                .max_w(viewport.width - zpx(16.0).to_pixels(rem))
+                // An error note takes its room from the list, not from below the footer.
+                .max_h(viewport.height - zpx(AROUND).to_pixels(rem))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex_none()
+                        .px(zpx(12.0))
+                        .pt(zpx(12.0))
+                        .pb(zpx(10.0))
+                        .flex()
+                        .items_baseline()
+                        .justify_between()
+                        .gap(zpx(12.0))
+                        .child(
+                            div()
+                                .typed(Type::Label)
+                                .text_color(t.ink)
+                                .child("ARCHIVED WORKTREES"),
+                        )
+                        .children(header_meta(&all).map(|meta| {
+                            tracked(
+                                "archive-meta",
+                                div().typed(Type::Meta).text_color(t.ink_dim).child(meta),
+                            )
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(zpx(12.0))
+                        .pb(zpx(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .capture_key_down(cx.listener(Self::filter_key))
+                                .child(
+                                    Input::new(&self.filter)
+                                        .placeholder_alpha(1.0)
+                                        .typed(Type::Ui),
+                                ),
+                        )
+                        .child(tracked(
+                            "archive-merged",
+                            button(
+                                "archive-merged",
+                                "Merged",
+                                if merged_only {
+                                    Variant::Primary
+                                } else {
+                                    Variant::Subtle
+                                },
+                                cx,
+                            )
+                            .typed(Type::UiSm)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.merged_only = !this.merged_only;
+                                this.active = 0;
+                                this.filter_changed(cx);
+                            })),
+                        )),
+                )
+                .children(error.map(|e| {
+                    let nav = self.nav.clone();
+                    div().flex_none().px(zpx(12.0)).pb(zpx(10.0)).child(tracked(
+                        "archive-error",
+                        note::dismissible(
+                            "archive-error-dismiss",
+                            e.message,
+                            e.remedy,
+                            move |_, _, cx| {
+                                let _ = nav.update(cx, |n, cx| {
+                                    n.archive_work.error = None;
+                                    cx.notify();
+                                });
+                            },
+                            cx,
+                        ),
+                    ))
+                }))
+                // Taffy sizes a column from its items' flex bases, which ignore their max
+                // height: as the panel's own child, the list's basis (every row) stretched the
+                // panel to the window. This box's basis is its capped content.
+                .child(tracked(
+                    "archive-list",
+                    div()
+                        .id("archive-list")
+                        .min_h_0()
+                        .max_h(list_max_h)
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .track_focus(&self.list_focus)
+                        .on_key_down(cx.listener(Self::list_key))
+                        .child(list),
+                ))
+                .when(has_footer, |el| {
+                    let nav = self.nav.clone();
+                    el.child(tracked(
+                        "archive-footer",
                         div()
-                            .p(zpx(10.0))
+                            .flex_none()
+                            .px(zpx(12.0))
+                            .py(zpx(9.0))
+                            .border_t_1()
+                            .border_color(t.edge)
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(zpx(8.0))
                             .child(
                                 div()
-                                    .typed(Type::Label)
-                                    .text_color(t.ink)
-                                    .child("ARCHIVED WORKTREES"),
-                            )
-                            .children(header_meta(&all).map(|meta| {
-                                tracked(
-                                    "archive-meta",
-                                    div().typed(Type::Meta).text_color(t.ink_dim).child(meta),
-                                )
-                            })),
-                    )
-                    .child(
-                        div()
-                            .px(zpx(10.0))
-                            .pb(zpx(8.0))
-                            .flex()
-                            .gap(zpx(6.0))
-                            .child(
-                                div()
-                                    .flex_1()
                                     .min_w_0()
-                                    .capture_key_down(cx.listener(Self::filter_key))
-                                    .child(
-                                        Input::new(&self.filter)
-                                            .placeholder_alpha(1.0)
-                                            .typed(Type::Ui),
-                                    ),
+                                    .flex()
+                                    .items_center()
+                                    .gap(zpx(6.0))
+                                    .when_some(progress, |el, progress| {
+                                        el.child(spinner(IconSize::Sm, t.ink_dim)).child(tracked(
+                                            "archive-purge-progress",
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .typed(Type::Meta)
+                                                .text_color(t.ink_dim)
+                                                .child(progress),
+                                        ))
+                                    })
+                                    .when_some(purged, |el, (line, partial)| {
+                                        el.child(tracked(
+                                            "archive-purge-result",
+                                            div()
+                                                .min_w_0()
+                                                .typed(Type::Meta)
+                                                .text_color(if partial {
+                                                    t.warn
+                                                } else {
+                                                    t.ink_dim
+                                                })
+                                                .child(line),
+                                        ))
+                                    }),
                             )
                             .child(tracked(
-                                "archive-merged",
-                                button(
-                                    "archive-merged",
-                                    "Merged",
-                                    if merged_only {
-                                        Variant::Primary
-                                    } else {
-                                        Variant::Subtle
-                                    },
-                                    cx,
-                                )
-                                .typed(Type::UiSm)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.merged_only = !this.merged_only;
-                                        this.active = 0;
-                                        cx.notify();
-                                    },
-                                )),
+                                "archive-purge",
+                                button("archive-purge", "Purge merged", Variant::Subtle, cx)
+                                    .typed(Type::UiSm)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(!can_purge, |el| el.opacity(0.5).cursor_default())
+                                    .when(can_purge, |el| {
+                                        el.on_click(move |_, window, cx| {
+                                            let ids = purge_ids.clone();
+                                            let _ = nav.update(cx, |n, cx| {
+                                                n.purge_dialog(ids, window, cx)
+                                            });
+                                        })
+                                    }),
                             )),
-                    )
-                    .children(error.map(|e| {
-                        let nav = self.nav.clone();
-                        div().px(zpx(10.0)).pb(zpx(8.0)).child(tracked(
-                            "archive-error",
-                            note::dismissible(
-                                "archive-error-dismiss",
-                                e.message,
-                                e.remedy,
-                                move |_, _, cx| {
-                                    let _ = nav.update(cx, |n, cx| {
-                                        n.archive_work.error = None;
-                                        cx.notify();
-                                    });
-                                },
-                                cx,
-                            ),
-                        ))
-                    }))
-                    .child(
-                        div()
-                            .id("archive-list")
-                            .track_focus(&self.list_focus)
-                            .on_key_down(cx.listener(Self::list_key))
-                            .child(list),
-                    )
-                    .when(!all.is_empty(), |el| {
-                        let nav = self.nav.clone();
-                        el.child(
-                            div()
-                                .p(zpx(10.0))
-                                .border_t_1()
-                                .border_color(t.edge)
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(zpx(8.0))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(zpx(6.0))
-                                        .when_some(progress, |el, progress| {
-                                            el.child(spinner(IconSize::Sm, t.ink_dim)).child(
-                                                tracked(
-                                                    "archive-purge-progress",
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .typed(Type::Meta)
-                                                        .text_color(t.ink_dim)
-                                                        .child(progress),
-                                                ),
-                                            )
-                                        }),
-                                )
-                                .child(tracked(
-                                    "archive-purge",
-                                    button("archive-purge", "Purge merged", Variant::Subtle, cx)
-                                        .typed(Type::UiSm)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .when(!can_purge, |el| el.opacity(0.5).cursor_default())
-                                        .when(can_purge, |el| {
-                                            el.on_click(move |_, window, cx| {
-                                                let ids = purge_ids.clone();
-                                                let _ = nav.update(cx, |n, cx| {
-                                                    n.purge_dialog(ids, window, cx)
-                                                });
-                                            })
-                                        }),
-                                )),
-                        )
-                    }),
-            ))
-            .into_any_element()
+                    ))
+                }),
+        )
+        .into_any_element()
     }
 }
 
@@ -983,10 +1059,13 @@ fn confirm(
     window: &mut Window,
     cx: &mut App,
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
-) {
+) -> Opened {
     let on_confirm = Rc::new(on_confirm);
     let c = Rc::new(c);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    let open = Rc::new(Cell::new(true));
+    let gone = Gone(open.clone());
+    let id = hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
+        let _ = &gone;
         let t = tokens(cx);
         let go = on_confirm.clone();
         let (busy, error) = {
@@ -1000,6 +1079,9 @@ fn confirm(
         let holds = c.holds;
         let clear = nav.clone();
         sized(dialog, Size::Md, window)
+            // Escape, the backdrop and X wait for the delete too, as Cancel does.
+            .close_button(!busy)
+            .on_cancel(move |_, _, _| !busy)
             .title(hyprlayer_ui::dialog::title(c.title.clone()))
             .children(c.body.iter().map(|(text, bad)| {
                 div()
@@ -1061,6 +1143,7 @@ fn confirm(
                     )),
             )
     });
+    Opened { id, open }
 }
 
 impl Navigation {
@@ -1072,6 +1155,24 @@ impl Navigation {
             cx.notify();
         } else {
             self.fail(&error, cx);
+        }
+    }
+
+    /// In the panel's footer while it is open; a toast otherwise.
+    fn purge_done(&mut self, done: Purge, cx: &mut Context<Self>) {
+        match () {
+            _ if matches!(self.overlay, Some(Overlay::Archive(_))) => {
+                self.archive_work.purged = Some(done)
+            }
+            _ if done.failed > 0 => self.fail(
+                &UiError {
+                    code: "purge_incomplete".into(),
+                    message: done.result(),
+                    remedy: None,
+                },
+                cx,
+            ),
+            _ => self.note(done.result(), cx),
         }
     }
 
@@ -1101,6 +1202,7 @@ impl Navigation {
         }
         self.archive_work.restoring = Some(id.to_string());
         self.archive_work.error = None;
+        self.archive_work.purged = None;
         cx.notify();
         let (call_id, id) = (id.to_string(), id.to_string());
         self.rpc(
@@ -1153,7 +1255,7 @@ impl Navigation {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(path));
         let (nav, id) = (cx.entity(), id.to_string());
         let first = Rc::new(std::cell::Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 input.read(cx).focus_handle(cx).focus(window, cx);
             }
@@ -1194,6 +1296,7 @@ impl Navigation {
         if !self.archive_work.keeping.insert(id.to_string()) {
             return;
         }
+        self.archive_work.purged = None;
         cx.notify();
         let (call_id, id) = (id.to_string(), id.to_string());
         self.rpc(
@@ -1241,33 +1344,45 @@ impl Navigation {
             id: "archive-delete-confirm",
             holds: true,
         };
-        confirm(nav.clone(), c, window, cx, move |w, cx| {
+        let opened = confirm(nav.clone(), c, window, cx, move |w, cx| {
             nav.update(cx, |n, cx| n.delete_archived(&id, w, cx))
         });
+        self.archive_work.delete_confirm = Some(opened);
     }
 
-    /// Deletes while its confirm shows the spinner; it closes on success and shows a failure.
+    /// Deletes while its confirm shows the spinner; it closes on success and shows a failure, or
+    /// the panel does once the confirm is gone.
     pub fn delete_archived(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.archive_work.deleting.is_some() {
             return;
         }
         self.archive_work.deleting = Some(id.to_string());
         self.archive_work.delete_error = None;
+        self.archive_work.purged = None;
         cx.notify();
         let (call_id, id) = (id.to_string(), id.to_string());
         self.rpc(
             move |c| async move { c.delete_archived_workstream(call_id).await },
             move |this, result, window, cx| {
                 this.archive_work.deleting = None;
-                match result {
-                    Ok(()) => {
+                let confirm = this
+                    .archive_work
+                    .delete_confirm
+                    .take()
+                    .filter(Opened::is_open);
+                match (result, confirm) {
+                    (Ok(()), confirm) => {
                         this.archive_work.gone.insert(id);
                         this.archived.update(cx, |q, cx| q.invalidate(cx));
-                        if window.has_active_dialog(cx) {
-                            window.close_dialog(cx);
+                        if let Some(c) = confirm {
+                            window.close_dialog_by_id(c.id, cx);
                         }
                     }
-                    Err(e) => this.archive_work.delete_error = Some(e),
+                    (Err(e), Some(c)) => {
+                        this.archive_work.delete_error = Some(e);
+                        this.archive_work.delete_confirm = Some(c);
+                    }
+                    (Err(e), None) => this.archive_failed(e, cx),
                 }
                 cx.notify();
             },
@@ -1335,6 +1450,7 @@ impl Navigation {
                 .filter_map(|id| list.iter().find(|a| &a.item.id == id)),
         );
         self.archive_work.purge = Some(purge);
+        self.archive_work.purged = None;
         self.archive_work.error = None;
         cx.notify();
         self.purge_next(window, cx);
@@ -1348,17 +1464,9 @@ impl Navigation {
             .and_then(Purge::current)
             .map(str::to_string);
         let Some(id) = next else {
-            let outcome = self.archive_work.purge.take().and_then(|p| p.outcome());
             self.archived.update(cx, |q, cx| q.invalidate(cx));
-            if let Some(message) = outcome {
-                self.archive_failed(
-                    UiError {
-                        code: "purge_incomplete".into(),
-                        message,
-                        remedy: None,
-                    },
-                    cx,
-                );
+            if let Some(done) = self.archive_work.purge.take() {
+                self.purge_done(done, cx);
             }
             cx.notify();
             return;
@@ -1391,7 +1499,31 @@ impl Navigation {
 }
 
 #[cfg(test)]
-mod tests {
+impl Navigation {
+    /// Ends a purge that deleted every one of `rows`, as `purge_next` does.
+    pub(crate) fn purged_all(&mut self, rows: &[ArchivedWorkstreamView], cx: &mut Context<Self>) {
+        let mut run = Purge::new(rows);
+        while run.record(true).is_some() {}
+        self.archive_work
+            .gone
+            .extend(rows.iter().map(|a| a.item.id.clone()));
+        self.purge_done(run, cx);
+    }
+
+    pub(crate) fn archive_error(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.archive_failed(
+            UiError {
+                code: "test".into(),
+                message: message.into(),
+                remedy: None,
+            },
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use super::*;
     use gpui::{point, px, size as gsize, TestAppContext};
     use hyprlayer_core::runtime::workstreams::ArchiveInfo;
@@ -1420,7 +1552,12 @@ mod tests {
         }
     }
 
-    fn archived(i: usize, branch: &str, pr: ArchivedPr, bytes: f64) -> ArchivedWorkstreamView {
+    pub(crate) fn archived(
+        i: usize,
+        branch: &str,
+        pr: ArchivedPr,
+        bytes: f64,
+    ) -> ArchivedWorkstreamView {
         let item: Workstream = serde_json::from_value(json!({
             "id": format!("ws-{i:03}"),
             "projectPath": "/tmp/demo",
@@ -1489,7 +1626,13 @@ mod tests {
         assert_eq!(p.current(), None);
         assert_eq!(p.record(true), None, "a finished run records nothing");
         assert_eq!(p.progress(), "Deleting 3 of 3 · 66 MB freed");
-        assert_eq!(p.outcome().as_deref(), Some("1 of 3 could not be deleted."));
+        assert_eq!(
+            p.result(),
+            "Deleted 2 · 66 MB freed · 1 could not be deleted"
+        );
+        let mut all = Purge::new(&rows);
+        while all.record(true).is_some() {}
+        assert_eq!(all.result(), "Deleted 3 · 110 MB freed");
     }
 
     #[test]

@@ -34,6 +34,7 @@ use crate::appearance::ThemeMode;
 use crate::connection::{Connection, Status};
 use crate::error::error_note;
 use crate::events::Topic;
+use crate::features::archive::ArchivePanel;
 use crate::features::hosts::domain::{server_rows, RowState};
 use crate::features::settings::DEFAULT_HARNESSES;
 use crate::io::Io;
@@ -174,13 +175,18 @@ impl QuickSettings {
         self.open && self.connected(cx)
     }
 
+    /// The archive panel while it is open: it hangs off this gear.
+    fn archive(&self, cx: &App) -> Option<Entity<ArchivePanel>> {
+        let nav = self.nav.upgrade()?;
+        match &nav.read(cx).overlay {
+            Some(Overlay::Archive(p)) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
     /// `aria-expanded`: this popover, or the archive it opens.
     fn expanded(&self, cx: &App) -> bool {
-        let archive = self
-            .nav
-            .upgrade()
-            .is_some_and(|nav| matches!(nav.read(cx).overlay, Some(Overlay::Archive(_))));
-        (self.open || archive) && self.connected(cx)
+        (self.open || self.archive(cx).is_some()) && self.connected(cx)
     }
 
     /// Both popovers need the server, and a failed launch sits under the recovery screen.
@@ -774,6 +780,21 @@ impl Render for QuickSettings {
             let panel = self.render_panel(cx);
             end_aligned(ID, Some(zpx(GEAR)), zpx(10.0), panel, dismiss, window, cx)
         });
+        let archive = self.archive(cx).map(|archive| {
+            let nav = self.nav.clone();
+            let dismiss = move |window: &mut Window, cx: &mut App| {
+                let _ = nav.update(cx, |n, cx| n.close_overlay(window, cx));
+            };
+            end_aligned(
+                "archive",
+                Some(zpx(GEAR)),
+                zpx(10.0),
+                archive,
+                dismiss,
+                window,
+                cx,
+            )
+        });
         // Its own `Desktop` scope: focus inside sits outside Navigation's, where ⌘, and Escape bind.
         div()
             .relative()
@@ -783,5 +804,6 @@ impl Render for QuickSettings {
             .on_action(cx.listener(Self::on_dismiss))
             .child(gear)
             .children(panel)
+            .children(archive)
     }
 }

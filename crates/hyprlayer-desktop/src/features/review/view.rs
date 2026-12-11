@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, list, relative, Anchor, AnyElement, App, Context, Div, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    anchored, div, list, relative, Anchor, AnyElement, App, Context, Div, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Sizable as _;
@@ -323,12 +323,12 @@ impl ReviewTab {
                             // `Popover align="end"`: under Submit, right edges flush, 4px down.
                             .children(self.submit.as_ref().map(|s| {
                                 div().absolute().right_0().top_full().child(
-                                    deferred(
+                                    hyprlayer_ui::popover::layer(
+                                        hyprlayer_ui::popover::Layer::Page,
                                         anchored().anchor(Anchor::TopRight).snap_to_window().child(
                                             div().mt(zpx(4.)).child(s.render(self, weak, cx)),
                                         ),
-                                    )
-                                    .with_priority(1),
+                                    ),
                                 )
                             })),
                     )

@@ -494,7 +494,7 @@ impl ChangesPanel {
     ) {
         self.discard_error = None;
         let panel = cx.entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let (busy, error) = {
                 let p = panel.read(cx);

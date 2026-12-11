@@ -282,7 +282,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use gpui::{AppContext as _, TestAppContext};
@@ -302,7 +302,7 @@ mod tests {
     use crate::config::Config;
     use crate::events;
 
-    fn connected_test_env(
+    pub(crate) fn connected_test_env(
         cx: &mut TestAppContext,
         io: &Io,
     ) -> (std::path::PathBuf, Entity<Connection>) {

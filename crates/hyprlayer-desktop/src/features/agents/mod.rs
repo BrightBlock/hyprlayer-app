@@ -1338,7 +1338,7 @@ impl AgentLibrary {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Review"));
         let library = cx.entity();
         let first = std::rc::Rc::new(std::cell::Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 input.read(cx).focus_handle(cx).focus(window, cx);
             }
@@ -1376,10 +1376,9 @@ impl AgentLibrary {
     fn move_dialog(&mut self, agent: AgentFile, window: &mut Window, cx: &mut Context<Self>) {
         let all = self.agents(cx).to_vec();
         let folders = self.listing(&all, cx).folders;
-        let combo =
-            cx.new(|cx| FolderCombo::new("agent-move-target", "", folders, zpx(400.0), window, cx));
+        let combo = cx.new(|cx| move_target(folders, window, cx));
         let library = cx.entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let submit = {
                 let (library, combo, agent) = (library.clone(), combo.clone(), agent.clone());
                 move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
@@ -1406,7 +1405,7 @@ impl AgentLibrary {
     /// The `ConfirmDialog` that deletes the file; Delete closes it and runs, as `archive` does.
     fn delete_dialog(&mut self, agent: AgentFile, window: &mut Window, cx: &mut Context<Self>) {
         let library = cx.entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let confirm = {
                 let (library, agent) = (library.clone(), agent.clone());
@@ -1525,6 +1524,23 @@ impl Render for AgentLibrary {
     }
 }
 
+/// "Move to folder"'s field: its list sits in a dialog, so it paints on the menu layer, over it.
+fn move_target(
+    folders: Vec<String>,
+    window: &mut Window,
+    cx: &mut Context<FolderCombo>,
+) -> FolderCombo {
+    FolderCombo::new(
+        "agent-move-target",
+        "",
+        folders,
+        zpx(400.0),
+        hyprlayer_ui::popover::Layer::Menu,
+        window,
+        cx,
+    )
+}
+
 /// Keeps `FolderCombo`'s edits flowing into the draft; the editor builds it on first sight.
 fn follow_combo(combo: &Entity<FolderCombo>, cx: &mut Context<AgentLibrary>) -> Subscription {
     cx.subscribe(combo, |this, _, e: &ComboEvent, cx| {
@@ -1539,4 +1555,75 @@ fn follow_combo(combo: &Entity<FolderCombo>, cx: &mut Context<AgentLibrary>) -> 
             }
         });
     })
+}
+
+#[cfg(test)]
+mod move_target_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn the_move_dialogs_folder_list_paints_on_the_menu_layer(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            hyprlayer_ui::theme::install(
+                hyprlayer_ui::theme::Mode::Dark,
+                hyprlayer_ui::theme::Tokens::dark(),
+                cx,
+            );
+        });
+        let (combo, vcx) =
+            cx.add_window_view(|window, cx| move_target(vec!["Research".into()], window, cx));
+        assert_eq!(
+            combo.read_with(vcx, |c, _| c.layer()),
+            hyprlayer_ui::popover::Layer::Menu
+        );
+    }
+
+    /// gpui-component keeps its dialog stack private: a dialog opened around `dialog::open` is
+    /// one `PopupsUnderModals` can't see open over another. Any mention of gpui-component's
+    /// openers, as a method, a path or a split call, fails; the app names none of its own so.
+    #[test]
+    fn every_dialog_opens_through_the_counting_wrapper() {
+        // Built at run time, so this file doesn't match itself.
+        let openers = ["dialog", "alert_dialog", "sheet", "sheet_at"].map(|n| format!("open_{n}"));
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src];
+        let mut bypass = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for path in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()) {
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    bypass.extend(
+                        openers
+                            .iter()
+                            .filter(|name| names_word(&text, name))
+                            .map(|name| format!("{}: {name}", path.display())),
+                    );
+                }
+            }
+        }
+        assert!(
+            bypass.is_empty(),
+            "use hyprlayer_ui::dialog::open: {bypass:?}"
+        );
+    }
+
+    /// Whether `word` appears in `text` as a whole identifier.
+    fn names_word(text: &str, word: &str) -> bool {
+        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        text.match_indices(word).any(|(at, _)| {
+            !text[..at].chars().next_back().is_some_and(ident)
+                && !text[at + word.len()..].chars().next().is_some_and(ident)
+        })
+    }
+
+    #[test]
+    fn a_whole_word_match_skips_longer_names() {
+        assert!(names_word("w.show_list_at(x)", "show_list_at"));
+        assert!(!names_word("w.show_list_at(x)", "show_list"));
+        assert!(!names_word("reshow_list()", "show_list"));
+        assert!(names_word("Ext::show_list(\n", "show_list"));
+    }
 }

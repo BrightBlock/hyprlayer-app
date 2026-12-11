@@ -1412,7 +1412,7 @@ impl SessionControls {
         cx: &mut Context<Self>,
     ) {
         let controls = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let (controls, tab, plan) = (controls.clone(), tab.clone(), plan.clone());
             let go = move |window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);

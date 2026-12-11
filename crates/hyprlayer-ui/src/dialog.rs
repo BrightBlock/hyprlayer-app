@@ -7,7 +7,8 @@ use gpui::{
     IntoElement, ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled,
     Window,
 };
-use gpui_component::dialog::{Dialog, DialogEntrance};
+use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
+use gpui_component::WindowExt as _;
 
 use crate::button::{button, Variant};
 use crate::icon::{icon, Key, Size as IconSize};
@@ -42,6 +43,17 @@ impl Size {
             Self::X4 => 896.0,
         })
     }
+}
+
+/// Opens a dialog, as `WindowExt::open_dialog` does, and counts it for `PopupsUnderModals`:
+/// gpui-component keeps its dialog stack private, so a dialog opened over another is seen only here.
+pub fn open(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+) -> DialogId {
+    crate::popover::note_dialog_opened(cx);
+    window.open_dialog(cx, build)
 }
 
 /// `Dialog::w` takes `Pixels`, so the zoom is resolved here; Root's layer sits outside `text-body`.

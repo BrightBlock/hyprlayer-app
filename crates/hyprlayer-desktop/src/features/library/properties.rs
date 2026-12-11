@@ -5,9 +5,9 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, AppContext as _, Context, Div, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, AnyElement, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::Sizable as _;
@@ -269,7 +269,8 @@ impl DocDetail {
                         .child(label),
                 )
             });
-            deferred(
+            hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 div()
                     .id(SharedString::from(format!("{key}:list")))
                     .absolute()
@@ -289,7 +290,6 @@ impl DocDetail {
                     }))
                     .children(rows),
             )
-            .with_priority(1)
         });
         tracked(
             key.clone(),

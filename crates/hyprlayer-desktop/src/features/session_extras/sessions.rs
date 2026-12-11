@@ -939,7 +939,7 @@ fn confirm_delete(
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let on_confirm = Rc::new(on_confirm);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let t = tokens(cx);
         let go = on_confirm.clone();
         sized(dialog, DialogSize::Md, window)
@@ -1167,7 +1167,10 @@ impl AgentSessions {
         #[cfg(test)]
         let built = self.built_archived.clone();
         let max_h = window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size());
-        uniform_list(
+        // Taffy sizes the panel's column from its items' flex bases, which ignore `max_h`: as the
+        // panel's own child, the list's basis (every row) stretched the panel to the window.
+        // This box's basis is its capped content.
+        let list = uniform_list(
             "archived-list",
             count,
             move |range: Range<usize>, _window, cx| {
@@ -1222,9 +1225,16 @@ impl AgentSessions {
         )
         .with_sizing_behavior(ListSizingBehavior::Infer)
         .w_full()
-        .max_h(max_h)
-        .track_scroll(&self.archived_scroll)
-        .into_any_element()
+        .min_h_0()
+        .track_scroll(&self.archived_scroll);
+        div()
+            .w_full()
+            .max_h(max_h)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(list)
+            .into_any_element()
     }
 
     fn panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1406,7 +1416,7 @@ pub fn dump(cx: &App) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, px, size, Render, TestAppContext};
+    use gpui::{point, px, size, Pixels, Render, TestAppContext};
 
     use hyprlayer_core::{Harness, Stage};
     use hyprlayer_ui::theme;
@@ -1743,5 +1753,33 @@ mod tests {
             entity.read_with(cx, |s, _| s.placeholder_updates),
             updates_after_reopen
         );
+    }
+
+    /// Anchored, the panel gets the window as its room; it still ends at its last row.
+    #[gpui::test]
+    fn archived_view_ends_at_its_list_when_anchored(cx: &mut TestAppContext) {
+        let (_dir, entity, host, cx) = setup_sessions(0, 500, cx);
+        let viewport = size(px(500.), px(900.));
+        cx.simulate_resize(viewport);
+        entity.update(cx, |s, _| s.view = View::Archived);
+        cx.update(|_, cx| Tracker::clear(cx));
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            div().size_full().child(
+                gpui::anchored()
+                    .position(point(px(10.), px(100.)))
+                    .child(host.clone()),
+            )
+        });
+        cx.update(|_, cx| {
+            let panel = Tracker::find(cx, "sessions-popover").expect("panel");
+            let last = (0..500)
+                .filter_map(|i| Tracker::find(cx, &format!("archived:arch-{i:03}")))
+                .map(|row| row.bottom())
+                .fold(px(0.), Pixels::max);
+            assert!(
+                panel.bottom() - last < px(42.),
+                "the panel ends within a row of its list: {panel:?}, last row ends at {last:?}"
+            );
+        });
     }
 }

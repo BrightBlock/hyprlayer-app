@@ -338,9 +338,9 @@ and the signing credentials then never reach the Windows host. If the host can't
 leg fails and says so. It never falls back to a cross-compile. If the Mac side stops partway, it kills its
 build on the host.
 
-The build host is `HYPRLAYER_WIN_BUILD_HOST`, or `HL_WINDOWS_HOST` (the Windows test host below) when that
-is unset. The build works in `%USERPROFILE%\.cache\hl-run\release` and keeps its cargo target dir warm in
-`%USERPROFILE%\.cache\hl-run\release-target`. On a 2-CPU VM a cold compile takes about 30 minutes, and a
+The build host is `HL_WIN_BUILD_HOST`, or `HL_WINDOWS_HOST` (the Windows test host below) when that
+is unset. Each run works in its own `%USERPROFILE%\.cache\hl-run\release\<run id>`, removed when the run
+ends, and all runs keep one cargo target dir warm in `%USERPROFILE%\.cache\hl-run\release-target`. On a 2-CPU VM a cold compile takes about 30 minutes, and a
 warm one about 20: the tarball's fresh mtimes rebuild the workspace crates. A lock on the target dir
 keeps two builds from overlapping. Besides the test host's setup below, the host needs:
 

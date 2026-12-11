@@ -13,7 +13,6 @@ use gpui::{
     Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_core::branch_prefix::{BranchPrefix, PrefixSource};
@@ -919,7 +918,7 @@ impl Navigation {
         let nav_weak = cx.weak_entity();
         let settings = cx.new(|cx| ProjectSettings::new(path, self, nav_weak, window, cx));
         self.project_settings_dialog = Some(settings.downgrade());
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let flush = settings.downgrade();
             let content = settings.clone();
