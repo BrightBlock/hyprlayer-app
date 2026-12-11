@@ -387,7 +387,7 @@ fn usable_version(state: HostServerState, installed: &[String]) -> Option<String
 
 const HASH_CHUNK: usize = 64 * 1024;
 
-fn sha256_file_sync(path: &Path) -> std::io::Result<String> {
+pub(crate) fn sha256_file_sync(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; HASH_CHUNK];

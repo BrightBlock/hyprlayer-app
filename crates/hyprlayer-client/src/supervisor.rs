@@ -24,6 +24,7 @@ use tokio::task::JoinHandle;
 use crate::client::{self, ConnectError, RpcClient};
 use crate::error::AppError;
 use crate::hosts::{self, Host, Target};
+use crate::kept_server::{self, SERVER_FILE};
 use crate::provision;
 use crate::server_version::{self, Fit, MIN_SERVER_VERSION, SERVER_VERSION};
 use crate::ssh::{self, Ended, Ssh, SshCommand};
@@ -133,40 +134,7 @@ pub async fn connect(
 ) -> Outcome {
     let started = Instant::now();
     let outcome = match target {
-        Target::Own => match connect_or_spawn(app_config_dir, app_data_dir, app_log_dir).await {
-            Outcome::Connected { client, .. }
-                if server_version::fit(client.server_semver()) == Fit::TooOld =>
-            {
-                log::warn!(
-                    "replacing the running server {}: this app needs {MIN_SERVER_VERSION}",
-                    server_version::describe(client.server_semver())
-                );
-                replace_own_server(client, app_config_dir, app_data_dir, app_log_dir).await
-            }
-            Outcome::Connected { client, .. } => {
-                let own = own_server();
-                let expected = provision::sha256_file(own.path.clone()).await;
-                if replaces_own_build(
-                    client.server_semver(),
-                    &own.version,
-                    client.server_build(),
-                    expected.as_deref(),
-                ) {
-                    log::warn!(
-                        "replacing the running server {}: this app starts {}",
-                        server_version::describe(client.server_semver()),
-                        own.version
-                    );
-                    replace_own_server(client, app_config_dir, app_data_dir, app_log_dir).await
-                } else {
-                    let fit =
-                        server_version::exact_fit_against(client.server_semver(), &own.version);
-                    let outdated = is_outdated(fit, &client, expected.as_deref());
-                    Outcome::Connected { client, outdated }
-                }
-            }
-            blocked => blocked,
-        },
+        Target::Own => connect_own(app_config_dir, app_data_dir, app_log_dir).await,
         Target::LocalProfile(dir) => connect_local_profile(dir, &target.name()).await,
         Target::Remote(host) => {
             // Dropping the attempt kills its ssh children (`kill_on_drop`).
@@ -191,6 +159,53 @@ pub async fn connect(
     };
     log_outcome(target, started.elapsed(), &outcome);
     outcome
+}
+
+async fn connect_own(app_config_dir: &Path, app_data_dir: &Path, app_log_dir: &Path) -> Outcome {
+    let own = own_server();
+    let client = match connect_or_spawn(app_config_dir, app_data_dir, app_log_dir).await {
+        Outcome::Connected { client, .. } => client,
+        blocked => return blocked,
+    };
+    let expected = provision::sha256_file(own.path.clone()).await;
+    let too_old = server_version::fit(client.server_semver()) == Fit::TooOld;
+    let other_build = replaces_own_build(
+        client.server_semver(),
+        &own.version,
+        client.server_build(),
+        expected.as_deref(),
+    );
+    let failed = own_update_failed(&own, SwapRecord::read(app_data_dir).as_ref());
+    let why = match replacement(too_old, other_build, failed) {
+        Replacement::Keep => {
+            keep_own_server(&client, &own, expected.as_deref(), app_data_dir).await;
+            let fit = server_version::exact_fit_against(client.server_semver(), &own.version);
+            let outdated = is_outdated(fit, &client, expected.as_deref());
+            return Outcome::Connected { client, outdated };
+        }
+        Replacement::Refuse => return own_update_failed_outcome(&own),
+        Replacement::Replace if too_old => format!("this app needs {MIN_SERVER_VERSION}"),
+        Replacement::Replace => format!("this app starts {}", own.version),
+    };
+    let running = server_version::describe(client.server_semver());
+    log::warn!("replacing the running server {running}: {why}");
+    match replace_own_server(client, app_config_dir, app_data_dir, app_log_dir).await {
+        Outcome::Connected { client, .. } if client.server_build() == expected.as_deref() => {
+            keep_own_server(&client, &own, expected.as_deref(), app_data_dir).await;
+            Outcome::connected(client)
+        }
+        // Rolled back to the server it replaced.
+        Outcome::Connected { client, .. }
+            if server_version::fit(client.server_semver()) == Fit::TooOld =>
+        {
+            own_update_failed_outcome(&own)
+        }
+        Outcome::Connected { client, .. } => Outcome::Connected {
+            client,
+            outdated: true,
+        },
+        blocked => blocked,
+    }
 }
 
 fn log_outcome(target: &Target, elapsed: Duration, outcome: &Outcome) {
@@ -386,6 +401,10 @@ pub async fn connect_or_spawn(
             } else {
                 // We are newer: this is the normal path for every release
                 // after Phase 4. Evict the old server, then start our own.
+                let own = own_server();
+                if own_update_failed(&own, SwapRecord::read(app_data_dir).as_ref()) {
+                    return own_update_failed_outcome(&own);
+                }
                 log::warn!("replacing the running server: {}", e.message);
                 evict_and_respawn(app_config_dir, app_data_dir, app_log_dir).await
             };
@@ -1017,12 +1036,6 @@ fn read_runtime_fatal(app_data_dir: &Path, since: SystemTime) -> Option<AppError
     Some(AppError::from(wire))
 }
 
-const SERVER_FILE: &str = if cfg!(windows) {
-    "hyprlayer-server.exe"
-} else {
-    "hyprlayer-server"
-};
-
 /// Resolves the sibling `hyprlayer-server` binary next to this executable.
 /// Every install shape puts it there: cargo/`tauri dev` target dirs, the
 /// bundled sidecar, `/usr/bin` from the packages, and the dev-install scripts.
@@ -1034,7 +1047,7 @@ fn server_binary() -> PathBuf {
 }
 
 /// The server this app starts for its own profile, and the version it reports.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct OwnServer {
     path: PathBuf,
     version: String,
@@ -1077,27 +1090,51 @@ fn newest_own_server(bundled: OwnServer, slots: &Path) -> OwnServer {
 }
 
 /// What this profile starts when no server runs: its own build, unless an update recorded a
-/// newer one it can reach, or a target that failed and the build it replaced is this one.
-fn server_to_start(own: OwnServer, record: Option<&SwapRecord>) -> OwnServer {
-    let target = record
-        .filter(|r| r.path.as_ref().is_some_and(|p| p.is_file()))
-        .map(|r| (r.target.clone(), r.path.clone().unwrap_or_default()));
-    let reachable = |v: &str| v == own.version || target.as_ref().is_some_and(|(t, _)| t == v);
-    let version = swap_record::start(&own.version, record, reachable);
-    match target {
-        Some((t, path)) if t == version && version != own.version => OwnServer { path, version },
-        _ => own,
-    }
+/// newer one it can reach, or a target that failed and the build it replaced is this one or
+/// kept here (`kept_server`).
+fn server_to_start(own: OwnServer, record: Option<&SwapRecord>, app_data_dir: &Path) -> OwnServer {
+    let target = record.and_then(|r| {
+        let path = r.path.clone().filter(|p| p.is_file())?;
+        Some(OwnServer {
+            path,
+            version: r.target.clone(),
+        })
+    });
+    let find = |v: &str| {
+        Some(own.clone())
+            .filter(|own| own.version == v)
+            .or_else(|| target.clone().filter(|t| t.version == v))
+            .or_else(|| {
+                kept_server::find(app_data_dir, v).map(|path| OwnServer {
+                    path,
+                    version: v.to_string(),
+                })
+            })
+    };
+    let version = swap_record::start(&own.version, record, |v| find(v).is_some());
+    find(&version).unwrap_or(own)
 }
 
 /// Records, before an update stops this profile's server, that it puts this app's server in
 /// place of `running`. Returns the record it replaced, for `restore_local_swap`.
 pub fn record_local_swap(app_data_dir: &Path, running: Option<&str>) -> Option<SwapRecord> {
+    record_swap(app_data_dir, own_server(), running)
+}
+
+/// A `running` version nobody read is taken to be the one kept here: it is the last server
+/// of this app's own build the desktop attached to.
+fn record_swap(app_data_dir: &Path, own: OwnServer, running: Option<&str>) -> Option<SwapRecord> {
     let previous = SwapRecord::read(app_data_dir);
-    let own = own_server();
+    let replaced = running.map(str::to_string).or_else(|| {
+        let kept = kept_server::versions(app_data_dir);
+        match kept.as_slice() {
+            [only] if *only != own.version => Some(only.clone()),
+            _ => None,
+        }
+    });
     let record = SwapRecord {
         target: own.version,
-        replaced: running.map(str::to_string),
+        replaced,
         path: Some(own.path),
         failed: false,
     };
@@ -1105,6 +1142,66 @@ pub fn record_local_swap(app_data_dir: &Path, running: Option<&str>) -> Option<S
         log::warn!("could not record the server update: {e}");
     }
     previous
+}
+
+/// Keeps a copy of this app's server while the server attached to is that very build, so a
+/// later update has it to roll back to after the app update replaces the binary.
+async fn keep_own_server(
+    client: &RpcClient,
+    own: &OwnServer,
+    build: Option<&str>,
+    app_data_dir: &Path,
+) {
+    let Some(build) = build.filter(|b| client.server_build() == Some(*b)) else {
+        return;
+    };
+    let (data, own, build) = (app_data_dir.to_path_buf(), own.clone(), build.to_string());
+    let kept = tokio::task::spawn_blocking(move || {
+        kept_server::keep(&data, &own.version, &own.path, &build)
+    })
+    .await;
+    if let Ok(Err(e)) = kept {
+        log::warn!("could not keep a copy of this machine's server: {e}");
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Replacement {
+    /// Use the running server; it is flagged outdated when it is not this app's build.
+    Keep,
+    Replace,
+    /// It is too old to use, and replacing it already failed here.
+    Refuse,
+}
+
+/// What the connect path does with this profile's running server. A server that still fits
+/// is never replaced again once this app's server failed in its place: it was rolled back to.
+fn replacement(too_old: bool, other_build: bool, own_update_failed: bool) -> Replacement {
+    match (too_old, other_build, own_update_failed) {
+        (true, _, true) => Replacement::Refuse,
+        (true, _, false) | (false, true, false) => Replacement::Replace,
+        (false, _, _) => Replacement::Keep,
+    }
+}
+
+/// An update to this app's server already failed to serve here, so the connect path does not
+/// stop the server running in its place again.
+fn own_update_failed(own: &OwnServer, record: Option<&SwapRecord>) -> bool {
+    record.is_some_and(|r| r.failed && r.target == own.version)
+}
+
+fn own_update_failed_outcome(own: &OwnServer) -> Outcome {
+    Outcome::Blocked {
+        title: CANNOT_START.to_string(),
+        error: AppError::server_unavailable_with(
+            format!(
+                "This app's server {} failed to start here, so the server it replaced runs \
+                 instead, and this app can't use that one.",
+                own.version
+            ),
+            "Install the next Hyprlayer update, or reinstall the version this server came from.",
+        ),
+    }
 }
 
 /// The stop did not happen, so the record goes back to what it was.
@@ -1122,10 +1219,10 @@ pub fn restore_local_swap(app_data_dir: &Path, previous: Option<SwapRecord>) {
 /// How long the update waits on the new server's `--version` before it stops the old one.
 const PREFLIGHT: Duration = Duration::from_secs(10);
 
-/// Runs this app's server with `--version` before an update stops the one running: no
-/// copy of the replaced build is kept on this machine, so a new build that cannot run
-/// would leave no server at all. One that fails is recorded as failed, which the
-/// auto-update doesn't try again.
+/// Runs this app's server with `--version` before an update stops the one running, so a
+/// build that cannot run at all stops nothing. One that runs and then fails to serve is
+/// rolled back to the kept copy of the replaced server (`spawn_and_connect`). One that
+/// fails here is recorded as failed, which the auto-update doesn't try again.
 pub async fn preflight_local_swap(
     app_data_dir: &Path,
     running: Option<&str>,
@@ -1343,42 +1440,99 @@ async fn wait_for_spawn(child: &mut Child, app_data_dir: &Path) -> SpawnWait {
     SpawnWait::TimedOut(last_error)
 }
 
-/// Spawns the server and waits for it to start listening, retrying the
-/// *spawn* — not the connect — on a `runtime_in_use` exit: a pre-Phase-4
-/// desktop may still hold the lock in-process with no socket yet to reach.
+/// Starts this profile's server: `server_to_start`'s choice, and when that is an update's target
+/// and it does not serve, the server it replaced, kept by `kept_server`. The target is marked
+/// failed in the swap record first, so neither this nor the auto-update tries it again.
 async fn spawn_and_connect(
     app_config_dir: &Path,
     app_data_dir: &Path,
     app_log_dir: &Path,
 ) -> Outcome {
-    let chosen = server_to_start(own_server(), SwapRecord::read(app_data_dir).as_ref());
-    let failed = || SwapRecord::mark_failed(app_data_dir, &chosen.version);
-    let bin = chosen.path.clone();
+    start_own(own_server(), app_config_dir, app_data_dir, app_log_dir).await
+}
+
+async fn start_own(
+    own: OwnServer,
+    app_config_dir: &Path,
+    app_data_dir: &Path,
+    app_log_dir: &Path,
+) -> Outcome {
+    let dirs = (app_config_dir, app_data_dir, app_log_dir);
+    let chosen = server_to_start(
+        own.clone(),
+        SwapRecord::read(app_data_dir).as_ref(),
+        app_data_dir,
+    );
+    let (outcome, child) = match spawn_server(&chosen.path, dirs).await {
+        Spawned::Served(client) => return Outcome::connected(client),
+        Spawned::Busy(outcome) => return outcome,
+        Spawned::Failed { outcome, child } => (outcome, child),
+    };
+    SwapRecord::mark_failed(app_data_dir, &chosen.version);
+    let fallback = server_to_start(own, SwapRecord::read(app_data_dir).as_ref(), app_data_dir);
+    if fallback.version == chosen.version {
+        return outcome;
+    }
+    log::warn!(
+        "server {} did not serve; starting {} ({}) in its place",
+        chosen.version,
+        fallback.version,
+        fallback.path.display()
+    );
+    // It still holds the profile lock: a server that refused us, or never listened.
+    if let Some(mut child) = child {
+        let _ = child.kill().await;
+    }
+    match spawn_server(&fallback.path, dirs).await {
+        Spawned::Served(client) => Outcome::connected(client),
+        Spawned::Busy(outcome) | Spawned::Failed { outcome, .. } => outcome,
+    }
+}
+
+enum Spawned {
+    Served(Arc<RpcClient>),
+    /// Another server holds the profile lock.
+    Busy(Outcome),
+    /// The binary did not serve this app. `child` is set while it still runs.
+    Failed {
+        outcome: Outcome,
+        child: Option<Child>,
+    },
+}
+
+/// Spawns `bin` and waits for it to accept a connection and answer the handshake, retrying
+/// the *spawn* — not the connect — on a `runtime_in_use` exit: a pre-Phase-4 desktop may
+/// still hold the lock in-process with no socket yet to reach.
+async fn spawn_server(
+    bin: &Path,
+    (app_config_dir, app_data_dir, app_log_dir): (&Path, &Path, &Path),
+) -> Spawned {
     #[cfg(debug_assertions)]
-    warn_if_server_predates_sources(&bin);
+    warn_if_server_predates_sources(bin);
     // Two seconds of slack for coarse filesystem timestamps.
     let spawned_at = SystemTime::now() - Duration::from_secs(2);
     for attempt in 0..SPAWN_RETRIES {
         let (mut child, stderr) =
-            match spawn_detached(&bin, app_config_dir, app_data_dir, app_log_dir) {
+            match spawn_detached(bin, app_config_dir, app_data_dir, app_log_dir) {
                 Ok(spawned) => spawned,
                 Err(e) => {
-                    failed();
-                    return Outcome::blocked(
-                        CANNOT_START,
-                        format!(
-                            "Could not start the Hyprlayer server ({}): {e}",
-                            bin.display()
+                    return Spawned::Failed {
+                        outcome: Outcome::blocked(
+                            CANNOT_START,
+                            format!(
+                                "Could not start the Hyprlayer server ({}): {e}",
+                                bin.display()
+                            ),
                         ),
-                    );
+                        child: None,
+                    };
                 }
             };
         log::info!("started {} as pid {:?}", bin.display(), child.id());
 
         match wait_for_spawn(&mut child, app_data_dir).await {
-            SpawnWait::Connected(client) => return Outcome::connected(client),
+            SpawnWait::Connected(client) => return Spawned::Served(client),
             SpawnWait::Refused(e) => {
-                failed();
                 log::warn!(
                     "{} is not the build this app expects: {}",
                     bin.display(),
@@ -1389,12 +1543,15 @@ async fn spawn_and_connect(
                 } else {
                     "Reinstall Hyprlayer and reopen the app."
                 };
-                return Outcome::Blocked {
-                    title: CANNOT_START.to_string(),
-                    error: AppError::server_unavailable_with(
-                        "The server this app started isn't the build it expects.",
-                        remedy,
-                    ),
+                return Spawned::Failed {
+                    outcome: Outcome::Blocked {
+                        title: CANNOT_START.to_string(),
+                        error: AppError::server_unavailable_with(
+                            "The server this app started isn't the build it expects.",
+                            remedy,
+                        ),
+                    },
+                    child: Some(child),
                 };
             }
             SpawnWait::ExitedEarly(status) => {
@@ -1408,16 +1565,19 @@ async fn spawn_and_connect(
                         tokio::time::sleep(SPAWN_RETRY_DELAY).await;
                         continue;
                     }
-                    return Outcome::already_running(app_data_dir);
+                    return Spawned::Busy(Outcome::already_running(app_data_dir));
                 }
-                failed();
-                if let Some(fatal) = read_runtime_fatal(app_data_dir, spawned_at) {
-                    return Outcome::blocked(CANNOT_START, detail_for(&fatal));
-                }
-                return Outcome::blocked(
-                    CANNOT_START,
-                    format!("The Hyprlayer server exited unexpectedly.\n\n{seen}"),
-                );
+                let outcome = match read_runtime_fatal(app_data_dir, spawned_at) {
+                    Some(fatal) => Outcome::blocked(CANNOT_START, detail_for(&fatal)),
+                    None => Outcome::blocked(
+                        CANNOT_START,
+                        format!("The Hyprlayer server exited unexpectedly.\n\n{seen}"),
+                    ),
+                };
+                return Spawned::Failed {
+                    outcome,
+                    child: None,
+                };
             }
             SpawnWait::TimedOut(last_error) => {
                 log::error!(
@@ -1425,14 +1585,17 @@ async fn spawn_and_connect(
                      error: {last_error}",
                     child.id()
                 );
-                return Outcome::blocked(
-                    CANNOT_START,
-                    "The Hyprlayer server did not start listening in time.",
-                );
+                return Spawned::Failed {
+                    outcome: Outcome::blocked(
+                        CANNOT_START,
+                        "The Hyprlayer server did not start listening in time.",
+                    ),
+                    child: Some(child),
+                };
             }
         }
     }
-    Outcome::already_running(app_data_dir)
+    Spawned::Busy(Outcome::already_running(app_data_dir))
 }
 
 /// Dev builds spawn the sibling binary whatever its vintage, so say so when it
@@ -1535,13 +1698,16 @@ async fn replace_own_server(
     app_log_dir: &Path,
 ) -> Outcome {
     let socket_path = socket::socket_path(app_data_dir);
+    let previous = record_local_swap(app_data_dir, client.server_semver());
     if let Err(e) = client.request_shutdown().await {
         log::warn!("the running server would not step aside: {}", e.message);
+        restore_local_swap(app_data_dir, previous);
         return step_aside_failed();
     }
     drop(client);
     if !wait_for_socket_gone(&socket_path, CONNECT_RETRIES, CONNECT_RETRY_DELAY).await {
         log::error!("the old server did not stop");
+        restore_local_swap(app_data_dir, previous);
         return Outcome::blocked(CANNOT_START, STOP_THE_SERVER_REMEDY);
     }
     spawn_and_connect(app_config_dir, app_data_dir, app_log_dir).await
@@ -1557,13 +1723,17 @@ async fn evict_and_respawn(
 ) -> Outcome {
     let socket_path = socket::socket_path(app_data_dir);
     log::warn!("asking the running server to stop; its sessions and terminals end");
+    // A refusing server names no version, so the record takes it to be the kept one.
+    let previous = record_swap(app_data_dir, own_server(), None);
     if let Err(e) = request_shutdown_of_refusing_server(&socket_path).await {
         log::warn!("the running server would not step aside: {e}");
+        restore_local_swap(app_data_dir, previous);
         return step_aside_failed();
     }
 
     if !wait_for_socket_gone(&socket_path, CONNECT_RETRIES, CONNECT_RETRY_DELAY).await {
         log::error!("the old server did not stop");
+        restore_local_swap(app_data_dir, previous);
         return Outcome::blocked(CANNOT_START, STOP_THE_SERVER_REMEDY);
     }
 
@@ -1615,7 +1785,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let newer = dir.path().join("hyprlayer-server");
         std::fs::write(&newer, b"").unwrap();
-        let chosen = server_to_start(own("0.9.2"), Some(&swapped_to("0.9.9", &newer, false)));
+        let chosen = server_to_start(
+            own("0.9.2"),
+            Some(&swapped_to("0.9.9", &newer, false)),
+            dir.path(),
+        );
         assert_eq!((chosen.version.as_str(), chosen.path), ("0.9.9", newer));
     }
 
@@ -1623,13 +1797,150 @@ mod tests {
     fn a_target_that_failed_or_is_gone_leaves_the_desktop_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let newer = dir.path().join("hyprlayer-server");
-        let gone = server_to_start(own("0.9.2"), Some(&swapped_to("0.9.9", &newer, false)));
+        let gone = server_to_start(
+            own("0.9.2"),
+            Some(&swapped_to("0.9.9", &newer, false)),
+            dir.path(),
+        );
         std::fs::write(&newer, b"").unwrap();
-        let failed = server_to_start(own("0.9.2"), Some(&swapped_to("0.9.9", &newer, true)));
+        let failed = server_to_start(
+            own("0.9.2"),
+            Some(&swapped_to("0.9.9", &newer, true)),
+            dir.path(),
+        );
         assert_eq!(
             (gone.version, failed.version),
             ("0.9.2".into(), "0.9.2".into())
         );
+    }
+
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn keep_script(data: &Path, src: &Path, version: &str, body: &str) {
+        let bin = script(src, &format!("kept-{version}"), body);
+        let build = provision::sha256_file_sync(&bin).unwrap();
+        kept_server::keep(data, version, &bin, &build).unwrap();
+    }
+
+    /// The case `preflight` cannot see: a build that answers `--version` and then exits.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_target_that_answers_version_then_fails_to_serve_rolls_back_to_the_kept_server() {
+        let root = tempfile::tempdir().unwrap();
+        let (data, src) = (root.path().join("data"), root.path().join("src"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        let target = OwnServer {
+            path: script(
+                &src,
+                "new",
+                "[ \"$1\" = --version ] && { echo 0.9.9; exit 0; }; exit 3",
+            ),
+            version: "0.9.9".into(),
+        };
+        keep_script(
+            &data,
+            &src,
+            "0.9.8",
+            "touch \"$HYPRLAYER_APP_DATA_DIR/kept-started\"; exit 3",
+        );
+        assert!(preflight(&target).await.is_ok());
+        record_swap(&data, target.clone(), Some("0.9.8"));
+
+        let outcome = start_own(target, root.path(), &data, root.path()).await;
+
+        assert!(matches!(outcome, Outcome::Blocked { .. }));
+        assert!(
+            data.join("kept-started").exists(),
+            "the kept 0.9.8 server is started in place of the target"
+        );
+        let record = SwapRecord::read(&data).unwrap();
+        assert!(record.failed, "the target is recorded as failed");
+        assert!(!swap_record::may_update("0.9.9", "0.9.8", Some(&record)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_target_is_not_started_again_once_a_kept_server_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let (data, src) = (root.path().join("data"), root.path().join("src"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        let target = OwnServer {
+            path: script(
+                &src,
+                "new",
+                "touch \"$HYPRLAYER_APP_DATA_DIR/target-started\"; exit 3",
+            ),
+            version: "0.9.9".into(),
+        };
+        keep_script(&data, &src, "0.9.8", "exit 3");
+        SwapRecord {
+            replaced: Some("0.9.8".into()),
+            ..swapped_to("0.9.9", &target.path, true)
+        }
+        .write(&data)
+        .unwrap();
+
+        start_own(target, root.path(), &data, root.path()).await;
+
+        assert!(!data.join("target-started").exists());
+    }
+
+    #[test]
+    fn a_swap_from_a_server_that_named_no_version_replaces_the_kept_one() {
+        let data = tempfile::tempdir().unwrap();
+        let src = tempfile::tempdir().unwrap();
+        let bin = src.path().join("server");
+        std::fs::write(&bin, b"0.9.8").unwrap();
+        let build = provision::sha256_file_sync(&bin).unwrap();
+        kept_server::keep(data.path(), "0.9.8", &bin, &build).unwrap();
+        record_swap(data.path(), own("0.9.9"), None);
+        assert_eq!(
+            SwapRecord::read(data.path()).unwrap().replaced.as_deref(),
+            Some("0.9.8")
+        );
+        let chosen = server_to_start(
+            own("0.9.9"),
+            Some(&SwapRecord {
+                failed: true,
+                ..SwapRecord::read(data.path()).unwrap()
+            }),
+            data.path(),
+        );
+        assert_eq!(
+            chosen.path,
+            kept_server::find(data.path(), "0.9.8").unwrap()
+        );
+    }
+
+    #[test]
+    fn a_rolled_back_server_that_still_fits_is_used_as_outdated_not_refused() {
+        assert_eq!(replacement(false, true, true), Replacement::Keep);
+        assert_eq!(replacement(false, true, false), Replacement::Replace);
+        assert_eq!(replacement(true, false, true), Replacement::Refuse);
+        assert_eq!(replacement(true, false, false), Replacement::Replace);
+        assert_eq!(replacement(false, false, true), Replacement::Keep);
+    }
+
+    #[test]
+    fn the_connect_path_does_not_replace_a_server_again_for_a_target_that_failed() {
+        let failed = SwapRecord {
+            target: "0.9.9".into(),
+            failed: true,
+            ..Default::default()
+        };
+        assert!(own_update_failed(&own("0.9.9"), Some(&failed)));
+        assert!(!own_update_failed(&own("0.9.10"), Some(&failed)));
+        assert!(!own_update_failed(&own("0.9.9"), None));
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod editors;
 pub mod error;
 pub mod geometry;
 pub mod hosts;
+pub mod kept_server;
 pub mod paths;
 pub mod provision;
 pub mod server_version;
