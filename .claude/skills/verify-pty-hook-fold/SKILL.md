@@ -178,7 +178,7 @@ to match, run `check.sh`, and change that rule's lines in `expected.txt` to
 Run this from the repo root:
 
 ```sh
-git diff --stat 82911a15f360abd2148cfeb8dfb673647f0c8a58 -- \
+git diff --stat 9a7743da519b444112dbe5ded14c21667e29b46b -- \
   crates/hyprlayer-core/src/runtime/agent_control/pty_agents.rs \
   crates/hyprlayer-core/src/runtime/agent_control/prompts.rs \
   crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
@@ -318,4 +318,4 @@ The `idle_prompt` Notification comes only after the settle ran.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `82911a15f360abd2148cfeb8dfb673647f0c8a58`.
+Last confirmed against: `9a7743da519b444112dbe5ded14c21667e29b46b`.
