@@ -488,7 +488,7 @@ impl AgentControlService<'_> {
             self.revive_session(session_id).await?;
         }
         if interrupt {
-            self.forget_relays(session_id);
+            self.halting(session_id).await;
         }
         let interrupted = interrupt && !is_idle(&self.runtime.session_actors, session_id).await;
         if interrupted {

@@ -59,6 +59,9 @@ pub const LEAD_HARNESS_DEFAULT: &str = "lead_harness_default";
 /// A send can return the successor that received a Lead chat message.
 pub const LEAD_CHAT_HANDOFF: &str = "lead_chat_handoff";
 
+/// A hello feature: the server takes `withdraw_session_relays`, a closed child tab's withdrawal.
+pub const WITHDRAW_RELAYS: &str = "withdraw_relays";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -76,6 +79,7 @@ pub struct Features {
     pub lead_harness: bool,
     pub lead_harness_default: bool,
     pub lead_chat_handoff: bool,
+    pub withdraw_relays: bool,
 }
 
 impl Features {
@@ -94,6 +98,7 @@ impl Features {
         lead_harness: true,
         lead_harness_default: true,
         lead_chat_handoff: true,
+        withdraw_relays: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -114,6 +119,7 @@ impl Features {
             lead_harness: has(LEAD_HARNESS),
             lead_harness_default: has(LEAD_HARNESS_DEFAULT),
             lead_chat_handoff: has(LEAD_CHAT_HANDOFF),
+            withdraw_relays: has(WITHDRAW_RELAYS),
         }
     }
 
@@ -133,6 +139,7 @@ impl Features {
             (self.lead_harness, LEAD_HARNESS),
             (self.lead_harness_default, LEAD_HARNESS_DEFAULT),
             (self.lead_chat_handoff, LEAD_CHAT_HANDOFF),
+            (self.withdraw_relays, WITHDRAW_RELAYS),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

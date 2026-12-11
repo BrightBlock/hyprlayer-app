@@ -121,7 +121,7 @@ impl TabKind for SessionTabs {
         .or_else(|| self.0.row(&id, cx).map(|r| r.session.origin));
         // Its sends stay saved, as `dropSession` leaves `keepUnsent`'s copy, for the next open.
         match Leave::of(origin, place.spec.adopted, archived) {
-            Leave::Detach => {}
+            Leave::Detach => self.0.withdraw_relays(id, cx),
             leave => self.0.end(id, leave == Leave::Archive, cx),
         }
         // The server stops counting this client a viewer of it.
@@ -209,6 +209,22 @@ impl Shared {
             }
             if archive {
                 archive_stopped(&client, &id).await;
+            }
+        });
+    }
+
+    /// A detached child runs on unseen, so its spawner stops waiting on the user for its asks.
+    fn withdraw_relays(&self, id: String, cx: &App) {
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        if !client.server_features().withdraw_relays {
+            return;
+        }
+        self.io.handle().spawn(async move {
+            // server-compat: gated on withdraw_relays
+            if let Err(e) = client.withdraw_session_relays(id.clone()).await {
+                log::warn!("withdrawing {id}'s relayed asks failed: {}", e.message);
             }
         });
     }
