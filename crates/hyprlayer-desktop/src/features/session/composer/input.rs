@@ -101,6 +101,10 @@ impl Composer {
         if self.walk.index.is_some() && self.recalled.as_deref() != Some(text.as_str()) {
             self.end_walk();
         }
+        // Kept only while that very token stays: deleted and typed again, it is a new one.
+        if self.menu.dismissed != self.trigger(cx).map(|t| t.key()) {
+            self.menu.dismissed = None;
+        }
         let key = self.draft_key.clone();
         self.drafts.update(cx, |d, _| d.set(&key, &text));
         self.update_session(cx, |m, cx| m.note_composer_input(&text, cx));
