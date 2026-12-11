@@ -164,6 +164,7 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::KillSession { session_id } | Request::ForceStopSession { session_id } => {
             descendant(session_id)
         }
+        Request::WithdrawSessionRelays { .. } => Access::Excluded("closing a tab is the user's"),
         Request::SetSessionArchived { session_id, .. } => descendant(session_id),
         Request::AnswerQuestion { session_id, .. } => descendant(session_id),
         Request::DeleteSession { session_id } => descendant(session_id),
