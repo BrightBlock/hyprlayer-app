@@ -1,0 +1,235 @@
+----------------------------- MODULE ServerSwap -----------------------------
+(***************************************************************************)
+(* One host's hyprlayer-server (this machine's own profile, or a remote    *)
+(* host over ssh) and the desktops attached to it, each shipping a server  *)
+(* version. A desktop whose server is older updates it when it finds no    *)
+(* agent in progress (hosts/update.rs), or when the person confirms an     *)
+(* update or a restart (hosts/mod.rs swap_server). Stopping a server drops *)
+(* every connection; whichever desktop reconnects first starts the next    *)
+(* server (supervisor.rs connect_or_spawn, relay.rs run).                  *)
+(***************************************************************************)
+EXTENDS Naturals
+
+CONSTANTS
+    A, B, Clients,
+    VerA, VerB,         \* the server version each desktop ships (SERVER_VERSION)
+    InitVer,            \* the server running at the start
+    MinVer,             \* MIN_SERVER_VERSION
+    BadVer,             \* a version whose binary cannot start; 0 for none
+    Remote,             \* TRUE: a host over ssh; FALSE: this machine's own profile
+    \* The design. The shipped code is FALSE for the first five, TRUE for the last two.
+    AtomicIdleStop,     \* the server refuses an update's stop while an agent is in progress
+    IdleCountsShells,   \* a script or plain shell holds an update too
+    SpawnNewest,        \* a desktop that finds no server starts the newest version installed here, not its own
+    Rollback,           \* a replacement that cannot start brings back the version it replaced
+    ToastChecksVersion, \* "Server updated" only when the server that answered is the new one
+    SpawnTakesLock,     \* mutation FALSE: a server starts while the old one still holds the profile lock
+    ConnClosesOnStop    \* mutation FALSE: a stopped server leaves its connections open
+
+AppVer(c) == IF c = A THEN VerA ELSE VerB
+Max(x, y) == IF x > y THEN x ELSE y
+
+VARIABLES
+    srv,         \* "up" or "down": the server that holds the socket
+    srvVer,      \* the version it runs
+    stopping,    \* servers asked to stop that still hold the profile lock
+    newest,      \* the newest version installed here: run, or put in place by an update before its stop
+    replaced,    \* the version the last stop replaced; 0 before any
+    work,        \* an agent in progress: a turn, a prompt, a starting agent, a running goal
+    shell,       \* a script or a plain shell in a PTY
+    conn,        \* per desktop: "none", "attached", or "closed" (hung up, Ended not yet read)
+    ver,         \* per desktop: the version the server it attached to reported
+    phase,       \* per desktop: "idle", or "checked" (found idle, swap not yet run)
+    held,        \* per desktop: auto.retry_after has not passed
+    announce,    \* per desktop: the "Server updated" toast waits for the reconnect
+    updates,     \* stops an auto-update made
+    restarts,    \* stops a person confirmed
+    killedWork,  \* ghost: a stop nobody confirmed ended an agent in progress
+    killedShell, \* ghost: a stop nobody confirmed ended a script or shell
+    badToast,    \* ghost: "Server updated" announced over a server older than this desktop's
+    deadEnd      \* ghost: a replacement failed to start and nothing brought a server back
+
+srvVars   == <<srv, srvVer, stopping, newest, replaced>>
+envVars   == <<work, shell>>
+cliVars   == <<conn, ver, phase, held, announce>>
+cntVars   == <<updates, restarts>>
+ghostVars == <<killedWork, killedShell, badToast, deadEnd>>
+vars      == <<srvVars, envVars, cliVars, cntVars, ghostVars>>
+
+Versions == {0, InitVer, VerA, VerB}
+
+Init ==
+    /\ srv = "up" /\ srvVer = InitVer /\ stopping = 0
+    /\ newest = InitVer /\ replaced = 0
+    /\ work = FALSE /\ shell = FALSE
+    /\ conn = [c \in Clients |-> "none"]
+    /\ ver = [c \in Clients |-> 0]
+    /\ phase = [c \in Clients |-> "idle"]
+    /\ held = [c \in Clients |-> FALSE]
+    /\ announce = [c \in Clients |-> FALSE]
+    /\ updates = 0 /\ restarts = 0
+    /\ killedWork = FALSE /\ killedShell = FALSE
+    /\ badToast = FALSE /\ deadEnd = FALSE
+
+(* is_idle, update.rs:75: no session working, starting or asking, no terminal *)
+(* agent at work, no running goal. Scripts and plain shells do not count.    *)
+Idle == ~work /\ (~IdleCountsShells \/ ~shell)
+
+(* Agents start and finish on their own: another desktop's message, a goal's *)
+(* next turn, a hook.                                                        *)
+StartWork == srv = "up" /\ ~work /\ work' = TRUE
+             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars>>
+EndWork   == work /\ work' = FALSE
+             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars>>
+StartShell == srv = "up" /\ ~shell /\ shell' = TRUE
+              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars>>
+EndShell   == shell /\ shell' = FALSE
+              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars>>
+
+(* Control::Shutdown (server lib.rs:1026) or stop_script's `stop` (provision.rs:151): *)
+(* the accept loop ends and every connection is dropped (SocketServer::run); the    *)
+(* runtime then shuts down, holding the profile lock until the process exits.        *)
+StopServer(confirmed) ==
+    /\ srv' = "down"
+    /\ stopping' = stopping + 1
+    /\ replaced' = srvVer
+    /\ killedWork' = (killedWork \/ (work /\ ~confirmed))
+    /\ killedShell' = (killedShell \/ (shell /\ ~confirmed))
+    /\ work' = FALSE /\ shell' = FALSE
+    /\ conn' = [d \in Clients |->
+                  IF conn[d] = "attached" /\ ConnClosesOnStop THEN "closed" ELSE conn[d]]
+    /\ UNCHANGED srvVer
+
+ServerExits == stopping > 0 /\ stopping' = stopping - 1
+               /\ UNCHANGED <<srv, srvVer, newest, replaced, envVars, cliVars, cntVars, ghostVars>>
+
+(* The auto-update poll's tick and update_when_idle's probe (update.rs:188, 222, *)
+(* connected_idle 106): an outdated release server, read as idle.                *)
+Check(c) ==
+    /\ conn[c] = "attached" /\ phase[c] = "idle" /\ ~held[c]
+    /\ ver[c] < AppVer(c)
+    /\ Idle
+    /\ phase' = [phase EXCEPT ![c] = "checked"]
+    /\ UNCHANGED <<srvVars, envVars, conn, ver, held, announce, cntVars, ghostVars>>
+
+(* swap_server (mod.rs:734) with the agents the probe listed, then stop_server   *)
+(* (mod.rs:845): request_shutdown over this desktop's connection, or a host's    *)
+(* provision::update, whose stop_script stops whatever runs there and calls a    *)
+(* host with nothing running a success. retry_after is set first (mod.rs:757).   *)
+Swap(c) ==
+    /\ phase[c] = "checked"
+    /\ phase' = [phase EXCEPT ![c] = "idle"]
+    /\ held' = [held EXCEPT ![c] = TRUE]
+    /\ IF (Remote \/ conn[c] = "attached") /\ srv = "up" /\ (~AtomicIdleStop \/ Idle)
+       THEN /\ StopServer(FALSE)
+            /\ newest' = Max(newest, AppVer(c))
+            /\ updates' = updates + 1
+            /\ announce' = [announce EXCEPT ![c] = TRUE]
+            /\ UNCHANGED <<ver, restarts, badToast, deadEnd>>
+       ELSE /\ announce' = [announce EXCEPT ![c] = announce[c] \/ (Remote /\ srv = "down")]
+            /\ UNCHANGED <<srvVars, envVars, conn, ver, cntVars, ghostVars>>
+
+(* The dialog's or the bar's update after its confirm, or Settings' Restart     *)
+(* server under its warning (layer.rs:540, storage.rs:375): the person agreed.  *)
+Confirmed(c) ==
+    /\ conn[c] = "attached" /\ phase[c] = "idle" /\ srv = "up"
+    /\ StopServer(TRUE)
+    /\ newest' = Max(newest, AppVer(c))
+    /\ restarts' = restarts + 1
+    /\ held' = [held EXCEPT ![c] = TRUE]
+    /\ announce' = [announce EXCEPT ![c] = TRUE]
+    /\ UNCHANGED <<ver, phase, updates, badToast, deadEnd>>
+
+(* Msg::Ended (connection.rs:419): the drop is read and the pacer starts. *)
+Ended(c) ==
+    /\ conn[c] = "closed"
+    /\ conn' = [conn EXCEPT ![c] = "none"]
+    /\ UNCHANGED <<srvVars, envVars, ver, phase, held, announce, cntVars, ghostVars>>
+
+(* update::RETRY passes. *)
+RetryElapses(c) ==
+    /\ held[c]
+    /\ held' = [held EXCEPT ![c] = FALSE]
+    /\ UNCHANGED <<srvVars, envVars, conn, ver, phase, announce, cntVars, ghostVars>>
+
+(* supervisor::connect onto a listening server (connection.rs:259 attempt).   *)
+(* reconnected (mod.rs:327) toasts `announce` whatever version answered.       *)
+Attach(c) ==
+    /\ conn[c] = "none" /\ srv = "up" /\ srvVer >= MinVer
+    /\ conn' = [conn EXCEPT ![c] = "attached"]
+    /\ ver' = [ver EXCEPT ![c] = srvVer]
+    /\ badToast' = (badToast \/ (announce[c] /\ ~ToastChecksVersion /\ srvVer < AppVer(c)))
+    /\ announce' = [announce EXCEPT ![c] = FALSE]
+    /\ UNCHANGED <<srvVars, envVars, phase, held, cntVars, killedWork, killedShell, deadEnd>>
+
+(* connect for Target::Own on a server below MIN_SERVER_VERSION (supervisor.rs:137): *)
+(* replace_own_server stops it with no look at what runs. A host's relay refuses it *)
+(* instead (ssh_relay_connect, supervisor.rs:580) and the auto-update reads it first.  *)
+ReplaceTooOld(c) ==
+    /\ conn[c] = "none" /\ srv = "up" /\ srvVer < MinVer /\ ~Remote
+    /\ StopServer(FALSE)
+    /\ UNCHANGED <<newest, ver, phase, held, announce, cntVars, badToast, deadEnd>>
+
+(* No server listening: connect_or_spawn's spawn_and_connect (supervisor.rs:1237) *)
+(* or the relay's spawn_detached (relay.rs:43) starts this desktop's own build.    *)
+(* While a stopped server still holds the profile lock the new one exits with      *)
+(* runtime_in_use and the spawn is retried.                                        *)
+Spawn(c) ==
+    /\ conn[c] = "none" /\ srv = "down"
+    /\ stopping = 0 \/ ~SpawnTakesLock
+    /\ LET v == IF SpawnNewest THEN Max(AppVer(c), newest) ELSE AppVer(c)
+           back == Rollback /\ replaced # 0 /\ replaced # BadVer
+       IN IF v # BadVer
+          THEN /\ srv' = "up" /\ srvVer' = v /\ newest' = Max(newest, v)
+               /\ UNCHANGED deadEnd
+          ELSE IF back
+          THEN /\ srv' = "up" /\ srvVer' = replaced
+               /\ UNCHANGED <<newest, deadEnd>>
+          ELSE /\ deadEnd' = (deadEnd \/ replaced # 0)
+               /\ UNCHANGED <<srv, srvVer, newest>>
+    /\ UNCHANGED <<stopping, replaced, envVars, cliVars, cntVars, killedWork, killedShell, badToast>>
+
+Next ==
+    \/ StartWork \/ EndWork \/ StartShell \/ EndShell \/ ServerExits
+    \/ \E c \in Clients :
+        \/ Check(c) \/ Swap(c) \/ Confirmed(c) \/ Ended(c) \/ RetryElapses(c)
+        \/ Attach(c) \/ ReplaceTooOld(c) \/ Spawn(c)
+
+Spec == Init /\ [][Next]_vars
+
+(* Bounds the counters; every rule is a state invariant inside it. *)
+Bound == updates <= 2 /\ restarts <= 1 /\ stopping <= 2
+
+------------------------------------------------------------------------------
+TypeOK ==
+    /\ srv \in {"up", "down"} /\ srvVer \in Versions /\ newest \in Versions
+    /\ replaced \in Versions /\ stopping \in 0..3
+    /\ work \in BOOLEAN /\ shell \in BOOLEAN
+    /\ conn \in [Clients -> {"none", "attached", "closed"}]
+    /\ ver \in [Clients -> Versions]
+    /\ phase \in [Clients -> {"idle", "checked"}]
+    /\ held \in [Clients -> BOOLEAN] /\ announce \in [Clients -> BOOLEAN]
+
+(* A server is never stopped under an agent in progress unless the person confirmed. *)
+NoSwapUnderWork == ~killedWork
+
+(* The same, counting scripts and plain shells: everything in a PTY ends with the server. *)
+NoSwapUnderPtys == ~killedShell
+
+(* Each auto-update moves the host forward, so with two versions there is at most one. *)
+NoEvictLoop == updates <= 1
+
+(* The profile lock: never two servers for one profile, whatever crashed where. *)
+OneServer == (IF srv = "up" THEN 1 ELSE 0) + stopping <= 1
+
+(* A swap whose replacement cannot start leaves a server running, not none. *)
+NoDeadSwap == ~deadEnd
+
+(* A desktop that thinks it is attached is attached to the server that runs, at the *)
+(* version it reports; a stopped server's connections are at least hung up.          *)
+AttachedIsLive ==
+    \A c \in Clients : conn[c] = "attached" => srv = "up" /\ ver[c] = srvVer
+
+(* "Server updated" is said only over a server at least as new as this desktop's. *)
+HonestToast == ~badToast
+==============================================================================
