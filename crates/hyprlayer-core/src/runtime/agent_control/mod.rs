@@ -48,7 +48,8 @@ pub(crate) use wake::author as notice_author;
 /// How far a descendant check climbs; lineage is far shallower than this.
 const LINEAGE_WALK: usize = 64;
 
-/// Every var a spawn's identity sets; a server spawn scrubs them so it never re-exports an outer agent's.
+/// Every var a spawn's identity sets; the desktop's server spawn and every spawn of the server scrub them,
+/// so neither re-exports an outer agent's.
 pub const AGENT_ENV: [&str; 6] = [
     "HYPRLAYER_CTL",
     "HYPRLAYER_SOCKET",

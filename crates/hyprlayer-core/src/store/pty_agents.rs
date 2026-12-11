@@ -48,7 +48,10 @@ impl PtyAgentRow {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PtyAgentSync {
     pub provider_session_id: Option<String>,
+    /// `None` keeps the stored title, unless `untitled`.
     pub title: Option<String>,
+    /// A new conversation started: the stored title goes, for its own first prompt to replace.
+    pub untitled: bool,
     pub working: bool,
     pub turn_done: bool,
     pub last_reply: Option<String>,
@@ -172,7 +175,7 @@ impl Db {
             conn.execute(
                 "UPDATE pty_agents SET
                     provider_session_id = COALESCE(?2, provider_session_id),
-                    title = COALESCE(?3, title),
+                    title = CASE WHEN ?11 THEN NULL ELSE COALESCE(?3, title) END,
                     working = ?4,
                     resumes = CASE WHEN ?5 THEN 0 ELSE resumes END,
                     last_reply = ?6,
@@ -192,6 +195,7 @@ impl Db {
                     status,
                     pending_tasks,
                     tasks,
+                    sync.untitled,
                 ],
             )?;
             Ok(())

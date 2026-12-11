@@ -100,6 +100,8 @@ enum Act {
 #[derive(Clone, Debug)]
 enum Row {
     Heading(&'static str, Brand),
+    /// An empty group's note under its heading, by group key.
+    Empty(&'static str, &'static str),
     /// The line above the group it names.
     Separator(&'static str),
     Item {
@@ -186,6 +188,10 @@ fn rows(menu: Menu, c: &Controls, expanded: &HashSet<&'static str>) -> Vec<Row> 
                     .then_some(Row::Separator(g.key))
                     .into_iter()
                     .chain([Row::Heading(g.label, g.brand)])
+                    .chain(
+                        (g.items.is_empty() && g.more.is_empty())
+                            .then_some(Row::Empty(g.key, g.empty)),
+                    )
                     .chain(g.items.iter().map(&item))
                     .chain(more)
                     .chain(g.more.iter().filter(|_| open).map(&item))
@@ -428,6 +434,16 @@ fn row_element(
 ) -> AnyElement {
     match row {
         Row::Heading(label, brand) => heading(label, *brand, t).into_any_element(),
+        Row::Empty(key, note) => tracked_with(
+            || format!("status:model:empty:{key}"),
+            div()
+                .px(zpx(10.))
+                .py(zpx(6.))
+                .typed(Type::UiSm)
+                .text_color(t.ink_dim.opacity(0.7))
+                .child(*note),
+        )
+        .into_any_element(),
         Row::Separator(above) => {
             tracked_with(|| format!("status:model:separator:{above}"), separator(t))
                 .into_any_element()
@@ -756,11 +772,13 @@ impl SessionControls {
             stage,
         };
         let settings = self.services.app_settings(cx);
+        let bootstrap = self.services.settings.read(cx).bootstrap.read(cx).last();
         let sources = Sources {
             settings: settings.as_ref(),
             claude: &claude,
             codex,
             opencode,
+            binaries: bootstrap.map_or(&[][..], |b| b.binaries.as_slice()),
         };
         f(t.picks(), facts, sources)
     }
@@ -1525,5 +1543,53 @@ impl Navigation {
 
     pub fn controls_dump(&self, cx: &App) -> Value {
         self.session_controls.read(cx).dump(self, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::status_controls::{Group, NOT_INSTALLED, NO_MODELS};
+
+    fn group(key: &'static str, items: Vec<Item>, empty: &'static str) -> Group {
+        Group {
+            key,
+            label: key,
+            brand: Brand::Claude,
+            items,
+            more: Vec::new(),
+            empty,
+        }
+    }
+
+    /// A harness with nothing to list says why under its heading rather than showing a bare one.
+    #[test]
+    fn an_empty_group_says_why_under_its_heading() {
+        let controls = Controls {
+            harness: None,
+            interactive: true,
+            context: None,
+            permission: None,
+            choices: None,
+            model: None,
+            groups: vec![
+                group("claude", vec![Item::new("claude:opus", "Opus")], NO_MODELS),
+                group("codex", Vec::new(), NOT_INSTALLED),
+                group("opencode", Vec::new(), NO_MODELS),
+            ],
+            effort: None,
+            restart: false,
+        };
+        let notes: Vec<(&str, &str)> = rows(Menu::Model, &controls, &HashSet::new())
+            .iter()
+            .filter_map(|r| match r {
+                Row::Empty(key, note) => Some((*key, *note)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            [("codex", "Not installed"), ("opencode", "No models")]
+        );
     }
 }

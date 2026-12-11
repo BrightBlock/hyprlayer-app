@@ -230,9 +230,10 @@ impl TerminalService<'_> {
             .hold_unarchived(&req.workstream_id)
             .await?;
         let env = self.runtime.child_env().await;
+        let shell = default_shell();
         let session = PtySession::spawn(SpawnTerminal {
-            shell: default_shell(),
-            args: vec!["-l".to_string()],
+            args: interactive_shell_args(&shell),
+            shell,
             cwd: PathBuf::from(&ws.worktree_path),
             cols: req.cols,
             rows: req.rows,
@@ -1517,8 +1518,67 @@ pub fn default_shell() -> PathBuf {
     which::which("pwsh")
         .or_else(|_| which::which("powershell"))
         .ok()
+        .or_else(system_powershell)
         .or_else(|| std::env::var_os("ComSpec").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("powershell.exe"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellFamily {
+    Posix,
+    Pwsh,
+    WindowsPowerShell,
+    Cmd,
+}
+
+impl ShellFamily {
+    /// Split on both separators: a Windows path must classify the same when the tests run on unix.
+    fn of(shell: &Path) -> Self {
+        let raw = shell.to_string_lossy();
+        let name = raw.rsplit(['/', '\\']).next().unwrap_or_default();
+        let stem = name
+            .rsplit_once('.')
+            .map_or(name, |(stem, _)| stem)
+            .to_ascii_lowercase();
+        match stem.as_str() {
+            "pwsh" => Self::Pwsh,
+            "powershell" => Self::WindowsPowerShell,
+            "cmd" => Self::Cmd,
+            _ => Self::Posix,
+        }
+    }
+}
+
+/// `-l` is a POSIX-shell flag: powershell.exe 5.1 runs it as a command and exits, and pwsh takes
+/// `-Login` only first and only off Windows.
+fn interactive_args_for(shell: &Path, windows: bool) -> Vec<String> {
+    let args: &[&str] = match ShellFamily::of(shell) {
+        ShellFamily::Posix => &["-l"],
+        ShellFamily::Pwsh if !windows => &["-Login", "-NoLogo"],
+        ShellFamily::Pwsh | ShellFamily::WindowsPowerShell => &["-NoLogo"],
+        ShellFamily::Cmd => &[],
+    };
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+/// The arguments that start `shell` as the user's interactive shell in a terminal tab.
+pub fn interactive_shell_args(shell: &Path) -> Vec<String> {
+    interactive_args_for(shell, cfg!(windows))
+}
+
+/// Every stock Windows ships Windows PowerShell here, even with a PATH that misses it; the command
+/// lines this module builds on Windows are PowerShell, so it beats cmd.exe.
+#[cfg(windows)]
+fn system_powershell() -> Option<PathBuf> {
+    std::env::var_os("SystemRoot")
+        .map(|root| {
+            PathBuf::from(root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+        })
+        .filter(|path| path.is_file())
 }
 
 pub fn login_shell_args(command: &str) -> Vec<String> {
@@ -1539,6 +1599,34 @@ pub fn login_shell_args(command: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_args_give_a_login_flag_only_to_shells_that_take_one() {
+        let args = |shell: &str, windows: bool| interactive_args_for(Path::new(shell), windows);
+        assert_eq!(args("/bin/zsh", false), vec!["-l"]);
+        assert_eq!(args("/usr/bin/fish", false), vec!["-l"]);
+        assert_eq!(args(r"C:\Program Files\Git\bin\bash.exe", true), vec!["-l"]);
+        assert_eq!(
+            args(
+                r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe",
+                true
+            ),
+            vec!["-NoLogo"]
+        );
+        assert_eq!(
+            args(r"C:\Program Files\PowerShell\7\pwsh.exe", true),
+            vec!["-NoLogo"]
+        );
+        assert_eq!(
+            args("/usr/local/bin/pwsh", false),
+            vec!["-Login", "-NoLogo"]
+        );
+        assert_eq!(
+            args(r"C:\WINDOWS\system32\cmd.exe", true),
+            Vec::<String>::new()
+        );
+        assert_eq!(args("CMD.EXE", true), Vec::<String>::new());
+    }
 
     #[cfg(not(windows))]
     #[test]

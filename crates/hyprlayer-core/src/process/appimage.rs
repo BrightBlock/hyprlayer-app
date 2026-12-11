@@ -1,6 +1,8 @@
 use std::env;
 use std::path::Path;
 
+use crate::runtime::agent_control::AGENT_ENV;
+
 const PATH_LIST_VARS: &[&str] = &[
     "PATH",
     "LD_LIBRARY_PATH",
@@ -52,7 +54,8 @@ pub const CLAUDE_SESSION_ENV: &[&str] = &[
     "CLAUDE_EFFORT",
 ];
 
-/// Env edits every spawned child gets: AppImage leaks undone and an outer claude session's markers removed.
+/// Env edits every spawned child gets: AppImage leaks undone, and an outer claude session's markers
+/// and an outer hyprlayer agent's identity removed. A spawn that is an agent sets its own after.
 pub fn child_env_overrides() -> Vec<(String, Option<String>)> {
     let mut out = match env::var_os("APPDIR") {
         Some(appdir) if !appdir.is_empty() => {
@@ -69,6 +72,7 @@ fn session_markers(
 ) -> impl Iterator<Item = (String, Option<String>)> {
     CLAUDE_SESSION_ENV
         .iter()
+        .chain(&AGENT_ENV)
         .filter(move |key| present(key))
         .map(|key| ((*key).to_string(), None))
 }
@@ -241,6 +245,36 @@ mod tests {
                 "CLAUDECODE",
                 "CLAUDE_CODE_CHILD_SESSION",
                 "CLAUDE_CODE_SESSION_ID"
+            ]
+        );
+    }
+
+    /// A server started from inside an agent's shell inherits that agent's identity.
+    #[test]
+    fn removes_an_outer_agents_hyprlayer_identity_but_keeps_the_profile() {
+        let env: HashMap<&str, &str> = [
+            ("HYPRLAYER_SESSION_ID", "outer"),
+            ("HYPRLAYER_TERMINAL_ID", "outer-pty"),
+            ("HYPRLAYER_AGENT_TOKEN", "t"),
+            ("HYPRLAYER_WORKSTREAM_ID", "ws"),
+            ("HYPRLAYER_SOCKET", "/run/hl.sock"),
+            ("HYPRLAYER_CTL", "/bin/hyprlayer-server"),
+            ("HYPRLAYER_APP_DATA_DIR", "/data"),
+        ]
+        .into();
+        let mut removed: Vec<String> = session_markers(|key| env.contains_key(key))
+            .map(|(key, _)| key)
+            .collect();
+        removed.sort();
+        assert_eq!(
+            removed,
+            [
+                "HYPRLAYER_AGENT_TOKEN",
+                "HYPRLAYER_CTL",
+                "HYPRLAYER_SESSION_ID",
+                "HYPRLAYER_SOCKET",
+                "HYPRLAYER_TERMINAL_ID",
+                "HYPRLAYER_WORKSTREAM_ID",
             ]
         );
     }

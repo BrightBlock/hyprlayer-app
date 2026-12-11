@@ -52,7 +52,7 @@ pub struct TabSpec {
     /// `ptyAgent.action`: the app action an agent tab runs, which keeps one run of it at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<Stage>,
-    /// `titleLocked`: a PTY agent's title no longer replaces this one.
+    /// `titleLocked`: the tab holds its PTY agent's title, or an action's own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub title_locked: bool,
     /// A session tab opened before the server titled its session, which takes that title.
