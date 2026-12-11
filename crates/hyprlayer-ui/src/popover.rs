@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, Bounds, BoxShadow,
-    Deferred, Div, Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, AvailableSpace, Bounds,
+    BoxShadow, Deferred, Div, Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Window,
 };
@@ -50,24 +50,38 @@ pub enum Place {
     Before,
 }
 
-/// A floating panel as a child of its trigger's `.relative()` wrapper: hung from `place`'s corner
-/// `gap` away, on `FLOAT_LAYER`, and snapped inside the window with `MARGIN` to spare.
-pub fn float(place: Place, gap: Rems, panel: impl IntoElement) -> Div {
-    let corner = div().absolute().size_0();
-    // `anchored` measures its child without margins, so the gap is padding.
-    let (corner, anchor, spaced) = match place {
-        Place::BelowStart => (corner.top_full().left_0(), Anchor::TopLeft, div().pt(gap)),
-        Place::BelowEnd => (corner.top_full().right_0(), Anchor::TopRight, div().pt(gap)),
-        Place::AboveStart => (corner.top_0().left_0(), Anchor::BottomLeft, div().pb(gap)),
-        Place::AboveEnd => (corner.top_0().right_0(), Anchor::BottomRight, div().pb(gap)),
-        Place::Before => (corner.top_0().left_0(), Anchor::TopRight, div().pr(gap)),
-    };
-    corner.child(layer(
-        anchored()
-            .anchor(anchor)
-            .snap_to_window_with_margin(px(MARGIN))
-            .child(spaced.child(panel)),
-    ))
+/// A floating panel as a child of its trigger's `.relative()` wrapper, on `FLOAT_LAYER`: hung from
+/// `place`'s side `gap` away, flipped to the other side of the trigger when that side has more
+/// room, then snapped inside the window with `MARGIN` to spare.
+pub fn float(place: Place, gap: Rems, panel: impl IntoElement) -> impl IntoElement {
+    let mut panel = Some(panel.into_any_element());
+    // The trigger's bounds exist only from prepaint, so the panel is laid out there.
+    canvas(
+        move |trigger, window, cx| {
+            let gap = gap.to_pixels(window.rem_size());
+            let (corner, anchor, offset) = match place {
+                Place::BelowStart => (Anchor::BottomLeft, Anchor::TopLeft, point(px(0.), gap)),
+                Place::BelowEnd => (Anchor::BottomRight, Anchor::TopRight, point(px(0.), gap)),
+                Place::AboveStart => (Anchor::TopLeft, Anchor::BottomLeft, point(px(0.), -gap)),
+                Place::AboveEnd => (Anchor::TopRight, Anchor::BottomRight, point(px(0.), -gap)),
+                Place::Before => (Anchor::TopLeft, Anchor::TopRight, point(-gap, px(0.))),
+            };
+            let mut placed = layer(
+                anchored()
+                    .attach(trigger, corner)
+                    .anchor(anchor)
+                    .offset(offset)
+                    .snap_to_window_with_margin(px(MARGIN))
+                    .children(panel.take()),
+            )
+            .into_any_element();
+            placed.prepaint_as_root(trigger.origin, AvailableSpace::min_size(), window, cx);
+            placed
+        },
+        |_, mut placed, window, cx| placed.paint(window, cx),
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// The window-sized catcher under a click-opened panel: a press outside it calls `dismiss`
@@ -456,9 +470,18 @@ mod tests {
 
     /// A card that clips, holding a trigger whose panel hangs below it, then a later sibling
     /// under the panel: the case where a plain absolute child painted behind the next card.
+    /// Where the probe's trigger sits in the window.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Spot {
+        TopLeft,
+        TopRight,
+        /// In the window's last 40px, its card the page's last row.
+        Bottom,
+    }
+
     struct FloatProbe {
         place: Place,
-        trigger_right: bool,
+        spot: Spot,
         panel_bounds: Rc<Cell<Bounds<Pixels>>>,
         panel_pressed: Rc<Cell<bool>>,
         sibling_pressed: Rc<Cell<bool>>,
@@ -483,19 +506,18 @@ mod tests {
             let trigger = div()
                 .relative()
                 .size(px(20.))
-                .when(self.trigger_right, |el| el.ml_auto())
+                .when(self.spot == Spot::TopRight, |el| el.ml_auto())
                 .child(float(self.place, Rems(0.25), panel));
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(div().flex().h(px(40.)).overflow_hidden().child(trigger))
-                .child(
-                    div()
-                        .id("sibling")
-                        .h(px(400.))
-                        .on_mouse_down(MouseButton::Left, move |_, _, _| sibling_pressed.set(true)),
-                )
+            let card = div().flex().h(px(40.)).overflow_hidden().child(trigger);
+            let sibling = div()
+                .id("sibling")
+                .flex_1()
+                .on_mouse_down(MouseButton::Left, move |_, _, _| sibling_pressed.set(true));
+            let page = div().size_full().flex().flex_col();
+            match self.spot {
+                Spot::Bottom => page.child(sibling).child(card),
+                _ => page.child(card).child(sibling),
+            }
         }
     }
 
@@ -507,7 +529,7 @@ mod tests {
 
     fn float_probe(
         place: Place,
-        trigger_right: bool,
+        spot: Spot,
         cx: &mut TestAppContext,
     ) -> (Seen, &mut gpui::VisualTestContext) {
         let seen = Seen {
@@ -517,7 +539,7 @@ mod tests {
         };
         let probe = FloatProbe {
             place,
-            trigger_right,
+            spot,
             panel_bounds: seen.panel_bounds.clone(),
             panel_pressed: seen.panel_pressed.clone(),
             sibling_pressed: seen.sibling_pressed.clone(),
@@ -529,7 +551,7 @@ mod tests {
 
     #[gpui::test]
     fn a_floating_panel_escapes_its_cards_clip_and_covers_later_siblings(cx: &mut TestAppContext) {
-        let (seen, cx) = float_probe(Place::BelowStart, false, cx);
+        let (seen, cx) = float_probe(Place::BelowStart, Spot::TopLeft, cx);
         let b = seen.panel_bounds.get();
         assert_eq!(
             b.size,
@@ -550,7 +572,7 @@ mod tests {
 
     #[gpui::test]
     fn a_floating_panel_at_the_windows_edge_snaps_inside_it(cx: &mut TestAppContext) {
-        let (seen, cx) = float_probe(Place::BelowStart, true, cx);
+        let (seen, cx) = float_probe(Place::BelowStart, Spot::TopRight, cx);
         let viewport = cx.update(|window, _| window.viewport_size());
         let b = seen.panel_bounds.get();
         assert!(b.size.width > px(0.));
@@ -562,10 +584,24 @@ mod tests {
 
     #[gpui::test]
     fn a_floating_panel_before_its_trigger_hangs_left_of_it(cx: &mut TestAppContext) {
-        let (seen, cx) = float_probe(Place::Before, true, cx);
+        let (seen, cx) = float_probe(Place::Before, Spot::TopRight, cx);
         let viewport = cx.update(|window, _| window.viewport_size());
         let b = seen.panel_bounds.get();
         assert_eq!(b.right(), viewport.width - px(20.) - px(4.));
         assert_eq!(b.origin.y, px(0.));
+    }
+
+    #[gpui::test]
+    fn a_floating_panel_with_no_room_below_flips_above_its_trigger(cx: &mut TestAppContext) {
+        let (seen, cx) = float_probe(Place::BelowStart, Spot::Bottom, cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let trigger_top = viewport.height - px(40.);
+        let b = seen.panel_bounds.get();
+        assert_eq!(b.size.height, px(120.));
+        assert_eq!(
+            b.bottom(),
+            trigger_top - px(4.),
+            "4px over the trigger, not on it"
+        );
     }
 }
