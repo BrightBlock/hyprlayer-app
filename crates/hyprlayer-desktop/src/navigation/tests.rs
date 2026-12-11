@@ -1828,3 +1828,22 @@ fn archive_panel_is_header_capped_list_and_footer(cx: &mut gpui::TestAppContext)
         "the footer stays above the status bar: {panel:?}"
     );
 }
+
+#[gpui::test]
+fn search_palette_hugs_its_results(cx: &mut gpui::TestAppContext) {
+    use gpui::px;
+    let (h, vcx) = setup_shell(vec![], vec![], vec![], vec![], cx);
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.on_search(&crate::keymap::SearchOpen, window, cx)
+        })
+    });
+    draw(vcx);
+    let panel = vcx
+        .update(|_, cx| Tracker::find(cx, "search"))
+        .expect("search is painted");
+    assert!(
+        panel.size.height < px(200.),
+        "one hint line, not the 420px cap: {panel:?}"
+    );
+}

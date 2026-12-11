@@ -517,6 +517,7 @@ impl Render for SearchPalette {
         div()
             .size_full()
             .flex()
+            .items_start()
             .justify_center()
             .pt(zpx(80.0))
             .bg(gpui::black().opacity(0.25))
