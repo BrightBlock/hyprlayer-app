@@ -717,9 +717,9 @@ mod tests {
             var("HYPRLAYER_AUTOSTART_LIVE_SERVER").expect("HYPRLAYER_AUTOSTART_LIVE_SERVER");
         let phase = std::env::var("HYPRLAYER_AUTOSTART_LIVE_PHASE").unwrap_or_default();
         let paths = AppPaths {
-            config: root.join("config/hyprlayer-autostart-live"),
-            data: root.join("data/hyprlayer-autostart-live"),
-            log: root.join("logs/hyprlayer-autostart-live"),
+            config: root.join("config").join("hyprlayer-autostart-live"),
+            data: root.join("data").join("hyprlayer-autostart-live"),
+            log: root.join("logs").join("hyprlayer-autostart-live"),
         };
         let autostart = Autostart::for_windows();
         let name = service_name(&paths.data).unwrap();
@@ -753,20 +753,26 @@ mod tests {
             assert!(listed.contains("REG_SZ"), "{listed}");
             assert!(listed.contains(&value), "{listed}");
 
-            // What a login runs: the value as a whole command line.
-            let (exe, args) = value[1..].split_once('"').unwrap();
-            let mut login = std::process::Command::new(exe)
-                .raw_arg(args.trim_start())
-                .spawn()
+            // What a login runs, as Explorer runs it: `start` launches the GUI-subsystem conhost
+            // with no std handles. Handles of ours, even NUL, would be the headless console's
+            // terminal, and it closes with them.
+            let started = std::process::Command::new("cmd")
+                .raw_arg(format!("/d /c start \"\" {value}"))
+                .status()
                 .unwrap();
-            let up = (0..120).any(|_| {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                server_says("status")
-            });
-            assert!(up, "the server the Run value starts never answered");
+            assert!(started.success());
+            let answers = |want: bool| {
+                (0..120).any(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    server_says("status") == want
+                })
+            };
+            assert!(
+                answers(true),
+                "the server the Run value starts never answered"
+            );
             assert!(server_says("stop"));
-            let exited = login.wait().unwrap();
-            println!("the login command exited {exited} once the server stopped");
+            assert!(answers(false), "the server outlived its stop");
         }
         if phase != "install" {
             assert_eq!(autostart.apply(&paths, false, |_| {}), Status::Off);
