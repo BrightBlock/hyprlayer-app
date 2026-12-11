@@ -83,23 +83,25 @@ it *is* the update signal (see "How Linux updates work").
 The script first runs the verification gate, which `RELEASE_SKIP_CHECKS=1` skips.
 It needs Docker running, cargo-nextest 0.9.145+ (`brew install cargo-nextest`), and
 `git` and the hyprlayer CLI installed, and it stops at once if Docker or nextest is
-missing or a `tauri dev` from this checkout is running (the test build rewrites
-`target/debug/Hyprlayer` with the production identifier). It builds the server
-sidecar, points the E2E scenarios at it through `HYPRLAYER_E2E_SERVER_BIN`, and
+missing, or another gate already runs on the host (`scripts/gate-lock.pl`). It builds
+`hyprlayer-server` into `target/gate/`, points the E2E scenarios at it through `HYPRLAYER_E2E_SERVER_BIN`, and
 checks that its nextest filter admits exactly the five expected ignored tests (the
 container tier, the desktop's ssh sign-in and the opt-in `pr_lifecycle`). One
-`cargo nextest run --workspace --profile gate --run-ignored all` then runs every Rust
-test in its own process: the local E2E scenarios in `crates/hyprlayer-e2e`, that
+`cargo nextest run --workspace --profile gate --run-ignored all`, without Tauri
+(`hyprlayer-app`) and the GPUI crates, then runs every Rust test in its own process: the local E2E scenarios in `crates/hyprlayer-e2e`, that
 crate's container tier (a Linux host in Docker reached over real SSH, capped by the
 `docker` test group in `.config/nextest.toml`) and the desktop's ssh sign-in
 scenario. A standalone `cargo check` of the two library crates (see "Library target
-checks"), `pnpm typecheck`, `pnpm lint` and `pnpm test` follow, and each step prints
+checks") follows. `scripts/gate-tests-tauri.sh` then stages the sidecar and runs only the
+Tauri crate's `typescript_bindings_export`, whose `src/lib/bindings.ts` comes back from the
+test host. `pnpm typecheck`, `pnpm lint` and `pnpm test` follow, the release stops if
+`bindings.ts` drifted, and each step prints
 its duration. A failing E2E scenario leaves its artifact in `target/e2e/<scenario>/`,
 and the run's JUnit report is `target/nextest/gate/junit.xml`. A test killed by the
 hang guard skips its cleanup: remove its containers with
 `docker rm -f $(docker ps -aq --filter label=hyprlayer-e2e=1)` and any stray server
-with `pkill -f "$(pwd -P)/src-tauri/binaries/hyprlayer-server-"` (the gate runs the
-staged sidecar copy, which neither the release app nor `tauri dev` starts). It then gates
+with `pkill -f "$(pwd -P)/target/gate/hyprlayer-server"` (the gate's own copy, which
+neither the release app nor `tauri dev` starts). It then gates
 on `changelog.json`. When the new version has no complete entry, `scripts/changelog-entry.mjs` has `claude -p`
 draft a `summary` (≤15 words) and `notes` from the commits since the current version's tag. In a terminal
 it writes the draft and stops for you to review it. With `--yes` (`./scripts/release.sh --yes patch`), or
