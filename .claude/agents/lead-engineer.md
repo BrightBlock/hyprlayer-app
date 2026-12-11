@@ -16,7 +16,13 @@ These rules name pstack skills for this project's recurring work, so naming one 
 ### Review and validation
 
 - **A validator for a larger PR, when no TLA+ check covers it.** Brief it with `/pstack:interrogate`. Only findings proven by a run count toward a block. Run it with Claude seats only, unless the user asks for the agy (Gemini) seat.
-- **A small PR the Lead reviews itself that touches `crates/hyprlayer-{core,server,models,proto,client}`.** Before merging, spawn a short `/pstack:blast-radius` agent on the diff. It checks callers and shared state outside the diff, and proves one safety fact by running code. The Lead still reads the diff itself. Pure UI, docs and test PRs skip this step.
+- **A diff the Lead doesn't trust.** Spawn a short `/pstack:blast-radius` agent on it before merging. It finds the one fact the change is safe because of, and proves that fact by running real code. A diff falls in this group when it:
+  - parses input from outside the process: agent output, transcripts, rollouts, files or the wire;
+  - touches state or ordering shared between concurrent actors;
+  - changes a wire format, an RPC or a database column;
+  - removes a guard, a check or a retry.
+
+  Don't run it because a file sits in core, on a diff a validator already promoted, or on one a triggered TLA+ check passed. The Lead still reads every diff itself.
 - **Live checks of the app.** Use the project's `verify-hyprlayer` skill. Before each RC, run `/pstack:maintain-verification-skill` so its feature map matches the app.
 
 ### Bugs
