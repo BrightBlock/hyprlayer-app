@@ -16,6 +16,7 @@ VARIABLES
   procs,          \* live processes on the conversation
   row,            \* "stored" or "none": the pty_agents row
   working,        \* row.working
+  tasks,          \* row.pending_tasks is not empty: background work the agent waits on
   resumes,        \* row.resumes
   nudgeOwed,      \* a resumed process whose nudge or message hasn't started a turn
   archived,
@@ -30,32 +31,55 @@ VARIABLES
   resumedIdle,    \* a restart resume launched an agent that was not mid-turn
   resumedArchived \* a resume launched in an archived workstream
 
-vars == <<restarts, procs, row, working, resumes, nudgeOwed, archived, pass, msg,
+vars == <<restarts, procs, row, working, tasks, resumes, nudgeOwed, archived, pass, msg,
           desk, deskTakes, user, lock, acts, received, resumedIdle, resumedArchived>>
 
 Init ==
-  /\ restarts = 0 /\ procs = 1 /\ row = "stored" /\ working = FALSE /\ resumes = 0
+  /\ restarts = 0 /\ procs = 1 /\ row = "stored" /\ working = FALSE /\ tasks = FALSE /\ resumes = 0
   /\ nudgeOwed = FALSE /\ archived = FALSE /\ pass = "idle" /\ msg = "idle"
-  /\ desk = "idle" /\ deskTakes = FALSE /\ user = "idle" /\ lock = "none" /\ acts = 0
+  /\ desk = "idle" /\ deskTakes = "none" /\ user = "idle" /\ lock = "none" /\ acts = 0
   /\ received = 0 /\ resumedIdle = FALSE /\ resumedArchived = FALSE
 
-Agent == <<working, resumes, nudgeOwed>>
+Agent == <<working, tasks, resumes, nudgeOwed>>
 Actors == <<pass, msg, desk, deskTakes, user, lock>>
 Flags == <<received, resumedIdle, resumedArchived>>
 
-\* PtyAgents::apply/save: a prompt (or the owed nudge landing) starts a turn.
+\* PtyAgents::apply/save: a prompt (or the owed nudge landing) starts a turn. next_saved writes
+\* the live entry's pending tasks: while the nudge was owed the row kept the cut-off ones, and
+\* the relaunched process holds none (their ids are dead).
 StartTurn ==
   /\ procs = 1 /\ (~working \/ nudgeOwed)
   /\ working' = TRUE /\ nudgeOwed' = FALSE
+  /\ tasks' = (tasks /\ ~nudgeOwed)
   /\ UNCHANGED <<restarts, procs, row, resumes, archived, acts>> /\ UNCHANGED Actors
   /\ UNCHANGED Flags
 
-\* A Stop: next_saved writes working = false with turn_done, which zeroes resumes.
+\* A Stop: next_saved writes working = false, and turn_done (zeroing resumes) only once no
+\* background task is pending either.
 FinishTurn ==
   /\ procs = 1 /\ working /\ ~nudgeOwed
-  /\ working' = FALSE /\ resumes' = 0 /\ received' = 0
-  /\ UNCHANGED <<restarts, procs, row, nudgeOwed, archived, acts>> /\ UNCHANGED Actors
+  /\ working' = FALSE
+  /\ resumes' = (IF tasks THEN resumes ELSE 0) /\ received' = (IF tasks THEN received ELSE 0)
+  /\ UNCHANGED <<restarts, procs, row, tasks, nudgeOwed, archived, acts>> /\ UNCHANGED Actors
   /\ UNCHANGED <<resumedIdle, resumedArchived>>
+
+\* A background task the turn starts (task_started, fold): pending until it stops.
+TaskStart ==
+  /\ procs = 1 /\ working /\ ~nudgeOwed /\ ~tasks
+  /\ tasks' = TRUE
+  /\ UNCHANGED <<restarts, procs, row, working, resumes, nudgeOwed, archived, acts>>
+  /\ UNCHANGED Actors /\ UNCHANGED Flags
+
+\* It stops (task_stopped): on an idle agent that is the end of what it was doing, turn_done.
+TaskDone ==
+  /\ procs = 1 /\ tasks /\ ~nudgeOwed
+  /\ tasks' = FALSE
+  /\ resumes' = (IF working THEN resumes ELSE 0) /\ received' = (IF working THEN received ELSE 0)
+  /\ UNCHANGED <<restarts, procs, row, working, nudgeOwed, archived, acts>> /\ UNCHANGED Actors
+  /\ UNCHANGED <<resumedIdle, resumedArchived>>
+
+\* PtyAgentRow::needs_restart_resume
+Owed == working \/ tasks
 
 \* It exits while the server runs (SessionEnd, a crash, a --resume claude can't load):
 \* release deletes the row.
@@ -74,14 +98,15 @@ Restart ==
   /\ UNCHANGED <<row, archived, acts, deskTakes>> /\ UNCHANGED Agent /\ UNCHANGED Flags
 
 \* resume_after_restart's restart_skip, before the lock. An archived row is forgotten;
-\* an exhausted one is reported and settled (not_resumed).
+\* an exhausted one is reported and settled (not_resumed: working and its tasks cleared).
 PassCheck ==
   /\ pass = "start"
-  /\ IF row = "stored" /\ ~archived /\ working /\ resumes < MaxResumes
-       THEN pass' = "due" /\ UNCHANGED <<row, working>>
+  /\ IF row = "stored" /\ ~archived /\ Owed /\ resumes < MaxResumes
+       THEN pass' = "due" /\ UNCHANGED <<row, working, tasks>>
        ELSE /\ pass' = "done"
             /\ row' = IF row = "stored" /\ archived THEN "none" ELSE row
             /\ working' = IF resumes >= MaxResumes THEN FALSE ELSE working
+            /\ tasks' = IF resumes >= MaxResumes THEN FALSE ELSE tasks
   /\ UNCHANGED <<user, restarts, procs, resumes, nudgeOwed, archived, msg, desk, deskTakes,
                  lock, acts>> /\ UNCHANGED Flags
 
@@ -94,7 +119,7 @@ PassLock ==
 \* resume_pty under the lock: live, or a closed tab's row gone, or restart_skip again.
 PassRecheck ==
   /\ pass = "locked"
-  /\ IF procs = 0 /\ row = "stored" /\ ~archived /\ working /\ resumes < MaxResumes
+  /\ IF procs = 0 /\ row = "stored" /\ ~archived /\ Owed /\ resumes < MaxResumes
        THEN pass' = "go" /\ UNCHANGED lock
        ELSE pass' = "done" /\ lock' = "none"
   /\ UNCHANGED <<user, restarts, procs, row, archived, msg, desk, deskTakes, acts>>
@@ -108,10 +133,10 @@ PassLaunch ==
   /\ IF ~archived
        THEN /\ procs' = procs + 1 /\ resumes' = resumes + 1 /\ nudgeOwed' = TRUE
             /\ received' = received + 1
-            /\ resumedIdle' = (resumedIdle \/ ~working)
+            /\ resumedIdle' = (resumedIdle \/ ~Owed)
             /\ resumedArchived' = (resumedArchived \/ archived)
        ELSE UNCHANGED <<procs, resumes, nudgeOwed, received, resumedIdle, resumedArchived>>
-  /\ UNCHANGED <<user, restarts, row, working, archived, msg, desk, deskTakes, acts>>
+  /\ UNCHANGED <<user, restarts, row, working, tasks, archived, msg, desk, deskTakes, acts>>
 
 \* send_pty_message to an exited agent it spawned: stored() finds the row.
 MsgWant ==
@@ -142,7 +167,7 @@ MsgLaunch ==
        THEN /\ procs' = procs + 1 /\ resumes' = resumes + 1 /\ nudgeOwed' = TRUE
             /\ resumedArchived' = (resumedArchived \/ archived)
        ELSE UNCHANGED <<procs, resumes, nudgeOwed, resumedArchived>>
-  /\ UNCHANGED <<user, restarts, row, working, archived, pass, desk, deskTakes, acts,
+  /\ UNCHANGED <<user, restarts, row, working, tasks, archived, pass, desk, deskTakes, acts,
                  received, resumedIdle>>
 
 \* A desktop's launch with resume and this conversation's id (a reload whose attach failed).
@@ -158,10 +183,13 @@ DeskLock ==
   /\ UNCHANGED <<user, restarts, procs, row, archived, pass, msg, deskTakes, acts>>
   /\ UNCHANGED Agent /\ UNCHANGED Flags
 
-\* supersede: under the lock, end the holder and delete its row; a nudge it still owed moves on.
+\* supersede: under the lock, end the holder and delete its row; a nudge it still owed moves on,
+\* mid-turn or for its background tasks (SupersededNudge).
 DeskEnd ==
   /\ desk = "locked"
-  /\ deskTakes' = (row = "stored" /\ working /\ (procs = 0 \/ resumes > 0))
+  /\ deskTakes' = IF row = "stored" /\ Owed /\ (procs = 0 \/ resumes > 0)
+                     THEN IF working THEN "mid" ELSE "bg"
+                     ELSE "none"
   /\ procs' = 0 /\ row' = "none" /\ lock' = "none" /\ desk' = "launch"
   /\ UNCHANGED <<user, restarts, archived, pass, msg, acts>> /\ UNCHANGED Agent
   /\ UNCHANGED Flags
@@ -171,9 +199,10 @@ DeskLaunch ==
   /\ desk = "launch"
   /\ desk' = "idle"
   /\ IF ~archived
-       THEN /\ procs' = procs + 1 /\ row' = "stored" /\ working' = deskTakes
-            /\ resumes' = 0 /\ nudgeOwed' = deskTakes /\ received' = 0
-       ELSE UNCHANGED <<procs, row, working, resumes, nudgeOwed, received>>
+       THEN /\ procs' = procs + 1 /\ row' = "stored" /\ working' = (deskTakes = "mid")
+            /\ tasks' = (deskTakes = "bg")
+            /\ resumes' = 0 /\ nudgeOwed' = (deskTakes /= "none") /\ received' = 0
+       ELSE UNCHANGED <<procs, row, working, tasks, resumes, nudgeOwed, received>>
   /\ UNCHANGED <<user, restarts, archived, pass, msg, deskTakes, lock, acts>>
   /\ UNCHANGED <<resumedIdle, resumedArchived>>
 
@@ -213,14 +242,15 @@ UserEnd ==
   /\ UNCHANGED <<restarts, archived, pass, msg, desk, deskTakes, lock, acts>>
   /\ UNCHANGED Agent /\ UNCHANGED Flags
 
-\* relaunch with the row read before the kill: same id, stored again, the count starting over.
+\* relaunch with the row read before the kill: same id, stored again, the count starting over,
+\* neither working nor waiting on tasks.
 UserLaunch ==
   /\ user = "launch"
   /\ user' = "idle" /\ lock' = "none"
   /\ IF ~archived
-       THEN /\ procs' = procs + 1 /\ row' = "stored" /\ working' = FALSE /\ resumes' = 0
-            /\ nudgeOwed' = FALSE /\ received' = 0
-       ELSE UNCHANGED <<procs, row, working, resumes, nudgeOwed, received>>
+       THEN /\ procs' = procs + 1 /\ row' = "stored" /\ working' = FALSE /\ tasks' = FALSE
+            /\ resumes' = 0 /\ nudgeOwed' = FALSE /\ received' = 0
+       ELSE UNCHANGED <<procs, row, working, tasks, resumes, nudgeOwed, received>>
   /\ UNCHANGED <<restarts, archived, pass, msg, desk, deskTakes, acts>>
   /\ UNCHANGED <<resumedIdle, resumedArchived>>
 
@@ -235,7 +265,7 @@ Done ==
   /\ UNCHANGED vars
 
 Next ==
-  \/ StartTurn \/ FinishTurn \/ ExitsOnItsOwn \/ Restart
+  \/ StartTurn \/ FinishTurn \/ TaskStart \/ TaskDone \/ ExitsOnItsOwn \/ Restart
   \/ PassCheck \/ PassLock \/ PassRecheck \/ PassLaunch
   \/ MsgWant \/ MsgLock \/ MsgRecheck \/ MsgLaunch
   \/ DeskWant \/ DeskLock \/ DeskEnd \/ DeskLaunch
@@ -254,16 +284,18 @@ ResumeBounded == received <= MaxResumes
 \* No resume starts an agent in an archived workstream.
 NoResumeWhenArchived == ~resumedArchived
 
-\* A restart resumes only an agent that was mid-turn (or still owed its nudge).
+\* A restart resumes only an agent that was mid-turn or waiting on background work (or still
+\* owed its nudge).
 NoResumeOfIdle == ~resumedIdle
 
 TypeOK ==
   /\ procs \in 0..2 /\ row \in {"stored", "none"}
-  /\ working \in BOOLEAN /\ nudgeOwed \in BOOLEAN /\ archived \in BOOLEAN
+  /\ working \in BOOLEAN /\ tasks \in BOOLEAN /\ nudgeOwed \in BOOLEAN /\ archived \in BOOLEAN
   /\ resumes \in Nat /\ received \in Nat
   /\ pass \in {"idle", "start", "due", "locked", "go", "done"}
   /\ msg \in {"idle", "want", "locked", "go"}
   /\ desk \in {"idle", "want", "locked", "launch"}
+  /\ deskTakes \in {"none", "mid", "bg"}
   /\ user \in {"idle", "want", "locked", "end", "launch"}
   /\ lock \in {"none", "pass", "msg", "desk", "user"}
 =============================================================================

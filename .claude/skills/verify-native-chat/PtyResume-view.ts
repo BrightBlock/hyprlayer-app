@@ -2,6 +2,7 @@ interface Vars {
   procs: number;
   row: string;
   working: boolean;
+  tasks: boolean;
   resumes: number;
   archived: boolean;
   lock: string;
@@ -11,7 +12,7 @@ export const title = "Resuming a PTY agent after server restarts";
 
 export const state = (v: Vars) => {
   const live = v.procs === 0 ? "no process" : v.procs === 1 ? "one process" : `${v.procs} processes`;
-  const row = v.row === "stored" ? (v.working ? "stored mid-turn" : "stored idle") : "no row";
+  const row = v.row === "stored" ? (v.working ? "stored mid-turn" : v.tasks ? "stored waiting on background tasks" : "stored idle") : "no row";
   const lock = v.lock === "none" ? "" : `, ${v.lock} holds the lock`;
   const ws = v.archived ? ", workstream archived" : "";
   return `${live}, ${row}, ${v.resumes} resumes${lock}${ws}`;
@@ -24,6 +25,8 @@ export const colors = { active: "blue", archived: "orange" };
 const labels: Record<string, string> = {
   StartTurn: "the agent starts a turn",
   FinishTurn: "the agent finishes its turn",
+  TaskStart: "the turn starts a background task",
+  TaskDone: "the background task stops",
   ExitsOnItsOwn: "the agent exits while the server runs",
   Restart: "the server restarts",
   PassCheck: "the startup pass looks at the row",

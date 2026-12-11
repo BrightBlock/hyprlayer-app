@@ -51,7 +51,9 @@ action marks its real end states, so any other state with no step out shows as
 `OUT=dir` keeps the logs. Each rule's TLC output is in
 `$OUT/<Model>.<Rule>/tlc.out`.
 
-**Read every result with the pstack `/statechart` skill.** Give it the spec,
+**Run the pstack `/statechart` skill only when a rule fails or the output differs
+from `expected.txt`,** after `check.sh` finishes and as the host's one heavy job: on
+a pass of a large model it only reruns TLC on one worker and draws nothing. Give it the spec,
 its `.cfg`, and the view module beside it (`StreamCredit-view.ts`,
 `EventGaps-view.ts`), which labels the states and steps in the user's words.
 Add a label there for any new action. It prints each broken rule as its
@@ -103,7 +105,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-git diff --stat e9c026d23f548661d26a5fd3c7b384718e81ae4f -- \
+git diff --stat 9d36afc67ae2ea3f0f98ef9081369675aa1bbe77 -- \
   crates/hyprlayer-proto/src/lib.rs \
   crates/hyprlayer-proto/src/frame.rs \
   crates/hyprlayer-server/src/client.rs \
@@ -126,35 +128,35 @@ client counts `lost` does move them.
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `Batch` | `credit_batch`, client.rs:179 (`stream_window / 4`, at least 1) |
-| `Window`, `Announced` | `STREAM_WINDOW`, proto lib.rs:96; the server's hello, server lib.rs:650; `spawn_stream`'s `Credit::new(window)`, streams.rs:1203 |
-| `SrvRespond` | `streams.reserve` then `push_frame_written`, server lib.rs:870–875 |
-| `SrvSpawn` | `spawn_stream`, streams.rs:1203 (the `Reserved { cancelled: true }` check at 1227, under the registry lock) |
-| `SrvReady` | `StreamTx::ready`, streams.rs:501 (`credit.available()`: at least 1 byte) |
-| `SrvPush` | `Ready::push`, streams.rs:550 (`credit.take(frame.len() - STREAM_FRAME_HEADER)`) |
-| `SrvSourceEnds` | a forwarder returning, then `registry.remove`, streams.rs:1270 |
-| `SrvReadCredit` | `Control::Credit` → `StreamRegistry::grant`, server lib.rs:911, streams.rs:462 (only an `Open` entry) |
-| `SrvReadCancel` | `Control::Cancel` → `StreamRegistry::abort`, server lib.rs:907, streams.rs:450 |
-| `CliReadResp` | `read_loop`'s `StreamResponse` arm → `open_stream`, client.rs:506 |
-| `CliReadData` | `Loop::data`, client.rs:529 |
-| `CliRecv` | `StreamReceiver::recv`, client.rs:712 (`owed`, `batch`) |
-| `CliDrop` | `impl Drop for StreamReceiver`, client.rs:729 |
+| `Batch` | `credit_batch` in `RpcClient`'s hello handling, client.rs:248 (`stream_window / 4`, at least 1, only with `flow_control`) |
+| `Window`, `Announced` | `STREAM_WINDOW`, proto lib.rs:152; the server's hello, server lib.rs:734; `spawn_stream`'s `Credit::new(window)`, streams.rs:1238 |
+| `SrvRespond` | `streams.reserve` then `push_frame_written`, server lib.rs:965–970 |
+| `SrvSpawn` | `spawn_stream`, streams.rs:1224 (the `Reserved { cancelled: true }` check at 1249, under the registry lock) |
+| `SrvReady` | `StreamTx::ready`, streams.rs:515 (`credit.available()`: at least 1 byte) |
+| `SrvPush` | `Ready::push`, streams.rs:563 (`credit.take(frame.len() - STREAM_FRAME_HEADER)`) |
+| `SrvSourceEnds` | a forwarder returning, then `registry.remove`, streams.rs:1292 |
+| `SrvReadCredit` | `Control::Credit` → `StreamRegistry::grant`, server lib.rs:1019, streams.rs:474 (only an `Open` entry) |
+| `SrvReadCancel` | `Control::Cancel` → `StreamRegistry::abort`, server lib.rs:1015, streams.rs:462 |
+| `CliReadResp` | `read_loop`'s `StreamResponse` arm, client.rs:648 → `open_stream`, client.rs:573 |
+| `CliReadData` | `Loop::data`, client.rs:593 |
+| `CliRecv` | `StreamReceiver::recv_buf`, client.rs:778, under every `recv` (`owed`, `batch`) |
+| `CliDrop` | `impl Drop for StreamReceiver`, client.rs:801 |
 
 `EventGaps.tla`:
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `SrvQueue`, `SrvDrop` | `Outbound::push_event`, outbound.rs:480 (no room while a gap is open, past `EVENT_QUEUE_FRAMES`, or past `EVENT_QUEUE_BYTES`; an unserializable event is dropped too) |
-| `SrvLag` | `Outbound::missed`, outbound.rs:526, from `clients.missed(n)` on a lagged broadcast, events.rs:462 |
-| `NoteMissed` | `Lanes::note_missed`, outbound.rs:358 (merges into a trailing `Missed`) |
-| `SrvWrite` | `Lanes::next_event`, outbound.rs:310 (a `Missed` item is dropped without `flow_control`, line 329) |
-| `CliEventKept`, `CliEventFull` | `Loop::event` → `skip_to`, client.rs:478/487 (`try_send` `Full` adds one) |
-| `CliEventSkipped` | `read_loop`'s undecodable-event arm, client.rs:615 |
-| `CliMissed` | `Loop::events_missed`, client.rs:493 |
+| `SrvQueue`, `SrvDrop` | `Outbound::push_event`, outbound.rs:479 (no room while a gap is open, past `EVENT_QUEUE_FRAMES`, or past `EVENT_QUEUE_BYTES`; an unserializable event is dropped too) |
+| `SrvLag` | `Outbound::missed`, outbound.rs:525, from `clients.missed(n)` on a lagged broadcast, events.rs:472 |
+| `NoteMissed` | `Lanes::note_missed`, outbound.rs:359 (merges into a trailing `Missed`) |
+| `SrvWrite` | `Lanes::next_event`, outbound.rs:311 (a `Missed` item is dropped without `flow_control`, line 330) |
+| `CliEventKept`, `CliEventFull` | `Loop::event` → `skip_to`, client.rs:545/554 (`try_send` `Full` adds one) |
+| `CliEventSkipped` | `read_loop`'s undecodable-event arm, client.rs:682 |
+| `CliMissed` | `Loop::events_missed`, client.rs:560 |
 
 Granularity: an action is one step only where the code makes it one. That
-means a section under a mutex (`StreamRegistry`'s map, `Lanes`, the client's
-`stream_senders`), one frame read by a read loop, or one synchronous stretch of
+means a section under a mutex (`StreamRegistry`'s map, `Lanes`), one frame read by a read loop (the client's
+`stream_senders` is the read loop's own map, so a step on it is one frame read), or one synchronous stretch of
 a task between awaits. The forwarder's `ready` and `push` are separate steps
 because the source's `recv` await sits between them. An abort that lands
 while the forwarder is between them lets it push once more (`aborting`).
@@ -211,4 +213,4 @@ is wrong: fix the action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `e9c026d23f548661d26a5fd3c7b384718e81ae4f`.
+Last confirmed against: `9d36afc67ae2ea3f0f98ef9081369675aa1bbe77`.

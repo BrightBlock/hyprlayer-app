@@ -40,7 +40,9 @@ rule per config and compares `<PASS|FAIL> <platform> <rule>` lines with
 `expected.txt`, exiting non-zero when they differ. It takes about 13 s on 16 cores.
 `OUT=dir` keeps the logs: `$OUT/<platform>/<Rule>/tlc.out`.
 
-**Read every result with the pstack `/statechart` skill.** Give it this spec, one
+**Run the pstack `/statechart` skill only when a rule fails or the output differs
+from `expected.txt`,** after `check.sh` finishes and as the host's one heavy job: on
+a pass of a large model it only reruns TLC on one worker and draws nothing. Give it this spec, one
 of the two configs, and the view module `statechart-view.ts` beside it. It prints
 each broken rule as its shortest path in plain words. Add a label in the view for
 any new action. `check.sh` gives the verdict; `/statechart` explains the path.
@@ -95,7 +97,7 @@ that rule's lines in `expected.txt` to `PASS`.
 Run this from the repo root:
 
 ```sh
-git diff --stat e9c026d23f548661d26a5fd3c7b384718e81ae4f -- \
+git diff --stat 9d36afc67ae2ea3f0f98ef9081369675aa1bbe77 -- \
   crates/hyprlayer-core/src/skill_sources/install.rs \
   crates/hyprlayer-core/src/skill_sources/layout.rs \
   crates/hyprlayer-core/src/skill_sources/lock.rs \
@@ -110,17 +112,17 @@ gets swept, and which calls hold the scope mutex.
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `Owned`, `State` (a copy is `healthy` or `stale`, never `foreign`) | `layout::owned` / `link_state`, layout.rs:53/83; the marker check, `COPY_MARKER` / `mark_copy`, layout.rs:75/78 |
-| `Linked` | `layout::link_skill`, layout.rs:369 (symlink; on Windows junction or copy; the copy is `copy_dir`, layout.rs:399: tmp beside, `mark_copy`, rename) |
-| sweep at each start (`storeJunk' = 0`; install, remove and restore also `linkJunk' = 0`) | `Layout::sweep_store` (layout.rs:238) in `SkillService::restore`/`install`/`remove` under the mutex, runtime/skills.rs:521/700/718; `sweep_leftovers` (layout.rs:219) there for remove and restore, and in `install::commit` (install.rs:304) for install |
+| `Owned`, `State` (a copy is `healthy` or `stale`, never `foreign`) | `layout::owned` / `link_state`, layout.rs:53/83; the marker check, `COPY_MARKER` / `mark_copy`, layout.rs:76/78 |
+| `Linked` | `layout::link_skill`, layout.rs:373 (symlink; on Windows junction or copy; the copy is `copy_dir`, layout.rs:403: tmp beside, `mark_copy`, rename) |
+| sweep at each start (`storeJunk' = 0`; install, remove and restore also `linkJunk' = 0`) | `Layout::sweep_store` (layout.rs:242) in `SkillService::restore`/`install`/`remove` under the mutex, runtime/skills.rs:521/700/721; `sweep_leftovers` (layout.rs:223) there for remove and restore, and in `install::commit` (install.rs:304) for install |
 | `InstallStart` … `InstallLock` | `install::commit`, install.rs:245: the precheck, `remove_dir_all(store_dir)`, tmp copy, rename, links, `lock::write` |
 | `InstallUndo` | `Undo::run`, install.rs:219 |
 | `ReplaceStart` … `ReplaceClean` | `install::replace`, install.rs:500: `sweep_leftovers`, set the store aside, tmp copy and rename, per-link `refresh_copy` (tmp copy, `mark_copy`, set aside, rename)/`set_aside`/`link_skill` (480/491), `lock::write`, `remove_any` |
 | `ReplaceUndo` (each set-aside link comes back as it was, recorded in `swapped`) | `ReplaceUndo::run`, install.rs:455 |
 | `RemoveStart` … `RemoveLock` | `install::remove`, install.rs:415 (links, store, lock; no undo) |
-| `RestoreStart` … `RestoreRelink` | `SkillService::restore_entry`, runtime/skills.rs:539: `Layout::store_matches` (layout.rs:234) → `adopt_into_store` (install.rs:615: tmp copy, set a stale store aside, rename, `remove_any`) → `Layout::relink` (layout.rs:283) |
-| atomic lock write | `lock::write`, lock.rs:73 (tmp + rename) |
-| one operation at a time | `skill_locks.lock(&key)` in `restore`/`install`/`remove`, runtime/skills.rs:518/698/716 |
+| `RestoreStart` … `RestoreRelink` | `SkillService::restore_entry`, runtime/skills.rs:539: `Layout::store_matches` (layout.rs:238) → `adopt_into_store` (install.rs:615: tmp copy, set a stale store aside, rename, `remove_any`) → `Layout::relink` (layout.rs:287) |
+| atomic lock write | `lock::write`, lock.rs:83 (tmp + rename) |
+| one operation at a time | `skill_locks.lock(&key)` in `restore`/`install`/`remove`, runtime/skills.rs:518/698/719 |
 
 Granularity: each action is one filesystem call (a rename, a symlink, a copy into
 a fresh tmp, a `remove_dir_all`, the lock's tmp-and-rename) or a read-only check.
@@ -138,7 +140,9 @@ separate `let _ =` call; see the next section.
   someone edited (its marker stops matching and it reads as foreign); an undo that
   itself fails or is cut off part-way; power loss (no fsync anywhere); restore's
   `NeedsApproval` (a locked commit whose content no longer matches its hash);
-  unknown `source` entries; two processes on one checkout (the mutex is
+  unknown `source` entries; a lock key that is not a valid skill folder name
+  (`lock::read` drops it and `SkillService::remove` refuses it before any
+  filesystem step, so it never reaches the modeled folder); two processes on one checkout (the mutex is
   in-process); and git switching branches under the files.
 - A PASS covers these bounds only.
 
@@ -164,4 +168,4 @@ the way a new call does. Fix the action, re-run, and say what you changed.
    after you have read the covered code at the new commit and confirmed the model
    describes it.
 
-Last confirmed against: `e9c026d23f548661d26a5fd3c7b384718e81ae4f`.
+Last confirmed against: `9d36afc67ae2ea3f0f98ef9081369675aa1bbe77`.

@@ -24,6 +24,7 @@ const labels: Record<string, string> = {
   ClientSend: "you send a message, or steer one into the running turn",
   AgentSend: "an agent sends a message",
   ClientAnswer: "you answer the ask",
+  AgentAnswer: "the agent that spawned it answers the ask",
   Interrupt: "someone presses stop",
   OcPost: "OpenCode handles the server's next request",
   OcWake: "a subagent's result wakes the OpenCode session",

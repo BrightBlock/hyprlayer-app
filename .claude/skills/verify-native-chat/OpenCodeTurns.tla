@@ -134,6 +134,18 @@ ClientAnswer(r) ==
   /\ UNCHANGED <<ocVars, open, deliv, executing, stopping, foreign, undel, heldEcho,
                  older, doneOwed, stopCancels, woken, posted, stopTargets, svcVars, vLive, streaming, vOpen, sends, chip, stopped, ruleVars>>
 
+\* OpenCodeDriver::reply_as: a spawner's answer_prompt / answer_question, or the server's answer
+\* to a question relaying a child's ask. Only an ask the driver holds is taken (take_ask) and
+\* replied to; any other id does nothing.
+AgentAnswer(r) ==
+  /\ r \in pending /\ live
+  /\ pending' = pending \ {r} /\ closed' = closed \cup {r}
+  /\ bus' = Append(bus, <<"resolved", r>>)
+  /\ pipe' = Append(pipe, <<"reply", r>>)
+  /\ UNCHANGED <<ocVars, open, deliv, executing, stopping, foreign, undel, heldEcho,
+                 older, doneOwed, stopCancels, woken, posted, stopTargets, svcVars, vLive, streaming, vOpen,
+                 clicked, sends, chip, stopped, ruleVars>>
+
 \* interrupt: every held ask closes as declined; a cancel for each undelivered message, then the
 \* stop, go out in order behind what is queued. The stop stays asked until a run's end, or the
 \* stop finding none, settles it, with or without a turn open.
@@ -562,7 +574,7 @@ Done == Quiet /\ UNCHANGED vars
 Next ==
   \/ \E m \in Composer : ClientSend(m)
   \/ \E m \in Agent : AgentSend(m)
-  \/ \E r \in Asks : ClientAnswer(r) \/ OcAsk(r) \/ OcElsewhereReply(r)
+  \/ \E r \in Asks : ClientAnswer(r) \/ AgentAnswer(r) \/ OcAsk(r) \/ OcElsewhereReply(r)
   \/ Interrupt
   \/ OcPost \/ OcWake \/ OcDeliver
   \/ \E outcome \in {"succeeded", "failed"} : OcFinish(outcome)
