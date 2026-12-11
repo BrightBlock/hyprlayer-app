@@ -63,14 +63,23 @@ fn test_paths(root: &Path) -> RuntimePaths {
 // is deterministic regardless of whether the real CLI is installed on the
 // machine running the test (same technique as project_runtime.rs).
 fn write_fake_hyprlayer(root: &Path, exit_code: i32) -> PathBuf {
-    let script = root.join(format!("fake-hyprlayer-{exit_code}.sh"));
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"hyprlayer 9.9.9\"\n  exit 0\nfi\nexit {exit_code}\n"
-        ),
-    )
-    .unwrap();
+    let (name, body) = if cfg!(windows) {
+        (
+            format!("fake-hyprlayer-{exit_code}.cmd"),
+            format!(
+                "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo hyprlayer 9.9.9\r\n  exit /b 0\r\n)\r\nexit /b {exit_code}\r\n"
+            ),
+        )
+    } else {
+        (
+            format!("fake-hyprlayer-{exit_code}.sh"),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"hyprlayer 9.9.9\"\n  exit 0\nfi\nexit {exit_code}\n"
+            ),
+        )
+    };
+    let script = root.join(name);
+    std::fs::write(&script, body).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -585,6 +594,73 @@ async fn archive_moves_a_worktree_a_terminal_is_still_running_in() {
         .unwrap();
     assert!(!worktree.exists(), "the worktree must have moved");
     assert!(archive_dir_for(&repo, &created.item.slug).is_dir());
+
+    f.runtime.shutdown().await;
+}
+
+// Windows PowerShell 5.1 runs a stray `-l` as a command and exits, so the tab's shell must still
+// answer a typed line. The command builds its marker so the echoed input cannot match it.
+#[tokio::test]
+async fn a_shell_tab_opens_a_prompt_that_runs_typed_commands() {
+    use base64::Engine;
+    use hyprlayer_core::runtime::terminals::{OpenTerminalRequest, WriteTerminalRequest};
+    use hyprlayer_core::terminal::TerminalChunk;
+
+    let (f, repo) = fixture(Some(0)).await;
+    let created = f
+        .runtime
+        .workstreams()
+        .create(isolated_request(&repo, "Shell"))
+        .await
+        .unwrap();
+    let mut terminal = f
+        .runtime
+        .terminals()
+        .open(OpenTerminalRequest {
+            workstream_id: created.item.id.clone(),
+            cols: 120,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+    let command = if cfg!(windows) {
+        "Write-Output ('hl-shell-' + 'ok-' + $PSVersionTable.PSVersion.Major)\r"
+    } else {
+        "printf 'hl-shell-%s\\n' ok\r"
+    };
+    f.runtime
+        .terminals()
+        .write(WriteTerminalRequest {
+            terminal_id: terminal.terminal_id.clone(),
+            data: base64::engine::general_purpose::STANDARD.encode(command),
+            viewer: None,
+        })
+        .await
+        .unwrap();
+
+    let mut output = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(chunk) = terminal.live.recv().await {
+            match chunk {
+                TerminalChunk::Output { bytes, .. } => {
+                    output.push_str(&String::from_utf8_lossy(&bytes));
+                    if output.contains("hl-shell-ok") {
+                        return true;
+                    }
+                }
+                TerminalChunk::Exited { .. } => return false,
+                TerminalChunk::Resized { .. } => {}
+            }
+        }
+        false
+    })
+    .await;
+    eprintln!("shell tab output:\n{output}");
+    assert_eq!(
+        read,
+        Ok(true),
+        "the shell must run the typed line, not exit: {output}"
+    );
 
     f.runtime.shutdown().await;
 }
