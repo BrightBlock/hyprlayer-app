@@ -250,7 +250,7 @@ impl RowAgent {
                 model: agent.status.model.clone(),
                 activity: (agent.activity.clone()).filter(|_| agent.turn_started_at.is_some()),
                 turn_started_at: agent.turn_started_at,
-                tasks: None,
+                tasks: agent.tasks.clone(),
                 context: agent
                     .status
                     .context
@@ -304,6 +304,7 @@ mod tests {
             title: None,
             status: PtyAgentStatus::default(),
             turn_started_at: None,
+            tasks: None,
         }
     }
 
@@ -514,6 +515,16 @@ mod tests {
         assert_eq!(row.turn_started_at, Some(1_000.0));
         assert_eq!(row.activity.as_deref(), Some("Read src/lib.rs"));
         assert_eq!(row.tasks, None);
+        agent.tasks = Some(TaskProgress {
+            done: 1,
+            total: 3,
+            active: Some("lint".into()),
+        });
+        let tasked = RowAgent::of(Source::Pty(&agent), None);
+        assert_eq!(
+            tasked.tasks, agent.tasks,
+            "the server's task progress shows"
+        );
         agent.turn_started_at = None;
         let idle = RowAgent::of(Source::Pty(&agent), None);
         assert_eq!(idle.activity, None, "a finished turn's tool isn't now");

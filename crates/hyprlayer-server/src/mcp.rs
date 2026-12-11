@@ -1464,6 +1464,7 @@ mod tests {
                 ..Default::default()
             },
             turn_started_at: None,
+            tasks: None,
         };
         let listed = listed_pty_agent(&agent);
         assert_eq!(listed["status"]["model"], "gemini");

@@ -192,6 +192,7 @@ mod tests {
             last_reply_stale: false,
             status: Default::default(),
             pending_tasks: Vec::new(),
+            tasks: None,
         })
         .unwrap();
         db.set_lead_worktree_owner(&workstream, "old").unwrap();

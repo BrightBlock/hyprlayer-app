@@ -7,8 +7,8 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
-    AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionMode, PtyAgent,
-    PtyAgentState, PtyAgentStatus, RuntimeEvent, UiRequest,
+    AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionMode, PlanStep, PtyAgent,
+    PtyAgentState, PtyAgentStatus, RuntimeEvent, TaskProgress, UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -18,8 +18,10 @@ use super::links::AgentLinks;
 use super::pty_controls::{footer_mode, ready};
 use super::rollout::RolloutTail;
 use super::TokenGuard;
+use crate::codex::protocol::plan_events;
 use crate::runtime::terminal_registry::TerminalRegistry;
 use crate::store::{now_ms, Db, PtyAgentRow, PtyAgentSync};
+use crate::task_list::EventFold;
 use crate::terminal::screen::Screen;
 use crate::terminal::{PtySession, RingReader};
 
@@ -372,6 +374,7 @@ impl PtyAgents {
                 last_reply_stale: row.last_reply_stale,
                 status: Some(persisted_status(&row.status)),
                 pending_tasks: row.pending_tasks.clone(),
+                tasks: row.tasks.clone(),
             };
             self.store.send(StoreOp::Upsert(Box::new(row)));
             saved
@@ -752,7 +755,10 @@ impl PtyAgents {
                         "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure" | "Interrupt"
                     )
             })
-            .map(|path| (entry.claude_tasks.clone(), PathBuf::from(path)));
+            .map(|path| {
+                let session = entry.agent.provider_session_id.clone();
+                (entry.claude_tasks.clone(), PathBuf::from(path), session)
+            });
         let tasks_changed = entry.pending_tasks != tasks_before;
         if entry.agent != before {
             self.publish(entry, terminal_id, &before);
@@ -763,8 +769,8 @@ impl PtyAgents {
         if let Some((tail, path)) = rollout {
             self.read_rollout(terminal_id, tail, path);
         }
-        if let Some((tail, path)) = claude_tasks {
-            self.read_claude_tasks(terminal_id, tail, path);
+        if let Some((tail, path, session)) = claude_tasks {
+            self.read_claude_tasks(terminal_id, tail, path, session);
         }
         let started = signal
             .session_id
@@ -935,12 +941,14 @@ impl PtyAgents {
         });
     }
 
-    /// Off the async runtime: reads newly appended Claude transcript lines for background tasks.
+    /// Off the async runtime: reads newly appended Claude transcript lines for background tasks
+    /// and the task list. What it reads belongs to `session`, and lands only while the agent is in it.
     fn read_claude_tasks(
         self: &Arc<Self>,
         terminal_id: &str,
         tail: Arc<Mutex<ClaudeTaskTail>>,
         path: PathBuf,
+        session: Option<String>,
     ) {
         let agents = self.clone();
         let id = terminal_id.to_string();
@@ -953,18 +961,22 @@ impl PtyAgents {
                     return;
                 }
             };
-            if delta.is_empty() {
-                return;
-            }
             let mut entries = lock(&agents.entries);
-            if let Some(entry) = entries.get_mut(&id) {
+            let entry = entries
+                .get_mut(&id)
+                .filter(|entry| entry.agent.provider_session_id == session);
+            if let Some(entry) = entry {
                 let before = entry.pending_tasks.clone();
+                let agent_before = entry.agent.clone();
+                entry.agent.tasks.clone_from(&delta.list);
                 delta.apply(
                     &mut entry.pending_tasks,
                     &entry.dead_task_ids,
                     &mut entry.finished_task_ids,
                 );
-                if entry.pending_tasks != before {
+                if entry.agent != agent_before {
+                    agents.publish(entry, &id, &agent_before);
+                } else if entry.pending_tasks != before {
                     agents.save(entry);
                 }
             }
@@ -1146,8 +1158,10 @@ impl PtyAgents {
             turn_done: false,
             ..next
         });
-        self.store
-            .send(StoreOp::Sync(entry.agent.terminal_id.clone(), sync));
+        self.store.send(StoreOp::Sync(
+            entry.agent.terminal_id.clone(),
+            Box::new(sync),
+        ));
     }
 }
 
@@ -1165,6 +1179,7 @@ fn context_only_change(saved: &PtyAgentSync, next: &PtyAgentSync) -> bool {
         && next.last_reply == saved.last_reply
         && next.last_reply_stale == saved.last_reply_stale
         && next.pending_tasks == saved.pending_tasks
+        && next.tasks == saved.tasks
         && without_context(&next.status) == without_context(&saved.status)
 }
 
@@ -1182,6 +1197,17 @@ fn mid_turn(state: PtyAgentState) -> bool {
             | PtyAgentState::AwaitingPermission
             | PtyAgentState::AwaitingQuestion
     )
+}
+
+/// The task list a codex plan leaves, read through the events a native chat folds for it: `None`
+/// when those events leave the list alone, as they do for an empty plan.
+fn plan_progress(plan: &[PlanStep]) -> Option<Option<TaskProgress>> {
+    let events = plan_events(&serde_json::json!({ "plan": plan }));
+    let mut list = EventFold::default();
+    events.iter().for_each(|event| {
+        list.apply(event);
+    });
+    (!events.is_empty()).then(|| list.tasks().progress())
 }
 
 /// Starts the turn clock on a prompt or on entering a turn from rest, keeps it through asks, and
@@ -1235,6 +1261,7 @@ fn next_saved(
         last_reply_stale,
         status,
         pending_tasks: tasks,
+        tasks: agent.tasks.clone(),
     };
     let unchanged = next.provider_session_id == saved.provider_session_id
         && next.title == saved.title
@@ -1242,13 +1269,14 @@ fn next_saved(
         && next.last_reply == saved.last_reply
         && next.last_reply_stale == saved.last_reply_stale
         && next.status == saved.status
-        && next.pending_tasks == saved.pending_tasks;
+        && next.pending_tasks == saved.pending_tasks
+        && next.tasks == saved.tasks;
     (!unchanged).then_some(next)
 }
 
 enum StoreOp {
     Upsert(Box<PtyAgentRow>),
-    Sync(String, PtyAgentSync),
+    Sync(String, Box<PtyAgentSync>),
     Delete(String),
     Flush(mpsc::SyncSender<()>),
 }
@@ -1382,6 +1410,7 @@ fn fold(
                 agent.last_reply = None;
                 agent.last_reply_stale = false;
                 agent.status.context = None;
+                agent.tasks = None;
                 pending_tasks.clear();
                 finished_task_ids.clear();
             }
@@ -1391,6 +1420,9 @@ fn fold(
     } else if signal.event == "SessionStart" && *session_id_captured {
         agent.provider_session_id = None;
         *session_id_captured = false;
+    }
+    if let Some(tasks) = signal.plan.as_deref().and_then(plan_progress) {
+        agent.tasks = tasks;
     }
     match signal.event.as_str() {
         "SessionStart" => {
@@ -1649,6 +1681,7 @@ mod tests {
             title: None,
             status: Default::default(),
             turn_started_at: None,
+            tasks: None,
         }
     }
 
@@ -1662,6 +1695,7 @@ mod tests {
             last_reply_stale: false,
             status: Some(Default::default()),
             pending_tasks: Vec::new(),
+            tasks: None,
         }
     }
 
@@ -2270,6 +2304,7 @@ mod tests {
             last_reply_stale: false,
             status: initial.status.clone(),
             pending_tasks: Vec::new(),
+            tasks: None,
         };
         rt.pty_agents.register(PtyLaunchEntry {
             agent: initial,
@@ -2424,5 +2459,807 @@ mod tests {
         );
 
         rt.shutdown().await;
+    }
+
+    /// Registers a hooked agent of this engine over a sleeping PTY.
+    #[cfg(unix)]
+    async fn tasked_agent(
+        dir: &std::path::Path,
+        terminal_id: &str,
+        engine: &str,
+        claude_tasks: Option<ClaudeTaskTail>,
+    ) -> Arc<crate::runtime::HyprlayerRuntime> {
+        let rt = super::super::test_runtime(dir).await;
+        let pty = crate::terminal::PtySession::spawn(crate::terminal::SpawnTerminal {
+            shell: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: dir.to_path_buf(),
+            cols: 80,
+            rows: 24,
+            env: Vec::new(),
+            workstream_id: "w1".into(),
+        })
+        .unwrap();
+        let mut initial = agent(PtyAgentState::Working);
+        initial.terminal_id = terminal_id.into();
+        initial.engine_id = engine.into();
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: pty,
+            token: None,
+            remote: None,
+            record: None,
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks,
+        });
+        rt
+    }
+
+    /// The listed agent's task progress once the blocking read lands.
+    #[cfg(unix)]
+    async fn listed_tasks(agents: &PtyAgents, want: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        let read = || {
+            agents
+                .list(None)
+                .into_iter()
+                .next()
+                .and_then(|a| a.tasks)
+                .map(|t| (t.done, t.total))
+        };
+        for _ in 0..100 {
+            if read() == want {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        read()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_agents_todo_write_reaches_its_listed_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-claude", CLAUDE_ENGINE, None).await;
+        let agents = &rt.pty_agents;
+        let transcript = dir.path().join("session.jsonl");
+        let signal = |tool: &str| AgentSignal {
+            event: "PostToolUse".into(),
+            tool_name: Some(tool.into()),
+            transcript_path: Some(transcript.display().to_string()),
+            ..Default::default()
+        };
+        agents.apply("t-claude", &signal("TodoWrite"));
+        assert_eq!(
+            listed_tasks(agents, None).await,
+            None,
+            "a missing transcript leaves Tasks empty"
+        );
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl"),
+        )
+        .unwrap();
+        agents.apply("t-claude", &signal("TodoWrite"));
+        assert_eq!(listed_tasks(agents, Some((1, 3))).await, Some((1, 3)));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_done.jsonl").as_bytes(),
+        )
+        .unwrap();
+        agents.apply("t-claude", &signal("TodoWrite"));
+        assert_eq!(listed_tasks(agents, Some((3, 3))).await, Some((3, 3)));
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_update_plan_hook_sets_its_tasks_and_the_next_one_replaces_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-codex", "codex", None).await;
+        let agents = &rt.pty_agents;
+        agents.apply(
+            "t-codex",
+            &plan_signal(&[
+                ("in_progress", "Inspect"),
+                ("pending", "Fix"),
+                ("pending", "Test"),
+            ]),
+        );
+        assert_eq!(
+            listed_progress(agents),
+            Some((0, 3, Some("Inspect".into())))
+        );
+        agents.apply(
+            "t-codex",
+            &plan_signal(&[("completed", "Inspect"), ("completed", "Fix")]),
+        );
+        assert_eq!(
+            listed_progress(agents),
+            Some((2, 2, None)),
+            "the whole plan is replaced"
+        );
+        agents.apply(
+            "t-codex",
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                tool_name: Some("update_plan".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            listed_progress(agents),
+            Some((2, 2, None)),
+            "no plan leaves the last one"
+        );
+        agents.apply(
+            "t-codex",
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("p2".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            listed_progress(agents),
+            None,
+            "a new session starts with no plan"
+        );
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_plan_is_stored_and_listed_again_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let ws = rt
+            .db
+            .insert_workstream(crate::store::NewWorkstream {
+                project_path: dir.path().display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: dir.path().display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: hyprlayer_models::WorktreeMode::Inplace,
+            })
+            .unwrap();
+        let pty = crate::terminal::PtySession::spawn(crate::terminal::SpawnTerminal {
+            shell: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: dir.path().to_path_buf(),
+            cols: 80,
+            rows: 24,
+            env: Vec::new(),
+            workstream_id: ws.id.clone(),
+        })
+        .unwrap();
+        let mut initial = agent(PtyAgentState::Working);
+        initial.terminal_id = "t-kept".into();
+        initial.workstream_id = ws.id.clone();
+        initial.engine_id = "codex".into();
+        let record = PtyAgentRow {
+            terminal_id: "t-kept".into(),
+            workstream_id: ws.id,
+            engine_id: "codex".into(),
+            launch: Default::default(),
+            spawned_by: None,
+            depth: 0,
+            mode: None,
+            provider_session_id: Some("p1".into()),
+            title: None,
+            working: true,
+            resumes: 0,
+            last_reply: None,
+            last_reply_stale: false,
+            status: Default::default(),
+            pending_tasks: Vec::new(),
+            tasks: None,
+        };
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: pty,
+            token: None,
+            remote: None,
+            record: Some(record),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        rt.pty_agents.apply(
+            "t-kept",
+            &plan_signal(&[("completed", "Inspect"), ("in_progress", "Fix")]),
+        );
+        rt.pty_agents.flush_store();
+        let kept = Some(TaskProgress {
+            done: 1,
+            total: 2,
+            active: Some("Fix".into()),
+        });
+        assert_eq!(rt.db.pty_agent("t-kept").unwrap().unwrap().tasks, kept);
+        rt.shutdown().await;
+        drop(rt);
+
+        let restarted = super::super::test_runtime(dir.path()).await;
+        let stopped = restarted
+            .agent_control()
+            .list_stopped_pty_agents()
+            .await
+            .unwrap();
+        assert_eq!(
+            stopped
+                .iter()
+                .find(|a| a.terminal_id == "t-kept")
+                .map(|a| a.tasks.clone()),
+            Some(kept)
+        );
+        restarted.shutdown().await;
+    }
+
+    fn plan_signal(steps: &[(&str, &str)]) -> AgentSignal {
+        AgentSignal {
+            event: "PostToolUse".into(),
+            tool_name: Some("update_plan".into()),
+            plan: Some(
+                steps
+                    .iter()
+                    .map(|(status, step)| PlanStep {
+                        step: step.to_string(),
+                        status: status.to_string(),
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    fn listed_progress(agents: &PtyAgents) -> Option<(u32, u32, Option<String>)> {
+        agents
+            .list(None)
+            .into_iter()
+            .next()
+            .and_then(|a| a.tasks)
+            .map(|t| (t.done, t.total, t.active))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resumed_claude_agents_first_signal_shows_its_task_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("session.jsonl");
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_resume.jsonl"),
+        )
+        .unwrap();
+        let tail = ClaudeTaskTail::from_existing(&transcript);
+        let rt = tasked_agent(dir.path(), "t-resumed", CLAUDE_ENGINE, Some(tail)).await;
+        let agents = &rt.pty_agents;
+        assert_eq!(
+            listed_tasks(agents, None).await,
+            None,
+            "nothing before a signal"
+        );
+        agents.apply(
+            "t-resumed",
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                transcript_path: Some(transcript.display().to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(listed_tasks(agents, Some((2, 3))).await, Some((2, 3)));
+        rt.shutdown().await;
+    }
+
+    /// A tasks-only change still reaches subscribers: the desktop refetches its list on the event.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_task_list_read_alone_tells_subscribers() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-told", CLAUDE_ENGINE, None).await;
+        let agents = &rt.pty_agents;
+        let transcript = dir.path().join("session.jsonl");
+        let signal = AgentSignal {
+            event: "PostToolUse".into(),
+            tool_name: Some("TodoWrite".into()),
+            transcript_path: Some(transcript.display().to_string()),
+            ..Default::default()
+        };
+        agents.apply("t-told", &signal);
+        tokio::time::sleep(ACTIVITY_THROTTLE + Duration::from_millis(100)).await;
+        let mut events = rt.subscribe();
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl"),
+        )
+        .unwrap();
+        agents.apply("t-told", &signal);
+        let told = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match events.recv().await {
+                    Ok(RuntimeEvent::PtyAgentChanged { terminal_id, .. })
+                        if terminal_id == "t-told" =>
+                    {
+                        return agents.snapshot("t-told").and_then(|s| s.agent.tasks);
+                    }
+                    Ok(_) => {}
+                    Err(e) => panic!("events: {e}"),
+                }
+            }
+        })
+        .await
+        .expect("the tasks change is published, though the signal itself changed nothing");
+        assert_eq!(told.map(|t| (t.done, t.total)), Some((1, 3)));
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    fn sleeping_pty(dir: &std::path::Path, ws: &str) -> Arc<crate::terminal::PtySession> {
+        crate::terminal::PtySession::spawn(crate::terminal::SpawnTerminal {
+            shell: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: dir.to_path_buf(),
+            cols: 80,
+            rows: 24,
+            env: Vec::new(),
+            workstream_id: ws.into(),
+        })
+        .unwrap()
+    }
+
+    /// resume.rs's relaunch with `resume == false` drops the plan in memory and upserts the row
+    /// with `tasks: None`; the stored row (and so the stopped list after a restart) must drop it too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_fresh_relaunch_stores_no_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let ws = rt
+            .db
+            .insert_workstream(crate::store::NewWorkstream {
+                project_path: dir.path().display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: dir.path().display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: hyprlayer_models::WorktreeMode::Inplace,
+            })
+            .unwrap();
+        let mut initial = agent(PtyAgentState::Working);
+        initial.terminal_id = "t-fresh".into();
+        initial.workstream_id = ws.id.clone();
+        initial.engine_id = "codex".into();
+        let record = PtyAgentRow {
+            terminal_id: "t-fresh".into(),
+            workstream_id: ws.id.clone(),
+            engine_id: "codex".into(),
+            launch: Default::default(),
+            spawned_by: None,
+            depth: 0,
+            mode: None,
+            provider_session_id: Some("p1".into()),
+            title: None,
+            working: true,
+            resumes: 0,
+            last_reply: None,
+            last_reply_stale: false,
+            status: Default::default(),
+            pending_tasks: Vec::new(),
+            tasks: None,
+        };
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial.clone(),
+            session: sleeping_pty(dir.path(), &ws.id),
+            token: None,
+            remote: None,
+            record: Some(record),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        rt.pty_agents.apply(
+            "t-fresh",
+            &plan_signal(&[("completed", "Inspect"), ("in_progress", "Fix")]),
+        );
+        rt.pty_agents.flush_store();
+        rt.shutdown().await;
+        drop(rt);
+
+        // Server 2: the user relaunches it; its conversation is gone, so resume.rs builds the row
+        // with resume == false: no session id for codex, `tasks: row.tasks.filter(|_| resume)`.
+        let rt = super::super::test_runtime(dir.path()).await;
+        let stored = rt.db.pty_agent("t-fresh").unwrap().unwrap();
+        let fresh_row = PtyAgentRow {
+            provider_session_id: None,
+            last_reply: None,
+            tasks: stored.tasks.clone().filter(|_| false),
+            ..stored
+        };
+        let mut fresh = initial.clone();
+        fresh.provider_session_id = None;
+        fresh.state = PtyAgentState::Starting;
+        fresh.tasks = None;
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: fresh,
+            session: sleeping_pty(dir.path(), &ws.id),
+            token: None,
+            remote: None,
+            record: Some(PtyAgentRow {
+                launch: Default::default(),
+                ..fresh_row
+            }),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        rt.pty_agents.flush_store();
+        let listed_live = listed_progress(&rt.pty_agents);
+        let stored_after_relaunch = rt.db.pty_agent("t-fresh").unwrap().unwrap().tasks;
+        rt.shutdown().await;
+        drop(rt);
+
+        let rt = super::super::test_runtime(dir.path()).await;
+        let stopped = rt
+            .agent_control()
+            .list_stopped_pty_agents()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.terminal_id == "t-fresh")
+            .and_then(|a| a.tasks)
+            .map(|t| (t.done, t.total));
+        rt.shutdown().await;
+        assert_eq!(listed_live, None);
+        assert_eq!(
+            stored_after_relaunch, None,
+            "the fresh start's row still holds the old plan"
+        );
+        assert_eq!(
+            stopped, None,
+            "the stopped list shows the old conversation's plan"
+        );
+    }
+
+    /// A resumed claude agent seeded with a stored list whose transcript holds no list must not
+    /// keep showing the stored list once its backlog is folded.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resumed_claude_agent_shows_its_transcripts_list_over_the_stored_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("session.jsonl");
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_no_tasks.jsonl"),
+        )
+        .unwrap();
+        let tail = ClaudeTaskTail::from_existing(&transcript);
+        let rt = super::super::test_runtime(dir.path()).await;
+        let mut initial = agent(PtyAgentState::Starting);
+        initial.terminal_id = "t-seeded".into();
+        initial.engine_id = CLAUDE_ENGINE.into();
+        // terminals.rs: `tasks: resume_of.as_ref().and_then(|row| row.tasks.clone())`
+        initial.tasks = Some(TaskProgress {
+            done: 1,
+            total: 3,
+            active: Some("Old".into()),
+        });
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: sleeping_pty(dir.path(), "w1"),
+            token: None,
+            remote: None,
+            record: None,
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: Some(tail),
+        });
+        let agents = &rt.pty_agents;
+        agents.apply(
+            "t-seeded",
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                transcript_path: Some(transcript.display().to_string()),
+                ..Default::default()
+            },
+        );
+        let after = listed_tasks(agents, None).await;
+        rt.shutdown().await;
+        assert_eq!(
+            after, None,
+            "the backlog has no list, yet the stored one stays"
+        );
+    }
+
+    /// A transcript read that started before a `/clear`'s SessionStart lands after it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_read_for_the_last_session_lands_nowhere_after_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-race", CLAUDE_ENGINE, None).await;
+        let agents = &rt.pty_agents;
+        let transcript = dir.path().join("old.jsonl");
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl"),
+        )
+        .unwrap();
+        agents.apply(
+            "t-race",
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("s1".into()),
+                ..Default::default()
+            },
+        );
+        let tail = lock(&agents.entries)
+            .get("t-race")
+            .unwrap()
+            .claude_tasks
+            .clone();
+        let held = tail.lock().unwrap();
+        agents.apply(
+            "t-race",
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                tool_name: Some("TodoWrite".into()),
+                session_id: Some("s1".into()),
+                transcript_path: Some(transcript.display().to_string()),
+                ..Default::default()
+            },
+        );
+        agents.apply(
+            "t-race",
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("s2".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(listed_progress(agents), None);
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let after = listed_progress(agents).map(|(d, t, _)| (d, t));
+        rt.shutdown().await;
+        assert_eq!(after, None, "session s1's list shows on session s2");
+    }
+
+    /// claude keeps its session id on a fresh relaunch (resume.rs: `filter(|_| resume || claude)`),
+    /// so its SessionStart changes nothing and the old list stays in the row; the next server
+    /// resumes that id and seeds the list from the row.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_fresh_claude_relaunch_shows_no_old_list_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let ws = rt
+            .db
+            .insert_workstream(crate::store::NewWorkstream {
+                project_path: dir.path().display().to_string(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: dir.path().display().to_string(),
+                base_branch: "origin/main".into(),
+                worktree_mode: hyprlayer_models::WorktreeMode::Inplace,
+            })
+            .unwrap();
+        let old = dir.path().join("old.jsonl");
+        std::fs::write(
+            &old,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl"),
+        )
+        .unwrap();
+        let mut initial = agent(PtyAgentState::Idle);
+        initial.terminal_id = "t-cl".into();
+        initial.workstream_id = ws.id.clone();
+        initial.engine_id = CLAUDE_ENGINE.into();
+        let record = PtyAgentRow {
+            terminal_id: "t-cl".into(),
+            workstream_id: ws.id.clone(),
+            engine_id: CLAUDE_ENGINE.into(),
+            launch: Default::default(),
+            spawned_by: None,
+            depth: 0,
+            mode: None,
+            provider_session_id: Some("p1".into()),
+            title: None,
+            working: false,
+            resumes: 0,
+            last_reply: None,
+            last_reply_stale: false,
+            status: Default::default(),
+            pending_tasks: Vec::new(),
+            tasks: None,
+        };
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial.clone(),
+            session: sleeping_pty(dir.path(), &ws.id),
+            token: None,
+            remote: None,
+            record: Some(record),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        rt.pty_agents.apply(
+            "t-cl",
+            &AgentSignal {
+                event: "Stop".into(),
+                session_id: Some("p1".into()),
+                transcript_path: Some(old.display().to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            listed_tasks(&rt.pty_agents, Some((1, 3))).await,
+            Some((1, 3))
+        );
+        rt.pty_agents.flush_store();
+        rt.shutdown().await;
+        drop(rt);
+
+        // Server 2: relaunch with resume == false; claude keeps p1.
+        let rt = super::super::test_runtime(dir.path()).await;
+        let stored = rt.db.pty_agent("t-cl").unwrap().unwrap();
+        let fresh_row = PtyAgentRow {
+            last_reply: None,
+            tasks: None,
+            ..stored
+        };
+        let mut fresh = initial.clone();
+        fresh.state = PtyAgentState::Starting;
+        fresh.tasks = None;
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: fresh,
+            session: sleeping_pty(dir.path(), &ws.id),
+            token: None,
+            remote: None,
+            record: Some(fresh_row),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        rt.pty_agents.apply(
+            "t-cl",
+            &AgentSignal {
+                event: "SessionStart".into(),
+                session_id: Some("p1".into()),
+                ..Default::default()
+            },
+        );
+        rt.pty_agents.flush_store();
+        let row = rt.db.pty_agent("t-cl").unwrap().unwrap();
+        rt.shutdown().await;
+        drop(rt);
+
+        // Server 3: p1's new transcript has no list; resume seeds from the row (terminals.rs).
+        let fresh_transcript = dir.path().join("p1.jsonl");
+        std::fs::write(
+            &fresh_transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_no_tasks.jsonl"),
+        )
+        .unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let mut resumed = initial.clone();
+        resumed.tasks = row.tasks.clone();
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: resumed,
+            session: sleeping_pty(dir.path(), &ws.id),
+            token: None,
+            remote: None,
+            record: Some(row),
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: Some(ClaudeTaskTail::from_existing(&fresh_transcript)),
+        });
+        rt.pty_agents.apply(
+            "t-cl",
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                session_id: Some("p1".into()),
+                transcript_path: Some(fresh_transcript.display().to_string()),
+                ..Default::default()
+            },
+        );
+        let after = listed_tasks(&rt.pty_agents, None).await;
+        rt.shutdown().await;
+        assert_eq!(
+            after, None,
+            "the old conversation's list shows on the fresh one"
+        );
+    }
+
+    /// A new claude session whose transcript folds to the progress the old one last reported.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_claude_session_with_the_same_progress_shows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-claude", CLAUDE_ENGINE, None).await;
+        let agents = &rt.pty_agents;
+        let old = dir.path().join("old.jsonl");
+        let new = dir.path().join("new.jsonl");
+        let fixture =
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl");
+        let signal = |event: &str, session: &str, path: &std::path::Path| AgentSignal {
+            event: event.into(),
+            session_id: Some(session.into()),
+            tool_name: (event == "PostToolUse").then(|| "TodoWrite".into()),
+            transcript_path: Some(path.display().to_string()),
+            ..Default::default()
+        };
+        std::fs::write(&old, fixture).unwrap();
+        agents.apply("t-claude", &signal("SessionStart", "p1", &old));
+        agents.apply("t-claude", &signal("PostToolUse", "p1", &old));
+        assert_eq!(listed_tasks(agents, Some((1, 3))).await, Some((1, 3)));
+        // A forked or TUI-resumed session: a new id, and a new file holding the same history.
+        std::fs::write(&new, fixture).unwrap();
+        agents.apply("t-claude", &signal("SessionStart", "p2", &new));
+        assert_eq!(
+            listed_tasks(agents, None).await,
+            None,
+            "a new session starts empty"
+        );
+        agents.apply("t-claude", &signal("UserPromptSubmit", "p2", &new));
+        agents.apply("t-claude", &signal("PostToolUse", "p2", &new));
+        agents.apply("t-claude", &signal("Stop", "p2", &new));
+        let got = listed_tasks(agents, Some((1, 3))).await;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&new).unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_done.jsonl").as_bytes(),
+        )
+        .unwrap();
+        agents.apply("t-claude", &signal("PostToolUse", "p2", &new));
+        assert_eq!(
+            got,
+            Some((1, 3)),
+            "the new session's transcript holds a 1/3 list"
+        );
+        rt.shutdown().await;
+    }
+
+    /// codex's empty `update_plan` means the same to a PTY agent as to a native chat: nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_codex_plan_leaves_the_list_in_a_pty_agent_and_a_native_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-codex", "codex", None).await;
+        let agents = &rt.pty_agents;
+        agents.apply(
+            "t-codex",
+            &plan_signal(&[("completed", "A"), ("in_progress", "B")]),
+        );
+        agents.apply("t-codex", &plan_signal(&[]));
+        assert_eq!(listed_progress(agents), Some((1, 2, Some("B".into()))));
+        rt.shutdown().await;
+
+        let mut native = EventFold::default();
+        for plan in [
+            serde_json::json!({"plan": [{"step": "A", "status": "completed"}, {"step": "B", "status": "in_progress"}]}),
+            serde_json::json!({"plan": []}),
+        ] {
+            plan_events(&plan).iter().for_each(|event| {
+                native.apply(event);
+            });
+        }
+        assert_eq!(
+            native.tasks().progress().map(|t| (t.done, t.total)),
+            Some((1, 2))
+        );
     }
 }

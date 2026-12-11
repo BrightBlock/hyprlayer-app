@@ -1078,7 +1078,7 @@ pub fn question_reply(pending: &PendingQuestion, answers: &Value) -> Value {
     json!({ "answers": Value::Object(out) })
 }
 
-fn plan_events(p: &Value) -> Vec<SessionEvent> {
+pub(crate) fn plan_events(p: &Value) -> Vec<SessionEvent> {
     let steps = p
         .get("plan")
         .and_then(Value::as_array)

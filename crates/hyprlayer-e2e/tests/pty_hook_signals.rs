@@ -404,14 +404,15 @@ async fn pty_hook_signals() {
     let cargv = lines(&clog.join("argv"));
     let shape = codex_argv(&cargv, &ctl);
     j.guard(
-        "argv is the MCP pairs, a -c hook per event running `<ctl> hook codex <Event>`, then the trust bypass, and nothing else",
+        "argv is the MCP pairs, a -c hook per event running `<ctl> hook codex <Event>`, the plan tool, then the trust bypass, and nothing else",
         launched.hooked
             && launched.provider_session_id.is_none()
             && shape["mcp"] == json!(true)
             && shape["events"] == json!(sorted(&CODEX_HOOK_EVENTS))
             && shape["commandsRunCtl"] == json!(true)
             && shape["endsWithTrustBypass"] == json!(true)
-            && cargv.len() == 27
+            && shape["planTool"] == json!(true)
+            && cargv.len() == 29
             && env_var(&cenv, "HYPRLAYER_TERMINAL_ID") == cterm,
         json!({
             "hooked": launched.hooked,
@@ -1365,6 +1366,7 @@ fn codex_argv(argv: &[String], ctl: &Path) -> Value {
         "mcp": mcp,
         "events": events,
         "commandsRunCtl": !hooks.is_empty() && hooks.iter().all(|(_, ok)| *ok),
+        "planTool": pairs.contains(&"tools.update_plan.enabled=true"),
         "endsWithTrustBypass": argv.last().map(String::as_str) == Some("--dangerously-bypass-hook-trust"),
     })
 }

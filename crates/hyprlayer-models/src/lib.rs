@@ -24,9 +24,9 @@ pub use agent::{Harness, PermissionMode, Stage};
 pub use agent_control::{
     AgentCaller, AgentControlLevel, AgentSignal, AgentStatusReport, AgentTask, AgentWhoami,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats, LeadMemoryRequest, LeadQueueItem,
-    LeadQueueState, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PrWakeUntil,
-    PromptAnswer, PromptOption, PtyAgent, PtyAgentContext, PtyAgentState, PtyAgentStatus,
-    PtyControlOutcome, RevealTarget, ScreenAsk, ScreenPrompt, SpawnPtyAgentRequest,
+    LeadQueueState, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PlanStep,
+    PrWakeUntil, PromptAnswer, PromptOption, PtyAgent, PtyAgentContext, PtyAgentState,
+    PtyAgentStatus, PtyControlOutcome, RevealTarget, ScreenAsk, ScreenPrompt, SpawnPtyAgentRequest,
     SpawnSessionRequest, SpawnedAgent, UiRequest, WaitOutcome, WaitUntil, Wake, WakeCondition,
     TOOL_TARGET_CHARS,
 };
