@@ -148,6 +148,11 @@ impl Navigation {
         };
         self.set_drawer(kept);
         self.viewport = (width, narrow, compact);
+        let sides = gpui_component::window_paddings(window);
+        // The frame also draws a 1px border on each side it isn't tiled against.
+        let border = |side: Pixels| if side > Pixels::ZERO { 1.0 } else { 0.0 };
+        self.frame_sides =
+            css(window, sides.left + sides.right) + border(sides.left) + border(sides.right);
     }
 
     pub fn narrow(&self) -> bool {
@@ -203,6 +208,12 @@ impl Navigation {
     /// The page's width beside the rail and the docked sidebar.
     pub fn page_width(&self) -> f32 {
         self.viewport.0 - RAIL - self.sidebar_width().unwrap_or(0.)
+    }
+
+    /// The page's drawn width: `page_width` less the client frame's shadow insets, which an untiled
+    /// window's viewport includes.
+    pub fn board_width(&self) -> f32 {
+        self.page_width() - self.frame_sides
     }
 
     /// The docked aside's width: the drawer's rule, so a wide drag on a narrower page leaves the
