@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, AnyElement, App, Context, Entity, EventEmitter, FontWeight,
+    anchored, div, AnyElement, App, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -688,7 +688,7 @@ impl SkillDetail {
         .into_iter()
         .flatten();
         let size = window.viewport_size();
-        let backdrop = deferred(
+        let backdrop = hyprlayer_ui::popover::layer(
             anchored()
                 .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
                 .child(
@@ -705,9 +705,8 @@ impl SkillDetail {
                             }),
                         ),
                 ),
-        )
-        .with_priority(1);
-        let panel = deferred(
+        );
+        let panel = hyprlayer_ui::popover::layer(
             anchored()
                 .snap_to_window_with_margin(gpui::px(8.0))
                 .child(tracked(
@@ -728,8 +727,7 @@ impl SkillDetail {
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(items),
                 )),
-        )
-        .with_priority(2);
+        );
         div()
             .absolute()
             .top_0()

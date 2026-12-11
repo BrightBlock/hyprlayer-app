@@ -4,15 +4,16 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::hosts::{Host, HostsFile};
 use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
+use hyprlayer_ui::popover::{self, Place};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -28,6 +29,7 @@ use super::widgets::{
     Variant,
 };
 use super::Hosts;
+use crate::keymap::Dismiss;
 
 struct Fields {
     destination: Entity<InputState>,
@@ -91,6 +93,8 @@ pub struct ServersPage {
     retrying: bool,
     _retry: Option<Subscription>,
     info_open: bool,
+    /// The (i) button, focused while its bubble is open so Esc closes it.
+    info_button: FocusHandle,
     #[cfg(test)]
     edit_builds: usize,
 }
@@ -112,6 +116,7 @@ impl ServersPage {
             retrying: false,
             _retry: None,
             info_open: false,
+            info_button: cx.focus_handle().tab_index(0).tab_stop(true),
             #[cfg(test)]
             edit_builds: 0,
         }
@@ -267,11 +272,11 @@ impl ServersPage {
         })
     }
 
-    fn render_info(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_info(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let toggle = div()
             .id("servers-info")
-            .relative()
+            .track_focus(&self.info_button)
             .size(zpx(24.0))
             .flex()
             .items_center()
@@ -280,19 +285,24 @@ impl ServersPage {
             .text_color(t.ink_dim)
             .cursor_pointer()
             .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.info_open = !this.info_open;
+                this.info_button.focus(window, cx);
                 cx.notify();
             }))
             .child(icon(Key::Info, IconSize::Sm));
         let p = |s: &'static str| div().child(s);
-        let popover = self.info_open.then(|| {
-            tracked(
+        let entity = cx.entity().downgrade();
+        let dismiss = move |_: &mut Window, cx: &mut App| {
+            let _ = entity.update(cx, |this, cx| {
+                this.info_open = false;
+                cx.notify();
+            });
+        };
+        let panel = tracked(
                 "servers-info-popover",
                 div()
-                    .absolute()
-                    .top(zpx(28.0))
-                    .right_0()
+                    .id("servers-info-popover")
                     .w(zpx(320.0))
                     .p(zpx(12.0))
                     .flex()
@@ -310,12 +320,21 @@ impl ServersPage {
                     .child(p("Hyprlayer runs `ssh <destination>` with your SSH config and agent, so keys, ports and jump hosts come from ~/.ssh/config. It stores only the destination and label."))
                     .child(p("When ssh needs a password or a new host's key trusted, Hyprlayer asks here and stores neither. One connection per host is shared for 10 minutes after its last use, unless your config sets its own ControlPath."))
                     .child(p("If the host has no Hyprlayer server, Test offers to install one.")),
-            )
-        });
+            );
         div()
             .relative()
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                if !this.info_open {
+                    return cx.propagate();
+                }
+                this.info_open = false;
+                cx.notify();
+            }))
             .child(tracked("servers-info", toggle))
-            .children(popover)
+            .when(self.info_open, |el| {
+                el.child(popover::backdrop("servers-info:backdrop", dismiss, window))
+                    .child(popover::float(Place::BelowEnd, zpx(4.0), panel))
+            })
             .into_any_element()
     }
 
@@ -573,7 +592,7 @@ impl ServersPage {
 }
 
 impl Render for ServersPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let h = self.hosts.read(cx);
         let link = h.link(cx);
@@ -599,7 +618,7 @@ impl Render for ServersPage {
                     .px(zpx(16.0))
                     .pt(zpx(16.0))
                     .child(text(Type::Title, t.ink, "Add a Hyprlayer server"))
-                    .child(self.render_info(cx)),
+                    .child(self.render_info(window, cx)),
             )
             .child(
                 div()

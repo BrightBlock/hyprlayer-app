@@ -9,6 +9,7 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
+use hyprlayer_ui::popover::{self, Place};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
@@ -133,10 +134,6 @@ pub fn stack(composer: &Entity<Composer>, cx: &App) -> Option<AnyElement> {
             tracked(
                 "history:preview",
                 div()
-                    .absolute()
-                    .right_full()
-                    .top_0()
-                    .mr(zpx(8.))
                     .w(zpx(288.))
                     .max_h(zpx(160.))
                     .overflow_hidden()
@@ -152,29 +149,32 @@ pub fn stack(composer: &Entity<Composer>, cx: &App) -> Option<AnyElement> {
             )
         });
         let (click, hover) = (composer.clone(), composer.clone());
-        div().relative().children(preview).child(
-            div()
-                .id(SharedString::from(format!("history:{i}")))
-                .flex()
-                .items_center()
-                .py(zpx(4.))
-                .cursor_pointer()
-                .on_hover(move |over, _, cx| {
-                    hover.update(cx, |c, cx| c.hover_prompt(i, *over, cx));
-                })
-                .on_click(move |_, window, cx| {
-                    click.update(cx, |c, cx| c.recall_at(i, window, cx));
-                })
-                .child(tracked_with(
-                    || format!("history:bar:{i}"),
-                    div()
-                        .relative()
-                        .h(zpx(2.))
-                        .w(zpx(20.))
-                        .rounded_full()
-                        .bg(tone),
-                )),
-        )
+        div()
+            .relative()
+            .children(preview.map(|p| popover::float(Place::Before, zpx(8.), p)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("history:{i}")))
+                    .flex()
+                    .items_center()
+                    .py(zpx(4.))
+                    .cursor_pointer()
+                    .on_hover(move |over, _, cx| {
+                        hover.update(cx, |c, cx| c.hover_prompt(i, *over, cx));
+                    })
+                    .on_click(move |_, window, cx| {
+                        click.update(cx, |c, cx| c.recall_at(i, window, cx));
+                    })
+                    .child(tracked_with(
+                        || format!("history:bar:{i}"),
+                        div()
+                            .relative()
+                            .h(zpx(2.))
+                            .w(zpx(20.))
+                            .rounded_full()
+                            .bg(tone),
+                    )),
+            )
     });
     let stack = div()
         .id("history")

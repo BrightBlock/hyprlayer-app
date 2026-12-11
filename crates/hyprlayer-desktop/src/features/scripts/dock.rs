@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, deferred, div, linear_color_stop, linear_gradient, point, AnyElement, App,
-    AppContext as _, Context, Div, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    canvas, div, linear_color_stop, linear_gradient, point, AnyElement, App, AppContext as _,
+    Context, Div, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Point, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::repo_settings::ScriptSettings;
@@ -1408,7 +1408,7 @@ impl DockView {
                 .child(icon(Key::ChevronDown, Size::Xs)),
         );
         let menu = open.then(|| {
-            deferred(
+            hyprlayer_ui::popover::layer(
                 div()
                     .id("scripts-dock:menu")
                     .absolute()
@@ -1443,7 +1443,6 @@ impl DockView {
                             .child("Configure"),
                     )),
             )
-            .with_priority(1)
         });
         div()
             .relative()

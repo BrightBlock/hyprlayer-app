@@ -1275,13 +1275,16 @@ impl Tour {
                 .flex()
                 .items_center()
                 .child(button)
-                .children(popover)
-                // A sibling, so it centres on the button whatever its `n/m` width.
-                .children(this.resume_open.then(|| {
-                    caret_glyph(Side::Top, t)
-                        .left(relative(0.5))
-                        .ml(zpx(-6.5))
-                        .bottom(zpx(RESUME_HEIGHT + RESUME_GAP - 6.0))
+                .children(popover.map(|popover| {
+                    hyprlayer_ui::popover::layer(
+                        div().absolute().inset_0().child(popover).child(
+                            // A sibling, so it centres on the button whatever its `n/m` width.
+                            caret_glyph(Side::Top, t)
+                                .left(relative(0.5))
+                                .ml(zpx(-6.5))
+                                .bottom(zpx(RESUME_HEIGHT + RESUME_GAP - 6.0)),
+                        ),
+                    )
                 }))
                 .into_any_element(),
         )

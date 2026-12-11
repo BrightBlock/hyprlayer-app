@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, AnyElement, App, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    anchored, div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::Sizable as _;
@@ -601,14 +601,13 @@ impl DocDetail {
                 ),
         );
         Some(
-            deferred(
+            hyprlayer_ui::popover::layer(
                 anchored()
                     .anchor(gpui::Anchor::TopLeft)
                     .position(at)
                     .snap_to_window_with_margin(gpui::px(8.0))
                     .child(body),
             )
-            .with_priority(1)
             .into_any_element(),
         )
     }

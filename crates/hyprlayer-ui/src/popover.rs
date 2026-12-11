@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, Bounds, BoxShadow, Div,
-    Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled, Window,
+    anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, Bounds, BoxShadow,
+    Deferred, Div, Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_base::{GlobalState, TextSelection};
 use gpui_component::popover::Popover;
@@ -22,6 +22,75 @@ use crate::type_scale::{Type, Typed as _};
 
 pub fn popover(id: impl Into<ElementId>) -> Popover {
     Popover::new(id).anchor(Anchor::TopLeft).offset(px(4.0))
+}
+
+/// The deferred priority every floating panel paints at: gpui-component's popups', above the
+/// app's own layers (hosts, quit, toasts) and its dialogs. A panel opened inside another is
+/// deferred a round later, so at the same priority it paints over its parent.
+pub const FLOAT_LAYER: usize = gpui_base::POPUP_PRIORITY;
+
+/// Lifts `el` out of its parent's paint order and clip: it paints after the whole window, at
+/// `FLOAT_LAYER`, wherever its parent sits in a scroll area or an `overflow_hidden` card.
+pub fn layer(el: impl IntoElement) -> Deferred {
+    deferred(el).with_priority(FLOAT_LAYER)
+}
+
+/// The corner of its trigger a floating panel hangs from, and the way it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Under the trigger, left edges aligned.
+    BelowStart,
+    /// Under the trigger, right edges aligned.
+    BelowEnd,
+    /// Over the trigger, left edges aligned.
+    AboveStart,
+    /// Over the trigger, right edges aligned.
+    AboveEnd,
+    /// Left of the trigger, top edges aligned.
+    Before,
+}
+
+/// A floating panel as a child of its trigger's `.relative()` wrapper: hung from `place`'s corner
+/// `gap` away, on `FLOAT_LAYER`, and snapped inside the window with `MARGIN` to spare.
+pub fn float(place: Place, gap: Rems, panel: impl IntoElement) -> Div {
+    let corner = div().absolute().size_0();
+    // `anchored` measures its child without margins, so the gap is padding.
+    let (corner, anchor, spaced) = match place {
+        Place::BelowStart => (corner.top_full().left_0(), Anchor::TopLeft, div().pt(gap)),
+        Place::BelowEnd => (corner.top_full().right_0(), Anchor::TopRight, div().pt(gap)),
+        Place::AboveStart => (corner.top_0().left_0(), Anchor::BottomLeft, div().pb(gap)),
+        Place::AboveEnd => (corner.top_0().right_0(), Anchor::BottomRight, div().pb(gap)),
+        Place::Before => (corner.top_0().left_0(), Anchor::TopRight, div().pr(gap)),
+    };
+    corner.child(layer(
+        anchored()
+            .anchor(anchor)
+            .snap_to_window_with_margin(px(MARGIN))
+            .child(spaced.child(panel)),
+    ))
+}
+
+/// The window-sized catcher under a click-opened panel: a press outside it calls `dismiss`
+/// and reaches nothing below. Render it before the panel, which then paints over it.
+pub fn backdrop(
+    id: impl Into<SharedString>,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    window: &Window,
+) -> Deferred {
+    let viewport = window.viewport_size();
+    layer(
+        anchored().position(point(px(0.), px(0.))).child(
+            div()
+                .id(ElementId::Name(id.into()))
+                .w(viewport.width)
+                .h(viewport.height)
+                .occlude()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    dismiss(window, cx);
+                }),
+        ),
+    )
 }
 
 /// A fallback context menu yields to child controls that claim the press for text editing.
@@ -86,18 +155,6 @@ pub fn end_aligned(
 ) -> impl IntoElement {
     let t = tokens(cx);
     let rem = window.rem_size();
-    let viewport = window.viewport_size();
-    let backdrop = anchored().position(point(px(0.), px(0.))).child(
-        div()
-            .id(SharedString::from(format!("{id}:backdrop")))
-            .w(viewport.width)
-            .h(viewport.height)
-            .occlude()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                dismiss(window, cx);
-            }),
-    );
     let margin = px(MARGIN) * (rem / px(BASE_REM));
     let placed = anchored()
         .anchor(Anchor::TopRight)
@@ -117,7 +174,8 @@ pub fn end_aligned(
         .absolute()
         .top_full()
         .right_0()
-        .child(deferred(div().child(backdrop).child(placed)).with_priority(1))
+        .child(backdrop(format!("{id}:backdrop"), dismiss, window))
+        .child(layer(placed))
 }
 
 /// The notch over the panel's top border. Tauri's lands 1px right of the trigger's centre, since
@@ -302,21 +360,8 @@ fn placed_menu(
     cx: &App,
 ) -> Div {
     let t = tokens(cx);
-    let size = window.viewport_size();
-    let backdrop = deferred(
-        anchored().position(point(px(0.0), px(0.0))).child(
-            div()
-                .id(ElementId::Name(format!("{id}-backdrop").into()))
-                .w(size.width)
-                .h(size.height)
-                .occlude()
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    on_dismiss(window, cx)
-                }),
-        ),
-    )
-    .with_priority(1);
-    let panel = deferred(
+    let backdrop = backdrop(format!("{id}-backdrop"), on_dismiss, window);
+    let panel = layer(
         anchored()
             .when(above, |a| a.anchor(Anchor::BottomLeft))
             .snap_to_window_with_margin(px(8.0))
@@ -346,8 +391,7 @@ fn placed_menu(
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(items),
             )),
-    )
-    .with_priority(2);
+    );
     div().child(backdrop).child(panel)
 }
 
@@ -408,5 +452,120 @@ mod tests {
 
         assert!(edit_opened.get());
         assert!(!fallback_opened.get());
+    }
+
+    /// A card that clips, holding a trigger whose panel hangs below it, then a later sibling
+    /// under the panel: the case where a plain absolute child painted behind the next card.
+    struct FloatProbe {
+        place: Place,
+        trigger_right: bool,
+        panel_bounds: Rc<Cell<Bounds<Pixels>>>,
+        panel_pressed: Rc<Cell<bool>>,
+        sibling_pressed: Rc<Cell<bool>>,
+    }
+
+    impl Render for FloatProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let bounds = self.panel_bounds.clone();
+            let panel_pressed = self.panel_pressed.clone();
+            let sibling_pressed = self.sibling_pressed.clone();
+            let panel = div()
+                .id("panel")
+                .w(px(160.))
+                .h(px(120.))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, move |_, _, _| panel_pressed.set(true))
+                .child(
+                    canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+            let trigger = div()
+                .relative()
+                .size(px(20.))
+                .when(self.trigger_right, |el| el.ml_auto())
+                .child(float(self.place, Rems(0.25), panel));
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex().h(px(40.)).overflow_hidden().child(trigger))
+                .child(
+                    div()
+                        .id("sibling")
+                        .h(px(400.))
+                        .on_mouse_down(MouseButton::Left, move |_, _, _| sibling_pressed.set(true)),
+                )
+        }
+    }
+
+    struct Seen {
+        panel_bounds: Rc<Cell<Bounds<Pixels>>>,
+        panel_pressed: Rc<Cell<bool>>,
+        sibling_pressed: Rc<Cell<bool>>,
+    }
+
+    fn float_probe(
+        place: Place,
+        trigger_right: bool,
+        cx: &mut TestAppContext,
+    ) -> (Seen, &mut gpui::VisualTestContext) {
+        let seen = Seen {
+            panel_bounds: Rc::new(Cell::new(Bounds::default())),
+            panel_pressed: Rc::new(Cell::new(false)),
+            sibling_pressed: Rc::new(Cell::new(false)),
+        };
+        let probe = FloatProbe {
+            place,
+            trigger_right,
+            panel_bounds: seen.panel_bounds.clone(),
+            panel_pressed: seen.panel_pressed.clone(),
+            sibling_pressed: seen.sibling_pressed.clone(),
+        };
+        let (_, cx) = cx.add_window_view(|_, _| probe);
+        cx.run_until_parked();
+        (seen, cx)
+    }
+
+    #[gpui::test]
+    fn a_floating_panel_escapes_its_cards_clip_and_covers_later_siblings(cx: &mut TestAppContext) {
+        let (seen, cx) = float_probe(Place::BelowStart, false, cx);
+        let b = seen.panel_bounds.get();
+        assert_eq!(
+            b.size,
+            gpui::size(px(160.), px(120.)),
+            "drawn whole, not clipped"
+        );
+        assert_eq!(b.origin.y, px(24.), "4px under the 20px trigger");
+
+        let at = point(px(40.), px(100.));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        assert!(seen.panel_pressed.get(), "the panel takes the press");
+        assert!(
+            !seen.sibling_pressed.get(),
+            "the card painted after it sits underneath"
+        );
+    }
+
+    #[gpui::test]
+    fn a_floating_panel_at_the_windows_edge_snaps_inside_it(cx: &mut TestAppContext) {
+        let (seen, cx) = float_probe(Place::BelowStart, true, cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let b = seen.panel_bounds.get();
+        assert!(b.size.width > px(0.));
+        assert!(
+            b.right() <= viewport.width - px(MARGIN),
+            "{b:?} inside {viewport:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_floating_panel_before_its_trigger_hangs_left_of_it(cx: &mut TestAppContext) {
+        let (seen, cx) = float_probe(Place::Before, true, cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let b = seen.panel_bounds.get();
+        assert_eq!(b.right(), viewport.width - px(20.) - px(4.));
+        assert_eq!(b.origin.y, px(0.));
     }
 }

@@ -363,7 +363,7 @@ impl Navigation {
                         .child(div().flex().items_center().children(sessions).child(server))
                         .children(update),
                 ))
-                .children(popover),
+                .children(popover.map(hyprlayer_ui::popover::layer)),
         )
     }
 
