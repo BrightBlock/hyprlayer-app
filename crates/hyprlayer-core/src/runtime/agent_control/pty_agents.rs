@@ -2591,4 +2591,46 @@ mod tests {
         assert_eq!(listed_tasks(agents, Some((2, 3))).await, Some((2, 3)));
         rt.shutdown().await;
     }
+
+    /// A tasks-only change still reaches subscribers: the desktop refetches its list on the event.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_task_list_read_alone_tells_subscribers() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-told", CLAUDE_ENGINE, None).await;
+        let agents = &rt.pty_agents;
+        let transcript = dir.path().join("session.jsonl");
+        let signal = AgentSignal {
+            event: "PostToolUse".into(),
+            tool_name: Some("TodoWrite".into()),
+            transcript_path: Some(transcript.display().to_string()),
+            ..Default::default()
+        };
+        agents.apply("t-told", &signal);
+        tokio::time::sleep(ACTIVITY_THROTTLE + Duration::from_millis(100)).await;
+        let mut events = rt.subscribe();
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl"),
+        )
+        .unwrap();
+        agents.apply("t-told", &signal);
+        let told = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match events.recv().await {
+                    Ok(RuntimeEvent::PtyAgentChanged { terminal_id, .. })
+                        if terminal_id == "t-told" =>
+                    {
+                        return agents.snapshot("t-told").and_then(|s| s.agent.tasks);
+                    }
+                    Ok(_) => {}
+                    Err(e) => panic!("events: {e}"),
+                }
+            }
+        })
+        .await
+        .expect("the tasks change is published, though the signal itself changed nothing");
+        assert_eq!(told.map(|t| (t.done, t.total)), Some((1, 3)));
+        rt.shutdown().await;
+    }
 }
