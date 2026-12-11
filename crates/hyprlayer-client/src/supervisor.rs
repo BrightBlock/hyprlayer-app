@@ -168,26 +168,25 @@ async fn connect_own(app_config_dir: &Path, app_data_dir: &Path, app_log_dir: &P
         blocked => return blocked,
     };
     let expected = provision::sha256_file(own.path.clone()).await;
-    let replace = if server_version::fit(client.server_semver()) == Fit::TooOld {
-        Some(format!("this app needs {MIN_SERVER_VERSION}"))
-    } else {
-        replaces_own_build(
-            client.server_semver(),
-            &own.version,
-            client.server_build(),
-            expected.as_deref(),
-        )
-        .then(|| format!("this app starts {}", own.version))
+    let too_old = server_version::fit(client.server_semver()) == Fit::TooOld;
+    let other_build = replaces_own_build(
+        client.server_semver(),
+        &own.version,
+        client.server_build(),
+        expected.as_deref(),
+    );
+    let failed = own_update_failed(&own, SwapRecord::read(app_data_dir).as_ref());
+    let why = match replacement(too_old, other_build, failed) {
+        Replacement::Keep => {
+            keep_own_server(&client, &own, expected.as_deref(), app_data_dir).await;
+            let fit = server_version::exact_fit_against(client.server_semver(), &own.version);
+            let outdated = is_outdated(fit, &client, expected.as_deref());
+            return Outcome::Connected { client, outdated };
+        }
+        Replacement::Refuse => return own_update_failed_outcome(&own),
+        Replacement::Replace if too_old => format!("this app needs {MIN_SERVER_VERSION}"),
+        Replacement::Replace => format!("this app starts {}", own.version),
     };
-    let Some(why) = replace else {
-        keep_own_server(&client, &own, expected.as_deref(), app_data_dir).await;
-        let fit = server_version::exact_fit_against(client.server_semver(), &own.version);
-        let outdated = is_outdated(fit, &client, expected.as_deref());
-        return Outcome::Connected { client, outdated };
-    };
-    if own_update_failed(&own, SwapRecord::read(app_data_dir).as_ref()) {
-        return own_update_failed_outcome(&own);
-    }
     let running = server_version::describe(client.server_semver());
     log::warn!("replacing the running server {running}: {why}");
     match replace_own_server(client, app_config_dir, app_data_dir, app_log_dir).await {
@@ -1166,6 +1165,25 @@ async fn keep_own_server(
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Replacement {
+    /// Use the running server; it is flagged outdated when it is not this app's build.
+    Keep,
+    Replace,
+    /// It is too old to use, and replacing it already failed here.
+    Refuse,
+}
+
+/// What the connect path does with this profile's running server. A server that still fits
+/// is never replaced again once this app's server failed in its place: it was rolled back to.
+fn replacement(too_old: bool, other_build: bool, own_update_failed: bool) -> Replacement {
+    match (too_old, other_build, own_update_failed) {
+        (true, _, true) => Replacement::Refuse,
+        (true, _, false) | (false, true, false) => Replacement::Replace,
+        (false, _, _) => Replacement::Keep,
+    }
+}
+
 /// An update to this app's server already failed to serve here, so the connect path does not
 /// stop the server running in its place again.
 fn own_update_failed(own: &OwnServer, record: Option<&SwapRecord>) -> bool {
@@ -1902,6 +1920,15 @@ mod tests {
             chosen.path,
             kept_server::find(data.path(), "0.9.8").unwrap()
         );
+    }
+
+    #[test]
+    fn a_rolled_back_server_that_still_fits_is_used_as_outdated_not_refused() {
+        assert_eq!(replacement(false, true, true), Replacement::Keep);
+        assert_eq!(replacement(false, true, false), Replacement::Replace);
+        assert_eq!(replacement(true, false, true), Replacement::Refuse);
+        assert_eq!(replacement(true, false, false), Replacement::Replace);
+        assert_eq!(replacement(false, false, true), Replacement::Keep);
     }
 
     #[test]
