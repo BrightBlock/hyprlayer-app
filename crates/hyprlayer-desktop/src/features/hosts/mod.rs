@@ -11,14 +11,14 @@ mod update;
 pub(crate) mod widgets;
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::{AppError, SERVER_BUSY};
 use hyprlayer_client::hosts::{self, Host, HostsFile, Target};
-use hyprlayer_client::provision::{self, HostProvisioning, ProvisionStep};
+use hyprlayer_client::provision::{self, HostProvisioning, ProvisionStep, StopFor};
 use hyprlayer_client::ssh::SshPrompt;
 use hyprlayer_client::supervisor::{self, LocalServer};
 use hyprlayer_models::PtyAgent;
@@ -575,7 +575,7 @@ impl Hosts {
         let destination = host.destination.clone();
         self.installing = Some((destination.clone(), ProvisionStep::Probe));
         cx.notify();
-        let run = self.provision(host.clone(), false, false, cx);
+        let run = self.provision(host.clone(), None, cx);
         cx.spawn(async move |this, cx| {
             let result = run.await;
             let _ = this.update(cx, |this, cx| {
@@ -598,13 +598,11 @@ impl Hosts {
         .detach();
     }
 
-    /// `provision_host` or `update_host_server`, with each step reported as it lands.
-    /// `when_idle` leaves the update's server running if an agent is in progress there.
+    /// `provision_host`, or with `stop` `update_host_server`, with each step reported as it lands.
     fn provision(
         &mut self,
         host: Host,
-        update: bool,
-        when_idle: bool,
+        stop: Option<StopFor>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), UiError>> {
         let (data, ssh) = (
@@ -616,10 +614,9 @@ impl Hosts {
             let on_step = |step| {
                 let _ = tx.send(step);
             };
-            if update {
-                provision::update(&host, &data, on_step, &ssh, when_idle).await
-            } else {
-                provision::provision(&host, &data, on_step, &ssh).await
+            match stop {
+                Some(stop) => provision::update(&host, &data, on_step, &ssh, stop).await,
+                None => provision::provision(&host, &data, on_step, &ssh).await,
             }
         });
         cx.spawn(async move |this, cx| {
@@ -694,7 +691,7 @@ impl Hosts {
         self.install.running = true;
         self.work = Some(domain::step_label(ProvisionStep::Probe).into());
         cx.notify();
-        let run = self.provision(host, false, false, cx);
+        let run = self.provision(host, None, cx);
         cx.spawn(async move |this, cx| {
             let result = run.await;
             let _ = this.update(cx, |this, cx| {
@@ -764,7 +761,13 @@ impl Hosts {
             self.work = Some(domain::step_label(ProvisionStep::Probe).into());
         }
         cx.notify();
-        let when_idle = agents.is_some();
+        let stop = match swap {
+            Swap::Restart => StopFor::Restart,
+            Swap::Update => StopFor::Update {
+                when_idle: agents.is_some(),
+                running: link.release.clone(),
+            },
+        };
         let client = self.connection.read(cx).client();
         let listed = self.io.spawn(async move {
             match (agents, client) {
@@ -778,7 +781,7 @@ impl Hosts {
             let agents = listed.await.unwrap_or_default();
             let Ok(run) = this.update(cx, |this, cx| {
                 this.hold_agents(agents, cx);
-                this.stop_server(host, when_idle, cx)
+                this.stop_server(host, stop, cx)
             }) else {
                 return;
             };
@@ -860,16 +863,17 @@ impl Hosts {
     fn stop_server(
         &mut self,
         host: Option<Host>,
-        when_idle: bool,
+        stop: StopFor,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), UiError>> {
         match host {
-            Some(host) => self.provision(host, true, when_idle, cx),
+            Some(host) => self.provision(host, Some(stop), cx),
             None => {
                 let client = self.connection.read(cx).client();
+                let data = self.data_dir.clone();
                 let stop = self.io.spawn(async move {
                     match client {
-                        Some(c) => stop_local(&c, when_idle).await,
+                        Some(c) => stop_local(&c, &data, stop).await,
                         None => Err(UiError::disconnected()),
                     }
                 });
@@ -967,9 +971,29 @@ impl Hosts {
     }
 }
 
+/// An update records what replaces the server before it stops it, and puts the record back if
+/// the server keeps running.
+async fn stop_local(client: &RpcClient, data: &Path, stop: StopFor) -> Result<(), UiError> {
+    let (when_idle, previous) = match &stop {
+        StopFor::Restart => (false, None),
+        StopFor::Update { when_idle, running } => {
+            supervisor::preflight_local_swap(data, running.as_deref()).await?;
+            (
+                *when_idle,
+                Some(supervisor::record_local_swap(data, running.as_deref())),
+            )
+        }
+    };
+    let stopped = shut_down(client, when_idle).await;
+    if let (Err(_), Some(previous)) = (&stopped, previous) {
+        supervisor::restore_local_swap(data, previous);
+    }
+    stopped
+}
+
 /// A server before `idle_shutdown` cannot check for agents as it stops, so it is stopped as
 /// the person's update would stop it.
-async fn stop_local(client: &RpcClient, when_idle: bool) -> Result<(), UiError> {
+async fn shut_down(client: &RpcClient, when_idle: bool) -> Result<(), UiError> {
     if !(when_idle && client.server_features().idle_shutdown) {
         return client.request_shutdown().await.map_err(UiError::from);
     }

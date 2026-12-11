@@ -27,6 +27,7 @@ use crate::hosts::{self, Host, Target};
 use crate::provision;
 use crate::server_version::{self, Fit, MIN_SERVER_VERSION, SERVER_VERSION};
 use crate::ssh::{self, Ended, Ssh, SshCommand};
+use crate::swap_record::{self, SwapRecord};
 
 const CONNECT_RETRIES: u32 = 10;
 const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -527,8 +528,12 @@ async fn ssh_relay_connect(
     // version in the path cannot tell an unreleased build from the release it
     // descends from, and a stale one is only caught by the handshake, after
     // connecting (plan Phase 7 §3.2).
-    let (provisioning, host_sha) = provision::inspect(host, app_data_dir, ssh).await?;
-    let Some(version) = provisioning.usable_version.clone() else {
+    let provision::Inspection {
+        provisioning,
+        host_sha,
+        swap,
+    } = provision::inspect(host, app_data_dir, ssh).await?;
+    let Some(own) = provisioning.usable_version.clone() else {
         let key = format!("{}:{:?}", host.destination, provisioning.state);
         if CONNECT_FAILURES.admit(&key).is_some() {
             log::warn!(
@@ -541,6 +546,9 @@ async fn ssh_relay_connect(
         }
         return Err(AppError::remote_cli_missing(&host.label));
     };
+    // A relay that finds no server starts its own binary, so this is the update's choice.
+    let installed = |v: &str| provisioning.installed_versions.iter().any(|i| i == v);
+    let version = swap_record::start(&own, swap.as_ref(), installed);
     // The host's hash is of this client's version directory, so it says
     // nothing about an older one the relay falls back to.
     let host_sha = host_sha.filter(|_| version == SERVER_VERSION);
@@ -644,6 +652,11 @@ async fn ssh_relay_connect(
                 host_name(host),
                 seen.trim()
             );
+            let did_not_start =
+                exit_code == Some(126) || seen.contains(hyprlayer_server::RELAY_FAILED);
+            if did_not_start && swap.as_ref().is_some_and(|r| r.target == version) {
+                provision::mark_failed(host, &version, ssh).await;
+            }
             Err(classify(host, RemoteCall::Server, exit_code, &seen, batch))
         }
     }
@@ -1063,6 +1076,105 @@ fn newest_own_server(bundled: OwnServer, slots: &Path) -> OwnServer {
         .unwrap_or(bundled)
 }
 
+/// What this profile starts when no server runs: its own build, unless an update recorded a
+/// newer one it can reach, or a target that failed and the build it replaced is this one.
+fn server_to_start(own: OwnServer, record: Option<&SwapRecord>) -> OwnServer {
+    let target = record
+        .filter(|r| r.path.as_ref().is_some_and(|p| p.is_file()))
+        .map(|r| (r.target.clone(), r.path.clone().unwrap_or_default()));
+    let reachable = |v: &str| v == own.version || target.as_ref().is_some_and(|(t, _)| t == v);
+    let version = swap_record::start(&own.version, record, reachable);
+    match target {
+        Some((t, path)) if t == version && version != own.version => OwnServer { path, version },
+        _ => own,
+    }
+}
+
+/// Records, before an update stops this profile's server, that it puts this app's server in
+/// place of `running`. Returns the record it replaced, for `restore_local_swap`.
+pub fn record_local_swap(app_data_dir: &Path, running: Option<&str>) -> Option<SwapRecord> {
+    let previous = SwapRecord::read(app_data_dir);
+    let own = own_server();
+    let record = SwapRecord {
+        target: own.version,
+        replaced: running.map(str::to_string),
+        path: Some(own.path),
+        failed: false,
+    };
+    if let Err(e) = record.write(app_data_dir) {
+        log::warn!("could not record the server update: {e}");
+    }
+    previous
+}
+
+/// The stop did not happen, so the record goes back to what it was.
+pub fn restore_local_swap(app_data_dir: &Path, previous: Option<SwapRecord>) {
+    match previous {
+        Some(record) => {
+            if let Err(e) = record.write(app_data_dir) {
+                log::warn!("could not restore the server update record: {e}");
+            }
+        }
+        None => SwapRecord::remove(app_data_dir),
+    }
+}
+
+/// How long the update waits on the new server's `--version` before it stops the old one.
+const PREFLIGHT: Duration = Duration::from_secs(10);
+
+/// Runs this app's server with `--version` before an update stops the one running: no
+/// copy of the replaced build is kept on this machine, so a new build that cannot run
+/// would leave no server at all. One that fails is recorded as failed, which the
+/// auto-update doesn't try again.
+pub async fn preflight_local_swap(
+    app_data_dir: &Path,
+    running: Option<&str>,
+) -> Result<(), AppError> {
+    let own = own_server();
+    preflight(&own).await.inspect_err(|_| {
+        let record = SwapRecord {
+            target: own.version.clone(),
+            replaced: running.map(str::to_string),
+            path: Some(own.path.clone()),
+            failed: true,
+        };
+        if let Err(e) = record.write(app_data_dir) {
+            log::warn!("could not record the failed server update: {e}");
+        }
+    })
+}
+
+async fn preflight(own: &OwnServer) -> Result<(), AppError> {
+    let mut cmd = tokio::process::Command::new(&own.path);
+    cmd.arg("--version").kill_on_drop(true);
+    hide_console(&mut cmd);
+    let ran = tokio::time::timeout(PREFLIGHT, cmd.output()).await;
+    let reported = match ran {
+        Ok(Ok(out)) if out.status.success() => {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+        Ok(Ok(out)) => format!("exited with {}", out.status),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "timed out".into(),
+    };
+    match reported == own.version {
+        true => Ok(()),
+        false => Err(AppError::server_unavailable(format!(
+            "This app's server {} can't run ({reported}), so the one running was left alone.",
+            own.version
+        ))),
+    }
+}
+
+/// `swap_record::may_update` for this profile's server.
+pub fn may_update_local(app_data_dir: &Path, running: &str) -> bool {
+    swap_record::may_update(
+        &own_server().version,
+        running,
+        SwapRecord::read(app_data_dir).as_ref(),
+    )
+}
+
 /// Where a spawned server's stderr file is, and where this spawn starts in it.
 struct StderrFile {
     dir: PathBuf,
@@ -1239,7 +1351,9 @@ async fn spawn_and_connect(
     app_data_dir: &Path,
     app_log_dir: &Path,
 ) -> Outcome {
-    let bin = own_server().path;
+    let chosen = server_to_start(own_server(), SwapRecord::read(app_data_dir).as_ref());
+    let failed = || SwapRecord::mark_failed(app_data_dir, &chosen.version);
+    let bin = chosen.path.clone();
     #[cfg(debug_assertions)]
     warn_if_server_predates_sources(&bin);
     // Two seconds of slack for coarse filesystem timestamps.
@@ -1249,6 +1363,7 @@ async fn spawn_and_connect(
             match spawn_detached(&bin, app_config_dir, app_data_dir, app_log_dir) {
                 Ok(spawned) => spawned,
                 Err(e) => {
+                    failed();
                     return Outcome::blocked(
                         CANNOT_START,
                         format!(
@@ -1263,6 +1378,7 @@ async fn spawn_and_connect(
         match wait_for_spawn(&mut child, app_data_dir).await {
             SpawnWait::Connected(client) => return Outcome::connected(client),
             SpawnWait::Refused(e) => {
+                failed();
                 log::warn!(
                     "{} is not the build this app expects: {}",
                     bin.display(),
@@ -1294,6 +1410,7 @@ async fn spawn_and_connect(
                     }
                     return Outcome::already_running(app_data_dir);
                 }
+                failed();
                 if let Some(fatal) = read_runtime_fatal(app_data_dir, spawned_at) {
                     return Outcome::blocked(CANNOT_START, detail_for(&fatal));
                 }
@@ -1456,6 +1573,64 @@ async fn evict_and_respawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn own(version: &str) -> OwnServer {
+        OwnServer {
+            path: PathBuf::from(format!("/nowhere/{version}/hyprlayer-server")),
+            version: version.into(),
+        }
+    }
+
+    fn swapped_to(target: &str, path: &Path, failed: bool) -> SwapRecord {
+        SwapRecord {
+            target: target.into(),
+            replaced: Some("0.9.1".into()),
+            path: Some(path.to_path_buf()),
+            failed,
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_stops_nothing_for_a_server_that_cannot_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            OwnServer {
+                path,
+                version: "0.9.9".into(),
+            }
+        };
+        assert!(preflight(&script("runs", "echo 0.9.9")).await.is_ok());
+        assert!(preflight(&script("crashes", "exit 139")).await.is_err());
+        assert!(preflight(&script("another", "echo 0.9.2")).await.is_err());
+        assert!(preflight(&own("0.9.9")).await.is_err());
+    }
+
+    #[test]
+    fn an_older_desktop_starts_the_server_an_update_put_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = dir.path().join("hyprlayer-server");
+        std::fs::write(&newer, b"").unwrap();
+        let chosen = server_to_start(own("0.9.2"), Some(&swapped_to("0.9.9", &newer, false)));
+        assert_eq!((chosen.version.as_str(), chosen.path), ("0.9.9", newer));
+    }
+
+    #[test]
+    fn a_target_that_failed_or_is_gone_leaves_the_desktop_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = dir.path().join("hyprlayer-server");
+        let gone = server_to_start(own("0.9.2"), Some(&swapped_to("0.9.9", &newer, false)));
+        std::fs::write(&newer, b"").unwrap();
+        let failed = server_to_start(own("0.9.2"), Some(&swapped_to("0.9.9", &newer, true)));
+        assert_eq!(
+            (gone.version, failed.version),
+            ("0.9.2".into(), "0.9.2".into())
+        );
+    }
 
     #[test]
     fn the_server_drops_webkit_variables_only_the_app_set() {

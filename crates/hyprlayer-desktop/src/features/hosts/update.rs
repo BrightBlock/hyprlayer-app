@@ -9,8 +9,10 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::hosts::{Host, Target};
 use hyprlayer_client::provision::{self, HostServerState};
+use hyprlayer_client::server_version::SERVER_VERSION;
 use hyprlayer_client::ssh::Ssh;
 use hyprlayer_client::supervisor;
+use hyprlayer_client::swap_record;
 use hyprlayer_models::{idle_for_swap, PtyAgent, PtyAgentState, Session};
 
 use super::domain::{LinkState, SERVER_OUTDATED};
@@ -101,6 +103,22 @@ async fn connected_idle(
     Ok(idle_for_swap(&sessions, &agents, &goals).then_some(agents))
 }
 
+/// What an auto-update's check found.
+enum Checked {
+    /// An agent is in progress, or the read failed.
+    Busy,
+    /// Idle; the terminal agents to resume once the new server is up.
+    Idle(Vec<PtyAgent>),
+    /// The swap record says this update already ran here; another would only loop.
+    Declined,
+}
+
+impl From<Option<Vec<PtyAgent>>> for Checked {
+    fn from(idle: Option<Vec<PtyAgent>>) -> Self {
+        idle.map_or(Checked::Busy, Checked::Idle)
+    }
+}
+
 /// The new server resumes the agents it cut off mid-turn; the idle ones are this app's to restart.
 fn to_resume(agents: Vec<PtyAgent>) -> Vec<PtyAgent> {
     agents
@@ -180,7 +198,8 @@ impl Hosts {
         match link.state {
             LinkState::Connected if link.outdated && is_release_pair(link.release.as_deref()) => {
                 if let Some(client) = self.connection.read(cx).client() {
-                    self.update_when_idle(Probe::Connected(client), link.host, cx);
+                    let running = link.release.clone();
+                    self.update_when_idle(Probe::Connected(client), link.host, running, cx);
                 }
             }
             LinkState::Failed => {
@@ -188,7 +207,7 @@ impl Hosts {
                 let recent = (self.auto.refused_read).is_some_and(|at| at.elapsed() < REFUSED_POLL);
                 if let Some(host) = link.host.filter(|_| refused && !recent) {
                     self.auto.refused_read = Some(Instant::now());
-                    self.update_when_idle(Probe::Refused(host.clone()), Some(host), cx);
+                    self.update_when_idle(Probe::Refused(host.clone()), Some(host), None, cx);
                 }
             }
             LinkState::Connected | LinkState::Lost => {}
@@ -197,8 +216,15 @@ impl Hosts {
 
     /// Updates at the first check that finds no agent in progress. A host's download and upload
     /// take long enough for an agent to start, and leave its running server alone, so they go
-    /// first and the check repeats before anything is stopped.
-    fn update_when_idle(&mut self, probe: Probe, host: Option<Host>, cx: &mut Context<Self>) {
+    /// first and the check repeats before anything is stopped. `running`, the version this
+    /// desktop is attached to, is not replaced if the swap record says it was already.
+    fn update_when_idle(
+        &mut self,
+        probe: Probe,
+        host: Option<Host>,
+        running: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.auto.checking = true;
         let (data, ssh) = (
             self.data_dir.clone(),
@@ -207,20 +233,27 @@ impl Hosts {
         let target = host.clone();
         let check = self.io.spawn(async move {
             let batch = ssh.batch();
-            let Some(agents) = probe.idle(&data, &batch).await else {
-                return Ok(None);
-            };
             let Some(host) = target else {
-                return Ok(Some(agents));
-            };
-            match provision::readiness(&host, &data, &batch).await {
-                Ok(found) if found.state == HostServerState::Ready => Ok(Some(agents)),
-                Ok(_) => {
-                    provision::provision(&host, &data, |_| {}, &ssh).await?;
-                    Ok::<_, AppError>(probe.idle(&data, &batch).await)
+                if running.is_some_and(|r| !supervisor::may_update_local(&data, &r)) {
+                    return Ok(Checked::Declined);
                 }
-                Err(_) => Ok(None),
+                return Ok(Checked::from(probe.idle(&data, &batch).await));
+            };
+            let Some(agents) = probe.idle(&data, &batch).await else {
+                return Ok(Checked::Busy);
+            };
+            let Ok(found) = provision::inspect(&host, &data, &batch).await else {
+                return Ok(Checked::Busy);
+            };
+            let swap = found.swap.as_ref();
+            if running.is_some_and(|r| !swap_record::may_update(SERVER_VERSION, &r, swap)) {
+                return Ok(Checked::Declined);
             }
+            if found.provisioning.state == HostServerState::Ready {
+                return Ok(Checked::Idle(agents));
+            }
+            provision::provision(&host, &data, |_| {}, &ssh).await?;
+            Ok::<_, AppError>(Checked::from(probe.idle(&data, &batch).await))
         });
         cx.spawn(async move |this, cx| {
             let checked = check.await;
@@ -229,9 +262,16 @@ impl Hosts {
                 // The user may have moved to another server while this one was being read.
                 let same = this.link(cx).is_some_and(|l| l.host == host);
                 match checked {
-                    Ok(Ok(Some(agents))) if same && this.auto.enabled => {
+                    Ok(Ok(Checked::Idle(agents))) if same && this.auto.enabled => {
                         log::info!("no agent is in progress; updating the server");
                         this.swap_server(Swap::Update, false, Some(agents), cx);
+                    }
+                    Ok(Ok(Checked::Declined)) => {
+                        log::info!(
+                            "an update already replaced this server, or failed to start; \
+                             leaving it to the person"
+                        );
+                        this.auto.retry_after = Some(Instant::now() + RETRY);
                     }
                     Ok(Err(e)) => {
                         log::warn!("could not install the new server: {}", e.message);

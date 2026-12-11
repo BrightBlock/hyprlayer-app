@@ -16,5 +16,6 @@ pub mod server_version;
 pub mod session;
 pub mod ssh;
 pub mod supervisor;
+pub mod swap_record;
 pub mod terminal;
 pub mod update;
