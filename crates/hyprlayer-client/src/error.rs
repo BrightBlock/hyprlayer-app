@@ -3,6 +3,9 @@ use hyprlayer_proto::{StaleTranscript, WireError};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
 
+/// `AppError::server_busy`'s code.
+pub const SERVER_BUSY: &str = "server_busy";
+
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AppError {
@@ -310,6 +313,16 @@ impl AppError {
     /// The *local* server could not be started or reached. `detail` is the
     /// same message text `Outcome::Blocked` used to show verbatim, so it
     /// already carries its own remedy where one applies (plan Phase 1 §1-§2).
+    /// A conditional stop found an agent in progress and left the server running.
+    pub fn server_busy() -> Self {
+        Self {
+            code: SERVER_BUSY.into(),
+            message: "An agent is working on the server, so it was left running.".into(),
+            remedy: None,
+            stale_transcript: None,
+        }
+    }
+
     pub fn server_unavailable(detail: impl Into<String>) -> Self {
         Self {
             code: "server_unavailable".into(),

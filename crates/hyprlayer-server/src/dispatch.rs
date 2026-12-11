@@ -105,6 +105,7 @@ use hyprlayer_models::{
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
+use crate::admission::Admission;
 use crate::agent_access;
 use crate::events::{Clients, Decoder, TRANSCRIPT_SYNC};
 use crate::rpc::{
@@ -129,7 +130,11 @@ pub struct Server {
     clients: Clients,
     /// Requests run concurrently; without this a stale union of watches could land last.
     worktree_watch: tokio::sync::Mutex<()>,
+    admission: Admission,
 }
+
+/// How long `shutdown_when_idle` waits for admitted requests to finish before it answers busy.
+const DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Server {
     pub fn new(runtime: Arc<HyprlayerRuntime>, clients: Clients) -> Self {
@@ -138,7 +143,33 @@ impl Server {
             streams: StreamState::default(),
             clients,
             worktree_watch: tokio::sync::Mutex::new(()),
+            admission: Admission::default(),
         }
+    }
+
+    pub(crate) fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
+    /// `idle_for_swap` on what this runtime holds now.
+    async fn idle_for_swap(&self) -> Result<bool, WireError> {
+        let sessions: Vec<Session> = self
+            .runtime
+            .sessions()
+            .list_active()
+            .await
+            .wire()?
+            .into_iter()
+            .map(|a| Session {
+                working: a.session.working || a.background_pending,
+                ..a.session
+            })
+            .collect();
+        let agents = self.runtime.terminals().list_pty_agents(None);
+        let goals = self.runtime.goals().list(None, true).await.wire()?;
+        Ok(hyprlayer_core::models::idle_for_swap(
+            &sessions, &agents, &goals,
+        ))
     }
 
     pub(crate) fn clients(&self) -> &Clients {
@@ -2620,6 +2651,19 @@ impl Dispatch for Server {
             .wire()
     }
 
+    /// `true`: idle, and the gate stays closed while the connection stops the server once this
+    /// answer is written. `false`: something is in progress, and nothing was stopped.
+    async fn shutdown_when_idle(&self) -> Result<bool, WireError> {
+        let Some(closed) = self.admission.close(DRAIN).await else {
+            return Ok(false);
+        };
+        let idle = self.idle_for_swap().await? && !closed.knocked();
+        if idle {
+            closed.keep();
+        }
+        Ok(idle)
+    }
+
     /// Tags the connection before the level check, so at `off` its later calls are still refused as an agent's.
     async fn announce_agent(&self, token: String) -> Result<AgentWhoami, WireError> {
         let conn = connection("announce_agent")?;
@@ -3579,6 +3623,66 @@ mod tests {
             client.get_app_settings().await.unwrap_err().code,
             "server_disconnected"
         );
+        runtime.shutdown().await;
+    }
+
+    /// The auto-update's read and stop are one step here: a running goal refuses the stop, and an
+    /// idle server answers before it hangs up and then stops.
+    #[tokio::test]
+    async fn a_conditional_shutdown_waits_for_the_agents_in_progress() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = open_runtime(root.path()).await;
+        let server = SocketServer::bind(runtime.clone(), &root.path().join("app-data"))
+            .await
+            .expect("bind");
+        let socket_path = server.socket_path().to_path_buf();
+        let serving = tokio::spawn(server.run());
+        let client = RpcClient::connect_socket(&socket_path)
+            .await
+            .expect("connect");
+        assert!(client.server_features().idle_shutdown);
+
+        let db = runtime.test_db();
+        seed_session(&db, "sess-goal");
+        let ws = db.list_active_workstreams().unwrap().pop().unwrap();
+        let goal = db
+            .insert_goal(hyprlayer_core::store::NewGoal {
+                session_id: "sess-goal".into(),
+                workstream_id: ws.id,
+                spec: GoalSpec {
+                    condition: "done".into(),
+                    work_prompt: "do it".into(),
+                    source: hyprlayer_core::models::GoalSource::Composer,
+                    source_ref: None,
+                    source_phase: None,
+                    checks: Vec::new(),
+                    limits: hyprlayer_core::models::GoalLimits {
+                        max_iterations: 1,
+                        max_cost_usd: None,
+                        max_tokens: None,
+                        max_active_secs: 60,
+                    },
+                },
+                author: None,
+            })
+            .expect("a running goal");
+        assert!(!client.shutdown_when_idle().await.expect("answered"));
+        client
+            .get_app_settings()
+            .await
+            .expect("a refused stop leaves the server serving");
+
+        runtime
+            .goals()
+            .stop(&goal.goal.id)
+            .await
+            .expect("stop the goal");
+        assert!(client.shutdown_when_idle().await.expect("answered"));
+        tokio::time::timeout(Duration::from_secs(5), serving)
+            .await
+            .expect("the server stops once it said so")
+            .unwrap()
+            .unwrap();
         runtime.shutdown().await;
     }
 

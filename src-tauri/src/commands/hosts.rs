@@ -274,6 +274,7 @@ pub async fn update_host_server(
             let _ = on_step.send(step);
         },
         &ssh,
+        false,
     )
     .await
 }

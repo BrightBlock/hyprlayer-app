@@ -11,7 +11,7 @@ use hyprlayer_client::hosts::{Host, Target};
 use hyprlayer_client::provision::{self, HostServerState};
 use hyprlayer_client::ssh::Ssh;
 use hyprlayer_client::supervisor;
-use hyprlayer_models::{Goal, GoalStatus, PtyAgent, PtyAgentState, Session, SessionState};
+use hyprlayer_models::{idle_for_swap, PtyAgent, PtyAgentState, Session};
 
 use super::domain::{LinkState, SERVER_OUTDATED};
 use super::{Hosts, Swap};
@@ -23,6 +23,9 @@ const POLL: Duration = Duration::from_secs(3);
 const REFUSED_POLL: Duration = Duration::from_secs(30);
 /// A server that comes back still outdated, or a failed install, must not be retried every poll.
 pub const RETRY: Duration = Duration::from_secs(30 * 60);
+/// A server that refused the stop because an agent started is asked again this much later:
+/// each ask holds its new requests for up to a second.
+pub const BUSY_RETRY: Duration = Duration::from_secs(60);
 /// A server not back by then is an outage.
 pub const SETTLE: Duration = Duration::from_secs(30);
 /// On in a packaged build; anywhere else only with this set: a dev build reads every rebuild as
@@ -54,30 +57,6 @@ pub fn is_release_pair(server_release: Option<&str>) -> bool {
     server_release.is_some_and(|r| !r.contains('+'))
 }
 
-/// The awaiting states hold a prompt the restart would drop.
-fn held(session: &Session) -> bool {
-    session.working
-        || matches!(
-            session.state,
-            SessionState::Starting
-                | SessionState::AwaitingPermission
-                | SessionState::AwaitingQuestion
-        )
-}
-
-/// A terminal agent dies with the server's PTYs, so any that is not between turns blocks the
-/// update.
-fn at_work(agent: &PtyAgent) -> bool {
-    !matches!(agent.state, PtyAgentState::Idle | PtyAgentState::Exited)
-}
-
-/// No agent in progress. Scripts, plain shells and the user's own input do not count.
-pub fn is_idle(sessions: &[Session], agents: &[PtyAgent], goals: &[Goal]) -> bool {
-    !sessions.iter().any(held)
-        && !agents.iter().any(at_work)
-        && !goals.iter().any(|g| g.status == GoalStatus::Running)
-}
-
 /// Where an idle check reads from.
 enum Probe {
     Connected(Arc<RpcClient>),
@@ -96,7 +75,7 @@ impl Probe {
                 .ok()
                 .filter(|a| {
                     is_release_pair(a.server_release.as_deref())
-                        && is_idle(&a.sessions, &a.pty_agents, &a.goals)
+                        && idle_for_swap(&a.sessions, &a.pty_agents, &a.goals)
                 })
                 .map(|a| a.pty_agents),
         }
@@ -119,7 +98,7 @@ async fn connected_idle(
             ..a.session
         })
         .collect();
-    Ok(is_idle(&sessions, &agents, &goals).then_some(agents))
+    Ok(idle_for_swap(&sessions, &agents, &goals).then_some(agents))
 }
 
 /// The new server resumes the agents it cut off mid-turn; the idle ones are this app's to restart.
@@ -319,78 +298,6 @@ mod tests {
         .expect("a listed agent")
     }
 
-    fn session(state: &str, working: bool) -> Session {
-        serde_json::from_value(json!({
-            "id": "s",
-            "workstreamId": "w",
-            "stage": "implement",
-            "harness": "claude",
-            "cwd": "/tmp",
-            "state": state,
-            "startedAt": 0.0,
-            "working": working,
-        }))
-        .expect("a listed session")
-    }
-
-    fn goal(status: &str) -> Goal {
-        serde_json::from_value(json!({
-            "id": "g",
-            "sessionId": "s",
-            "workstreamId": "w",
-            "condition": "done",
-            "workPrompt": "do it",
-            "source": "composer",
-            "checks": [],
-            "limits": { "maxIterations": 1, "maxActiveSecs": 60 },
-            "status": status,
-            "iteration": 0,
-            "spentCostUsd": 0.0,
-            "spentTokens": 0,
-            "activeMs": 0,
-            "startedAt": 0.0,
-            "updatedAt": 0.0,
-        }))
-        .expect("a listed goal")
-    }
-
-    #[test]
-    fn agents_between_turns_or_gone_leave_the_server_idle() {
-        assert!(is_idle(&[], &[], &[]));
-        assert!(is_idle(
-            &[session("running", false)],
-            &[agent("idle"), agent("exited")],
-            &[goal("paused"), goal("met")],
-        ));
-    }
-
-    #[test]
-    fn an_agent_at_work_or_waiting_on_the_user_holds_the_update() {
-        for state in [
-            "starting",
-            "working",
-            "awaiting_permission",
-            "awaiting_question",
-        ] {
-            assert!(
-                !is_idle(&[], &[agent("idle"), agent(state)], &[]),
-                "{state}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_chat_mid_turn_starting_or_asking_holds_the_update() {
-        for (state, working) in [
-            ("running", true),
-            ("starting", false),
-            ("awaiting_permission", false),
-            ("awaiting_question", false),
-        ] {
-            assert!(!is_idle(&[session(state, working)], &[], &[]), "{state}");
-        }
-    }
-
     #[test]
     fn only_idle_hooked_agents_are_resumed_after_the_swap() {
         let unhooked = PtyAgent {
@@ -404,14 +311,5 @@ mod tests {
             unhooked,
         ]);
         assert_eq!(resumed, [agent("idle")]);
-    }
-
-    #[test]
-    fn a_running_goal_holds_the_update_between_its_turns() {
-        assert!(!is_idle(
-            &[session("running", false)],
-            &[],
-            &[goal("running")]
-        ));
     }
 }
