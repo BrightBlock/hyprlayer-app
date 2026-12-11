@@ -484,17 +484,18 @@ fn no_systemd(e: String) -> String {
 mod tests {
     use super::*;
 
-    static RAN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    // Per thread: tests run in parallel, and `apply` runs its commands on the caller's thread.
+    thread_local! {
+        static RAN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
 
     fn record(program: &str, args: &[&str]) -> Result<(), String> {
-        RAN.lock()
-            .unwrap()
-            .push(format!("{program} {}", args.join(" ")));
+        RAN.with_borrow_mut(|ran| ran.push(format!("{program} {}", args.join(" "))));
         Ok(())
     }
 
     fn ran() -> Vec<String> {
-        std::mem::take(&mut *RAN.lock().unwrap())
+        RAN.with_borrow_mut(std::mem::take)
     }
 
     fn profile(root: &Path) -> AppPaths {
@@ -548,8 +549,11 @@ mod tests {
             data: "/home/o'neil/.local/share/ai.brightblock.hyprlayer".into(),
             log: "/home/o'neil/.local/share/ai.brightblock.hyprlayer/logs".into(),
         };
-        let script =
-            render_sh_launcher(&paths, &paths.data.join("server-autostart/target")).unwrap();
+        let script = render_sh_launcher(
+            &paths,
+            Path::new("/home/o'neil/.local/share/ai.brightblock.hyprlayer/server-autostart/target"),
+        )
+        .unwrap();
         assert!(script.starts_with("#!/bin/sh\n"));
         assert!(script.contains(
             r"HYPRLAYER_APP_DATA_DIR='/home/o'\''neil/.local/share/ai.brightblock.hyprlayer'; export HYPRLAYER_APP_DATA_DIR"
@@ -580,8 +584,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             run,
-            r#""C:\Windows/System32/conhost.exe" --headless "C:\Windows/System32/cmd.exe" /d /c "C:\data\server-autostart\start.cmd""#
-                .replace('/', std::path::MAIN_SEPARATOR_STR)
+            format!(
+                r#""C:\Windows{s}System32{s}conhost.exe" --headless "C:\Windows{s}System32{s}cmd.exe" /d /c "C:\data\server-autostart\start.cmd""#,
+                s = std::path::MAIN_SEPARATOR
+            )
         );
     }
 
@@ -628,8 +634,8 @@ mod tests {
             .path()
             .join("definitions/ai.brightblock.hyprlayer.server.service");
         assert!(std::fs::read_to_string(&unit).unwrap().contains(&format!(
-            "ExecStart=\"{}\"",
-            launcher(&paths.data).display()
+            "ExecStart={}",
+            systemd_quote(plain(&launcher(&paths.data)).unwrap())
         )));
         assert_eq!(
             ran(),
