@@ -1,0 +1,382 @@
+------------------------------ MODULE PtyAskFold ------------------------------
+(* How the server folds one hooked PTY agent's hook signals into its state       *)
+(* (pty_agents.rs: apply, fold, the asks per tool, startup_prompt, answered,     *)
+(* note_input and settle), against what the agent process really does. One      *)
+(* agent, claude or codex, launched with a first prompt (first_prompt's loop in  *)
+(* spawn.rs), its person, and its spawner answering its prompts (answer_screen   *)
+(* in prompts.rs). Each hook is its own short connection (hook.rs run_hook), so  *)
+(* signals queue in `pipe`: Async = FALSE delivers them in the order the agent   *)
+(* sent them, Async = TRUE in any order.                                         *)
+EXTENDS Integers, Sequences, FiniteSets
+
+CONSTANTS
+  Engine,                 \* "claude" | "codex"
+  Tools,                  \* tool calls that may ask permission, e.g. {"A", "B"}
+  Async,                  \* hooks reach the server in any order
+  Parallel,               \* the agent runs several tool calls at once
+  Trust,                  \* claude shows a startup prompt first_prompt holds for a person
+  SpawnerAnswers,         \* the spawner answers prompts with answer_prompt
+  CodexDeclineContinues,  \* codex goes on with the turn after a declined call
+  MaxTurns,
+  MaxPipe,                \* hooks in flight at once
+  Fixed                   \* TRUE: the suggested fixes (see SKILL.md)
+
+Claude == Engine = "claude"
+Q == "AskUserQuestion"
+AllTools == IF Claude THEN Tools \cup {Q} ELSE Tools
+NoTool == ""
+Events == {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
+           "Notification", "Stop", "Interrupt", "SessionEnd"}
+States == {"Starting", "Idle", "Working", "AwaitingPermission", "AwaitingQuestion", "Exited"}
+Hook(e, t, n) == [ev |-> e, tool |-> t, note |-> n]
+
+VARIABLES
+  phase,      \* the process: "trust" (startup prompt up), "boot", "prompt" (at its input box), "turn"
+  started,    \* it sent SessionStart
+  running,    \* tool calls between PreToolUse and PostToolUse
+  open,       \* asks on its screen
+  asked,      \* tool calls that asked this turn (each asks at most once)
+  allowed,    \* calls whose ask was allowed or answered and whose PostToolUse isn't sent yet
+  state,      \* entry.agent.state
+  asks,       \* entry.asks
+  askGen,     \* entry.ask: bumps when publish sees the agent start asking
+  startup,    \* entry.startup_prompt
+  settle,     \* entry.settle: "off", "armed", or "stale" (a signal came after the arm)
+  pipe,       \* hooks sent and not yet folded, oldest first
+  first,      \* the first prompt: "owed" while first_prompt's loop runs, then "sent"
+  answering,  \* a spawner's answer_screen between choose_with and answered(): its ask gen, or -1
+  turns, idleNoted
+
+vars == <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe,
+          first, answering, turns, idleNoted>>
+
+Asking(s) == s \in {"AwaitingPermission", "AwaitingQuestion"}
+MidTurn(s) == s \in {"Working", "AwaitingPermission", "AwaitingQuestion"}
+
+TypeOK ==
+  /\ phase \in {"trust", "boot", "prompt", "turn"}
+  /\ started \in BOOLEAN
+  /\ running \subseteq AllTools /\ open \subseteq AllTools /\ asked \subseteq AllTools
+  /\ allowed \subseteq AllTools
+  /\ state \in States
+  /\ asks \subseteq AllTools
+  /\ startup \in BOOLEAN
+  /\ settle \in {"off", "armed", "stale"}
+  /\ Len(pipe) <= MaxPipe
+  /\ first \in {"owed", "sent"}
+  /\ answering \in {-1} \cup Nat
+
+Init ==
+  /\ phase = IF Claude /\ Trust THEN "trust" ELSE IF Claude THEN "boot" ELSE "prompt"
+  /\ started = FALSE /\ running = {} /\ open = {} /\ asked = {} /\ allowed = {}
+  /\ state = "Starting" /\ asks = {} /\ askGen = 0 /\ startup = FALSE /\ settle = "off"
+  /\ pipe = <<>> /\ first = "owed" /\ answering = -1 /\ turns = 0 /\ idleNoted = FALSE
+
+(* ---------------- The server ---------------- *)
+
+\* fold, pty_agents.rs:1373; the asks clear at its end, :1503.
+Fold(s, a, h) ==
+  LET was == Asking(s)
+      e == h.ev
+      t == h.tool
+      r == CASE e = "SessionStart" ->
+                  IF s \in {"Starting", "Exited"} THEN <<"Idle", a>> ELSE <<s, a>>
+             [] e = "UserPromptSubmit" -> <<"Working", a>>
+             [] e = "PreToolUse" /\ t = Q -> <<"AwaitingQuestion", a \cup {Q}>>
+             [] e = "PreToolUse" /\ was -> <<s, a>>
+             [] e = "PostToolUse" /\ was ->
+                  IF t \in a
+                  THEN IF a \ {t} = {} THEN <<"Working", {}>> ELSE <<s, a \ {t}>>
+                  ELSE <<s, a>>
+             [] e \in {"PreToolUse", "PostToolUse"} -> <<"Working", a>>
+             [] e = "PermissionRequest" ->
+                  <<"AwaitingPermission",
+                    IF t = NoTool THEN {}
+                    ELSE IF t # Q THEN (a \ {Q}) \cup {t} ELSE a \cup {t}>>
+             [] e = "Notification" /\ was -> <<s, a>>
+             [] e = "Notification" /\ h.note = "permission_prompt" -> <<"AwaitingPermission", a>>
+             [] e = "Notification" /\ h.note = "idle_prompt" -> <<"Idle", a>>
+             [] e \in {"Stop", "Interrupt"} -> <<"Idle", a>>
+             [] e = "SessionEnd" -> <<"Exited", a>>
+             [] OTHER -> <<s, a>>
+  IN <<r[1], IF Asking(r[1]) THEN r[2] ELSE {}>>
+
+\* publish, :987: entering an ask bumps entry.ask.
+Gen(before, after) == IF Asking(after) /\ ~Asking(before) THEN askGen + 1 ELSE askGen
+
+\* settles, :1365: without a screen (codex) only Working settles.
+Settles(s) == s = "Working" \/ (Asking(s) /\ Claude)
+
+\* note_input, :1024: arms (or re-arms) the settle; leaves it alone when the state doesn't settle.
+NoteInput(s) == IF Settles(s) THEN "armed" ELSE settle
+
+\* apply, :701: entry.signals bumps, startup_prompt is taken (unprompt, :1358), then fold.
+Deliver ==
+  /\ pipe # <<>>
+  /\ \E i \in IF Async THEN 1..Len(pipe) ELSE {1}:
+       LET h == pipe[i]
+           s0 == IF startup /\ state = "AwaitingPermission" THEN "Starting" ELSE state
+           r == Fold(s0, asks, h)
+       IN /\ state' = r[1]
+          /\ asks' = r[2]
+          /\ askGen' = Gen(state, r[1])
+          /\ startup' = FALSE
+          /\ settle' = IF settle = "armed" THEN "stale" ELSE settle
+          /\ pipe' = SubSeq(pipe, 1, i - 1) \o SubSeq(pipe, i + 1, Len(pipe))
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, first, answering, turns, idleNoted>>
+
+\* settle, :1054: 2 s with no output and no signal since the last input idles it, once
+\* claude's screen shows its input box (codex has no screen, so any quiet will do); a prompt
+\* on screen ends it; 30 s of output gives up.
+Quiet == phase \in {"trust", "boot", "prompt"} \/ open # {}
+Boxed == IF Claude THEN phase = "prompt" /\ open = {} ELSE TRUE
+SettleWake ==
+  /\ settle # "off"
+  /\ settle' = "off"
+  /\ IF settle = "armed" /\ Settles(state) /\ Quiet /\ Boxed
+     THEN state' = "Idle" /\ asks' = {}
+     ELSE UNCHANGED <<state, asks>>
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, startup, pipe, first, answering,
+                 turns, idleNoted>>
+
+\* first_prompt's loop, spawn.rs:1638-1689: startup_prompt(covered) each poll, :686.
+Covered == phase = "trust" \/ open # {}
+StartupEffect ==
+  IF Covered
+  THEN IF state = "Starting" THEN <<"AwaitingPermission", TRUE>> ELSE <<state, startup>>
+  ELSE IF startup
+       THEN <<IF state = "AwaitingPermission" THEN "Starting" ELSE state, FALSE>>
+       ELSE <<state, startup>>
+StartupPoll ==
+  /\ first = "owed"
+  /\ StartupEffect # <<state, startup>>
+  /\ state' = StartupEffect[1]
+  /\ startup' = StartupEffect[2]
+  /\ askGen' = Gen(state, StartupEffect[1])
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, asks, settle, pipe, first, answering,
+                 turns, idleNoted>>
+
+Emit(hs) == Len(pipe) + Len(hs) <= MaxPipe /\ pipe' = pipe \o hs
+
+\* claude and codex wait for each hook command, and the command waits for the server's reply
+\* (hook.rs:84, `report` awaits report_agent_signal), so in order the agent's next step comes after
+\* the server folded its last hook. Async: a hook past REPORT_BUDGET (500 ms) lets the agent go
+\* on while the server may still fold it later, behind newer hooks on other connections.
+AgentReady == Async \/ pipe = <<>>
+
+\* idle(), spawn.rs:1640: paste once it is Idle at its input box. codex fires no hook before its
+\* first turn, so its launch pastes after a quiet spell while still Starting (:1671).
+CanPaste == phase = "prompt" /\ open = {} /\
+            (state = "Idle" \/ (~Claude /\ state = "Starting"))
+\* codex sends SessionStart with its first turn.
+PromptHooks == IF ~Claude /\ ~started
+               THEN <<Hook("SessionStart", NoTool, ""), Hook("UserPromptSubmit", NoTool, "")>>
+               ELSE <<Hook("UserPromptSubmit", NoTool, "")>>
+SendFirst ==
+  /\ AgentReady
+  /\ first = "owed" /\ CanPaste /\ turns < MaxTurns
+  /\ Emit(PromptHooks)
+  /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ first' = "sent" /\ turns' = turns + 1
+  /\ UNCHANGED <<running, open, allowed, state, asks, askGen, startup, settle, answering, idleNoted>>
+
+\* answered, pty_agents.rs:672, then note_input (prompts.rs:411-413). Fixed: it settles only the
+\* ask it answered (entry.ask unchanged), and a startup prompt goes back to Starting.
+AnswerLands ==
+  /\ answering # -1
+  /\ LET clear == Asking(state) /\ Cardinality(asks) <= 1 /\
+                  (~Fixed \/ (askGen = answering /\ asks # {}))
+         back == Fixed /\ startup /\ state = "AwaitingPermission"
+         s1 == IF clear THEN "Working" ELSE IF back THEN "Starting" ELSE state
+     IN /\ state' = s1
+        /\ asks' = IF clear THEN {} ELSE asks
+        /\ startup' = IF back THEN FALSE ELSE startup
+        /\ settle' = IF Settles(s1) THEN "armed" ELSE settle
+  /\ answering' = -1
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, turns, idleNoted>>
+
+(* ---------------- The agent, its person and its spawner ---------------- *)
+
+\* The person answers the startup prompt by typing in the tab (terminals.rs:270 note_input).
+PersonTrust ==
+  /\ AgentReady
+  /\ phase = "trust"
+  /\ phase' = "boot"
+  /\ settle' = NoteInput(state)
+  /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, pipe, first,
+                 answering, turns, idleNoted>>
+
+\* answer_screen: choose_with picks an option and returns once the prompt is gone (prompts.rs:406).
+\* The screen must show a numbered prompt while the agent reads as asking (:365), and `choice`
+\* (:63) takes only a bare "Yes" or a "No..." option: claude's own trust prompt offers neither one
+\* that lets it go on, but a startup prompt such as its custom API key one ("Yes" / "No
+\* (recommended)") does. Trust = TRUE stands for such a prompt.
+SpawnerTrust ==
+  /\ AgentReady
+  /\ SpawnerAnswers /\ phase = "trust" /\ Asking(state) /\ answering = -1
+  /\ phase' = "boot"
+  /\ answering' = askGen
+  /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe, first,
+                 turns, idleNoted>>
+
+\* claude starts its session once the startup prompt is gone.
+Boot ==
+  /\ AgentReady
+  /\ phase = "boot"
+  /\ Emit(<<Hook("SessionStart", NoTool, "")>>)
+  /\ phase' = "prompt" /\ started' = TRUE
+  /\ UNCHANGED <<running, open, asked, allowed, state, asks, askGen, startup, settle, first, answering,
+                 turns, idleNoted>>
+
+\* The person types a prompt.
+PersonPrompt ==
+  /\ AgentReady
+  /\ phase = "prompt" /\ open = {} /\ turns < MaxTurns /\ (started \/ ~Claude)
+  /\ Emit(PromptHooks)
+  /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ turns' = turns + 1
+  /\ settle' = NoteInput(state)
+  /\ UNCHANGED <<running, open, allowed, state, asks, askGen, startup, first, answering, idleNoted>>
+
+CanStartTool(t) == phase = "turn" /\ t \notin running /\ t \notin asked /\ open = {} /\
+                   (Parallel \/ running = {})
+
+ToolStart(t) ==
+  /\ AgentReady
+  /\ t \in Tools /\ CanStartTool(t)
+  /\ Emit(<<Hook("PreToolUse", t, "")>>)
+  /\ running' = running \cup {t}
+  /\ UNCHANGED <<phase, started, open, asked, allowed, state, asks, askGen, startup, settle, first,
+                 answering, turns, idleNoted>>
+
+\* claude's AskUserQuestion: its PreToolUse is the ask.
+AskQuestion ==
+  /\ AgentReady
+  /\ Claude /\ CanStartTool(Q)
+  /\ Emit(<<Hook("PreToolUse", Q, "")>>)
+  /\ running' = running \cup {Q} /\ open' = open \cup {Q} /\ asked' = asked \cup {Q}
+  /\ UNCHANGED <<phase, started, allowed, state, asks, askGen, startup, settle, first, answering, turns,
+                 idleNoted>>
+
+\* A permission prompt: PermissionRequest, and for claude maybe its permission_prompt Notification.
+AskPermission(t) ==
+  /\ AgentReady
+  /\ t \in Tools /\ t \in running /\ t \notin asked
+  /\ \E n \in IF Claude THEN {FALSE, TRUE} ELSE {FALSE}:
+       Emit(<<Hook("PermissionRequest", t, "")>> \o
+            (IF n THEN <<Hook("Notification", NoTool, "permission_prompt")>> ELSE <<>>))
+  /\ open' = open \cup {t} /\ asked' = asked \cup {t}
+  /\ UNCHANGED <<phase, started, running, allowed, state, asks, askGen, startup, settle, first, answering,
+                 turns, idleNoted>>
+
+\* The person allows a call or answers the question; the call goes on to its PostToolUse.
+PersonAllow(t) ==
+  /\ AgentReady
+  /\ t \in open
+  /\ open' = open \ {t} /\ allowed' = allowed \cup {t}
+  /\ settle' = NoteInput(state)
+  /\ UNCHANGED <<phase, started, running, asked, state, asks, askGen, startup, pipe, first,
+                 answering, turns, idleNoted>>
+
+\* The spawner allows it through answer_prompt; answered() follows as AnswerLands.
+SpawnerAllow(t) ==
+  /\ AgentReady
+  /\ SpawnerAnswers /\ t \in open /\ Asking(state) /\ answering = -1
+  /\ open' = open \ {t} /\ allowed' = allowed \cup {t}
+  /\ answering' = askGen
+  /\ UNCHANGED <<phase, started, running, asked, state, asks, askGen, startup, settle, pipe, first,
+                 turns, idleNoted>>
+
+ToolEnd(t) ==
+  /\ AgentReady
+  /\ t \in running /\ t \notin open
+  /\ Emit(<<Hook("PostToolUse", t, "")>>)
+  /\ running' = running \ {t} /\ allowed' = allowed \ {t}
+  /\ UNCHANGED <<phase, started, open, asked, state, asks, askGen, startup, settle, first,
+                 answering, turns, idleNoted>>
+
+\* A declined call or an Esc on a prompt. claude ends the turn and fires no hook (the settle
+\* idles it); codex either aborts the turn with Interrupt or, if CodexDeclineContinues, goes on
+\* without the call and fires nothing for it.
+DeclineEnds(by) ==
+  /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
+  /\ IF Claude THEN UNCHANGED pipe ELSE Emit(<<Hook("Interrupt", NoTool, "")>>)
+  /\ IF by = "person"
+     THEN settle' = NoteInput(state) /\ UNCHANGED answering
+     ELSE answering' = askGen /\ UNCHANGED settle
+Decline(t) ==
+  /\ AgentReady
+  /\ t \in open
+  /\ \E by \in IF SpawnerAnswers /\ Asking(state) /\ answering = -1 /\ Claude
+               THEN {"person", "spawner"} ELSE {"person"}:
+       \/ DeclineEnds(by)
+       \/ /\ ~Claude /\ CodexDeclineContinues /\ by = "person"
+          /\ open' = open \ {t} /\ running' = running \ {t}
+          /\ settle' = NoteInput(state)
+          /\ UNCHANGED <<phase, pipe, answering, allowed>>
+  /\ UNCHANGED <<started, asked, state, asks, askGen, startup, first, turns, idleNoted>>
+
+TurnEnds ==
+  /\ AgentReady
+  /\ phase = "turn" /\ running = {} /\ open = {}
+  /\ Emit(<<Hook("Stop", NoTool, "")>>)
+  /\ phase' = "prompt"
+  /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, first,
+                 answering, turns, idleNoted>>
+
+\* Esc mid-turn, by the person or a spawner's interrupt (spawn.rs:1516 note_input).
+Interrupt ==
+  /\ AgentReady
+  /\ phase = "turn"
+  /\ IF Claude THEN UNCHANGED pipe ELSE Emit(<<Hook("Interrupt", NoTool, "")>>)
+  /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
+  /\ settle' = NoteInput(state)
+  /\ UNCHANGED <<started, asked, state, asks, askGen, startup, first, answering, turns, idleNoted>>
+
+\* claude's idle_prompt Notification, after a minute at its input box: long after any settle
+\* (2 s, SETTLE_QUIET) has run.
+IdleNotice ==
+  /\ AgentReady
+  /\ Claude /\ phase = "prompt" /\ started /\ ~idleNoted /\ settle = "off"
+  /\ Emit(<<Hook("Notification", NoTool, "idle_prompt")>>)
+  /\ idleNoted' = TRUE
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle, first,
+                 answering, turns>>
+
+Next ==
+  \/ Deliver \/ SettleWake \/ StartupPoll \/ SendFirst \/ AnswerLands
+  \/ PersonTrust \/ SpawnerTrust \/ Boot \/ PersonPrompt \/ AskQuestion \/ TurnEnds \/ Interrupt
+  \/ IdleNotice
+  \/ \E t \in AllTools: ToolStart(t) \/ AskPermission(t) \/ PersonAllow(t) \/ SpawnerAllow(t)
+                        \/ ToolEnd(t) \/ Decline(t)
+  \/ (turns = MaxTurns /\ phase = "prompt" /\ UNCHANGED vars)
+
+Spec == Init /\ [][Next]_vars
+
+(* ---------------- The rules ---------------- *)
+
+\* Nothing left to change the state: every hook folded, no settle armed, no answer landing,
+\* and first_prompt's loop has nothing left to do.
+Quiescent ==
+  /\ pipe = <<>> /\ settle = "off" /\ answering = -1 /\ allowed = {}
+  /\ ~(first = "owed" /\ StartupEffect # <<state, startup>>)
+  /\ ~(first = "owed" /\ CanPaste /\ turns < MaxTurns)
+
+\* The agent shows asking exactly while one of its calls' asks is open.
+AskingIffAsk ==
+  Quiescent /\ phase \in {"prompt", "turn"} => (Asking(state) <=> open # {})
+
+\* At its input box with no turn running, it reads Idle: never Working or asking.
+IdleAfterStop ==
+  Quiescent /\ phase = "prompt" /\ started => state = "Idle"
+
+\* While a turn runs it never reads Idle.
+BusyWhileTurn ==
+  Quiescent /\ phase = "turn" => MidTurn(state)
+
+\* A launch's first prompt is pasted once the agent is at its input box.
+FirstPromptLands ==
+  Quiescent /\ phase = "prompt" /\ turns < MaxTurns => first = "sent"
+
+\* Not a rule: it must FAIL, which shows an ask is raised, allowed and folded away in a settled
+\* state, so AskingIffAsk does not pass for want of one.
+NeverAnswered == ~(Quiescent /\ phase = "turn" /\ askGen > 0 /\ open = {} /\ state = "Working")
+================================================================================
