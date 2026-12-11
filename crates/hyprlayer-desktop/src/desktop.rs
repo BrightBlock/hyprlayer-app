@@ -13,7 +13,7 @@ use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::PtyAgent;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::popover::LibraryPopups;
+use hyprlayer_ui::popover::PopupsUnderModals;
 use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
 use hyprlayer_ui::track::{Anchors, Tracker};
 use hyprlayer_ui::type_scale::{set_text_scale, Type, Typed as _};
@@ -72,7 +72,7 @@ pub struct Desktop {
     os: Mode,
     /// Every window draw renders the root, so an idle window's count stands still.
     renders: u64,
-    popups: LibraryPopups,
+    popups: PopupsUnderModals,
     /// The zoom the macOS traffic lights were last placed for.
     #[cfg(target_os = "macos")]
     lights_zoom: f32,
@@ -302,7 +302,7 @@ impl Desktop {
             setup_gate,
             services,
             renders: 0,
-            popups: LibraryPopups::default(),
+            popups: PopupsUnderModals::default(),
             #[cfg(target_os = "macos")]
             lights_zoom: 1.0,
             #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -312,7 +312,7 @@ impl Desktop {
         }
     }
 
-    /// How many modal layers are up, for `LibraryPopups`: gpui-component's dialogs and sheets,
+    /// How many modal layers are up, for `PopupsUnderModals`: gpui-component's dialogs and sheets,
     /// the hosts layer, quit, and the Navigation overlay.
     fn modals(&self, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let (dialog, sheet) = (window.has_active_dialog(cx), window.has_active_sheet(cx));

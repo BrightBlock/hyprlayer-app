@@ -55,19 +55,20 @@ pub fn layer(on: Layer, el: impl IntoElement) -> Deferred {
     deferred(el).with_priority(on.priority())
 }
 
-/// gpui-component's own popups (`Popover`, dropdown and context menus) paint at its popup
-/// priority, over every modal, and nothing closes them when a modal opens on its own: the hosts
-/// layer on a dropped connection, quit on ⌘Q, a dialog from a shortcut. Each holds focus while open,
-/// so the root view calls [`LibraryPopups::frame`] every render with how many modals are up: it
-/// remembers the popup that has focus, and when a modal opens it sends that popup `Cancel`, which
-/// closes it as Escape would. A popup opened inside a modal is left alone until another opens.
+/// gpui-component's own popups (`Popover`, dropdown and context menus) and `select`'s list paint
+/// at the popup priority, over every modal, and nothing closed them when a modal opened on its own:
+/// the hosts layer on a dropped connection, quit on ⌘Q, a dialog from a shortcut. The root view
+/// calls [`PopupsUnderModals::frame`] every render with how many modals are up. A library popup
+/// holds focus while open, so it remembers the one that has focus; when a modal opens it sends that
+/// popup `Cancel`, which closes it as Escape would, and closes every open `select` list. A popup
+/// opened inside a modal is left alone until another modal opens.
 #[derive(Default)]
-pub struct LibraryPopups {
+pub struct PopupsUnderModals {
     held: Option<FocusHandle>,
     modals: usize,
 }
 
-impl LibraryPopups {
+impl PopupsUnderModals {
     pub fn frame(&mut self, modals: usize, window: &mut Window, cx: &mut App) {
         if modals > self.modals {
             if let Some(held) = self.held.take() {
@@ -76,6 +77,7 @@ impl LibraryPopups {
                     held.dispatch_action(&gpui_base::actions::Cancel, window, cx)
                 });
             }
+            window.defer(cx, |_, cx| crate::select::close_open_lists(cx));
         }
         self.modals = modals;
         self.held = window
@@ -792,7 +794,7 @@ mod tests {
     /// A page with a gpui-component `Popover` open on it, then a modal scrim that opens on its
     /// own, as the hosts layer does when the connection drops.
     struct LibraryProbe {
-        popups: Option<LibraryPopups>,
+        popups: Option<PopupsUnderModals>,
         open: bool,
         modal: bool,
         popup_pressed: Rc<Cell<bool>>,
@@ -849,7 +851,7 @@ mod tests {
         let popup_pressed = Rc::new(Cell::new(false));
         let scrim_pressed = Rc::new(Cell::new(false));
         let probe = cx.new(|_| LibraryProbe {
-            popups: track.then(LibraryPopups::default),
+            popups: track.then(PopupsUnderModals::default),
             open: true,
             modal: false,
             popup_pressed: popup_pressed.clone(),

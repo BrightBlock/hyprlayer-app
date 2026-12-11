@@ -7,8 +7,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, canvas, deferred, div, Anchor, AnyElement, App, Bounds, Edges, ElementId, Entity,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    Global, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use serde_json::{json, Value};
@@ -71,6 +71,37 @@ impl Menus {
             "max": f32::from(self.scroll.max_offset().y),
         })
     }
+}
+
+/// Every `Menus` with a list open, so `PopupsUnderModals` can close them when a modal opens: the
+/// list paints at the menu layer, over every modal, and holds no focus to send `Cancel` to.
+#[derive(Default)]
+struct OpenLists(Vec<WeakEntity<Menus>>);
+
+impl Global for OpenLists {}
+
+/// Closes every open list; for `PopupsUnderModals`, as a modal opens over them.
+pub(crate) fn close_open_lists(cx: &mut App) {
+    let lists = cx
+        .try_global::<OpenLists>()
+        .map(|l| l.0.clone())
+        .unwrap_or_default();
+    cx.set_global(OpenLists::default());
+    lists
+        .iter()
+        .filter_map(WeakEntity::upgrade)
+        .for_each(|menus| {
+            menus.update(cx, |m, cx| {
+                m.open = None;
+                cx.notify();
+            })
+        });
+}
+
+fn note_open(menus: &Entity<Menus>, cx: &mut App) {
+    let lists = cx.default_global::<OpenLists>();
+    lists.0.retain(|m| m.upgrade().is_some());
+    lists.0.push(menus.downgrade());
 }
 
 /// `DropdownSelect`'s placement, measured from the trigger when the list opens.
@@ -149,13 +180,17 @@ pub fn select_as(
         let (menus, id, trigger_bounds) = (menus.clone(), id.clone(), trigger_bounds.clone());
         move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
             let place = placement(trigger_bounds.get(), window);
-            menus.update(cx, |m, cx| {
+            let opened = menus.update(cx, |m, cx| {
                 m.open = (m.open.as_ref() != Some(&id)).then(|| id.clone());
                 // A fresh offset per open, as each `DropdownSelect` mounts its own list.
                 (m.place, m.scroll) = (place, ScrollHandle::new());
                 m.reveal.set(m.open.is_some());
                 cx.notify();
-            })
+                m.open.is_some()
+            });
+            if opened {
+                note_open(&menus, cx);
+            }
         }
     };
     let list = open.then(|| {
@@ -452,6 +487,63 @@ mod tests {
         cx.update(|_, cx| Tracker::clear(cx));
         cx.simulate_click(trigger.center(), Modifiers::default());
         draw(cx);
+        assert_eq!(menus.read_with(cx, |m, _| m.open.clone()), None);
+    }
+
+    /// A page with a select whose list is open, then a modal that opens on its own.
+    struct ModalHost {
+        menus: Entity<Menus>,
+        popups: crate::popover::PopupsUnderModals,
+        modal: bool,
+    }
+
+    impl Render for ModalHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.popups.frame(usize::from(self.modal), window, cx);
+            div().size_full().p(zpx(24.0)).child(
+                select(
+                    "demo-select",
+                    "a",
+                    vec![Choice::new("a", "Alpha"), Choice::new("b", "Beta")],
+                    false,
+                    &self.menus,
+                    pick(|_, _, _| {}),
+                    cx,
+                )
+                .w(zpx(180.0)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn an_open_list_closes_when_a_modal_opens_over_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(theme::Mode::Dark, Tokens::dark(), cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| ModalHost {
+            menus: cx.new(|_| Menus::default()),
+            popups: Default::default(),
+            modal: false,
+        });
+        draw(cx);
+        let trigger = cx
+            .read(|cx| Tracker::find(cx, "demo-select"))
+            .expect("trigger painted in debug/test");
+        cx.simulate_click(trigger.center(), Modifiers::default());
+        draw(cx);
+        let menus = host.read_with(cx, |h, _| h.menus.clone());
+        assert_eq!(
+            menus.read_with(cx, |m, _| m.open.clone()).as_deref(),
+            Some("demo-select")
+        );
+
+        host.update(cx, |h, cx| {
+            h.modal = true;
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
         assert_eq!(menus.read_with(cx, |m, _| m.open.clone()), None);
     }
 }
