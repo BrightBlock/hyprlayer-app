@@ -1,0 +1,18 @@
+PASS ChildTurnEnds.TypeOK
+PASS ChildTurnEnds.NoticeOnce
+FAIL ChildTurnEnds.NoCutNotice          # finding 5: an interrupt after halting's idle check cuts an unmarked turn
+FAIL ChildTurnEnds.NoStaleHalt          # findings 1-4: stale halt mark (race, lag), an ancestor's halt, WAIT_GRACE
+PASS ChildTurnEnds-fixed.TypeOK
+PASS ChildTurnEnds-fixed.NoticeOnce
+PASS ChildTurnEnds-fixed.NoCutNotice
+PASS ChildTurnEnds-fixed.NoStaleHalt
+PASS ChildRelays.TypeOK
+FAIL ChildRelays.RelayClosesWithAsk     # findings 6-8: ask ends before the relay question, ancestor halt, restart
+PASS ChildRelays.NoEarlyWithdraw
+PASS ChildRelays.AskNoticeOnce
+PASS ChildRelays.NoticeOnce
+PASS ChildRelays-fixed.TypeOK
+PASS ChildRelays-fixed.RelayClosesWithAsk
+PASS ChildRelays-fixed.NoEarlyWithdraw
+PASS ChildRelays-fixed.AskNoticeOnce
+PASS ChildRelays-fixed.NoticeOnce
