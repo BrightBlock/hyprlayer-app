@@ -667,19 +667,24 @@ impl PtyAgents {
         }
     }
 
-    /// A prompt before the session starts reads as a permission ask; it needs a person to answer it.
-    /// A spawner answered its lone prompt, so a wait right after doesn't still see it asking.
-    pub(crate) fn answered(self: &Arc<Self>, terminal_id: &str) {
+    /// A spawner answered the lone prompt it read as ask `ask`, so a wait right after doesn't still
+    /// see it asking. An ask opened since is left alone, and a prompt shown before the session
+    /// starts goes back to `Starting`, for `SessionStart` to idle it.
+    pub(crate) fn answered(self: &Arc<Self>, terminal_id: &str, ask: u64) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
             return;
         };
-        if !asking(entry.agent.state) || entry.asks.len() > 1 {
+        if entry.ask != ask || !asking(entry.agent.state) || entry.asks.len() > 1 {
             return;
         }
         let before = entry.agent.clone();
-        entry.asks.clear();
-        entry.agent.state = PtyAgentState::Working;
+        if std::mem::take(&mut entry.startup_prompt) {
+            unprompt(&mut entry.agent);
+        } else {
+            entry.asks.clear();
+            entry.agent.state = PtyAgentState::Working;
+        }
         self.publish(entry, terminal_id, &before);
     }
 
@@ -2495,6 +2500,81 @@ mod tests {
             claude_tasks,
         });
         rt
+    }
+
+    fn hook(event: &str, tool: Option<&str>, target: Option<&str>) -> AgentSignal {
+        AgentSignal {
+            event: event.into(),
+            session_id: (event == "SessionStart").then(|| "s1".into()),
+            tool_name: tool.map(str::to_string),
+            tool_target: target.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn state_of(agents: &PtyAgents, terminal_id: &str) -> PtyAgentState {
+        agents.snapshot(terminal_id).unwrap().agent.state
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answered_startup_prompt_lets_session_start_idle_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let mut initial = agent(PtyAgentState::Starting);
+        initial.terminal_id = "t-start".into();
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: sleeping_pty(dir.path(), "w1"),
+            token: None,
+            remote: None,
+            record: None,
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        let agents = &rt.pty_agents;
+        agents.startup_prompt("t-start", true);
+        assert_eq!(
+            state_of(agents, "t-start"),
+            PtyAgentState::AwaitingPermission
+        );
+        let ask = agents.snapshot("t-start").unwrap().ask;
+        agents.answered("t-start", ask);
+        agents.apply("t-start", &hook("SessionStart", None, None));
+        assert_eq!(
+            state_of(agents, "t-start"),
+            PtyAgentState::Idle,
+            "an agent at its input box after the startup prompt reads idle, so its first prompt pastes"
+        );
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn answering_one_ask_leaves_the_next_one_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-asks", CLAUDE_ENGINE, None).await;
+        let agents = &rt.pty_agents;
+        agents.apply(
+            "t-asks",
+            &hook("PermissionRequest", Some("Bash"), Some("a")),
+        );
+        let answered_ask = agents.snapshot("t-asks").unwrap().ask;
+        agents.apply("t-asks", &hook("PostToolUse", Some("Bash"), Some("a")));
+        agents.apply(
+            "t-asks",
+            &hook("PermissionRequest", Some("Bash"), Some("b")),
+        );
+        agents.answered("t-asks", answered_ask);
+        assert_eq!(
+            state_of(agents, "t-asks"),
+            PtyAgentState::AwaitingPermission,
+            "the next call's ask is still on screen"
+        );
+        assert_eq!(agents.snapshot("t-asks").unwrap().asks, vec!["Bash"]);
+        rt.shutdown().await;
     }
 
     /// The listed agent's task progress once the blocking read lands.
