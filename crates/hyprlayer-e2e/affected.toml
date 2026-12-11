@@ -21,6 +21,8 @@
 "crates/hyprlayer-desktop/src/navigation/*" = ["@window"]
 "crates/hyprlayer-desktop/src/tabs/*" = ["@window"]
 "crates/hyprlayer-desktop/src/state/mod.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/state/lead.rs" = ["@project_page", "gpui_placeholders", "gpui_tour", "gpui_whats_new"]
+"crates/hyprlayer-desktop/src/state/scripts.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/connection.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/query.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/services.rs" = ["@window"]
