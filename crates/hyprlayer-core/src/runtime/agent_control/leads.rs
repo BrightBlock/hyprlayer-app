@@ -66,8 +66,16 @@ impl AgentControlService<'_> {
             .filter(|w| main.as_deref() != Some(w.id.as_str()) && driven.contains(&w.id))
             .map(|w| w.id.clone())
             .collect();
+        let replaced_leads = match &main {
+            Some(main) => {
+                let (db, main) = (self.runtime.db.clone(), main.clone());
+                blocking(move || db.replaced_leads(&main)).await?
+            }
+            None => HashSet::new(),
+        };
         let sitting = lead_links
             .iter()
+            .filter(|l| !replaced_leads.contains(&l.id))
             .max_by(|a, b| a.started_at.total_cmp(&b.started_at));
         let session_id = sitting.map(|l| l.id.clone());
         let lead = self.runtime.settings.get().await.agent_control.lead();
@@ -214,7 +222,7 @@ impl AgentControlService<'_> {
             });
         }
         let main = self.main_workstream(project_path).await?;
-        let previous = newest_lead(&self.runtime.sessions().list(&main.id).await?).cloned();
+        let previous = self.sitting_lead(&main.id).await?;
         self.deliver_lead(
             main,
             previous,
@@ -245,10 +253,12 @@ impl AgentControlService<'_> {
             let main = self.runtime.workstreams().find(&row.workstream_id).await?;
             let _one_lead = self.lock_lead(&main.project_path).await;
             let settings = self.runtime.settings.get().await.agent_control.lead();
-            let rows = sessions.list(&main.id).await?;
-            let sitting = newest_lead(&rows).filter(|_| settings.enabled && main.is_inplace());
-            let replaced = sitting.is_some_and(|lead| lead.id != session_id);
-            let switching = sitting.is_some_and(|lead| {
+            let sitting = self
+                .sitting_lead(&main.id)
+                .await?
+                .filter(|_| settings.enabled && main.is_inplace());
+            let replaced = sitting.as_ref().is_some_and(|lead| lead.id != session_id);
+            let switching = sitting.as_ref().is_some_and(|lead| {
                 lead.id == session_id && lead.harness != settings.harness(&main.project_path)
             });
             if replaced || switching {
@@ -269,7 +279,12 @@ impl AgentControlService<'_> {
                         )
                         .await?;
                 }
-                let previous = sitting.cloned();
+                // Before delivery, so neither a failed one nor a crash leaves it free to lead.
+                if replaced {
+                    let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+                    blocking(move || db.set_session_person_stopped(&id, true)).await?;
+                }
+                let previous = sitting;
                 let result = self
                     .deliver_lead(
                         main,
@@ -293,14 +308,14 @@ impl AgentControlService<'_> {
                         .release_user_turn(session_id, reservation)
                         .await;
                 }
-                let took = result?;
-                // A client resumes a session to send into it; a replaced Lead is not left running.
+                // A client resumes a session to send into it; a replaced Lead is not left running,
+                // whether or not the Lead that sits took the message.
                 if replaced && sessions.is_live(session_id).await {
                     if let Err(error) = sessions.kill(session_id).await {
                         tracing::warn!(session = %session_id, %error, "failed to stop a replaced Lead");
                     }
                 }
-                return Ok(Some(took));
+                return result.map(Some);
             }
             self.note_human_turn(session_id);
             return sessions
@@ -366,6 +381,11 @@ impl AgentControlService<'_> {
                 .await?;
             return Ok(id);
         }
+        // With no Lead sitting, the new one takes over what the last archived Lead still holds.
+        let from = match &previous {
+            Some(previous) => Some(previous.id.clone()),
+            None => self.archived_lead(&main.id).await?,
+        };
         let chosen = settings.launch_model(harness, &self.runtime.settings.get().await.providers);
         let mut started = sessions
             .prepare_start_with(
@@ -387,11 +407,8 @@ impl AgentControlService<'_> {
             .await?;
         let id = started.session.id.clone();
         // Before the launch, so a codex sandbox opens the worktrees it takes over.
-        let handoff = match &previous {
-            Some(previous) => Some(
-                self.hand_over_lead(&project_path, &previous.id, &id)
-                    .await?,
-            ),
+        let handoff = match &from {
+            Some(from) => Some(self.hand_over_lead(&project_path, from, &id).await?),
             None => None,
         };
         if let Some(previous) = &previous {
@@ -536,6 +553,43 @@ impl AgentControlService<'_> {
         });
     }
 
+    /// The Lead that sits in a project's main workstream.
+    async fn sitting_lead(&self, main: &str) -> Result<Option<Session>> {
+        let (rows, replaced) = self.lead_rows(main).await?;
+        Ok(newest_lead(&rows, &replaced).cloned())
+    }
+
+    /// The newest archived Lead nobody has taken over from that still holds agents or worktrees.
+    /// A start that failed is archived too, but holds nothing once its handoff is taken back.
+    async fn archived_lead(&self, main: &str) -> Result<Option<String>> {
+        let (rows, replaced) = self.lead_rows(main).await?;
+        let mut archived: Vec<&Session> = rows
+            .iter()
+            .filter(|s| s.lead && s.archived_at.is_some() && !replaced.contains(&s.id))
+            .collect();
+        archived.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
+        let newest_first: Vec<String> = archived.into_iter().map(|s| s.id.clone()).collect();
+        let db = self.runtime.db.clone();
+        blocking(move || {
+            newest_first
+                .into_iter()
+                .find_map(|id| {
+                    db.lead_holds(&id)
+                        .map(|holds| holds.then_some(id))
+                        .transpose()
+                })
+                .transpose()
+        })
+        .await
+    }
+
+    async fn lead_rows(&self, main: &str) -> Result<(Vec<Session>, HashSet<String>)> {
+        let rows = self.runtime.sessions().list(main).await?;
+        let (db, main) = (self.runtime.db.clone(), main.to_string());
+        let replaced = blocking(move || db.replaced_leads(&main)).await?;
+        Ok((rows, replaced))
+    }
+
     async fn main_workstream(&self, project_path: &str) -> Result<Workstream> {
         let active = self.active_workstreams(project_path).await?;
         if let Some(main) = active.into_iter().find(Workstream::is_inplace) {
@@ -574,10 +628,11 @@ impl AgentControlService<'_> {
     }
 }
 
-fn newest_lead(sessions: &[Session]) -> Option<&Session> {
+/// A Lead another has taken over from never sits again, even once its successor is archived.
+fn newest_lead<'a>(sessions: &'a [Session], replaced: &HashSet<String>) -> Option<&'a Session> {
     sessions
         .iter()
-        .filter(|s| s.lead && s.archived_at.is_none())
+        .filter(|s| s.lead && s.archived_at.is_none() && !replaced.contains(&s.id))
         .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
 }
 
@@ -585,6 +640,7 @@ fn newest_lead(sessions: &[Session]) -> Option<&Session> {
 mod tests {
     use super::*;
     use crate::store::{Db, NewSession, NewWorkstream};
+    use hyprlayer_models::SessionOrigin;
 
     #[test]
     fn an_exited_lead_is_still_the_projects_lead_until_archived() {
@@ -614,7 +670,7 @@ mod tests {
         db.settle_session("lead").unwrap();
         let newest = || {
             let sessions = db.list_sessions(&workstream).unwrap();
-            newest_lead(&sessions).map(|lead| lead.id.clone())
+            newest_lead(&sessions, &HashSet::new()).map(|lead| lead.id.clone())
         };
 
         assert_eq!(newest().as_deref(), Some("lead"));
@@ -724,5 +780,263 @@ mod tests {
         assert_eq!(successor.harness, Harness::Codex);
         assert_eq!(successor.model.as_deref(), Some("gpt-6.2-sol"));
         assert_eq!(successor.effort.as_deref(), Some("high"));
+    }
+
+    /// A Lead project whose engines start nothing: each named fake answers `--version`, then fails.
+    #[cfg(unix)]
+    struct LeadProject {
+        _root: tempfile::TempDir,
+        rt: std::sync::Arc<crate::runtime::HyprlayerRuntime>,
+        project: String,
+        main: String,
+    }
+
+    #[cfg(unix)]
+    impl LeadProject {
+        async fn new(lead_harness: Harness) -> Self {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let root = tempfile::tempdir().unwrap();
+            let bin = root.path().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            for (name, version) in [
+                ("claude", "2.1.0 (Claude Code)"),
+                ("codex", "codex-cli 0.174.0"),
+            ] {
+                let path = bin.join(name);
+                std::fs::write(
+                    &path,
+                    format!(
+                        "#!/bin/sh\n[ \"$1\" = --version ] && echo '{version}' && exit 0\nexit 1\n"
+                    ),
+                )
+                .unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let rt = super::super::test_runtime_with_path(root.path(), Some(bin.into())).await;
+            let repo = root.path().join("repo");
+            git2::Repository::init(&repo).unwrap();
+            let project = repo.display().to_string();
+            let main = rt
+                .db
+                .insert_workstream(NewWorkstream {
+                    project_path: project.clone(),
+                    title: "main".into(),
+                    slug: "main".into(),
+                    branch: "main".into(),
+                    worktree_path: project.clone(),
+                    base_branch: "origin/main".into(),
+                    worktree_mode: WorktreeMode::Inplace,
+                })
+                .unwrap()
+                .id;
+            rt.agent_control()
+                .set_lead_harness(&project, Some(lead_harness))
+                .await
+                .unwrap();
+            Self {
+                _root: root,
+                rt,
+                project,
+                main,
+            }
+        }
+
+        /// A settled Lead row; rows are added oldest first.
+        fn lead(&self, id: &str, harness: Harness) {
+            self.rt
+                .db
+                .insert_session(NewSession {
+                    id: id.into(),
+                    workstream_id: self.main.clone(),
+                    stage: Stage::General,
+                    harness,
+                    cwd: self.project.clone(),
+                    first_input: None,
+                })
+                .unwrap();
+            self.rt.db.mark_session_lead(id).unwrap();
+            self.rt.db.settle_session(id).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        /// A finished handoff: `from` is marked stopped and its holdings moved to `to`.
+        fn handed_over(&self, from: &str, to: &str) {
+            self.rt.db.set_session_person_stopped(from, true).unwrap();
+            self.rt.db.hand_over_lead(from, to).unwrap();
+        }
+
+        async fn run(&self, id: &str) {
+            self.rt
+                .session_registry
+                .insert(id.into(), std::sync::Arc::new(Running), None)
+                .await;
+        }
+
+        fn handoffs_from(&self, id: &str) -> i64 {
+            self.rt
+                .db
+                .with(|conn| {
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM lead_handoffs WHERE from_session = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                })
+                .unwrap()
+        }
+    }
+
+    /// A harness that is running and takes whatever it is sent.
+    #[cfg(unix)]
+    struct Running;
+
+    #[cfg(unix)]
+    impl crate::agent::AgentDriver for Running {
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<crate::claude::SessionEvent> {
+            tokio::sync::broadcast::channel(1).1
+        }
+        fn send_user_turn(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn respond_permission(&self, _: &str, _: bool, _: Option<&str>) -> Result<()> {
+            Ok(())
+        }
+        fn answer_question(
+            &self,
+            _: &str,
+            _: hyprlayer_models::session::QuestionAnswers,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn interrupt(&self) -> Result<()> {
+            Ok(())
+        }
+        fn kill(&self) {}
+        fn kill_detached(&self) {}
+        fn pid(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    /// The incident: a codex Lead handed over to claude days ago and was never archived. The
+    /// claude Lead was then stopped and archived, and the setting is still claude.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_message_after_the_claude_lead_is_archived_never_hands_over_from_a_stale_codex_lead()
+    {
+        let p = LeadProject::new(Harness::Claude).await;
+        p.lead("codex", Harness::Codex);
+        p.lead("claude", Harness::Claude);
+        p.handed_over("codex", "claude");
+        p.rt.db.set_session_person_stopped("claude", true).unwrap();
+        p.rt.db.set_session_archived("claude", true).unwrap();
+
+        let _ =
+            p.rt.agent_control()
+                .message_lead(&p.project, "hi", None)
+                .await;
+
+        assert_eq!(
+            p.handoffs_from("codex"),
+            1,
+            "the codex Lead was handed over from again"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_running_lead_cannot_be_archived() {
+        let p = LeadProject::new(Harness::Claude).await;
+        p.lead("lead", Harness::Claude);
+        p.run("lead").await;
+
+        let archived = p.rt.sessions().set_archived("lead", true).await;
+
+        assert!(archived.is_err());
+        assert!(p
+            .rt
+            .db
+            .get_session("lead")
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_next_lead_takes_over_what_an_archived_lead_started() {
+        let p = LeadProject::new(Harness::Claude).await;
+        p.lead("lead", Harness::Claude);
+        p.lead("child", Harness::Claude);
+        p.rt.db
+            .set_session_lineage("child", SessionOrigin::Agent, Some("lead"))
+            .unwrap();
+        p.rt.db.set_lead_worktree_owner(&p.main, "lead").unwrap();
+        p.rt.db.set_session_archived("lead", true).unwrap();
+
+        let _ =
+            p.rt.agent_control()
+                .message_lead(&p.project, "hi", None)
+                .await;
+
+        assert_eq!(
+            p.handoffs_from("lead"),
+            1,
+            "the archived Lead's holdings were not handed over"
+        );
+    }
+
+    /// The first message's Lead fails to start, so its archived row holds nothing and the agents go back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_start_does_not_strand_what_the_archived_lead_started() {
+        let p = LeadProject::new(Harness::Claude).await;
+        p.lead("lead", Harness::Claude);
+        p.lead("child", Harness::Claude);
+        p.rt.db
+            .set_session_lineage("child", SessionOrigin::Agent, Some("lead"))
+            .unwrap();
+        p.rt.db.set_session_archived("lead", true).unwrap();
+        let control = p.rt.agent_control();
+
+        let _ = control.message_lead(&p.project, "hi", None).await;
+        let _ = control.message_lead(&p.project, "again", None).await;
+
+        assert_eq!(
+            p.handoffs_from("lead"),
+            2,
+            "the second message took over from the failed start"
+        );
+    }
+
+    /// A person reopened the old claude Lead to send into it; the codex Lead that sits fails to relaunch.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_redirect_leaves_the_replaced_lead_unable_to_lead() {
+        let p = LeadProject::new(Harness::Codex).await;
+        p.lead("claude", Harness::Claude);
+        p.lead("codex", Harness::Codex);
+        p.handed_over("claude", "codex");
+        p.rt.db.set_session_person_stopped("claude", false).unwrap();
+        p.run("claude").await;
+        let control = p.rt.agent_control();
+
+        let sent = control
+            .send_session_message("claude", "hi", &[], None, None, SendContext::default())
+            .await;
+
+        assert!(sent.is_err(), "the fake codex cannot converse");
+        let caller = AgentCaller::Session {
+            session_id: "claude".into(),
+        };
+        assert!(control.hold_lead_seat(&caller).await.is_err());
     }
 }

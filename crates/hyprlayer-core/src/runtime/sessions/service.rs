@@ -776,7 +776,8 @@ impl SessionService<'_> {
         if archived {
             self.refuse_live_goal(session_id).await?;
         }
-        if archived && session.working {
+        // A running Lead would keep leading from the archive while the next message seats another.
+        if archived && (session.working || (session.lead && self.is_live(session_id).await)) {
             return Err(CoreError::SessionBusy {
                 session_id: session_id.to_string(),
             });
