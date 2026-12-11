@@ -99,6 +99,54 @@ mod unix {
         plan: bool,
         /// Until then the hooks' coarser mode stands in.
         mode_reported: bool,
+        /// What the bar changed; a thread change is the thread's alone, so a new one takes them again.
+        picked: Picks,
+    }
+
+    impl State {
+        /// Whether `thread` starts in place of the TUI's current thread; a new one has no turn yet.
+        fn replaced_by(&mut self, thread: &str) -> bool {
+            let replaced = self.thread.as_deref().is_some_and(|now| now != thread);
+            if replaced {
+                self.turned = false;
+            }
+            replaced
+        }
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct Picks {
+        model: Option<String>,
+        effort: Option<String>,
+        mode: Option<String>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Pick {
+        Model(String),
+        Effort(String),
+        Mode(String),
+    }
+
+    impl Picks {
+        /// Model first: an effort is the model's, and a plan mode carries both.
+        fn in_order(self) -> Vec<Pick> {
+            (self.model.map(Pick::Model).into_iter())
+                .chain(self.effort.map(Pick::Effort))
+                .chain(self.mode.map(Pick::Mode))
+                .collect()
+        }
+    }
+
+    /// The thread `thread/started` names when it is the TUI's own: not its ephemeral title thread,
+    /// nor a subagent's, which has a parent.
+    fn own_thread(params: &Value) -> Option<(&Value, &str)> {
+        let thread = params.get("thread")?;
+        let own = thread.get("ephemeral").and_then(Value::as_bool) == Some(false)
+            && thread.get("parentThreadId").is_none_or(Value::is_null);
+        own.then(|| thread.get("id").and_then(Value::as_str))
+            .flatten()
+            .map(|id| (thread, id))
     }
 
     impl CodexRemote {
@@ -391,13 +439,16 @@ mod unix {
 
         fn notified(self: &Arc<Self>, method: &str, params: &Value) {
             if method == "thread/started" {
-                let thread = params.get("thread").unwrap_or(&Value::Null);
-                // The TUI's title thread is ephemeral; a subagent's has a parent.
-                let own = thread.get("ephemeral").and_then(Value::as_bool) == Some(false)
-                    && thread.get("parentThreadId").is_none_or(Value::is_null);
-                if let (true, Some(id)) = (own, thread.get("id").and_then(Value::as_str)) {
+                if let Some((thread, id)) = own_thread(params) {
+                    let replaced = self.lock().replaced_by(id);
                     self.fold(thread);
                     self.adopt_thread(id);
+                    if replaced {
+                        if let Some(agents) = self.agents.upgrade() {
+                            agents.thread_started(&self.terminal_id, id);
+                        }
+                        self.reapply(id.to_string());
+                    }
                 }
                 return;
             }
@@ -494,6 +545,41 @@ mod unix {
             });
         }
 
+        /// The bar's picks onto a thread the TUI started in place of the last, once it is loaded:
+        /// the TUI starts it on its launch settings.
+        fn reapply(self: &Arc<Self>, thread: String) {
+            let picks = self.lock().picked.clone().in_order();
+            if picks.is_empty() {
+                return;
+            }
+            let remote = self.clone();
+            tokio::spawn(async move {
+                let deadline = Instant::now() + LOADED_WAIT;
+                while !remote.loaded(&thread).await {
+                    if !remote.alive() || Instant::now() >= deadline {
+                        return;
+                    }
+                    tokio::time::sleep(LOADED_POLL).await;
+                }
+                for pick in picks {
+                    if remote.lock().thread.as_deref() != Some(thread.as_str()) {
+                        return;
+                    }
+                    let kept = match &pick {
+                        Pick::Model(model) => remote.set_model(model).await,
+                        Pick::Effort(effort) => remote.set_effort(effort).await,
+                        Pick::Mode(key) => remote.set_permission_mode(key).await,
+                    };
+                    if let Err(e) = kept {
+                        tracing::warn!(
+                            "terminal {}: {pick:?} not kept on its new thread: {e}",
+                            remote.terminal_id
+                        );
+                    }
+                }
+            });
+        }
+
         fn publish(&self, change: impl FnOnce(&mut PtyAgentStatus)) {
             if let Some(agents) = self.agents.upgrade() {
                 agents.fold_remote_status(&self.terminal_id, change);
@@ -510,7 +596,9 @@ mod unix {
                 state.model = Some(model.to_string());
                 status.model = Some(model.to_string());
             })
-            .await
+            .await?;
+            self.lock().picked.model = Some(model.to_string());
+            Ok(())
         }
 
         pub(crate) async fn set_effort(&self, effort: &str) -> Result<()> {
@@ -534,7 +622,9 @@ mod unix {
                 state.effort = Some(effort.to_string());
                 status.effort = Some(effort.to_string());
             })
-            .await
+            .await?;
+            self.lock().picked.effort = Some(effort.to_string());
+            Ok(())
         }
 
         /// The bar's mode keys as codex's composer lowers them; `auto` has no codex counterpart.
@@ -570,7 +660,9 @@ mod unix {
                 state.mode_reported = true;
                 status.permission_mode = Some(key.to_string());
             })
-            .await
+            .await?;
+            self.lock().picked.mode = Some(key.to_string());
+            Ok(())
         }
 
         /// Before the subscribe no `thread/settings/updated` comes back, so an accepted change folds here.
@@ -834,6 +926,62 @@ mod unix {
 
     fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn started(id: &str, ephemeral: bool, parent: Option<&str>) -> Value {
+            json!({ "thread": {
+                "id": id,
+                "ephemeral": ephemeral,
+                "parentThreadId": parent,
+                "model": "gpt-6.2-sol",
+            } })
+        }
+
+        #[test]
+        fn only_the_tuis_own_thread_starts_a_session() {
+            let own = started("t2", false, None);
+            assert_eq!(own_thread(&own).map(|(_, id)| id), Some("t2"));
+            assert_eq!(own_thread(&started("title", true, None)), None);
+            assert_eq!(own_thread(&started("sub", false, Some("t1"))), None);
+        }
+
+        /// `/clear` and `/new` start a thread in place of the current one; the first thread and
+        /// a resumed one's own `thread/started` replace nothing.
+        #[test]
+        fn a_thread_started_in_place_of_another_replaces_it() {
+            let mut state = State::default();
+            assert!(!state.replaced_by("t1"), "the launch's first thread");
+            state.thread = Some("t1".into());
+            state.turned = true;
+            assert!(!state.replaced_by("t1"), "the same thread again");
+            assert!(state.turned);
+            assert!(state.replaced_by("t2"));
+            assert!(!state.turned, "the new thread has no turn to resume yet");
+        }
+
+        /// The bar's model went back to codex's default after `/clear`; a new thread takes each
+        /// pick again, model first.
+        #[test]
+        fn a_new_thread_takes_the_bars_picks_model_first() {
+            let picks = Picks {
+                model: Some("gpt-5.6-luna".into()),
+                effort: Some("high".into()),
+                mode: Some("plan".into()),
+            };
+            assert_eq!(
+                picks.in_order(),
+                [
+                    Pick::Model("gpt-5.6-luna".into()),
+                    Pick::Effort("high".into()),
+                    Pick::Mode("plan".into()),
+                ]
+            );
+            assert!(Picks::default().in_order().is_empty());
+        }
     }
 }
 

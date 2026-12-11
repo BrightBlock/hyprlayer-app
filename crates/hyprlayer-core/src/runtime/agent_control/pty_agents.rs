@@ -794,6 +794,19 @@ impl PtyAgents {
         }
     }
 
+    /// A PTY codex's app-server started a thread of its own in place of the last, as `/clear` and
+    /// `/new` do. codex (0.174) fires `SessionStart` only with that thread's first prompt, so the
+    /// new session starts here, as that hook would start it.
+    #[cfg(unix)]
+    pub(crate) fn thread_started(self: &Arc<Self>, terminal_id: &str, thread: &str) {
+        let started = AgentSignal {
+            event: "SessionStart".into(),
+            session_id: Some(thread.to_string()),
+            ..Default::default()
+        };
+        self.apply(terminal_id, &started);
+    }
+
     /// Whether this terminal still wants a title: a hooked agent with none, none in progress, and
     /// tries left. `release_title` ends a claim that stored none.
     pub(crate) fn claim_title(&self, terminal_id: &str) -> bool {
@@ -2686,6 +2699,36 @@ mod tests {
         );
         assert!(rt.pty_agents.claim_title("t-clear"));
         rt.shutdown().await;
+    }
+
+    /// After codex's `/clear` the old thread's tasks and reply went on showing until the new
+    /// thread's first prompt; its app-server's `thread/started` now starts the new session.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_thread_started_in_place_starts_its_session_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-cx", "codex", None).await;
+        let agents = &rt.pty_agents;
+        agents.apply("t-cx", &started("old"));
+        agents.apply("t-cx", &hook("Stop", None, None));
+        {
+            let mut entries = lock(&agents.entries);
+            let agent = &mut entries.get_mut("t-cx").unwrap().agent;
+            agent.last_reply = Some("done".into());
+            agent.title = Some("Plan three steps".into());
+            agent.tasks = Some(TaskProgress {
+                done: 1,
+                total: 3,
+                active: Some("beta".into()),
+            });
+        }
+        agents.thread_started("t-cx", "new");
+        let agent = agents.snapshot("t-cx").unwrap().agent;
+        assert_eq!(agent.provider_session_id.as_deref(), Some("new"));
+        assert_eq!(agent.last_reply, None);
+        assert_eq!(agent.tasks, None);
+        assert_eq!(agent.title, None);
+        assert_eq!(agent.state, PtyAgentState::Idle);
     }
 
     fn started(session: &str) -> AgentSignal {
