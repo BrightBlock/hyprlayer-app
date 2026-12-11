@@ -63,14 +63,23 @@ fn test_paths(root: &Path) -> RuntimePaths {
 // is deterministic regardless of whether the real CLI is installed on the
 // machine running the test (same technique as project_runtime.rs).
 fn write_fake_hyprlayer(root: &Path, exit_code: i32) -> PathBuf {
-    let script = root.join(format!("fake-hyprlayer-{exit_code}.sh"));
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"hyprlayer 9.9.9\"\n  exit 0\nfi\nexit {exit_code}\n"
-        ),
-    )
-    .unwrap();
+    let (name, body) = if cfg!(windows) {
+        (
+            format!("fake-hyprlayer-{exit_code}.cmd"),
+            format!(
+                "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo hyprlayer 9.9.9\r\n  exit /b 0\r\n)\r\nexit /b {exit_code}\r\n"
+            ),
+        )
+    } else {
+        (
+            format!("fake-hyprlayer-{exit_code}.sh"),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"hyprlayer 9.9.9\"\n  exit 0\nfi\nexit {exit_code}\n"
+            ),
+        )
+    };
+    let script = root.join(name);
+    std::fs::write(&script, body).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
