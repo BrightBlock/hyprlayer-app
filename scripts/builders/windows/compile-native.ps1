@@ -1,22 +1,28 @@
 # Runs on the Windows build host, driven over ssh by compile-native.sh: compiles the GPUI desktop and
 # hyprlayer-server in release from the source tarball beside it, as scripts/desktop/compile.sh does elsewhere, and
 # leaves both exes in out\. A native build lets gpui's build script compile the HLSL with fxc.exe, as upstream does.
-param([string]$Features = 'packaged', [switch]$NoFeatures, [string]$Jobs = '', [string]$RunId = 'manual')
+param([string]$Features = 'packaged', [switch]$NoFeatures, [string]$Jobs = '')
 $ProgressPreference = 'SilentlyContinue'
 
 $work = $PSScriptRoot
 $src = Join-Path $work 'src'
 $out = Join-Path $work 'out'
 $triple = 'x86_64-pc-windows-msvc'
-# Outside $work's per-run dirs, so it stays warm across releases.
-$env:CARGO_TARGET_DIR = Join-Path (Split-Path $work) 'release-target'
+# $work is this run's own dir; the target dir is shared, so it stays warm across releases.
+$env:CARGO_TARGET_DIR = Join-Path $env:USERPROFILE '.cache\hl-run\release-target'
 if ($NoFeatures) { $Features = '' }
 if ($Jobs) { $env:CARGO_BUILD_JOBS = $Jobs }
 
 function Step($msg) { Write-Host "==> $msg" }
-$pidFile = Join-Path $work "build-$RunId.pid"
+$pidFile = Join-Path $work 'build.pid'
 function Die($msg) { Write-Host "error: $msg"; Remove-Item $pidFile -ErrorAction SilentlyContinue; exit 1 }
 function Check($what) { if ($LASTEXITCODE) { Die "$what failed (exit $LASTEXITCODE)" } }
+# A terminating error (a cmdlet's -ErrorAction Stop) ends the run through Die too, so no pid file outlives it.
+trap { Die "$_" }
+
+# An ssh client that goes away leaves this process running, waiting for the lock or building:
+# compile-native.sh kills the tree by this pid.
+Set-Content $pidFile $PID
 
 # One build at a time in the target dir; the handle closes when this process exits.
 New-Item -ItemType Directory -Force $env:CARGO_TARGET_DIR | Out-Null
@@ -24,10 +30,8 @@ $lockPath = Join-Path $env:CARGO_TARGET_DIR '.hyprlayer-build.lock'
 $lock = $null
 while (-not $lock) {
   try { $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
-  catch { Step 'Waiting for another build in the target dir'; Start-Sleep 15 }
+  catch { Step "Waiting for another build in the target dir (this run is pid $PID)"; Start-Sleep 15 }
 }
-# An ssh client that goes away leaves this process running: compile-native.sh kills the tree by this pid.
-Set-Content $pidFile $PID
 
 Step 'Extracting the source tarball'
 if (Test-Path $src) { Remove-Item -Recurse -Force $src }
@@ -72,17 +76,18 @@ $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static".Trim()
 Remove-Item Env:GPUI_SHADERS_DIR -ErrorAction SilentlyContinue
 $desktop = @('build', '--release', '--locked', '--target', $triple, '-p', 'hyprlayer-desktop')
 if ($Features) { $desktop += '--features', $Features }
-cargo @desktop; Check 'cargo build -p hyprlayer-desktop'
+# Cargo's JSON names the OUT_DIR each build script ran with for this build, so the shader check below reads
+# the dir linked into this exe: the target dir holds one per gpui-pre-d3d11 build it has seen.
+$messages = cargo @desktop --message-format=json-render-diagnostics; Check 'cargo build -p hyprlayer-desktop'
 cargo build --release --locked --target $triple -p hyprlayer-server; Check 'cargo build -p hyprlayer-server'
 Step ("Compiled in {0:N0}s" -f ((Get-Date) - $started).TotalSeconds)
 
 # The shipped shaders must be fxc's. gpui-pre-d3d11 writes its .cso files into OUT_DIR, and fxc's are DXBC
 # containers, where a debug build's placeholders are empty.
-# Cargo's build dir is build\gpui-pre-d3d11\<hash>\out, or build\gpui-pre-d3d11-<hash>\out before Rust 1.100.
-$shaders = Get-ChildItem "$env:CARGO_TARGET_DIR\$triple\release\build" -Directory -Filter 'gpui-pre-d3d11*' |
-  Get-ChildItem -Recurse -Filter quad_vs.cso | Sort-Object LastWriteTime | Select-Object -Last 1 |
-  ForEach-Object DirectoryName
-if (-not $shaders) { Die "no gpui-pre-d3d11 shader objects in the release build dirs" }
+$shaders = @($messages | Where-Object { $_ -match '"reason":"build-script-executed"' } | ConvertFrom-Json |
+  Where-Object { $_.package_id -match '[#/]gpui-pre-d3d11[@#]' } | ForEach-Object out_dir | Select-Object -Unique)
+if ($shaders.Count -ne 1) { Die "cargo reported $($shaders.Count) gpui-pre-d3d11 build script runs, not 1: $($shaders -join ', ')" }
+$shaders = $shaders[0]
 $cso = @(Get-ChildItem "$shaders\*.cso")
 $notDxbc = $cso | Where-Object { [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName), 0, [Math]::Min(4, $_.Length)) -ne 'DXBC' }
 if ($cso.Count -lt 16 -or $notDxbc) { Die "gpui-pre-d3d11's shaders in $shaders are not 16 fxc objects: $($notDxbc.Name -join ', ')" }
