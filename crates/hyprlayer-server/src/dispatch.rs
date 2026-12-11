@@ -24,6 +24,7 @@ use hyprlayer_core::hyprcli::{AiStatus, AiVersions, CliUpdateCheck};
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::models::goal::{Goal, GoalDetail, GoalSpec};
 use hyprlayer_core::models::session::QuestionAnswers;
+use hyprlayer_core::models::AgentCaller;
 use hyprlayer_core::models::{ReleaseNotes, SkillScope, SkillTarget};
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{
@@ -36,7 +37,7 @@ use hyprlayer_core::repos::{GithubRepo, RepoPathStatus};
 use hyprlayer_core::review;
 use hyprlayer_core::review::diff::{ReviewFileList, ReviewFileSides};
 use hyprlayer_core::runtime::account::{AccountStatus, SignInStart};
-use hyprlayer_core::runtime::agent_control::AgentIdentity;
+use hyprlayer_core::runtime::agent_control::{AgentIdentity, Cut};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
 use hyprlayer_core::runtime::attachments::{ImportAttachmentRequest, SaveAttachmentRequest};
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, StartGoalRequest};
@@ -214,6 +215,13 @@ impl Server {
             .transpose()
             .wire()?;
         Ok(StartedBy::caller(identity.as_ref()))
+    }
+
+    /// The agent this connection speaks for, when it announced one that still resolves.
+    fn agent_caller(&self) -> Option<AgentCaller> {
+        let token = self.agent_token()?;
+        let identity = self.runtime.agent_control().identify(&token).ok()?;
+        Some(identity.caller)
     }
 
     fn agent_identity(&self, command: &str) -> Result<AgentIdentity, WireError> {
@@ -1785,10 +1793,16 @@ impl Dispatch for Server {
     }
 
     async fn interrupt_session(&self, session_id: String) -> Result<(), WireError> {
-        if self.agent_token().is_some() {
-            self.runtime.agent_control().halting(&session_id).await;
+        match self.agent_caller() {
+            Some(caller) => {
+                self.runtime
+                    .agent_control()
+                    .cut(&caller, &session_id, Cut::Interrupt)
+                    .await
+            }
+            None => self.runtime.sessions().interrupt(&session_id).await,
         }
-        self.runtime.sessions().interrupt(&session_id).await.wire()
+        .wire()
     }
 
     async fn cancel_queued_message(
@@ -1805,12 +1819,15 @@ impl Dispatch for Server {
 
     async fn kill_session(&self, session_id: String) -> Result<(), WireError> {
         let sessions = self.runtime.sessions();
-        match self.agent_token() {
-            Some(_) => {
-                self.runtime.agent_control().halting(&session_id).await;
-                sessions.kill(&session_id).await
+        match (self.agent_token(), self.agent_caller()) {
+            (Some(_), Some(caller)) => {
+                self.runtime
+                    .agent_control()
+                    .cut(&caller, &session_id, Cut::Kill)
+                    .await
             }
-            None => sessions.stop_by_person(&session_id).await,
+            (Some(_), None) => sessions.kill(&session_id).await,
+            (None, _) => sessions.stop_by_person(&session_id).await,
         }
         .wire()
     }

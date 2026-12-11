@@ -82,6 +82,9 @@ pub enum RuntimeEvent {
         author: Option<ClientRef>,
         working: bool,
         at: f64,
+        /// When this revision closed a turn: when that turn opened.
+        #[serde(default)]
+        closed_turn: Option<f64>,
     },
     SessionReset {
         session_id: String,

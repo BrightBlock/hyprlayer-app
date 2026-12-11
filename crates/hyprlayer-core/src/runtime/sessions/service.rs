@@ -598,10 +598,23 @@ impl SessionService<'_> {
     }
 
     pub async fn interrupt(&self, session_id: &str) -> Result<()> {
+        self.interrupt_marking(session_id, None).await.map(|_| ())
+    }
+
+    /// `on_cut` hears the turn the interrupt cuts before the harness does; the cut turn's start
+    /// comes back.
+    pub(crate) async fn interrupt_marking(
+        &self,
+        session_id: &str,
+        on_cut: Option<super::OnCut>,
+    ) -> Result<Option<f64>> {
         tracing::info!("session {session_id}: interrupt requested");
         let driver = self.require_live(session_id).await?;
         self.runtime.goals().note_user_interrupt(session_id).await;
-        driver.interrupt()
+        self.runtime
+            .session_actors
+            .cut(session_id, driver, false, on_cut)
+            .await
     }
 
     /// False once the harness took the message in, or when it cannot withdraw one.
@@ -615,15 +628,29 @@ impl SessionService<'_> {
     }
 
     pub async fn kill(&self, session_id: &str) -> Result<()> {
-        self.kill_as(session_id, false).await
+        self.kill_as(session_id, false, None).await
+    }
+
+    /// Like `interrupt_marking`, for a kill.
+    pub(crate) async fn kill_marking(
+        &self,
+        session_id: &str,
+        on_cut: Option<super::OnCut>,
+    ) -> Result<()> {
+        self.kill_as(session_id, false, on_cut).await
     }
 
     /// A person's kill, which agents' revives then leave alone.
     pub async fn stop_by_person(&self, session_id: &str) -> Result<()> {
-        self.kill_as(session_id, true).await
+        self.kill_as(session_id, true, None).await
     }
 
-    async fn kill_as(&self, session_id: &str, by_person: bool) -> Result<()> {
+    async fn kill_as(
+        &self,
+        session_id: &str,
+        by_person: bool,
+        on_cut: Option<super::OnCut>,
+    ) -> Result<()> {
         tracing::info!("session {session_id}: kill requested");
         let driver = self.require_live(session_id).await?;
         if by_person {
@@ -631,8 +658,11 @@ impl SessionService<'_> {
             blocking(move || db.set_session_person_stopped(&id, true)).await?;
         }
         self.runtime.goals().note_session_killed(session_id).await;
-        driver.kill();
-        Ok(())
+        self.runtime
+            .session_actors
+            .cut(session_id, driver, true, on_cut)
+            .await
+            .map(|_| ())
     }
 
     /// The OpenCode check folded in from the shell (ADR-0009): a running

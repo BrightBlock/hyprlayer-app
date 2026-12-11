@@ -13,6 +13,7 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
 use super::antigravity;
+use super::notices::Cut;
 use super::pty_agents::{asking, PtyAgents, PtySnapshot, ANTIGRAVITY_ENGINE};
 use super::pty_controls::{self, composing};
 use super::resume::{ResumeCause, Resumed};
@@ -487,18 +488,18 @@ impl AgentControlService<'_> {
             let _slot = self.admit_revive(identity, &target).await?;
             self.revive_session(session_id).await?;
         }
-        if interrupt {
-            self.halting(session_id).await;
-        }
         let interrupted = interrupt && !is_idle(&self.runtime.session_actors, session_id).await;
         if interrupted {
-            sessions.interrupt(session_id).await?;
+            self.cut(&identity.caller, session_id, Cut::Interrupt)
+                .await?;
             let deadline = Instant::now() + INTERRUPT_SETTLE;
             while !is_idle(&self.runtime.session_actors, session_id).await
                 && Instant::now() < deadline
             {
                 tokio::time::sleep(POLL).await;
             }
+        } else if interrupt {
+            self.halting(session_id, &identity.caller).await;
         }
         let label = self.caller_label(identity).await;
         let text = pipeline::headed(&header(identity, &label), text);
@@ -1059,7 +1060,7 @@ impl AgentControlService<'_> {
             }
         }
         self.check_descendant(identity, terminal_id, false).await?;
-        self.forget_relays(terminal_id);
+        self.halting(terminal_id, &identity.caller).await;
         self.runtime
             .terminals()
             .close(CloseTerminalRequest {
@@ -1097,7 +1098,7 @@ impl AgentControlService<'_> {
         self.require_full(identity).await?;
         let target = self.pty_target(identity, terminal_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
-        self.forget_relays(terminal_id);
+        self.halting(terminal_id, &identity.caller).await;
         interrupt_turn(&self.runtime.pty_agents, terminal_id, &target.session).await
     }
 
