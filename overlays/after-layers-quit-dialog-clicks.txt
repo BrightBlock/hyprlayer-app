@@ -1,0 +1,16 @@
+--- composer '/' list open, quit dialog open over it (after-layers-quit-over-list.png)
+quit open: 1
+--- press on composer:suggestion:1 under the quit scrim
+{"ok":true,"id":"composer:suggestion:1","at":[609.0,714.0]}
+
+composer text: "/"
+quit open: 0
+after Cancel, quit open: 0
+--- quick settings open, then ctrl-q
+quick settings open: 1
+quit open: 1
+--- first click: Cancel
+{"ok":true,"id":"quit:cancel","at":[832.0,532.0]}
+
+quit open: 0
+quick settings open: 1

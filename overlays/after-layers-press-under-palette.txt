@@ -1,0 +1,8 @@
+--- composer '/' list open, prompt palette open over it (after-layers-palette-over-list.png)
+composer text: "/"
+palette open: 1
+--- press on composer:suggestion:1 under the palette
+{"ok":true,"id":"composer:suggestion:1","at":[609.0,714.0]}
+
+composer text: "/"
+palette open after the press: 0
