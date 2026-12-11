@@ -32,6 +32,7 @@ use super::harness;
 use super::phase::{DockEvent, DockPhase, QUICK};
 use super::state::{max_beside, WIDTH_MIN};
 use crate::events::Topic;
+use crate::features::scripts::Scripts;
 use crate::features::session::model::SessionModel;
 use crate::features::session::question::Question;
 use crate::features::session::store;
@@ -140,6 +141,8 @@ pub struct LeadDockView {
     pub(super) nav: WeakEntity<Navigation>,
     pub(super) services: Services,
     pub(super) leads: Entity<Query<(), Vec<LeadView>>>,
+    /// Its right dock sits at the Lead panel's foot, as Tauri's aside holds it.
+    scripts: Entity<Scripts>,
     pub(crate) dock: LeadDock,
     pub(super) lead_queue: Option<(String, LeadQueue, Subscription)>,
     pub(super) lead_ask: Option<(String, Entity<super::LeadAsk>)>,
@@ -310,6 +313,7 @@ impl LeadDockView {
         nav: WeakEntity<Navigation>,
         services: Services,
         leads: Entity<Query<(), Vec<LeadView>>>,
+        scripts: Entity<Scripts>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -334,6 +338,7 @@ impl LeadDockView {
             nav,
             services,
             leads,
+            scripts,
             dock: LeadDock::default(),
             lead_queue: None,
             lead_ask: None,
@@ -1306,6 +1311,10 @@ impl LeadDockView {
                 .child(spinner(t))
                 .into_any_element(),
         };
+        let scripts = lead
+            .workstream_id
+            .as_deref()
+            .and_then(|ws| self.scripts.read(cx).mounted_right(ws));
         let panel = (!self.props.lead_panel_hidden).then(|| {
             let extent = Extent {
                 size: width,
@@ -1356,7 +1365,20 @@ impl LeadDockView {
                         .flex_col()
                         .border_l_1()
                         .border_color(t.edge)
-                        .child(self.render_lead_panel(project, lead, cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .child(self.render_lead_panel(project, lead, cx)),
+                        )
+                        .children(scripts.map(|dock| {
+                            tracked(
+                                "lead-panel-scripts",
+                                div().flex_none().bg(t.panel).child(dock),
+                            )
+                        }))
                         .child(edge),
                     cx,
                 ),

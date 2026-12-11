@@ -553,7 +553,7 @@ impl Navigation {
         };
         let lead_dock = {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
-            cx.new(|cx| LeadDockView::new(nav, services, leads, window, cx))
+            cx.new(|cx| LeadDockView::new(nav, services, leads, scripts.clone(), window, cx))
         };
         let lead_overlay = {
             let dock = lead_dock.clone();
@@ -1855,7 +1855,11 @@ impl Navigation {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state.lead_panel_hidden = !self.state.lead_panel_hidden;
+        self.set_lead_panel_hidden(!self.state.lead_panel_hidden, cx);
+    }
+
+    pub(crate) fn set_lead_panel_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.state.lead_panel_hidden = hidden;
         self.save();
         let dock_props = self.lead_dock_props();
         self.lead_dock.update(cx, |d, cx| d.sync(dock_props, cx));
