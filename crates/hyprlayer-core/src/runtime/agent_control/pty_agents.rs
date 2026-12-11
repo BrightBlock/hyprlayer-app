@@ -368,6 +368,7 @@ impl PtyAgents {
             let saved = PtyAgentSync {
                 provider_session_id: row.provider_session_id.clone(),
                 title: row.title.clone(),
+                untitled: false,
                 working: row.working,
                 turn_done: false,
                 last_reply: row.last_reply.clone(),
@@ -736,6 +737,10 @@ impl PtyAgents {
             &mut entry.finished_task_ids,
             signal,
         );
+        // A new conversation is titled from its own first prompt.
+        if before.title.is_some() && entry.agent.title.is_none() {
+            entry.title_tries = 0;
+        }
         entry.reply = whole_reply(entry.reply.take(), &entry.agent, signal);
         if fold_turn(&mut entry.agent, before.state, signal, now_ms()) {
             entry.turn += 1;
@@ -1272,6 +1277,9 @@ fn next_saved(
     let active_after = working || !tasks.is_empty();
     let status = Some(persisted_status(&agent.status));
     let last_reply = agent.last_reply.clone();
+    // A restarted server's agent holds no session or title until its row's.
+    let new_session = agent.provider_session_id.is_some()
+        && agent.provider_session_id != saved.provider_session_id;
     let last_reply_stale = match agent.state {
         PtyAgentState::Starting | PtyAgentState::Exited => saved.last_reply_stale,
         _ => agent.last_reply_stale && last_reply.is_some(),
@@ -1281,7 +1289,11 @@ fn next_saved(
             .provider_session_id
             .clone()
             .or_else(|| saved.provider_session_id.clone()),
-        title: agent.title.clone().or_else(|| saved.title.clone()),
+        title: agent
+            .title
+            .clone()
+            .or_else(|| saved.title.clone().filter(|_| !new_session)),
+        untitled: new_session && agent.title.is_none(),
         working,
         turn_done: active_before && !active_after,
         last_reply,
@@ -1438,6 +1450,7 @@ fn fold(
                 agent.last_reply_stale = false;
                 agent.status.context = None;
                 agent.tasks = None;
+                agent.title = None;
                 pending_tasks.clear();
                 finished_task_ids.clear();
             }
@@ -1716,6 +1729,7 @@ mod tests {
         PtyAgentSync {
             provider_session_id: Some("p1".into()),
             title: None,
+            untitled: false,
             working,
             turn_done: false,
             last_reply: None,
@@ -2601,7 +2615,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_new_session_drops_the_stored_last_reply() {
+    async fn a_new_session_drops_the_stored_last_reply_and_title() {
         let dir = tempfile::tempdir().unwrap();
         let rt = super::super::test_runtime(dir.path()).await;
         let ws = rt
@@ -2622,6 +2636,7 @@ mod tests {
         initial.engine_id = CLAUDE_ENGINE.into();
         initial.provider_session_id = Some("s0".into());
         initial.last_reply = Some("the old conversation's reply".into());
+        initial.title = Some("Fix the build".into());
         let record = PtyAgentRow {
             terminal_id: "t-clear".into(),
             workstream_id: ws.id.clone(),
@@ -2631,7 +2646,7 @@ mod tests {
             depth: 0,
             mode: None,
             provider_session_id: Some("s0".into()),
-            title: None,
+            title: initial.title.clone(),
             working: false,
             resumes: 0,
             last_reply: initial.last_reply.clone(),
@@ -2663,6 +2678,13 @@ mod tests {
             None,
             "/clear's new session has no reply yet, so a restart must not show the old one"
         );
+        assert_eq!(rt.pty_agents.snapshot("t-clear").unwrap().agent.title, None);
+        assert_eq!(
+            rt.db.pty_agent("t-clear").unwrap().unwrap().title,
+            None,
+            "/clear's new session is titled from its own first prompt"
+        );
+        assert!(rt.pty_agents.claim_title("t-clear"));
         rt.shutdown().await;
     }
 
