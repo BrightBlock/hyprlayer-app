@@ -105,7 +105,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-git diff --stat 9d36afc67ae2ea3f0f98ef9081369675aa1bbe77 -- \
+git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-proto/src/lib.rs \
   crates/hyprlayer-proto/src/frame.rs \
   crates/hyprlayer-server/src/client.rs \
@@ -129,14 +129,14 @@ client counts `lost` does move them.
 | Model action | Code (at the sync commit) |
 |---|---|
 | `Batch` | `credit_batch` in `RpcClient`'s hello handling, client.rs:248 (`stream_window / 4`, at least 1, only with `flow_control`) |
-| `Window`, `Announced` | `STREAM_WINDOW`, proto lib.rs:152; the server's hello, server lib.rs:734; `spawn_stream`'s `Credit::new(window)`, streams.rs:1238 |
-| `SrvRespond` | `streams.reserve` then `push_frame_written`, server lib.rs:965–970 |
+| `Window`, `Announced` | `STREAM_WINDOW`, proto lib.rs:160; the server's hello, server lib.rs:783; `spawn_stream`'s `Credit::new(window)`, streams.rs:1238 |
+| `SrvRespond` | `streams.reserve` then `push_frame_written`, server lib.rs:1034–1039 |
 | `SrvSpawn` | `spawn_stream`, streams.rs:1224 (the `Reserved { cancelled: true }` check at 1249, under the registry lock) |
 | `SrvReady` | `StreamTx::ready`, streams.rs:515 (`credit.available()`: at least 1 byte) |
 | `SrvPush` | `Ready::push`, streams.rs:563 (`credit.take(frame.len() - STREAM_FRAME_HEADER)`) |
 | `SrvSourceEnds` | a forwarder returning, then `registry.remove`, streams.rs:1292 |
-| `SrvReadCredit` | `Control::Credit` → `StreamRegistry::grant`, server lib.rs:1019, streams.rs:474 (only an `Open` entry) |
-| `SrvReadCancel` | `Control::Cancel` → `StreamRegistry::abort`, server lib.rs:1015, streams.rs:462 |
+| `SrvReadCredit` | `Control::Credit` → `StreamRegistry::grant`, server lib.rs:1088, streams.rs:474 (only an `Open` entry) |
+| `SrvReadCancel` | `Control::Cancel` → `StreamRegistry::abort`, server lib.rs:1084, streams.rs:462 |
 | `CliReadResp` | `read_loop`'s `StreamResponse` arm, client.rs:648 → `open_stream`, client.rs:573 |
 | `CliReadData` | `Loop::data`, client.rs:593 |
 | `CliRecv` | `StreamReceiver::recv_buf`, client.rs:778, under every `recv` (`owed`, `batch`) |
@@ -173,7 +173,9 @@ while the forwarder is between them lets it push once more (`aborting`).
   delivers each direction in order, eventually), the writer's per-stream queue
   (`STREAM_QUEUE_BYTES`, refilled as frames are written), the client's
   `STREAM_QUEUE_LIMIT` cancel (unreachable while the server honours credit),
-  connection close and `abort_all`, a client without `FLOW_CONTROL` (no credit
+  connection close and `abort_all`, the request gate (`Admission::enter`, server
+  lib.rs:988, which only holds a `StreamRequest` before `prepare_stream`, ahead of
+  `SrvRespond`), a client without `FLOW_CONTROL` (no credit
   window and no cancel on drop), and several streams sharing a connection.
 - Left out of `EventGaps`: superseded revisions (`superseded` rewrites a
   queued event in place under its own seq, which no count sees), `seq: None`
@@ -213,4 +215,4 @@ is wrong: fix the action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `9d36afc67ae2ea3f0f98ef9081369675aa1bbe77`.
+Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`.
