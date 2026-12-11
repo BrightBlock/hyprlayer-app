@@ -1,11 +1,13 @@
 ---------------------------- MODULE ChildTurnEnds ----------------------------
 (* How a session child's "finished its turn" notice comes into existence for its   *)
 (* spawner (notices.rs): the child's actor ending turns and broadcasting           *)
-(* SessionRevised, the notice worker's on_event and take_halt, the halt mark that  *)
-(* `halting` sets for a kill, a stop or an interrupting message, the spawner's     *)
-(* waits (awaiting / awaited), a broadcast lag and its resync, and a server        *)
-(* restart. Delivery stops at the guard check (`SessionIdle`); LeadNotices.tla in  *)
-(* verify-native-chat covers what happens to a held row after that.                *)
+(* SessionRevised with the turn it closed, the notice worker's on_event and        *)
+(* take_halt, the halt mark the actor sets as it cuts the spawner's kill or        *)
+(* interrupt (forwarder.rs ActorState::cut, through AgentControlService::cut), the *)
+(* spawner's waits (awaiting / awaited), a broadcast lag and its resync, and a     *)
+(* server restart. Delivery stops at the guard check (`SessionIdle`);              *)
+(* LeadNotices.tla in verify-native-chat covers what happens to a held row after *)
+(* that.                                                                           *)
 (* One child, one spawner, and an ancestor of the spawner (the Lead) that may      *)
 (* also halt the child.                                                            *)
 EXTENDS Integers, Sequences, FiniteSets
@@ -18,8 +20,10 @@ CONSTANTS
   MaxIdle,      \* revisions committed while the child is idle (a kill's exit, a relaunch)
   MaxLags,      \* broadcast lags (RecvError::Lagged)
   MaxRestarts,  \* server restarts
-  Fixed         \* TRUE: the suggested fixes (the interrupt marks the turn it cuts, only the
-                \* spawner's; a wait's grace covers only the turn end it handed)
+  Old,          \* TRUE: the code before the fixes, a broken variant (halting stamped now_ms()
+                \* after is_idle, for any caller; take_halt matched by time)
+  GraceTurn     \* TRUE: finding 4's fix, not in the code (a wait's grace covers only the turn
+                \* end it handed)
 
 Turns == 1..MaxTurns
 Kinds == {"interrupt", "message", "kill"}
@@ -55,12 +59,14 @@ vars == <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwh
 
 ghosts == <<heard, ended, cut, claimed, handed, lagged, byRestart>>
 
-Rev(w, t) == [k |-> "rev", w |-> w, at |-> clock + 1, t |-> t]
-Exit(t) == [k |-> "exit", w |-> FALSE, at |-> clock + 1, t |-> t]
+\* SessionRevised: `c` is closed_turn, the turn this revision closed (handle_event_inner reads
+\* turn_started_at before close_turn), or None.
+Rev(w, t, c) == [k |-> "rev", w |-> w, at |-> clock + 1, t |-> t, c |-> c]
+Exit(t) == [k |-> "exit", w |-> FALSE, at |-> clock + 1, t |-> t, c |-> None]
 
 \* ChildNotices::awaited, asked about the end of turn t: a live wait, or one that returned idle
-\* within WAIT_GRACE. Fixed: the grace covers only the turn end the wait handed.
-Awaited(t) == wlive \/ (grace /= 0 /\ (~Fixed \/ t <= grace))
+\* within WAIT_GRACE. GraceTurn: the grace covers only the turn end the wait handed.
+Awaited(t) == wlive \/ (grace /= 0 /\ (~GraceTurn \/ t <= grace))
 
 Init ==
   /\ clock = 0 /\ working = FALSE /\ live = TRUE /\ turn = 0 /\ interrupt = "none"
@@ -76,7 +82,7 @@ Init ==
 Open ==
   /\ live /\ ~working /\ turn < MaxTurns
   /\ working' = TRUE /\ turn' = turn + 1
-  /\ q' = Append(q, Rev(TRUE, turn + 1)) /\ clock' = clock + 1
+  /\ q' = Append(q, Rev(TRUE, turn + 1, None)) /\ clock' = clock + 1
 
 StartTurn ==
   /\ hpc /= "send"
@@ -89,7 +95,7 @@ StartTurn ==
 EndTurn ==
   /\ live /\ working
   /\ working' = FALSE /\ interrupt' = "none"
-  /\ q' = Append(q, Rev(FALSE, turn)) /\ clock' = clock + 1
+  /\ q' = Append(q, Rev(FALSE, turn, turn)) /\ clock' = clock + 1
   /\ ended' = ended \cup {turn}
   /\ cut' = IF interrupt = "spawner" THEN cut \cup {turn} ELSE cut
   /\ UNCHANGED <<live, turn, halted, wch, hpc, hkind, hwho, wlive, grace, pending,
@@ -99,35 +105,38 @@ EndTurn ==
 IdleCommit ==
   /\ live /\ ~working /\ idles < MaxIdle
   /\ idles' = idles + 1
-  /\ q' = Append(q, Rev(FALSE, turn)) /\ clock' = clock + 1
+  /\ q' = Append(q, Rev(FALSE, turn, None)) /\ clock' = clock + 1
   /\ UNCHANGED <<working, live, turn, interrupt, halted, wch, hpc, hkind, hwho, wlive,
                   grace, pending, ghosts, halts, waits, lags, restarts>>
 
-\* AgentControlService::halting, from kill_session / interrupt_session (dispatch.rs) or
-\* message_session with interrupt (spawn.rs): forget_relays, then is_idle reads the actor.
+\* AgentControlService::cut, from kill_session / interrupt_session (dispatch.rs) or
+\* message_session with interrupt (spawn.rs, which reads is_idle first and only `halting`s an
+\* idle child): `halting` checks the caller is the spawner and forgets its relays. Old:
+\* halting read is_idle and stamped the mark after it, for any caller.
 \* A spawner blocked on its own question makes no tool call, so it never halts mid-ask here.
 HaltBegin(who, kind) ==
   /\ hpc = "none" /\ halts < MaxHalts /\ live
   /\ halts' = halts + 1 /\ hkind' = kind /\ hwho' = who
-  /\ hpc' = IF working /\ ~Fixed THEN "stamp" ELSE "act"
+  /\ hpc' = IF working /\ Old THEN "stamp" ELSE "act"
   /\ claimed' = IF working /\ who = "spawner" THEN claimed \cup {turn} ELSE claimed
   /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, wlive, grace,
                  pending, heard, ended, cut, handed, lagged, byRestart, waits, idles, lags,
                  restarts>>
 
-\* ChildNotices::halt: now_ms() taken after is_idle returned.
+\* Old: ChildNotices::halt stamped now_ms() after is_idle returned.
 HaltStamp ==
   /\ hpc = "stamp"
   /\ hpc' = "act" /\ halted' = clock + 1 /\ clock' = clock + 1
   /\ UNCHANGED <<working, live, turn, interrupt, q, wch, hkind, hwho, wlive,
                  grace, pending, ghosts, halts, waits, idles, lags, restarts>>
 
-\* What the caller does after halting: sessions.interrupt (a no-op between turns), the
-\* message path's second is_idle before it interrupts, or sessions.kill. Fixed: the interrupt
-\* or kill marks the turn it cuts, in the same step, and only for the spawner.
+\* The cut: SessionActors::cut sends Control::Cut, and the actor, between events, reads
+\* turn_started_at, runs on_cut (ChildNotices::halt with that turn, only for the spawner),
+\* then driver.interrupt() or driver.kill(); one step. Between turns there is no turn to
+\* mark and the interrupt is a no-op. The message path settles, then sends.
 HaltAct ==
   /\ hpc = "act"
-  /\ LET marks == Fixed /\ working /\ hwho = "spawner" IN
+  /\ LET marks == ~Old /\ working /\ hwho = "spawner" IN
      /\ halted' = IF marks THEN turn ELSE halted
      /\ claimed' = IF marks THEN claimed \cup {turn} ELSE claimed
   /\ CASE hkind = "interrupt" ->
@@ -142,7 +151,7 @@ HaltAct ==
             \* The process dies: the Exited event closes any turn, commits (announce_revision,
             \* working: false), then SessionLifecycle Killed follows.
             /\ live' = FALSE /\ working' = FALSE /\ interrupt' = "none" /\ hpc' = "none"
-            /\ q' = q \o <<Rev(FALSE, turn), Exit(turn)>>
+            /\ q' = q \o <<Rev(FALSE, turn, IF working THEN turn ELSE None), Exit(turn)>>
             /\ clock' = clock + 1
             /\ ended' = IF working THEN ended \cup {turn} ELSE ended
             /\ cut' = IF working /\ hwho = "spawner" THEN cut \cup {turn} ELSE cut
@@ -189,16 +198,18 @@ GraceEnds ==
   /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
                  wlive, pending, ghosts, halts, waits, idles, lags, restarts>>
 
-\* take_halt(child, at): true once for a turn end at or after the mark. Fixed: the mark names
-\* a turn; the end of that turn is cut, and a mark for an earlier turn is let go.
-Cuts(e) == IF Fixed THEN halted = e.t ELSE halted /= None /\ e.at >= halted
+\* take_halt(child, closed_turn): the mark names a turn; the end of that turn is cut, and the
+\* end of a later one lets an earlier mark go unspent. A revision that closed no turn leaves
+\* it. Old: take_halt(child, at) spent the mark on any turn end at or after it.
+Cuts(e) == IF Old THEN halted /= None /\ e.at >= halted ELSE e.c /= None /\ halted = e.c
 TakeHalt(e) ==
-  IF Fixed
-  THEN IF halted /= None /\ halted <= e.t THEN None ELSE halted
-  ELSE IF Cuts(e) THEN None ELSE halted
+  IF Old
+  THEN IF Cuts(e) THEN None ELSE halted
+  ELSE IF e.c /= None /\ halted /= None /\ halted <= e.c THEN None ELSE halted
 
 \* spawn_worker's loop: one event through on_event. A turn end it does not cut goes to
-\* notice_turn_end, which skips it while the spawner awaits the child.
+\* notice_turn_end, which skips it while the spawner awaits the child. A turn end is a
+\* working: false revision of a child it saw working that closed a turn (Old: any).
 WorkerStep ==
   /\ q /= <<>>
   /\ LET e == Head(q) IN
@@ -212,7 +223,7 @@ WorkerStep ==
                LET was == wch = "working" IN
                /\ wch' = IF wch = "none" THEN "none" ELSE "idle"
                /\ halted' = TakeHalt(e)
-               /\ pending' = IF was /\ ~Cuts(e) /\ ~Awaited(e.t) /\ e.t > 0
+               /\ pending' = IF was /\ (Old \/ e.c /= None) /\ ~Cuts(e) /\ ~Awaited(e.t) /\ e.t > 0
                              THEN pending \cup {e.t} ELSE pending
   /\ UNCHANGED <<clock, working, live, turn, interrupt, hpc, hkind, hwho, wlive,
                  grace, ghosts, halts, waits, idles, lags, restarts>>
