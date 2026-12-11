@@ -331,6 +331,8 @@ pub struct Navigation {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
+    /// The archive panel's restores, deletes and purge in flight, and its last failure.
+    pub archive_work: crate::features::archive::ArchiveWork,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
     pub seeds: Seeds,
     /// The shown workstream's newest written docs, for a tab's suggested chip.
@@ -553,7 +555,7 @@ impl Navigation {
         };
         let lead_dock = {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
-            cx.new(|cx| LeadDockView::new(nav, services, leads, window, cx))
+            cx.new(|cx| LeadDockView::new(nav, services, leads, scripts.clone(), window, cx))
         };
         let lead_overlay = {
             let dock = lead_dock.clone();
@@ -730,6 +732,7 @@ impl Navigation {
             workstreams,
             sessions,
             archived,
+            archive_work: Default::default(),
             leads,
             seeds: Seeds::default(),
             written: None,
@@ -1855,7 +1858,11 @@ impl Navigation {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state.lead_panel_hidden = !self.state.lead_panel_hidden;
+        self.set_lead_panel_hidden(!self.state.lead_panel_hidden, cx);
+    }
+
+    pub(crate) fn set_lead_panel_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.state.lead_panel_hidden = hidden;
         self.save();
         let dock_props = self.lead_dock_props();
         self.lead_dock.update(cx, |d, cx| d.sync(dock_props, cx));

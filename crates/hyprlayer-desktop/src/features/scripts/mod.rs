@@ -220,6 +220,14 @@ impl Scripts {
         }
     }
 
+    /// `ws`'s dock when the last mount put it on the right, for the Lead panel's foot.
+    pub fn mounted_right(&self, ws: &str) -> Option<AnyElement> {
+        let right = self.mounted.as_ref() == Some(&(ws.to_string(), Position::Right));
+        right
+            .then(|| self.views.get(ws))?
+            .map(|v| v.clone().into_any_element())
+    }
+
     /// The dock shows on the right of `ws`'s aside.
     pub fn right_dock(&self, ws: &str) -> bool {
         self.dock.position == Position::Right && self.dock.ws(ws).open()
@@ -378,7 +386,8 @@ impl Navigation {
         self.toggle_scripts_dock(window, cx);
     }
 
-    /// `toggleScriptsDock`: a right dock lives in the changes aside, so a hidden aside opens with it.
+    /// `toggleScriptsDock`: a right dock lives in the changes aside, or on the board in the Lead
+    /// panel, so a hidden aside or panel opens with it.
     fn toggle_scripts_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((ws, project)) = self.dock_target(cx) else {
             return;
@@ -387,14 +396,21 @@ impl Navigation {
             let s = self.scripts.read(cx);
             (s.dock.ws(&ws).open(), s.dock.position == Position::Right)
         };
-        // The board has no changes aside to reveal; its Lead's right dock draws on its own.
-        let reveal = right && self.state.changes_hidden && self.route.item().is_some();
+        let board = self.route.item().is_none();
+        let hidden = if board {
+            self.state.lead_panel_hidden
+        } else {
+            self.state.changes_hidden
+        };
+        let reveal = right && hidden;
         if !(open && reveal) {
             self.scripts
                 .update(cx, |s, cx| s.toggle(&ws, &project, window, cx));
         }
-        if reveal {
-            crate::features::changes::toggle(self, window, cx);
+        match (reveal, board) {
+            (false, _) => {}
+            (true, true) => self.set_lead_panel_hidden(false, cx),
+            (true, false) => crate::features::changes::toggle(self, window, cx),
         }
     }
 
@@ -497,8 +513,8 @@ impl Navigation {
         })
     }
 
-    /// The expanded Lead's dock on the board, which has no changes aside: under the board, or
-    /// at the foot of an aside-wide column on its right.
+    /// The expanded Lead's dock on the board, which has no changes aside: under the board, or,
+    /// docked right, at the foot of the Lead panel, which `LeadDockView` draws.
     pub fn with_board_scripts_dock(
         &mut self,
         ws: &str,
@@ -506,10 +522,8 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let width = self.docked_aside_width();
         let (dock, position) = self.mount_scripts_dock(ws, window, cx);
-        let t = tokens(cx);
-        let column = div().size_full().flex().overflow_hidden();
+        let column = div().size_full().flex().flex_col().overflow_hidden();
         let page = div()
             .flex_1()
             .min_w_0()
@@ -518,23 +532,8 @@ impl Navigation {
             .flex_col()
             .child(page);
         match (dock, position) {
-            (None, _) => column.child(page),
-            (Some(dock), Position::Bottom) => column.flex_col().child(page).child(dock),
-            (Some(dock), Position::Right) => column.child(page).child(tracked(
-                "scripts-aside",
-                div()
-                    .flex_none()
-                    .w(zpx(width))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .justify_end()
-                    .overflow_hidden()
-                    .border_l_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .child(dock),
-            )),
+            (Some(dock), Position::Bottom) => column.child(page).child(dock),
+            _ => column.child(page),
         }
         .into_any_element()
     }

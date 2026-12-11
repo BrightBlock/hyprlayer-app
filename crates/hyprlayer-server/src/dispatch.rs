@@ -1786,7 +1786,7 @@ impl Dispatch for Server {
 
     async fn interrupt_session(&self, session_id: String) -> Result<(), WireError> {
         if self.agent_token().is_some() {
-            self.runtime.agent_control().forget_relays(&session_id);
+            self.runtime.agent_control().halting(&session_id).await;
         }
         self.runtime.sessions().interrupt(&session_id).await.wire()
     }
@@ -1807,12 +1807,20 @@ impl Dispatch for Server {
         let sessions = self.runtime.sessions();
         match self.agent_token() {
             Some(_) => {
-                self.runtime.agent_control().forget_relays(&session_id);
+                self.runtime.agent_control().halting(&session_id).await;
                 sessions.kill(&session_id).await
             }
             None => sessions.stop_by_person(&session_id).await,
         }
         .wire()
+    }
+
+    async fn withdraw_session_relays(&self, session_id: String) -> Result<(), WireError> {
+        self.runtime
+            .agent_control()
+            .withdraw_relays(&session_id)
+            .await;
+        Ok(())
     }
 
     /// Stop's escalation ends a turn, not the agent, so it leaves no person-stop mark.

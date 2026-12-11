@@ -20,10 +20,11 @@ use super::AgentControlService;
 use crate::agent::{AskReply, AskTaken};
 use crate::claude::SessionEvent;
 use crate::error::{CoreError, Result};
+use crate::runtime::sessions::goal_loop::is_idle;
 use crate::runtime::sessions::wake::open_background_tasks;
 use crate::runtime::shutdown::TrackedTask;
 use crate::runtime::HyprlayerRuntime;
-use crate::store::SessionLogEntry;
+use crate::store::{now_ms, SessionLogEntry};
 
 /// A wait that just returned already handed its caller the turn's end.
 const WAIT_GRACE: Duration = Duration::from_secs(3);
@@ -67,6 +68,8 @@ pub(crate) struct ChildNotices {
     relayed: Mutex<HashMap<RelayedAsk, Relay>>,
     /// Relayed asks answered in the child's own tab whose notice the spawner has yet to read.
     settled: Mutex<HashSet<RelayedAsk>>,
+    /// Session children whose turn their spawner killed or interrupted, and when.
+    halted: Mutex<HashMap<String, f64>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -135,6 +138,24 @@ impl ChildNotices {
     pub(crate) fn forget(&self, child: &str) {
         locked(&self.relayed).retain(|ask, _| ask.child() != child);
         locked(&self.settled).retain(|ask| ask.child() != child);
+    }
+
+    fn halt(&self, child: &str) {
+        locked(&self.halted).insert(child.to_string(), now_ms());
+    }
+
+    /// True, once, for the end at `at` of the turn the spawner cut off: it already knows the outcome.
+    fn take_halt(&self, child: &str, at: f64) -> bool {
+        let mut halted = locked(&self.halted);
+        let cut = halted.get(child).is_some_and(|&since| at >= since);
+        if cut {
+            halted.remove(child);
+        }
+        cut
+    }
+
+    fn drop_halt(&self, child: &str) {
+        locked(&self.halted).remove(child);
     }
 
     fn settle(&self, ask: RelayedAsk) {
@@ -369,6 +390,7 @@ async fn on_event(
             | SessionState::Killed
             | SessionState::SpawnFailed
             | SessionState::Crashed => {
+                rt.child_notices.drop_halt(&session_id);
                 children.remove(&session_id);
             }
             SessionState::Starting | SessionState::Idle => {}
@@ -390,7 +412,8 @@ async fn on_event(
                 child.noticed.clear();
                 was
             });
-            if ended {
+            let halted = rt.child_notices.take_halt(&session_id, at);
+            if ended && !halted {
                 notice_turn_end(rt, notices, &session_id, at).await;
             }
         }
@@ -775,6 +798,38 @@ impl AgentControlService<'_> {
     /// A spawner stopping its child settles the child's asks itself.
     pub fn forget_relays(&self, child: &str) {
         self.runtime.child_notices.forget(child);
+    }
+
+    /// The spawner is killing or interrupting session `child`: its asks are settled, and the end
+    /// of the turn it cuts off sends no "finished its turn" notice on top of the outcome it gets.
+    pub async fn halting(&self, child: &str) {
+        self.forget_relays(child);
+        if !is_idle(&self.runtime.session_actors, child).await {
+            self.runtime.child_notices.halt(child);
+        }
+    }
+
+    /// The person closed session `child`'s tab and it runs on unseen: its spawner's questions
+    /// relaying its asks are withdrawn, so none waits on the user for an ask no tab shows.
+    pub async fn withdraw_relays(&self, child: &str) {
+        let rt = self.runtime;
+        let Some((
+            AgentCaller::Session {
+                session_id: spawner,
+            },
+            _,
+            label,
+        )) = session_spawner(rt, child).await
+        else {
+            return;
+        };
+        let answer = format!(
+            "The tab of \"{}\" was closed, so hyprlayer withdrew this question. The agent keeps running with its ask open; don't relay it again.",
+            notice_label(&label)
+        );
+        if withdraw_relayed_questions(rt, &spawner, child, &answer).await {
+            rt.child_notices.forget(child);
+        }
     }
 
     /// Runs the spawner's own answer to `ask`, which owes it no notice unless the answer fails.
@@ -1210,6 +1265,37 @@ mod tests {
         assert!(
             told[0].ends_with("finished its turn with no reply."),
             "{told:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_its_spawner_cut_off_sends_no_report() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        let killed = SessionEvent::Exited {
+            outcome: ExitOutcome::Killed,
+            code: None,
+            stderr_tail: String::new(),
+        };
+        log(&rt, &[asked("go"), said("first answer"), turn_done(2)]);
+        rt.child_notices.halt("child");
+        log(&rt, &[asked("more"), killed]);
+
+        assert_eq!(told(&rt, ended().await).await, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_cut_is_spent_once_and_only_by_a_turn_ending_after_it() {
+        let notices = ChildNotices::default();
+        let before = now_ms() - 1_000.0;
+        notices.halt("child");
+
+        assert!(!notices.take_halt("child", before), "an older turn end");
+        assert!(!notices.take_halt("other", now_ms()));
+        assert!(notices.take_halt("child", now_ms()));
+        assert!(
+            !notices.take_halt("child", now_ms()),
+            "the next turn reports"
         );
     }
 
@@ -2254,6 +2340,73 @@ mod tests {
             .get("Allow the child to run ls?")
             .is_some_and(|a| a.contains("exited before its ask was answered")));
         assert!(rt.child_notices.relays_of("child").is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_a_childs_tab_withdraws_the_leads_relay_and_leaves_the_child_asking() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        let child = live(&rt, "child", &[("perm-1", None)]).await;
+        log_to(&rt, "child", &[permission_ask("perm-1")]);
+        let lead = live(
+            &rt,
+            "lead",
+            &[("q-relay", Some("relay:child")), ("q-other", None)],
+        )
+        .await;
+        log_to(
+            &rt,
+            "lead",
+            &[
+                question_ask("q-relay", "Allow the child to run ls?"),
+                question_ask("q-other", "Merge it?"),
+            ],
+        );
+        let ask = RelayedAsk::Session {
+            session_id: "child".into(),
+            request_id: "perm-1".into(),
+        };
+        let spawner = AgentCaller::Session {
+            session_id: "lead".into(),
+        };
+        rt.child_notices
+            .relay(ask, spawner, root.path().display().to_string());
+
+        rt.agent_control().withdraw_relays("child").await;
+
+        let replies = locked(&lead.replies).clone();
+        assert_eq!(replies.len(), 1, "only the relay is withdrawn: {replies:?}");
+        assert_eq!(replies[0].0, "q-relay");
+        assert!(replies[0]
+            .1
+            .get("Allow the child to run ls?")
+            .is_some_and(|a| a.contains("was closed, so hyprlayer withdrew this question")));
+        assert!(locked(&lead.open).contains_key("q-other"));
+        assert!(
+            locked(&child.open).contains_key("perm-1"),
+            "the child still asks"
+        );
+        assert!(locked(&child.replies).is_empty());
+        assert!(
+            rt.child_notices.relays_of("child").is_empty(),
+            "an answer in its tab later owes the Lead nothing"
+        );
+        assert!(held_for_lead(&rt, Duration::from_millis(300))
+            .await
+            .is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_tab_of_a_child_with_no_relay_leaves_the_leads_asks() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = family(root.path()).await;
+        let lead = live(&rt, "lead", &[("q-other", None)]).await;
+        log_to(&rt, "lead", &[question_ask("q-other", "Merge it?")]);
+
+        rt.agent_control().withdraw_relays("child").await;
+
+        assert!(locked(&lead.replies).is_empty());
+        assert!(locked(&lead.open).contains_key("q-other"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
