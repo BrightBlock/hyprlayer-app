@@ -45,8 +45,7 @@ mod width {
     pub const TASKS: f32 = 96.0;
     /// The meter, and the "CONTEXT" heading.
     pub const CONTEXT: f32 = 48.0;
-    /// Shown only while the detail column is closed, with Now taking the rest. The cell shows
-    /// only the vendor's mark; the "HARNESS" heading sets the width.
+    /// The cell shows only the vendor's mark; the "HARNESS" heading sets the width.
     pub const HARNESS: f32 = 48.0;
     /// Now's least width.
     pub const NOW_MIN: f32 = 160.0;
@@ -157,49 +156,64 @@ fn cell(width: f32) -> Div {
         .overflow_hidden()
 }
 
-/// Which columns the table shows. With the detail column closed (`wide`) it adds Harness and Now;
-/// on a narrow page Tasks, then Context, drop out so Workstream and Agent keep their least width
-/// and Now its own.
+/// Which columns the table shows. State, Time, Workstream, Harness and Now always show; on a
+/// narrow page Tasks, then Context, then Agent drop out so Workstream keeps its least width and
+/// Now its own. Agent goes last because the detail column, open or a click away, names it too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Columns {
-    wide: bool,
+    agent: bool,
     tasks: bool,
     context: bool,
 }
 
 impl Columns {
+    const ALL: Columns = Columns {
+        agent: true,
+        tasks: true,
+        context: true,
+    };
+
     /// The columns for a page `page_width` wide: the board's width beside the rail and sidebar,
-    /// from the window, never measured from the table.
-    fn fitting(wide: bool, page_width: f32) -> Self {
-        let detail = if wide { 0.0 } else { width::DETAIL };
+    /// from the window, never measured from the table. `details` is whether the detail column,
+    /// and its 1px edge, takes its share.
+    fn fitting(details: bool, page_width: f32) -> Self {
+        let detail = if details { width::DETAIL + 1.0 } else { 0.0 };
         let room = page_width - detail - TABLE_PAD * 2.0;
-        [(true, true), (false, true), (false, false)]
-            .into_iter()
-            .map(|(tasks, context)| Columns {
-                wide,
-                tasks,
-                context,
-            })
-            .find(|c| c.least_width() <= room)
-            .unwrap_or(Columns {
-                wide,
+        let fewer = [
+            Columns::ALL,
+            Columns {
+                tasks: false,
+                ..Columns::ALL
+            },
+            Columns {
                 tasks: false,
                 context: false,
-            })
+                ..Columns::ALL
+            },
+        ];
+        let fewest = Columns {
+            agent: false,
+            tasks: false,
+            context: false,
+        };
+        fewer
+            .into_iter()
+            .find(|c| c.least_width() <= room)
+            .unwrap_or(fewest)
     }
 
-    /// The fixed columns' widths, in order, with the two free ones at their least.
+    /// The columns' least widths, in order: the free ones at their least, Now at its own.
     fn least_widths(self) -> Vec<f32> {
         use width::*;
         [
             Some(STATE),
             Some(TIME),
             Some(FREE_MIN),
-            Some(FREE_MIN),
+            self.agent.then_some(FREE_MIN),
             self.tasks.then_some(TASKS),
             self.context.then_some(CONTEXT),
-            self.wide.then_some(HARNESS),
-            self.wide.then_some(NOW_MIN),
+            Some(HARNESS),
+            Some(NOW_MIN),
         ]
         .into_iter()
         .flatten()
@@ -353,15 +367,13 @@ fn head_row(columns: Columns, rows: TableRows, t: &Tokens) -> Div {
         .child(head(width::STATE, "STATE"))
         .child(head(width::TIME, "TIME"))
         .child(free_text_cell("WORKSTREAM"))
-        .child(free_text_cell(agent))
+        .when(columns.agent, |el| el.child(free_text_cell(agent)))
         .when(columns.tasks, |el| el.child(head(width::TASKS, "TASKS")))
         .when(columns.context, |el| {
             el.child(head(width::CONTEXT, "CONTEXT"))
         })
-        .when(columns.wide, |el| {
-            el.child(head(width::HARNESS, "HARNESS"))
-                .child(now_cell().child("NOW"))
-        })
+        .child(head(width::HARNESS, "HARNESS"))
+        .child(now_cell().child("NOW"))
 }
 
 /// One label and its value in the detail column; nothing when there's no value.
@@ -444,7 +456,7 @@ impl BoardView {
         });
         self.retick_table(ticking, cx);
         let wide = self.props.details_hidden;
-        let columns = Columns::fitting(wide, self.props.page_width as f32);
+        let columns = Columns::fitting(!wide, self.props.page_width as f32);
         let selected = selected_index(
             rows.iter().map(|r| r.key.as_str()),
             self.table_selected.as_deref(),
@@ -502,20 +514,19 @@ impl BoardView {
                                 .text_color(t.ink)
                                 .when(r.lead, |el| el.font_weight(FontWeight::SEMIBOLD)),
                         )
-                        .child(agent_cell(r, &t))
+                        .when(columns.agent, |el| el.child(agent_cell(r, &t)))
                         .when(columns.tasks, |el| {
                             el.child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), meters, &t))
                         })
                         .when(columns.context, |el| {
                             el.child(context_cell(&r.key, agent.and_then(|a| a.context), meters))
                         })
-                        .when(wide, |el| {
-                            el.child(harness_cell(r, &t)).child(
-                                mono(now_cell())
-                                    .text_color(t.ink_dim)
-                                    .child(r.now().unwrap_or_default().to_string()),
-                            )
-                        }),
+                        .child(harness_cell(r, &t))
+                        .child(
+                            mono(now_cell())
+                                .text_color(t.ink_dim)
+                                .child(r.now().unwrap_or_default().to_string()),
+                        ),
                 )
             }));
         div()
@@ -857,38 +868,43 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_page_drops_tasks_then_context_before_squeezing_a_column() {
+    fn a_narrow_page_drops_tasks_then_context_then_agent_but_keeps_now() {
         use width::*;
-        let all = Columns::fitting(true, 2560.0);
-        assert_eq!((all.tasks, all.context), (true, true));
+        let all = Columns::fitting(false, 2560.0);
+        assert_eq!(all, Columns::ALL);
         let fixed = STATE + TIME + 2.0 * FREE_MIN + TASKS + CONTEXT + HARNESS + NOW_MIN;
         assert_eq!(all.least_width(), fixed + 7.0 * GAP + ROW_PAD * 2.0);
-        let room = |c: Columns| c.least_width() + TABLE_PAD * 2.0;
-
+        let page = |c: Columns, details: bool| {
+            c.least_width() + TABLE_PAD * 2.0 + if details { DETAIL + 1.0 } else { 0.0 }
+        };
         let no_tasks = Columns {
             tasks: false,
             ..all
         };
-        assert_eq!(Columns::fitting(true, room(all)), all, "just fits");
-        assert_eq!(Columns::fitting(true, room(all) - 1.0), no_tasks);
         let neither = Columns {
             context: false,
             ..no_tasks
         };
-        assert_eq!(Columns::fitting(true, room(no_tasks) - 1.0), neither);
-        assert_eq!(
-            Columns::fitting(true, 100.0),
-            neither,
-            "the last resort scrolls"
+        let fewest = Columns {
+            agent: false,
+            ..neither
+        };
+        for details in [false, true] {
+            let fit = |w: f32| Columns::fitting(details, w);
+            assert_eq!(fit(page(all, details)), all, "just fits");
+            assert_eq!(fit(page(all, details) - 1.0), no_tasks);
+            assert_eq!(fit(page(no_tasks, details) - 1.0), neither);
+            assert_eq!(fit(page(neither, details) - 1.0), fewest);
+            assert_eq!(fit(100.0), fewest, "the last resort scrolls");
+        }
+        assert!(
+            fewest.least_widths().ends_with(&[HARNESS, NOW_MIN]),
+            "Harness and Now always show"
         );
-
-        let open = Columns::fitting(false, 2560.0);
-        assert_eq!(
-            open.least_widths().len(),
-            6,
-            "no Harness or Now beside Details"
+        assert!(
+            fewest.least_width() + TABLE_PAD * 2.0 + DETAIL + 1.0 <= 864.0,
+            "the 1180px window's board fits Now beside Details"
         );
-        assert!(!Columns::fitting(false, room(open) + DETAIL - 1.0).tasks);
     }
 
     #[test]
