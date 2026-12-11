@@ -151,4 +151,4 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 4. Move the commit below forward only once the model describes the code at the new
    commit.
 
-Last confirmed against: `4d9efebb`.
+Last confirmed against: `970fb6d1`.
