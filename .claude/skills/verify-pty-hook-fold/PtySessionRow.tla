@@ -16,7 +16,7 @@ CONSTANTS
   Crashes,      \* a restart may be a crash, which loses the writer's queue
   MaxSide,      \* transcript reads and statusLine reports in flight at once
   MaxPipe,
-  Fixed         \* TRUE: the suggested fixes (see SKILL.md)
+  Fixed         \* TRUE: finding 7's suggested crash-safe turn flag (see SKILL.md)
 
 Claude == Engine = "claude"
 Sess == 1..MaxSess
@@ -66,15 +66,15 @@ AgentReady == Async \/ pipe = <<>>
 Emit(hs) == Len(pipe) + Len(hs) <= MaxPipe /\ pipe' = pipe \o hs
 H(e, s) == [ev |-> e, s |-> s]
 
-(* ---------------- save_entry and next_saved, pty_agents.rs:1136, :1227 ---------------- *)
+(* ---------------- save_entry and next_saved, pty_agents.rs:1153, :1257 ---------------- *)
 
 \* What a change leaves the row: an Idle agent still owed its nudge, or one Starting or
-\* Exited, keeps the stored turn. last_reply and the session id fall back to the stored
-\* ones (next_saved's or_else); Fixed: last_reply follows the live one.
+\* Exited, keeps the stored turn. The session id falls back to the stored one (next_saved's
+\* or_else); last_reply follows the live one, None included.
 Next4(s, n, p, r, t, c) ==
   Rec(IF s \in {"Starting", "Exited"} \/ (s = "Idle" /\ n) THEN saved.working ELSE s = "Working",
       IF p # 0 THEN p ELSE saved.psid,
-      IF r # 0 \/ Fixed THEN r ELSE saved.reply,
+      r,
       t, c)
 
 \* emit → save: clears an owed nudge once mid-turn, then queues a sync if the row would change.
@@ -86,25 +86,26 @@ Save(s, p, r, t, c) ==
         THEN saved' = nx /\ queue' = Append(queue, [rec |-> nx, done |-> saved.working /\ ~nx.working])
         ELSE UNCHANGED <<saved, queue>>
 
-\* The writer thread: sync_pty_agent, store/pty_agents.rs:179. COALESCE keeps a stored
-\* provider_session_id and last_reply when the sync carries none; Fixed: last_reply = ?6.
+\* The writer thread: sync_pty_agent, store/pty_agents.rs. COALESCE keeps a stored
+\* provider_session_id when the sync carries none; last_reply is written as given (?6).
 Write ==
   /\ queue # <<>>
   /\ LET q == Head(queue).rec
      IN row' = Rec(q.working,
                    IF q.psid # 0 THEN q.psid ELSE row.psid,
-                   IF q.reply # 0 \/ Fixed THEN q.reply ELSE row.reply,
+                   q.reply,
                    q.tasks, q.ctx)
   /\ resumes' = IF Head(queue).done THEN 0 ELSE resumes
   /\ queue' = Tail(queue)
   /\ UNCHANGED <<alive, sess, began, turn, up, live, st, psid, reply, tasks, ctx, nudge, saved,
                  pipe, side, cutSess, begun, lastSess, resumedSess, verdict, turns, restarts>>
 
-(* ---------------- apply and fold, pty_agents.rs:701, :1373 ---------------- *)
+(* ---------------- apply and fold, pty_agents.rs:706, :1400 ---------------- *)
 
 \* A claude hook on UserPromptSubmit, PostToolUse or Stop starts a transcript read of its own
-\* transcript_path, tagged with the session the entry is in once folded (:764-777); it lands only
-\* while the entry is still in that session (:965). A codex hook starts a rollout read (:759).
+\* transcript_path, tagged with the session the entry is in once folded (:756-782); it lands only
+\* while the entry is still in that session (:984). A codex hook starts a rollout read, tagged the
+\* same way (:748-779).
 Reads(h, p) ==
   IF Claude
   THEN IF h.ev \in {"UserPromptSubmit", "PostToolUse", "Stop"}
@@ -123,7 +124,7 @@ Deliver ==
                    [] h.ev = "Stop" -> "Idle"
                    [] h.ev = "SessionEnd" -> "Exited"
            r1 == IF h.ev = "Stop" THEN h.s ELSE IF new THEN 0 ELSE reply
-           \* codex's update_plan rides its PostToolUse (signal.plan, :1438).
+           \* codex's update_plan rides its PostToolUse (signal.plan, :1465).
            t1 == IF ~Claude /\ h.ev = "PostToolUse" THEN h.s ELSE IF new THEN 0 ELSE tasks
            c1 == IF new THEN 0 ELSE ctx
            rd == Reads(h, p1)
@@ -135,11 +136,10 @@ Deliver ==
   /\ UNCHANGED <<alive, sess, began, turn, up, live, row, resumes, cutSess, lastSess, resumedSess, verdict,
                  turns, restarts>>
 
-\* read_claude_tasks (:946): the task list, only while the entry is in the session it read for.
-\* read_rollout (:918): codex's context, whatever session the entry is in now. Fixed: only
-\* while the entry is in the session it read for, as read_claude_tasks.
-\* report_status (:832): claude's statusLine names its session and context, and its session id
-\* wins. Fixed: a report naming another session than a SessionStart set is dropped.
+\* read_claude_tasks (:963): the task list, only while the entry is in the session it read for.
+\* read_rollout: codex's context, only while the entry is in the session it read for.
+\* report_status: claude's statusLine names its session and context. stale_report drops one
+\* naming another session than the hooks set; with no session yet, it sets it.
 Land ==
   /\ up /\ live
   /\ \E x \in side:
@@ -147,8 +147,8 @@ Land ==
        /\ CASE x.k = "read" ->
                  IF psid = x.tag THEN Save(st, psid, reply, x.s, ctx)
                  ELSE UNCHANGED <<st, psid, reply, tasks, ctx, nudge, saved, queue>>
-            [] x.k = "rollout" /\ (~Fixed \/ psid = x.tag) -> Save(st, psid, reply, tasks, x.s)
-            [] x.k = "status" /\ (~Fixed \/ psid \in {0, x.s}) -> Save(st, x.s, reply, tasks, x.s)
+            [] x.k = "rollout" /\ psid = x.tag -> Save(st, psid, reply, tasks, x.s)
+            [] x.k = "status" /\ psid \in {0, x.s} -> Save(st, x.s, reply, tasks, x.s)
             [] OTHER -> UNCHANGED <<st, psid, reply, tasks, ctx, nudge, saved, queue>>
   /\ UNCHANGED <<alive, sess, began, turn, up, live, pipe, row, resumes, cutSess, begun, lastSess, resumedSess, verdict,
                  turns, restarts>>
@@ -213,7 +213,7 @@ Down(graceful) ==
                          q == queue[i].rec
                      IN [r |-> Rec(q.working,
                                    IF q.psid # 0 THEN q.psid ELSE prev.r.psid,
-                                   IF q.reply # 0 \/ Fixed THEN q.reply ELSE prev.r.reply,
+                                   q.reply,
                                    q.tasks, q.ctx),
                          n |-> IF queue[i].done THEN 0 ELSE prev.n]
           IN row' = fold[Len(queue)].r /\ resumes' = fold[Len(queue)].n
