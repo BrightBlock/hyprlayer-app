@@ -831,7 +831,10 @@ impl Render for ArchivePanel {
         let can_purge = !purge_ids.is_empty() && !work_busy;
         let merged_only = self.merged_only;
         let rem = window.rem_size();
-        let viewport = window.viewport_size();
+        // `100dvh`: the window less the client-side frame's shadow, which Linux draws inside it.
+        let sides = gpui_component::window_paddings(window);
+        let viewport =
+            window.viewport_size() - gpui::size(sides.left + sides.right, sides.top + sides.bottom);
         let list_max_h = (viewport.height - zpx(CHROME).to_pixels(rem))
             .min(zpx(LIST_MAX_H).to_pixels(rem))
             .max(px(0.));
