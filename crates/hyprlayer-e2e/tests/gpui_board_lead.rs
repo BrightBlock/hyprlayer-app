@@ -311,14 +311,15 @@ fn gpui_board_lead() {
         json!({ "opened": opened, "listed": lists }),
     );
     let flipped = shell.click("scripts-button");
-    let (flagged, d) = shell.wait(SETTLE, scripts_shown);
+    let (flagged, d) = shell.wait(SETTLE, |d| scripts_shown(d) && dock_painted(d));
     let docked = dock_painted(&d);
     shell.click("scripts-button");
-    let (unflagged, _) = shell.wait(SETTLE, |d| !scripts_shown(d));
+    let (unflagged, d) = shell.wait(SETTLE, |d| !scripts_shown(d) && !dock_painted(d));
+    let undocked = !dock_painted(&d);
     j.guard(
-        "the scripts button opens and closes the Lead's dock, which the board never mounts",
-        flipped && flagged && !docked && unflagged,
-        json!({ "flagged": flagged, "docked": docked, "unflagged": unflagged }),
+        "the scripts button opens and closes the Lead's dock, which the board mounts while it is open",
+        flipped && flagged && docked && unflagged && undocked,
+        json!({ "flagged": flagged, "docked": docked, "unflagged": unflagged, "undocked": undocked }),
     );
     shell.click("lead-dock-minimize");
     let (down, d) = shell.wait(SETTLE, |d| {
