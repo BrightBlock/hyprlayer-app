@@ -275,14 +275,20 @@ impl Purge {
         }
     }
 
-    fn outcome(&self) -> Option<String> {
-        (self.failed > 0).then(|| {
-            format!(
-                "{} of {} could not be deleted.",
-                self.failed,
-                self.queue.len()
-            )
-        })
+    /// The finished run's line: "Deleted 4 · 240 MB freed · 1 could not be deleted".
+    fn result(&self) -> String {
+        let deleted = self.at - self.failed;
+        [
+            Some(format!("Deleted {deleted}")),
+            size(Some(self.freed))
+                .filter(|_| self.freed > 0.0)
+                .map(|freed| format!("{freed} freed")),
+            (self.failed > 0).then(|| format!("{} could not be deleted", self.failed)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
     }
 }
 
@@ -329,6 +335,8 @@ pub struct ArchiveWork {
     delete_confirm: Option<Opened>,
     keeping: HashSet<String>,
     purge: Option<Purge>,
+    /// The last purge, shown until the panel reopens, the filter changes or another action starts.
+    purged: Option<Purge>,
     /// Deleted here: hidden at once, before the list re-reads without them.
     gone: HashSet<String>,
     error: Option<UiError>,
@@ -350,6 +358,10 @@ impl ArchiveWork {
             _ if self.busy() => RowWork::Locked,
             _ => RowWork::Idle,
         }
+    }
+
+    pub fn clear_purged(&mut self) -> bool {
+        self.purged.take().is_some()
     }
 
     fn shown(&self, all: &[ArchivedWorkstreamView]) -> Vec<ArchivedWorkstreamView> {
@@ -444,7 +456,7 @@ impl ArchivePanel {
         let changed = cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.active = 0;
-                cx.notify();
+                this.filter_changed(cx);
             }
         });
         Self {
@@ -479,6 +491,17 @@ impl ArchivePanel {
             .collect()
     }
 
+    fn filter_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(nav) = self.nav.upgrade() {
+            nav.update(cx, |n, cx| {
+                if n.archive_work.clear_purged() {
+                    cx.notify();
+                }
+            });
+        }
+        cx.notify();
+    }
+
     pub fn dump(&self, nav: &Navigation, cx: &App) -> Value {
         let all = nav
             .archive_work
@@ -503,6 +526,7 @@ impl ArchivePanel {
             "meta": header_meta(&all),
             "rows": rows,
             "purge": nav.archive_work.purge.as_ref().map(Purge::progress),
+            "purged": nav.archive_work.purged.as_ref().map(Purge::result),
             "error": nav.archive_work.error.as_ref().map(|e| e.message.clone()),
         })
     }
@@ -804,7 +828,7 @@ impl Render for ArchivePanel {
         let Some(nav) = self.nav.upgrade() else {
             return div().into_any_element();
         };
-        let (loaded, all, rows, work_busy, progress, error) = {
+        let (loaded, all, rows, work_busy, progress, purged, error) = {
             let n = nav.read(cx);
             let listed = n.archived.read(cx).last().cloned();
             let all = n.archive_work.shown(listed.as_deref().unwrap_or_default());
@@ -814,6 +838,10 @@ impl Render for ArchivePanel {
                 self.rows(n, cx),
                 n.archive_work.busy(),
                 n.archive_work.purge.as_ref().map(Purge::progress),
+                n.archive_work
+                    .purged
+                    .as_ref()
+                    .map(|p| (p.result(), p.failed > 0)),
                 n.archive_work.error.clone(),
             )
         };
@@ -905,7 +933,7 @@ impl Render for ArchivePanel {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.merged_only = !this.merged_only;
                                 this.active = 0;
-                                cx.notify();
+                                this.filter_changed(cx);
                             })),
                         )),
                 )
@@ -972,6 +1000,20 @@ impl Render for ArchivePanel {
                                                 .typed(Type::Meta)
                                                 .text_color(t.ink_dim)
                                                 .child(progress),
+                                        ))
+                                    })
+                                    .when_some(purged, |el, (line, partial)| {
+                                        el.child(tracked(
+                                            "archive-purge-result",
+                                            div()
+                                                .min_w_0()
+                                                .typed(Type::Meta)
+                                                .text_color(if partial {
+                                                    t.warn
+                                                } else {
+                                                    t.ink_dim
+                                                })
+                                                .child(line),
                                         ))
                                     }),
                             )
@@ -1111,6 +1153,24 @@ impl Navigation {
         }
     }
 
+    /// In the panel's footer while it is open; a toast otherwise.
+    fn purge_done(&mut self, done: Purge, cx: &mut Context<Self>) {
+        match () {
+            _ if matches!(self.overlay, Some(Overlay::Archive(_))) => {
+                self.archive_work.purged = Some(done)
+            }
+            _ if done.failed > 0 => self.fail(
+                &UiError {
+                    code: "purge_incomplete".into(),
+                    message: done.result(),
+                    remedy: None,
+                },
+                cx,
+            ),
+            _ => self.note(done.result(), cx),
+        }
+    }
+
     pub fn refresh_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rpc(
             |c| async move { c.refresh_archived_workstreams().await },
@@ -1137,6 +1197,7 @@ impl Navigation {
         }
         self.archive_work.restoring = Some(id.to_string());
         self.archive_work.error = None;
+        self.archive_work.purged = None;
         cx.notify();
         let (call_id, id) = (id.to_string(), id.to_string());
         self.rpc(
@@ -1230,6 +1291,7 @@ impl Navigation {
         if !self.archive_work.keeping.insert(id.to_string()) {
             return;
         }
+        self.archive_work.purged = None;
         cx.notify();
         let (call_id, id) = (id.to_string(), id.to_string());
         self.rpc(
@@ -1291,6 +1353,7 @@ impl Navigation {
         }
         self.archive_work.deleting = Some(id.to_string());
         self.archive_work.delete_error = None;
+        self.archive_work.purged = None;
         cx.notify();
         let (call_id, id) = (id.to_string(), id.to_string());
         self.rpc(
@@ -1382,6 +1445,7 @@ impl Navigation {
                 .filter_map(|id| list.iter().find(|a| &a.item.id == id)),
         );
         self.archive_work.purge = Some(purge);
+        self.archive_work.purged = None;
         self.archive_work.error = None;
         cx.notify();
         self.purge_next(window, cx);
@@ -1395,17 +1459,9 @@ impl Navigation {
             .and_then(Purge::current)
             .map(str::to_string);
         let Some(id) = next else {
-            let outcome = self.archive_work.purge.take().and_then(|p| p.outcome());
             self.archived.update(cx, |q, cx| q.invalidate(cx));
-            if let Some(message) = outcome {
-                self.archive_failed(
-                    UiError {
-                        code: "purge_incomplete".into(),
-                        message,
-                        remedy: None,
-                    },
-                    cx,
-                );
+            if let Some(done) = self.archive_work.purge.take() {
+                self.purge_done(done, cx);
             }
             cx.notify();
             return;
@@ -1541,7 +1597,13 @@ pub(crate) mod tests {
         assert_eq!(p.current(), None);
         assert_eq!(p.record(true), None, "a finished run records nothing");
         assert_eq!(p.progress(), "Deleting 3 of 3 · 66 MB freed");
-        assert_eq!(p.outcome().as_deref(), Some("1 of 3 could not be deleted."));
+        assert_eq!(
+            p.result(),
+            "Deleted 2 · 66 MB freed · 1 could not be deleted"
+        );
+        let mut all = Purge::new(&rows);
+        while all.record(true).is_some() {}
+        assert_eq!(all.result(), "Deleted 3 · 110 MB freed");
     }
 
     #[test]

@@ -1720,6 +1720,7 @@ impl Navigation {
     pub fn open_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let nav = cx.entity().downgrade();
         let panel = cx.new(|cx| ArchivePanel::new(nav, window, cx));
+        self.archive_work.clear_purged();
         self.close_popovers(window, cx);
         self.set_overlay(Some(Overlay::Archive(panel)));
         // The list re-reads only when the sweep changed something.
