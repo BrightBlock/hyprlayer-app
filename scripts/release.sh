@@ -32,17 +32,22 @@ if [[ "${RELEASE_SKIP_CHECKS:-}" != "1" ]]; then
   echo "→ Verification gate (one cargo nextest run with local and container E2E, library targets, typecheck, lint, vitest)…"
   step() { local start=$SECONDS; "$@"; echo "  ⏱ $*: $((SECONDS - start))s"; }
   if [[ "$(uname -s)" == Darwin && "${GATE_HOST:-}" != local ]]; then
-    # The container tier runs on the test host's Docker, so the Rust half runs there.
+    # The container tier runs on the test host's Docker: the Rust half runs there, and its bindings.ts comes back.
     echo "  the Rust tests run on the Linux test host (GATE_HOST=local runs them here)"
     # Before the sync, which would rewrite the tree under a gate already running from this checkout.
-    scripts/remote-host.sh ssh 'perl - probe' <scripts/gate-lock.pl
-    step scripts/remote-host.sh run 'bash scripts/gate-tests.sh'
+    scripts/remote-host.sh gate-probe
+    step scripts/remote-host.sh run 'bash scripts/gate-tests-tauri.sh'
+    scripts/remote-host.sh fetch src/lib/bindings.ts src/lib/bindings.ts
   else
-    bash scripts/gate-tests.sh
+    bash scripts/gate-tests-tauri.sh
   fi
   step pnpm typecheck
   step pnpm lint
   step pnpm test
+  if [[ -n "$(git status --porcelain -- src/lib/bindings.ts)" ]]; then
+    echo "✗ src/lib/bindings.ts drifted — the test run regenerated it. Commit the diff first."
+    exit 1
+  fi
 else
   echo "⚠ RELEASE_SKIP_CHECKS=1 — skipping the verification gate"
 fi

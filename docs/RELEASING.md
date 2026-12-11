@@ -92,7 +92,10 @@ container tier, the desktop's ssh sign-in and the opt-in `pr_lifecycle`). One
 crate's container tier (a Linux host in Docker reached over real SSH, capped by the
 `docker` test group in `.config/nextest.toml`) and the desktop's ssh sign-in
 scenario. A standalone `cargo check` of the two library crates (see "Library target
-checks"), `pnpm typecheck`, `pnpm lint` and `pnpm test` follow, and each step prints
+checks") follows. `scripts/gate-tests-tauri.sh` then stages the sidecar and runs only the
+Tauri crate's `typescript_bindings_export`, whose `src/lib/bindings.ts` comes back from the
+test host. `pnpm typecheck`, `pnpm lint` and `pnpm test` follow, the release stops if
+`bindings.ts` drifted, and each step prints
 its duration. A failing E2E scenario leaves its artifact in `target/e2e/<scenario>/`,
 and the run's JUnit report is `target/nextest/gate/junit.xml`. A test killed by the
 hang guard skips its cleanup: remove its containers with

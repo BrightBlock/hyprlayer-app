@@ -17,7 +17,9 @@ it. The release gate, `scripts/release.sh`, runs the Rust tests as one `cargo ne
 run --run-ignored all`, which adds the container tier and the desktop's ssh sign-in. On macOS that Rust half,
 `scripts/gate-tests.sh`, runs on the Linux test host; `GATE_HOST=local` runs it here, which
 needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`). It tests the server's crates, not Tauri
-(`hyprlayer-app`) or the GPUI crates, so it no longer regenerates `bindings.ts`: `cargo test` still does.
+(`hyprlayer-app`) or the GPUI crates. `release.sh`, which still publishes Tauri, then runs
+`scripts/gate-tests-tauri.sh`'s Tauri bindings export alone, brings `bindings.ts` back and fails on drift; the GPUI
+release (`scripts/desktop/release.sh`) doesn't.
 One gate runs per host at a time: `scripts/gate-lock.pl` refuses a second while one holds its lock.
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
