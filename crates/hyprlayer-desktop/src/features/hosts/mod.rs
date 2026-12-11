@@ -19,6 +19,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::{AppError, SERVER_BUSY};
 use hyprlayer_client::hosts::{self, Host, HostsFile, Target};
 use hyprlayer_client::provision::{self, HostProvisioning, ProvisionStep, StopFor};
+use hyprlayer_client::server_version::{self, SERVER_VERSION};
 use hyprlayer_client::ssh::SshPrompt;
 use hyprlayer_client::supervisor::{self, LocalServer};
 use hyprlayer_models::PtyAgent;
@@ -79,6 +80,31 @@ impl Swap {
             Self::Restart => format!("Server restart failed. {why}"),
         }
     }
+
+    /// The toast once the server answers again, and whether it is bad news. An update is done
+    /// only when the server that answers is `target`: another desktop, or a rollback, can bring
+    /// back a different one.
+    fn landed(self, where_: &str, target: &str, answered: Option<&str>) -> (String, bool) {
+        let is_target = answered
+            .and_then(server_version::parse)
+            .is_some_and(|v| server_version::parse(target) == Some(v));
+        match self {
+            Self::Update if !is_target => (
+                format!(
+                    "Server update didn't take. The server on {where_} came back as {}, not {target}.",
+                    server_version::describe(answered)
+                ),
+                true,
+            ),
+            _ => (self.done(where_), false),
+        }
+    }
+}
+
+/// A swap waiting for its server to answer again.
+struct Announce {
+    swap: Swap,
+    where_: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,7 +155,7 @@ pub struct Hosts {
     /// Set before this app stops a server, so its drop reads as planned.
     pub planned_restart: bool,
     /// The toast once the reconnect lands, naming the server that was swapped.
-    announce: Option<String>,
+    announce: Option<Announce>,
     settle: Option<Settle>,
     settle_gen: u64,
     /// The idle terminal agents the server being replaced ran.
@@ -328,11 +354,10 @@ impl Hosts {
 
     fn reconnected(&mut self, cx: &mut Context<Self>) {
         self.planned_restart = false;
-        if let Some(message) = self.announce.take() {
-            cx.emit(HostsEvent::Toast {
-                message,
-                bad: false,
-            });
+        if let Some(Announce { swap, where_ }) = self.announce.take() {
+            let answered = self.link(cx).and_then(|l| l.release);
+            let (message, bad) = swap.landed(&where_, SERVER_VERSION, answered.as_deref());
+            cx.emit(HostsEvent::Toast { message, bad });
         }
         self.resume_agents(cx);
         cx.notify();
@@ -755,7 +780,10 @@ impl Hosts {
         self.updating = true;
         self.update_error = None;
         self.planned_restart = true;
-        self.announce = Some(swap.done(&where_));
+        self.announce = Some(Announce {
+            swap,
+            where_: where_.clone(),
+        });
         self.auto.retry_after = Some(Instant::now() + update::RETRY);
         if from_dialog && link.host.is_some() {
             self.work = Some(domain::step_label(ProvisionStep::Probe).into());
@@ -1021,6 +1049,28 @@ mod tests {
     use hyprlayer_ui::theme::Mode;
 
     use super::*;
+
+    #[test]
+    fn an_update_is_announced_only_when_its_target_answers() {
+        let toast = |answered| Swap::Update.landed("devbox", "0.9.9", answered);
+        assert_eq!(
+            toast(Some("0.9.9")),
+            (
+                "Server updated. Updated the server on devbox.".into(),
+                false
+            )
+        );
+        assert_eq!(
+            toast(Some("0.9.2")),
+            (
+                "Server update didn't take. The server on devbox came back as 0.9.2, not 0.9.9."
+                    .into(),
+                true
+            )
+        );
+        assert!(toast(None).1);
+        assert!(!Swap::Restart.landed("devbox", "0.9.9", Some("0.9.2")).1);
+    }
     use crate::appearance::{self, ThemeMode};
     use crate::config::Config;
 

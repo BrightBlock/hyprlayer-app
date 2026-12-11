@@ -1,10 +1,16 @@
 PASS fixed-badnew TypeOK
+PASS fixed-badnew NoEvictLoop
 PASS fixed-badnew OneServer
 PASS fixed-badnew NoDeadSwap
 PASS fixed-badnew AttachedIsLive
+PASS fixed-badremote TypeOK
+PASS fixed-badremote NoEvictLoop
+PASS fixed-badremote OneServer
+PASS fixed-badremote NoDeadSwap
+PASS fixed-badremote AttachedIsLive
 PASS fixed-local TypeOK
 PASS fixed-local NoSwapUnderWork
-PASS fixed-local NoSwapUnderPtys
+FAIL fixed-local NoSwapUnderPtys
 PASS fixed-local NoEvictLoop
 PASS fixed-local OneServer
 PASS fixed-local NoDeadSwap
@@ -12,7 +18,7 @@ PASS fixed-local AttachedIsLive
 PASS fixed-local HonestToast
 PASS fixed-remote TypeOK
 PASS fixed-remote NoSwapUnderWork
-PASS fixed-remote NoSwapUnderPtys
+FAIL fixed-remote NoSwapUnderPtys
 PASS fixed-remote NoEvictLoop
 PASS fixed-remote OneServer
 PASS fixed-remote NoDeadSwap
