@@ -1,6 +1,6 @@
 ---
 name: verify-server-switch-over
-description: Model-check, with TLA+, how a desktop updates, restarts and replaces a hyprlayer server on this machine or on a remote host over ssh, so that a swap never ends an agent nobody agreed to end, never loops, and always leaves one server running that the desktop really talks to. Use before merging any change to the GPUI desktop's features/hosts (mod.rs's swap_server, stop_server, stop_local, shut_down, Swap::landed, settled, reconnected; update.rs's tick, update_when_idle, hold_agents), hyprlayer-models' swap.rs (idle_for_swap), hyprlayer-client's swap_record.rs (start, may_update), kept_server.rs (keep, find, versions), autostart.rs (point, installed, the rendered unit, plist, Run value and launchers, Restart/KeepAlive), supervisor.rs (point_autostart, point_local_autostart, autostart_target, connect, connect_own, keep_own_server, own_update_failed, connect_or_spawn, spawn_and_connect, start_own, spawn_server, server_to_start, record_local_swap, record_swap, preflight_local_swap, ssh_relay_connect, replace_own_server, evict_and_respawn, own_server, is_outdated, outdated_host_activity) or provision.rs (update, stop_script, mark_failed, inspect, usable_version), server_version.rs's fit, the server's relay.rs, admission.rs, dispatch.rs's shutdown_when_idle, or lib.rs's Shutdown and StopIfIdle handling, handshake and SocketServer::run. Also use whenever a server update ends an agent, a server keeps updating itself, a desktop says "Server updated" over an old server, no server comes back after an update, or a reboot brings back an older server.
+description: Model-check, with TLA+, how a desktop updates, restarts and replaces a hyprlayer server on this machine or on a remote host over ssh, so that a swap never ends an agent nobody agreed to end, never loops, and always leaves one server running that the desktop really talks to. Use before merging any change to the GPUI desktop's features/hosts (mod.rs's swap_server, stop_server, stop_local, shut_down, Swap::landed, settled, reconnected; update.rs's tick, update_when_idle, hold_agents), hyprlayer-models' swap.rs (idle_for_swap), hyprlayer-client's swap_record.rs (start, may_update), kept_server.rs (keep, find, versions), autostart/ (mod.rs's point, installed, the rendered unit, plist, Run value and launchers, Restart/KeepAlive; remote.rs's script, point_before_stop, RESTORE_LAUNCHER, POINT_AT_REPLACED), supervisor.rs (point_autostart, point_local_autostart, autostart_target, connect, connect_own, keep_own_server, own_update_failed, connect_or_spawn, spawn_and_connect, start_own, spawn_server, server_to_start, record_local_swap, record_swap, preflight_local_swap, ssh_relay_connect, replace_own_server, evict_and_respawn, own_server, is_outdated, outdated_host_activity) or provision.rs (update, stop_script, mark_failed, mark_failed_script, inspect, usable_version), server_version.rs's fit, the server's relay.rs, admission.rs, dispatch.rs's shutdown_when_idle, or lib.rs's Shutdown and StopIfIdle handling, handshake and SocketServer::run. Also use whenever a server update ends an agent, a server keeps updating itself, a desktop says "Server updated" over an old server, no server comes back after an update, or a reboot brings back an older server.
 ---
 
 # Verify server switch-over
@@ -54,9 +54,9 @@ and `Reboot`, `Crash` and `ServiceStart` never run there:
 
 | Constant | When `TRUE` | Where the code does it |
 |---|---|---|
-| `Service` | The host starts its server at login, and restarts one it started that died on a signal. | `Autostart::apply` (autostart.rs) from `Hosts::apply_autostart` on each local connect: a systemd user unit (`WantedBy=default.target`, `Restart=on-abnormal`), a LaunchAgent (`RunAtLoad`, `KeepAlive` `Crashed`), or the `Run` key. Each runs `<app data>/server-autostart/start`. |
+| `Service` | The host starts its server at login, and restarts one it started that died on a signal. | `Hosts::apply_autostart` on each connect. This machine: `Autostart::apply` (autostart/mod.rs), a systemd user unit (`WantedBy=default.target`, `Restart=on-abnormal`), a LaunchAgent (`RunAtLoad`, `KeepAlive` `Crashed`) or the `Run` key, each running `<app data>/server-autostart/start`. A host: `autostart::remote::apply` over ssh, the same unit with lingering or a LaunchAgent, running `~/.hyprlayer/server/autostart/start`. |
 | `SvcRestartsCleanExit` | Mutation only: the service also restarts a server that exited 0, as a swap's stop does. | Not done: `on-abnormal` and `Crashed` leave a clean exit, and a start that exits 1 on `runtime_in_use`, alone. |
-| `SvcFollowsSwap` | The launcher starts whatever `server_to_start` would: the target from the moment the record is written, the kept server once that target failed. | `point_autostart` (supervisor.rs) from `record_swap`, `restore_local_swap`, `preflight_local_swap`, `start_own` after `mark_failed`, and `keep_own_server`; `autostart_target` takes the kept copy of the chosen version over the app's own path. |
+| `SvcFollowsSwap` | The launcher starts whatever `server_to_start` would: the target from the moment the record is written, the kept server once that target failed. | `point_autostart` (supervisor.rs) from `record_swap`, `restore_local_swap`, `preflight_local_swap`, `start_own` after `mark_failed`, and `keep_own_server`; `autostart_target` takes the kept copy of the chosen version over the app's own path. On a host, `stop_script` (`point_before_stop`, `RESTORE_LAUNCHER`) and `mark_failed_script` (`POINT_AT_REPLACED`). |
 
 ## The rules
 
@@ -229,9 +229,10 @@ failing without the mechanism that keeps it.
   newer build. The model keeps it on the running version.
 - A service that starts a target that cannot serve does not mark it failed; the desktop does
   when it next finds no server. The model has the desktop roll back the same way.
-- `fixed-svcremote` and `fixed-svcbadremote` take a host's service to follow its swap record
-  the same way. The client installs no service on a host yet, so they describe the design,
-  not code.
+- A host's launcher names a version slot, which never moves. `stop_script` points it at the
+  target with the record and puts it back with the record when the stop is refused;
+  `mark_failed_script` points it at the replaced version. A host without lingering starts
+  its service at the person's login, not at boot; the model's `Reboot` is that start.
 - Bounds: two versions, at most two desktops, two auto-update stops, one confirmed
   stop, one reboot and one crash.
 

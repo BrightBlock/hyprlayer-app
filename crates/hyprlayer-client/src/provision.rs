@@ -12,6 +12,7 @@ use std::process::Stdio;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::autostart;
 use crate::error::AppError;
 use crate::hosts::Host;
 use crate::server_version::{self, SERVER_VERSION};
@@ -152,11 +153,15 @@ pub fn logs_command(version: &str) -> String {
 /// Nothing running is success; a server still answering after 10s is not.
 /// `when_idle` stops it only if no agent is in progress; otherwise the script prints
 /// `IF_IDLE_BUSY` and leaves it running. Before the stop it records `record` as the host's
-/// swap record, and puts the previous one back if the server keeps running.
+/// swap record, and puts the previous one back if the server keeps running. An installed
+/// autostart launcher moves with the record (`autostart::remote`).
 fn stop_script(version: &str, when_idle: bool, record: Option<&SwapRecord>) -> String {
     let bin = remote_binary(version);
-    let restore = "{ if [ -f \"$r/swap.prev\" ]; then mv \"$r/swap.prev\" \"$r/swap\"; \
-                   else rm -f \"$r/swap\"; fi; }";
+    let restore = format!(
+        "{{ if [ -f \"$r/swap.prev\" ]; then mv \"$r/swap.prev\" \"$r/swap\"; \
+         else rm -f \"$r/swap\"; fi; {}; }}",
+        autostart::remote::RESTORE_LAUNCHER
+    );
     let stop = if when_idle {
         format!(
             "out=\"$({bin} stop --if-idle)\" || {{ {restore}; exit 1; }}; \
@@ -168,13 +173,14 @@ fn stop_script(version: &str, when_idle: bool, record: Option<&SwapRecord>) -> S
     let write = match record {
         Some(record) => format!(
             "if [ -f \"$r/swap\" ]; then cp \"$r/swap\" \"$r/swap.prev\"; \
-             else rm -f \"$r/swap.prev\"; fi; printf '%s' '{}' > \"$r/swap\"; ",
-            record.render()
+             else rm -f \"$r/swap.prev\"; fi; printf '%s' '{}' > \"$r/swap\"; {}",
+            record.render(),
+            autostart::remote::point_before_stop(&record.target)
         ),
         // Nothing to put back either.
-        None => {
-            "rm -f \"$r/swap.prev\"; [ -f \"$r/swap\" ] && cp \"$r/swap\" \"$r/swap.prev\"; ".into()
-        }
+        None => "rm -f \"$r/swap.prev\" \"$r/autostart/target.prev\"; \
+                 [ -f \"$r/swap\" ] && cp \"$r/swap\" \"$r/swap.prev\"; "
+            .into(),
     };
     format!(
         "r=\"$HOME/.hyprlayer/server\"; {bin} status >/dev/null 2>&1 || exit 0; \
@@ -190,7 +196,8 @@ fn stop_script(version: &str, when_idle: bool, record: Option<&SwapRecord>) -> S
 fn mark_failed_script(version: &str) -> String {
     format!(
         "r=\"$HOME/.hyprlayer/server\"; grep -qx 'target={version}' \"$r/swap\" 2>/dev/null \
-         && ! grep -qx failed \"$r/swap\" && echo failed >> \"$r/swap\"; exit 0"
+         && ! grep -qx failed \"$r/swap\" && echo failed >> \"$r/swap\" && {{ {}; }}; exit 0",
+        autostart::remote::POINT_AT_REPLACED
     )
 }
 
@@ -205,7 +212,7 @@ pub(crate) async fn mark_failed(host: &Host, version: &str, ssh: &Ssh) {
 }
 
 /// A version a host's shell gets inside single quotes.
-fn shell_safe(version: &str) -> bool {
+pub(crate) fn shell_safe(version: &str) -> bool {
     !version.is_empty()
         && version
             .chars()
@@ -922,6 +929,70 @@ mod tests {
                 .collect::<String>()
         ));
         assert_eq!(inspected.swap, Some(record));
+    }
+
+    /// The host's service starts what the next relay would: the target from before the stop,
+    /// the old version again when the stop is refused, the replaced one once the target fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_hosts_autostart_launcher_moves_with_its_swap_record() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".hyprlayer/server");
+        let target = || std::fs::read_to_string(root.join("autostart/target")).unwrap();
+        let busy = home.path().join("busy");
+        for version in ["0.8.2", "0.8.3"] {
+            let server = root.join(format!("{version}/hyprlayer-server"));
+            write(
+                &server,
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n status) exit 0;;\n \
+                     'stop --if-idle') [ -f {busy} ] && echo '{IF_IDLE_BUSY}';;\nesac\nexit 0\n",
+                    busy = busy.display()
+                ),
+            );
+            std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        write(&root.join("autostart/start"), "");
+        write(&root.join("autostart/target"), "0.8.2");
+        let bin = home.path().join("bin");
+        write(&bin.join("sleep"), "#!/bin/sh\nexit 0\n");
+        std::fs::set_permissions(bin.join("sleep"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let record = SwapRecord {
+            target: "0.8.3".into(),
+            replaced: Some("0.8.2".into()),
+            ..Default::default()
+        };
+        let sh = |script: String| {
+            std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env("HOME", home.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .output()
+                .unwrap()
+        };
+
+        std::fs::write(&busy, "").unwrap();
+        sh(stop_script("0.8.3", true, Some(&record)));
+        assert_eq!(
+            target(),
+            "0.8.2",
+            "a refused stop leaves it on the server that runs"
+        );
+
+        std::fs::remove_file(&busy).unwrap();
+        // The stand-in keeps answering `status`, so the wait gives up; the record stays.
+        sh(stop_script("0.8.3", true, Some(&record)));
+        assert_eq!(target(), "0.8.3", "the target, from before the stop");
+
+        sh(mark_failed_script("0.8.3"));
+        assert_eq!(
+            target(),
+            "0.8.2",
+            "the target failed: the version it replaced"
+        );
     }
 
     #[test]
