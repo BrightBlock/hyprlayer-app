@@ -9,7 +9,8 @@ use gpui::{
 use gpui_component::popover::Popover;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind};
 use hyprlayer_core::settings::CustomPrompt;
-use hyprlayer_models::{Stage, WorktreeMode};
+use hyprlayer_core::skills::SlashCommand;
+use hyprlayer_models::{Harness, Stage, WorktreeMode};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
@@ -184,49 +185,47 @@ pub(super) struct Menu {
 }
 
 impl Composer {
-    pub(super) fn load_menus(&mut self, cx: &mut Context<Self>) {
-        let id = self.workstream.id.clone();
-        self.rpc(
-            cx,
-            move |c| Box::pin(async move { c.list_slash_commands(id).await }),
-            |this, result, cx| {
-                this.slash = Some(result.unwrap_or_else(|e| {
-                    log::warn!("listing slash commands failed: {}", e.message);
-                    Vec::new()
-                }));
-                cx.notify();
-            },
-        );
-        self.rpc(
-            cx,
-            |c| Box::pin(async move { c.get_bootstrap().await }),
-            |this, result, cx| {
-                if let Ok(boot) = result {
-                    this.prompts = boot.settings.prompts.custom;
-                    cx.notify();
-                }
-            },
-        );
+    /// The `@` search the open menu shows was read on the link that dropped.
+    pub(super) fn reconnected(&mut self, cx: &mut Context<Self>) {
+        self.menu.files_for = None;
+        self.search_files(cx);
     }
 
     pub(super) fn project(&self) -> &str {
         &self.workstream.project_path
     }
 
-    pub(super) fn offered(&self) -> Vec<(String, &CustomPrompt)> {
-        complete::offered(
-            &self.prompts,
-            self.project(),
-            self.slash.as_deref().unwrap_or_default(),
-        )
+    pub(super) fn slash_commands<'a>(&self, cx: &'a App) -> &'a [SlashCommand] {
+        self.slash.read(cx).last().map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn custom_prompts<'a>(&self, cx: &'a App) -> &'a [CustomPrompt] {
+        self.prompts.read(cx).last().map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn offered<'a>(&self, cx: &'a App) -> Vec<(String, &'a CustomPrompt)> {
+        let taken = complete::taken(self.slash_commands(cx), self.harness_for(cx));
+        complete::offered(self.custom_prompts(cx), self.project(), &taken)
+    }
+
+    /// The session's harness; before the start, the one the tab's picks launch.
+    pub(super) fn harness_for(&self, cx: &App) -> Harness {
+        self.entry(cx)
+            .and_then(|e| e.harness)
+            .or(self.harness)
+            .or_else(|| {
+                let launch = self.launch.as_ref()?;
+                launch(self.stage, cx).map(|l| l.harness)
+            })
+            .unwrap_or_default()
     }
 
     fn commands(&self, cx: &App) -> Vec<Command> {
-        let harness = self.entry(cx).and_then(|e| e.harness);
+        let harness = Some(self.harness_for(cx));
         complete::commands(
-            &self.offered(),
+            &self.offered(cx),
             self.project(),
-            self.slash.as_deref().unwrap_or_default(),
+            self.slash_commands(cx),
             harness,
         )
     }
@@ -244,7 +243,7 @@ impl Composer {
             TriggerKind::Command => {
                 let entry = self.entry(cx);
                 let sigil = complete::skill_sigil(
-                    entry.and_then(|e| e.harness),
+                    Some(self.harness_for(cx)),
                     entry.and_then(|e| e.view.model.as_deref()),
                 );
                 let all = self.commands(cx);
@@ -326,8 +325,12 @@ impl Composer {
                         if this.menu.files_for.as_deref() != Some(asked.as_str()) {
                             return;
                         }
-                        this.menu.files = result.unwrap_or_default();
                         this.menu.loading = false;
+                        match result {
+                            Ok(files) => this.menu.files = files,
+                            // Unread, so the next keystroke or reconnect asks again.
+                            Err(_) => this.menu.files_for = None,
+                        }
                         cx.notify();
                     },
                 );

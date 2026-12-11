@@ -1254,3 +1254,73 @@ async fn a_lead_launches_with_its_sandbox_and_trusted_guard() {
     .expect("codex accepts the Lead's posture");
     driver.kill();
 }
+
+/// Every event up to the turn's end.
+async fn turn_events(
+    driver: &CodexDriver,
+    events: &mut tokio::sync::broadcast::Receiver<SessionEvent>,
+    text: &str,
+) -> Vec<SessionEvent> {
+    driver
+        .send_user_turn(text, None, None, None)
+        .expect("send turn");
+    let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(240);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, events.recv()).await {
+            Ok(Ok(SessionEvent::Exited { outcome, .. })) => {
+                panic!("session exited mid-turn: {outcome:?}")
+            }
+            Ok(Ok(event)) => {
+                let done = matches!(event, SessionEvent::TurnDone { .. });
+                seen.push(event);
+                if done {
+                    return seen;
+                }
+            }
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+            Ok(Err(_)) => panic!("event channel closed mid-turn"),
+            Err(_) => panic!("turn did not finish within 240s: {text:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a logged-in codex; makes real API calls; HYPRLAYER_CODEX_MODEL overrides the model"]
+async fn compact_and_review_run_as_codex_commands() {
+    let codex = which::which("codex").expect("codex on PATH");
+    let (driver, mut events) = CodexDriver::spawn(SpawnConfig {
+        effort: Some("low".into()),
+        ..spawn_config(codex, PermissionMode::Plan).await
+    })
+    .await
+    .expect("spawn codex app-server");
+    let said = run_turn(&driver, &mut events, "Reply with exactly the word: pong.").await;
+    assert!(said.to_lowercase().contains("pong"), "{said:?}");
+
+    let compacted = turn_events(&driver, &mut events, "/compact").await;
+    println!("compact: {compacted:#?}");
+    assert!(
+        compacted
+            .iter()
+            .any(|e| matches!(e, SessionEvent::CompactBoundary { .. })),
+        "/compact compacts the thread"
+    );
+    assert!(
+        matches!(compacted.last(), Some(SessionEvent::TurnDone { turn_status, .. }) if turn_status.as_deref() == Some("completed")),
+    );
+
+    let reviewed = turn_events(
+        &driver,
+        &mut events,
+        "/review Say only that there is nothing to review.",
+    )
+    .await;
+    println!("review: {reviewed:#?}");
+    assert!(
+        matches!(reviewed.last(), Some(SessionEvent::TurnDone { turn_status, .. }) if turn_status.as_deref() == Some("completed")),
+        "/review runs a review turn to its end"
+    );
+    driver.kill();
+}

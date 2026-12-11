@@ -37,7 +37,11 @@ impl Render for Composer {
         let guard = sync.is_some_and(|s| s.phase == SyncPhase::Guard);
         let blocked = sync.is_some_and(|s| !s.can_send());
         let text = self.text(cx);
-        let pending_arg = complete::match_prompt(&text, &self.offered())
+        let (prompts, slash) = (
+            self.custom_prompts(cx).to_vec(),
+            self.slash_commands(cx).to_vec(),
+        );
+        let pending_arg = complete::match_prompt(&text, &self.offered(cx))
             .and_then(|(p, typed)| complete::pending_arg(p, &typed, self.project()));
         let can_submit = !text.trim().is_empty() || !self.attachments.is_empty();
         let asking = self.question.is_some();
@@ -420,8 +424,8 @@ impl Render for Composer {
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
                 .children(super::super::cards::above_composer(
-                    &self.prompts,
-                    &self.offered(),
+                    &prompts,
+                    &complete::offered(&prompts, self.project(), &slash),
                     self.project(),
                     &text,
                     Self::set_text,

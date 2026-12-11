@@ -459,6 +459,22 @@ impl SessionTab {
                 ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
                 ComposerEvent::DismissNudge => this.dismiss_nudge(cx),
                 ComposerEvent::ClearAndResume => this.clear_and_resume(window, cx),
+                ComposerEvent::Menu(menu) => {
+                    if let Some(nav) = this.shared.navigation.upgrade() {
+                        let controls = nav.read(cx).session_controls.clone();
+                        controls.update(cx, |c, cx| c.open_menu(*menu, cx));
+                    }
+                }
+                // The pick reads this tab, so it runs once this update ends.
+                ComposerEvent::Pick(pick) => {
+                    if let Some(nav) = this.shared.navigation.upgrade() {
+                        let controls = nav.read(cx).session_controls.clone();
+                        let pick = pick.clone();
+                        window.defer(cx, move |window, cx| {
+                            controls.update(cx, |c, cx| c.pick_focused(pick, window, cx));
+                        });
+                    }
+                }
                 ComposerEvent::Sent | ComposerEvent::JumpTo(_) | ComposerEvent::ShowAsk(_) => {}
             },
         )];

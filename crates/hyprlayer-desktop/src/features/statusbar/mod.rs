@@ -24,7 +24,6 @@ mod cluster;
 mod controls;
 mod goal_chip;
 
-#[cfg(test)]
 pub(crate) use cluster::Menu;
 pub use cluster::SessionControls;
 pub use goal_chip::GoalChip;

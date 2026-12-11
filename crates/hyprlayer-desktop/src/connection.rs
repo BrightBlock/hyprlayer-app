@@ -156,6 +156,22 @@ impl Connection {
         }
     }
 
+    /// The link coming up on `client`, as an attempt's `Attached` does.
+    #[cfg(test)]
+    pub(crate) fn attach_for_test(&mut self, client: Arc<RpcClient>, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        self.handle(
+            Msg::Attached {
+                generation,
+                client,
+                outdated: false,
+                transcript_sync: false,
+            },
+            cx,
+        );
+    }
+
     pub fn status(&self) -> &Status {
         &self.status
     }

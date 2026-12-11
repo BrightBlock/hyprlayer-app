@@ -29,14 +29,17 @@ use super::history::Nav;
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
 use super::store::{self, SessionEntry};
-use crate::connection::Connection;
+use crate::connection::{self, Connection};
+use crate::events::Topic;
 use crate::features::goals::{Launch, StartRequest};
 use crate::format;
 use crate::io::Io;
+use crate::query::{fetch, Query};
 use crate::tabs::tree::HANDOFF;
 
 mod activity_bar;
 mod attachments;
+mod commands;
 mod input;
 mod menus;
 mod view;
@@ -78,6 +81,10 @@ pub enum ComposerEvent {
     DismissNudge,
     /// `handleClearAndResume`: clear with no confirm, then draft `/resume_handoff`.
     ClearAndResume,
+    /// `/model`, `/effort`, `/permissions`: the status bar's menu, open.
+    Menu(crate::features::statusbar::Menu),
+    /// `/plan`: the status bar's pick, made.
+    Pick(crate::status_controls::Pick),
 }
 
 /// One `AttachedDoc` as its chip shows it.
@@ -128,8 +135,9 @@ pub struct Composer {
     attachments: Vec<Attachment>,
     /// The library dialog's dump callback while it is open.
     pub library: Option<LibraryDump>,
-    slash: Option<Vec<SlashCommand>>,
-    prompts: Vec<CustomPrompt>,
+    /// The workstream's `/` commands and the custom prompts, re-read on every reconnect.
+    slash: Entity<Query<String, Vec<SlashCommand>>>,
+    prompts: Entity<Query<(), Vec<CustomPrompt>>>,
     menu: Menu,
     question: Option<Entity<Question>>,
     error: Option<String>,
@@ -179,6 +187,24 @@ impl Composer {
         });
         let drawer = cx.new(|cx| Drawer::new(workstream.worktree_path.clone(), cx));
         let activity_bar = cx.new(|_| ActivityBarView::default());
+        let slash = cx.new(|cx| {
+            let fetch = fetch(|c, id| async move { c.list_slash_commands(id).await });
+            Query::new(
+                workstream.id.clone(),
+                &[],
+                fetch,
+                connection.clone(),
+                io.clone(),
+                cx,
+            )
+        });
+        let prompts = cx.new(|cx| {
+            let fetch = fetch(|c, ()| async move {
+                c.get_bootstrap().await.map(|b| b.settings.prompts.custom)
+            });
+            let topics = &[Topic::Bootstrap, Topic::Settings];
+            Query::new((), topics, fetch, connection.clone(), io.clone(), cx)
+        });
         let subscriptions =
             vec![
                 cx.subscribe(&drawer, |_, _, event: &DrawerEvent, cx| {
@@ -192,6 +218,13 @@ impl Composer {
                             this.submit(*secondary, window, cx)
                         }
                         _ => {}
+                    }
+                }),
+                cx.observe(&slash, |_, _, cx| cx.notify()),
+                cx.observe(&prompts, |_, _, cx| cx.notify()),
+                cx.subscribe(&connection, |this, _, notice: &connection::Notice, cx| {
+                    if matches!(notice, connection::Notice::Connected) {
+                        this.reconnected(cx);
                     }
                 }),
             ];
@@ -211,8 +244,8 @@ impl Composer {
             input,
             attachments: Vec::new(),
             library: None,
-            slash: None,
-            prompts: Vec::new(),
+            slash,
+            prompts,
             menu: Menu::default(),
             question: None,
             error: None,
@@ -232,7 +265,6 @@ impl Composer {
             _subscriptions: subscriptions,
             _session: Vec::new(),
         };
-        this.load_menus(cx);
         if !draft.trim().is_empty() {
             this.changed(cx);
         }
@@ -691,6 +723,146 @@ mod tests {
         t
     }
 
+    /// A peer that says hello and answers `list_slash_commands` with `commands`, anything else
+    /// with an error.
+    fn scripted_server(io: &Io, commands: Vec<SlashCommand>) -> Arc<RpcClient> {
+        use hyprlayer_proto::{Outcome, PROTOCOL_VERSION};
+        use hyprlayer_server::rpc::{Request, Response};
+        use hyprlayer_server::transport::{Control, FrameReader, FrameWriter};
+        io.handle().block_on(async move {
+            let (ours, theirs) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                let (rd, wr) = tokio::io::split(theirs);
+                let (mut reader, mut writer) = (FrameReader::new(rd), FrameWriter::new(wr));
+                let _ = reader.next_control().await;
+                let hello = Control::Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    build: None,
+                    version: None,
+                    features: Vec::new(),
+                    stream_window: None,
+                };
+                let _ = writer.write_control(&hello).await;
+                while let Ok(Some(control)) = reader.next_control().await {
+                    let Control::Request { id, body } = control else {
+                        continue;
+                    };
+                    let outcome = match body {
+                        Request::ListSlashCommands { .. } => {
+                            Outcome::Ok(Response::ListSlashCommands(commands.clone()))
+                        }
+                        _ => Outcome::Err(WireError::internal("not scripted")),
+                    };
+                    let _ = writer
+                        .write_control(&Control::Response { id, outcome })
+                        .await;
+                }
+            });
+            RpcClient::connect(ours).await.expect("the peer says hello")
+        })
+    }
+
+    fn menu_rows(t: &mut TestComposer) -> Vec<String> {
+        t.composer.read_with(&*t.vcx, |c, cx| {
+            c.menu(cx)
+                .map(|(_, rows)| rows.into_iter().map(|r| r.value).collect())
+                .unwrap_or_default()
+        })
+    }
+
+    /// The events a send emitted, by name.
+    fn sent(t: &mut TestComposer, draft: &str) -> Vec<String> {
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let composer = t.composer.clone();
+        let _sub = t.vcx.update(|_, cx| {
+            cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
+                log.borrow_mut().push(match event {
+                    ComposerEvent::Menu(menu) => format!("menu:{menu:?}"),
+                    ComposerEvent::Pick(pick) => format!("pick:{pick:?}"),
+                    ComposerEvent::Clear => "clear".into(),
+                    ComposerEvent::Goal(start) => format!("goal:{:?}", start.text),
+                    ComposerEvent::Sent => "sent".into(),
+                    _ => "other".into(),
+                })
+            })
+        });
+        t.composer.update_in(t.vcx, |c, window, cx| {
+            c.set_draft(draft, window, cx);
+            c.submit(false, window, cx);
+        });
+        t.draw();
+        let seen = seen.borrow().clone();
+        seen
+    }
+
+    #[gpui::test]
+    fn built_in_commands_run_in_the_app(cx: &mut TestAppContext) {
+        let mut t = setup(cx);
+        assert_eq!(sent(&mut t, "/model"), ["menu:Model"]);
+        assert_eq!(sent(&mut t, "/effort"), ["menu:Effort"]);
+        assert_eq!(sent(&mut t, "/permissions"), ["menu:Permission"]);
+        assert_eq!(sent(&mut t, "/plan"), ["pick:Permission(Plan)"]);
+        assert_eq!(sent(&mut t, "/clear"), ["clear"]);
+        assert_eq!(
+            sent(&mut t, "/goal ship the parser"),
+            [r#"goal:Some("ship the parser")"#]
+        );
+        let text = t.composer.read_with(&*t.vcx, |c, cx| c.text(cx));
+        assert_eq!(text, "", "a command the app ran leaves no draft");
+    }
+
+    #[gpui::test]
+    fn a_terminal_only_command_is_refused_not_sent(cx: &mut TestAppContext) {
+        let mut t = setup(cx);
+        assert!(sent(&mut t, "/vim").is_empty());
+        let (text, error) = t
+            .composer
+            .read_with(&*t.vcx, |c, cx| (c.text(cx), c.error.clone()));
+        assert_eq!(text, "/vim", "the draft stays");
+        assert_eq!(
+            error.as_deref(),
+            Some("/vim only works in the Claude Code terminal UI.")
+        );
+    }
+
+    /// A composer built while the server was down lists `/` commands once the link is back.
+    #[gpui::test]
+    fn command_menu_fills_again_after_a_reconnect(cx: &mut TestAppContext) {
+        // The scripted server answers on the io thread.
+        cx.executor().allow_parking();
+        let mut t = setup(cx);
+        t.composer
+            .update_in(t.vcx, |c, window, cx| c.type_text("/dep", window, cx));
+        t.draw();
+        assert!(
+            menu_rows(&mut t).is_empty(),
+            "no server, no project commands"
+        );
+
+        let (connection, io) = t
+            .composer
+            .read_with(&*t.vcx, |c, _| (c.connection.clone(), c.io.clone()));
+        let client = scripted_server(
+            &io,
+            vec![SlashCommand {
+                name: "deploy".into(),
+                description: "Ship it".into(),
+                source: "project".into(),
+                kind: SlashKind::Command,
+            }],
+        );
+        connection.update(t.vcx, |c, cx| c.attach_for_test(client, cx));
+        for _ in 0..50 {
+            t.draw();
+            if !menu_rows(&mut t).is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(menu_rows(&mut t), vec!["deploy".to_string()]);
+    }
+
     #[gpui::test]
     fn file_menu_scrolls_with_arrows_and_mouse_wheel(cx: &mut TestAppContext) {
         let mut t = setup(cx);
@@ -788,7 +960,7 @@ mod tests {
             })
             .collect();
         t.composer.update_in(t.vcx, |c, window, cx| {
-            c.slash = Some(commands);
+            c.slash.update(cx, |q, cx| q.seed(commands, cx));
             c.type_text("/", window, cx);
         });
         t.draw();
