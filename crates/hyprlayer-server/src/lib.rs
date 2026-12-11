@@ -1,6 +1,7 @@
 //! `hyprlayer-server`: one `HyprlayerRuntime` behind a local socket (ADR-0009).
 //! The library is the server; `main.rs` only parses a subcommand.
 
+mod admission;
 mod agent_access;
 mod agent_plugin;
 pub mod client;
@@ -39,11 +40,12 @@ use tokio::sync::Notify;
 use tokio::task::{JoinHandle, JoinSet};
 
 use client::{ConnectError, RpcClient};
-use dispatch::Server;
+use dispatch::{Answer, Server};
 use events::Clients;
 use hook::HookEngine;
 use logging::RepeatGate;
 use outbound::Outbound;
+use rpc::Response;
 use statusline::StatuslineEngine;
 use streams::StreamRegistry;
 use transport::{
@@ -55,7 +57,7 @@ use transport::{
 /// standalone server must land on the same profile (ADR-0009).
 pub const APP_IDENTIFIER: &str = "ai.brightblock.hyprlayer";
 
-const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|stop [--when-idle]|logs|--version|hook <claude|codex|antigravity> [event]|lead-guard <checkout> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
+const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity> [event]|lead-guard <checkout> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
 const STOP_POLLS: u32 = 100;
 /// How much of each log file `logs` prints.
 const LOGS_TAIL_BYTES: u64 = 64 * 1024;
@@ -77,6 +79,10 @@ pub enum Command {
     Stop {
         when_idle: bool,
     },
+    /// Stops the server only if no agent is in progress (`shutdown_when_idle`); prints
+    /// `IF_IDLE_BUSY` and leaves it running otherwise. A server without `idle_shutdown` is
+    /// stopped as `stop` would.
+    StopIfIdle,
     /// Prints the tails of this profile's log files: how a client fetches a
     /// remote host's logs over `ssh`, with or without a running server.
     Logs,
@@ -111,6 +117,7 @@ impl Command {
             Some("stop") => match args.next().as_deref() {
                 None => Command::Stop { when_idle: false },
                 Some("--when-idle") => Command::Stop { when_idle: true },
+                Some("--if-idle") => Command::StopIfIdle,
                 Some(other) => return Err(format!("unexpected argument `{other}`\n{USAGE}")),
             },
             Some("logs") => Command::Logs,
@@ -162,8 +169,10 @@ impl Command {
 /// Runs one subcommand to completion and returns the process exit code.
 pub async fn run(command: Command) -> i32 {
     // A speed bump, not a boundary: refused before any profile dir or socket is touched.
-    if matches!(command, Command::Stop { .. } | Command::Relay)
-        && std::env::var_os("HYPRLAYER_AGENT_TOKEN").is_some_and(|t| !t.is_empty())
+    if matches!(
+        command,
+        Command::Stop { .. } | Command::StopIfIdle | Command::Relay
+    ) && std::env::var_os("HYPRLAYER_AGENT_TOKEN").is_some_and(|t| !t.is_empty())
     {
         eprintln!("hyprlayer-server: this command is not available inside a hyprlayer agent");
         return 2;
@@ -178,6 +187,7 @@ pub async fn run(command: Command) -> i32 {
             }
             stop().await
         }
+        Command::StopIfIdle => stop_if_idle().await,
         Command::Logs => {
             let (_, data_dir) = app_dirs();
             print!(
@@ -513,6 +523,9 @@ async fn wait_until_idle() {
     }
 }
 
+/// What `stop --if-idle` prints when an agent is in progress and the server keeps running.
+pub const IF_IDLE_BUSY: &str = "@busy";
+
 async fn stop() -> i32 {
     let (_, data_dir) = app_dirs();
     let path = socket::socket_path(&data_dir);
@@ -527,8 +540,40 @@ async fn stop() -> i32 {
         eprintln!("{}", e.message);
         return 1;
     }
+    wait_for_stop(&path).await
+}
+
+async fn stop_if_idle() -> i32 {
+    let (_, data_dir) = app_dirs();
+    let path = socket::socket_path(&data_dir);
+    let client = match RpcClient::connect_socket(&path).await {
+        Ok(client) => client,
+        Err(e) => {
+            eprintln!("no server at {} ({e})", path.display());
+            return 1;
+        }
+    };
+    if !client.server_features().idle_shutdown {
+        eprintln!("this server cannot check for agents as it stops; stopping it");
+        return stop().await;
+    }
+    // server-compat: gated on idle_shutdown
+    match client.shutdown_when_idle().await {
+        Ok(true) => wait_for_stop(&path).await,
+        Ok(false) => {
+            println!("{IF_IDLE_BUSY}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", e.message);
+            1
+        }
+    }
+}
+
+async fn wait_for_stop(path: &Path) -> i32 {
     for _ in 0..STOP_POLLS {
-        if socket::connect(&path).await.is_err() {
+        if socket::connect(path).await.is_err() {
             return 0;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -867,6 +912,8 @@ async fn read_requests<R: AsyncRead + Unpin>(
                 }
                 let server = server.clone();
                 let tx = tx.clone();
+                let stop = stop.clone();
+                let knock = server.is_agent(conn) || is_face_report(body.command());
                 tokio::spawn(async move {
                     let _slot = if body.takes_no_slot() {
                         None
@@ -877,10 +924,17 @@ async fn read_requests<R: AsyncRead + Unpin>(
                     let started = Instant::now();
                     // Its own task, so a panicking handler still gets an answer
                     // back to the caller instead of leaving it waiting.
+                    let answering = server.clone();
                     let outcome: Outcome<_> =
                         // A task-local scope does not survive a further spawn, so it wraps the inner one.
-                        match tokio::spawn(CONN.scope(conn, async move { server.answer(body).await }))
-                            .await
+                        match tokio::spawn(CONN.scope(conn, async move {
+                            let _ticket = match body.passes_admission() {
+                                true => None,
+                                false => Some(answering.admission().enter(knock).await),
+                            };
+                            answering.answer(body).await
+                        }))
+                        .await
                         {
                             Ok(result) => result.into(),
                             Err(e) if e.is_panic() => {
@@ -890,6 +944,10 @@ async fn read_requests<R: AsyncRead + Unpin>(
                             Err(_) => return,
                         };
                     log_outcome(conn, command, started.elapsed(), &outcome);
+                    let stopping = matches!(
+                        &outcome,
+                        Outcome::Ok(Answer::Response(Response::ShutdownWhenIdle(true)))
+                    );
                     let body = encode_answer(id, outcome).unwrap_or_else(|e| {
                         tracing::error!("{command}: result is not serializable: {e}");
                         let outcome = Outcome::Err(WireError::internal(format!(
@@ -902,6 +960,11 @@ async fn read_requests<R: AsyncRead + Unpin>(
                     if !tx.push_frame_written(body).await {
                         tracing::debug!("conn {conn}: {command} finished after the client left");
                     }
+                    // After the answer is on the wire, so the client learns it before the hang-up.
+                    if stopping {
+                        tracing::info!("conn {conn}: no agent is in progress; stopping");
+                        stop.notify_one();
+                    }
                 });
             }
             Control::StreamRequest { id, body } => {
@@ -910,6 +973,7 @@ async fn read_requests<R: AsyncRead + Unpin>(
                 let server = server.clone();
                 let tx = tx.clone();
                 let streams = streams.clone();
+                let knock = server.is_agent(conn);
                 tokio::spawn(async move {
                     // Held until the response is written; the stream runs on without it.
                     let _slot = tx.request_slot(false).await;
@@ -917,6 +981,7 @@ async fn read_requests<R: AsyncRead + Unpin>(
                     let started = Instant::now();
                     let preparing = server.clone();
                     let prepared = match tokio::spawn(CONN.scope(conn, async move {
+                        let _ticket = preparing.admission().enter(knock).await;
                         streams::prepare_stream(&preparing, body).await
                     }))
                     .await

@@ -62,6 +62,10 @@ pub const LEAD_CHAT_HANDOFF: &str = "lead_chat_handoff";
 /// A hello feature: the server takes `withdraw_session_relays`, a closed child tab's withdrawal.
 pub const WITHDRAW_RELAYS: &str = "withdraw_relays";
 
+/// A hello feature: the server takes `shutdown_when_idle`, which stops it only if no agent is
+/// in progress, read with no request admitted in between.
+pub const IDLE_SHUTDOWN: &str = "idle_shutdown";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -80,6 +84,7 @@ pub struct Features {
     pub lead_harness_default: bool,
     pub lead_chat_handoff: bool,
     pub withdraw_relays: bool,
+    pub idle_shutdown: bool,
 }
 
 impl Features {
@@ -99,6 +104,7 @@ impl Features {
         lead_harness_default: true,
         lead_chat_handoff: true,
         withdraw_relays: true,
+        idle_shutdown: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -120,6 +126,7 @@ impl Features {
             lead_harness_default: has(LEAD_HARNESS_DEFAULT),
             lead_chat_handoff: has(LEAD_CHAT_HANDOFF),
             withdraw_relays: has(WITHDRAW_RELAYS),
+            idle_shutdown: has(IDLE_SHUTDOWN),
         }
     }
 
@@ -140,6 +147,7 @@ impl Features {
             (self.lead_harness_default, LEAD_HARNESS_DEFAULT),
             (self.lead_chat_handoff, LEAD_CHAT_HANDOFF),
             (self.withdraw_relays, WITHDRAW_RELAYS),
+            (self.idle_shutdown, IDLE_SHUTDOWN),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

@@ -145,6 +145,7 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::AccountSignOut { .. } => Access::Excluded("the Cloud account is the user's"),
         Request::ListPtyAgents { .. } => Access::Read(Scope::Filtered),
         Request::ListStoppedPtyAgents { .. } => Access::Read(Scope::Filtered),
+        Request::ShutdownWhenIdle { .. } => Access::Excluded("stopping the server is the user's"),
         Request::AnnounceAgent { .. } => Access::Read(Scope::Caller),
         Request::NotifyUser { .. } => Access::Read(Scope::Caller),
         Request::RequestAttention { .. } => Access::Read(Scope::Caller),

@@ -16,6 +16,7 @@ pub mod runtime;
 pub mod script;
 pub mod session;
 pub mod skill;
+pub mod swap;
 pub mod terminal;
 pub mod workstream;
 
@@ -48,6 +49,7 @@ pub use session::{
     TurnKind, TurnStatus,
 };
 pub use skill::{SkillScope, SkillSourceKind, SkillTarget};
+pub use swap::idle_for_swap;
 pub use terminal::{
     PtyFirstPrompt, PtyLaunchSession, PtyLaunched, Rgb, TerminalEvent, TerminalTheme,
 };

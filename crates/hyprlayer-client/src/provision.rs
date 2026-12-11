@@ -17,6 +17,7 @@ use crate::hosts::Host;
 use crate::server_version::{self, SERVER_VERSION};
 use crate::ssh::Ssh;
 use crate::supervisor;
+use hyprlayer_server::IF_IDLE_BUSY;
 
 const RELEASE_BASE: &str = "https://github.com/BrightBlock/hyprlayer-app/releases/download";
 const SUMS_ASSET: &str = "hyprlayer-server-sha256sums.txt";
@@ -148,23 +149,43 @@ pub fn logs_command(version: &str) -> String {
 /// Stops the host's running server, whichever version it is, and waits for it
 /// to go, so the next relay starts `version` rather than reattaching to it.
 /// Nothing running is success; a server still answering after 10s is not.
-fn stop_script(version: &str) -> String {
+/// `when_idle` stops it only if no agent is in progress; otherwise the script prints
+/// `IF_IDLE_BUSY` and leaves it running.
+fn stop_script(version: &str, when_idle: bool) -> String {
     let bin = remote_binary(version);
+    let stop = if when_idle {
+        format!(
+            "out=\"$({bin} stop --if-idle)\" || exit 1; \
+             [ \"$out\" = '{IF_IDLE_BUSY}' ] && {{ echo '{IF_IDLE_BUSY}'; exit 0; }}"
+        )
+    } else {
+        format!("{bin} stop >&2")
+    };
     format!(
-        "{bin} status >/dev/null 2>&1 || exit 0; {bin} stop >&2; i=0; \
+        "{bin} status >/dev/null 2>&1 || exit 0; {stop}; i=0; \
          while {bin} status >/dev/null 2>&1; do \
          [ $i -ge 50 ] && {{ echo 'the server did not stop within 10s' >&2; exit 1; }}; \
          sleep 0.2; i=$((i+1)); done; exit 0"
     )
 }
 
+/// What `stop_script` printed: `AppError::server_busy` when it left the server running.
+fn stopped(stdout: &str) -> Result<(), AppError> {
+    match stdout.lines().any(|line| line.trim() == IF_IDLE_BUSY) {
+        true => Err(AppError::server_busy()),
+        false => Ok(()),
+    }
+}
+
 /// Installs this client's server if the host lacks it, then stops whatever is
-/// running there. Ends every session and terminal on that host.
+/// running there. Ends every session and terminal on that host, unless `when_idle`
+/// and an agent is in progress there: then `AppError::server_busy`.
 pub async fn update(
     host: &Host,
     app_data_dir: &Path,
     on_step: impl Fn(ProvisionStep),
     ssh: &Ssh,
+    when_idle: bool,
 ) -> Result<(), AppError> {
     let ready = readiness(host, app_data_dir, ssh).await?;
     if ready.state != HostServerState::Ready {
@@ -174,7 +195,7 @@ pub async fn update(
         "stopping the server on {} to start {SERVER_VERSION}; its sessions and terminals end",
         host.destination
     );
-    supervisor::ssh_capture(host, &stop_script(SERVER_VERSION), ssh).await?;
+    stopped(&supervisor::ssh_capture(host, &stop_script(SERVER_VERSION, when_idle), ssh).await?)?;
     on_step(ProvisionStep::Done);
     Ok(())
 }
@@ -713,13 +734,50 @@ mod tests {
         }
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(stop_script("0.8.3"))
+            .arg(stop_script("0.8.3", false))
             .env("HOME", home.path())
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&out.stderr).contains("did not stop within 10s"));
+    }
+
+    /// The host's own server answers whether an agent is in progress, so the read and the stop
+    /// are one step there; a busy answer must leave it running and reach the desktop.
+    #[cfg(unix)]
+    #[test]
+    fn a_conditional_stop_the_server_refuses_leaves_it_running() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let server = home.path().join(".hyprlayer/server/0.8.3/hyprlayer-server");
+        let log = home.path().join("calls");
+        write(
+            &server,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> {}\n[ \"$*\" = 'stop --if-idle' ] && echo '{IF_IDLE_BUSY}'\nexit 0\n",
+                log.display()
+            ),
+        );
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(stop_script("0.8.3", true))
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stopped(&stdout).unwrap_err().code,
+            crate::error::SERVER_BUSY
+        );
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["status", "stop --if-idle"]
+        );
+        assert!(stopped("").is_ok());
     }
 
     #[test]

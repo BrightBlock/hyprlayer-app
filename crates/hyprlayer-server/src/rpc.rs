@@ -389,6 +389,7 @@ hyprlayer_proto::commands! {
     ListPtyAgents: list_pty_agents(workstream_id: Option<String>) -> Vec<PtyAgent>;
     ListStoppedPtyAgents: list_stopped_pty_agents() -> Vec<PtyAgent>;
     RestartPtyAgent: restart_pty_agent(terminal_id: String) -> ();
+    ShutdownWhenIdle: shutdown_when_idle() -> bool;
     AnnounceAgent: announce_agent(token: String) -> AgentWhoami;
     NotifyUser: notify_user(title: String, body: String) -> ();
     RequestAttention: request_attention(reason: String) -> ();
@@ -478,6 +479,20 @@ impl Request {
                 | Request::GetScriptOutput { .. }
                 | Request::ReadSkillFile { .. }
                 | Request::ReadSkillAsset { .. }
+        )
+    }
+
+    /// Calls a closed admission gate lets through: they park, or only steer a terminal's
+    /// view, so none starts work; `shutdown_when_idle` is what closes it.
+    pub fn passes_admission(&self) -> bool {
+        matches!(
+            self,
+            Request::WaitSession { .. }
+                | Request::WaitPtyAgent { .. }
+                | Request::TerminalResize { .. }
+                | Request::TerminalFocus { .. }
+                | Request::TerminalFrameAck { .. }
+                | Request::ShutdownWhenIdle { .. }
         )
     }
 
