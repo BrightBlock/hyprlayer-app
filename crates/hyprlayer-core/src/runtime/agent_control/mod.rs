@@ -6,6 +6,7 @@ pub(crate) mod codex_remote;
 mod commit_sandbox;
 mod commit_signing;
 pub mod inject;
+mod js_literal;
 mod lead_memory;
 pub(crate) mod lead_sandbox;
 pub(crate) mod lead_scripts;

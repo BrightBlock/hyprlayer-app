@@ -9,6 +9,7 @@ use memchr::memmem;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::js_literal;
 use crate::codex::protocol::plan_events;
 use crate::task_list::EventFold;
 
@@ -19,7 +20,7 @@ const MARKERS: [&[u8]; 4] = [
     b"\"token_count\"",
     b"update_plan",
 ];
-/// How a code-mode `exec` script calls the plan tool; its argument is the plan as JSON.
+/// How a code-mode `exec` script calls the plan tool; its argument is a JavaScript literal.
 const PLAN_CALL: &str = "tools.update_plan(";
 
 /// One agent's read position; a new path (a resumed or cleared session) starts from the top.
@@ -121,10 +122,7 @@ fn plans(payload: &Payload) -> Vec<Value> {
                     script
                         .match_indices(PLAN_CALL)
                         .filter_map(|(at, _)| {
-                            serde_json::Deserializer::from_str(&script[at + PLAN_CALL.len()..])
-                                .into_iter::<Value>()
-                                .next()?
-                                .ok()
+                            js_literal::parse(&script, &script[at + PLAN_CALL.len()..])
                         })
                         .collect()
                 })
@@ -250,6 +248,8 @@ mod tests {
         include_str!("../../../tests/fixtures/pty_tasks/codex_update_plan.jsonl");
     const UPDATE_PLAN_EXEC: &str =
         include_str!("../../../tests/fixtures/pty_tasks/codex_update_plan_exec.jsonl");
+    const UPDATE_PLAN_JS: &str =
+        include_str!("../../../tests/fixtures/pty_tasks/codex_update_plan_js.jsonl");
 
     fn append(path: &Path, body: &str) {
         let mut file = std::fs::OpenOptions::new()
@@ -312,6 +312,38 @@ mod tests {
             progress(&tail.read(&plain).unwrap()),
             Some(None),
             "a resumed or cleared session starts its list over"
+        );
+    }
+
+    /// Real code-mode calls, trimmed: codex writes no resolved plan, only the script, and most
+    /// pass a JavaScript literal, not JSON.
+    #[test]
+    fn code_mode_plans_written_as_javascript_literals_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let mut tail = RolloutTail::default();
+        let seen: Vec<_> = UPDATE_PLAN_JS
+            .lines()
+            .step_by(2)
+            .map(|line| {
+                append(&path, &format!("{line}\n"));
+                progress(&tail.read(&path).unwrap())
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                Some(Some((0, 4, Some("Inspect the design tokens".into())))),
+                Some(Some((1, 5, Some("Remove redundant comments".into())))),
+                Some(Some((4, 5, Some("Run the checks".into())))),
+                Some(Some((
+                    1,
+                    3,
+                    Some("Make the runtime harness-neutral".into())
+                ))),
+                Some(Some((2, 2, None))),
+            ],
+            "unquoted keys, a const it names, Promise.all, and lenient quotes and commas"
         );
     }
 
