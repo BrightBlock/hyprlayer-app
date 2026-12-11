@@ -1,0 +1,4 @@
+{"type":"user","isSidechain":false,"message":{"role":"user","content":"What does this repo do?"},"uuid":"u1","sessionId":"s2"}
+{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_10","name":"Read","input":{"file_path":"README.md"}}]},"uuid":"a1","sessionId":"s2"}
+{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_10","content":"# hello"}]},"uuid":"u2","sessionId":"s2"}
+{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"It says hello."}]},"uuid":"a2","sessionId":"s2"}

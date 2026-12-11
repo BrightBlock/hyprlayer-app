@@ -297,6 +297,7 @@ impl AgentControlService<'_> {
             last_reply,
             last_reply_stale,
             status,
+            tasks: row.tasks.clone().filter(|_| resume),
             ..row
         };
         let terminal_id = row.terminal_id.as_str();
@@ -445,6 +446,7 @@ impl AgentControlService<'_> {
                         ..row.status
                     },
                     turn_started_at: None,
+                    tasks: row.tasks,
                 });
             }
             Ok(stopped)
@@ -827,6 +829,7 @@ mod tests {
             last_reply_stale: false,
             status: Default::default(),
             pending_tasks: Vec::new(),
+            tasks: None,
         }
     }
 
@@ -965,6 +968,7 @@ mod tests {
                     last_reply_stale: false,
                     status: Default::default(),
                     pending_tasks: Vec::new(),
+                    tasks: None,
                 })
                 .unwrap();
             "t1".into()
