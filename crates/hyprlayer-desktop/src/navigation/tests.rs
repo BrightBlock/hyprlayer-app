@@ -1827,6 +1827,63 @@ fn archive_panel_is_header_capped_list_and_footer(cx: &mut gpui::TestAppContext)
         panel.bottom() <= px(500. - 34.),
         "the footer stays above the status bar: {panel:?}"
     );
+
+    vcx.update(|_, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.archive_error("Permission denied (os error 13)", cx)
+        })
+    });
+    draw(vcx);
+    let (panel, with_error) = ends_at_footer(vcx);
+    find(vcx, "archive-error");
+    assert!(
+        with_error.size.height < list.size.height,
+        "the error note takes its room from the list: {with_error:?}"
+    );
+    assert!(
+        panel.bottom() <= px(500. - 34.),
+        "an error note keeps the footer above the status bar: {panel:?}"
+    );
+}
+
+#[gpui::test]
+fn a_purge_that_empties_the_list_keeps_its_result(cx: &mut gpui::TestAppContext) {
+    use hyprlayer_core::runtime::workstreams::ArchivedPr;
+    let (h, vcx) = setup_shell(vec![], vec![], vec![], vec![], cx);
+    let rows: Vec<_> = (0..5)
+        .map(|i| {
+            crate::features::archive::tests::archived(
+                i,
+                &format!("feature/branch-{i:03}"),
+                ArchivedPr::Merged { number: i as u32 },
+                56e6,
+            )
+        })
+        .collect();
+    vcx.update(|window, cx| {
+        h.nav.update(cx, |n, cx| {
+            n.archived.update(cx, |q, cx| q.seed(rows.clone(), cx));
+            n.open_archive(window, cx);
+        })
+    });
+    draw(vcx);
+    vcx.update(|_, cx| h.nav.update(cx, |n, cx| n.purged_all(&rows, cx)));
+    draw(vcx);
+    let painted =
+        |vcx: &mut VisualTestContext, id: &str| vcx.update(|_, cx| Tracker::find(cx, id)).is_some();
+    assert!(painted(vcx, "archive-empty"), "every archive went");
+    assert!(
+        painted(vcx, "archive-purge-result"),
+        "the result line outlives the list"
+    );
+    let dump = vcx.update(|_, cx| {
+        let n = h.nav.read(cx);
+        match &n.overlay {
+            Some(super::Overlay::Archive(p)) => p.read(cx).dump(n, cx),
+            _ => panic!("the archive is open"),
+        }
+    });
+    assert_eq!(dump["purged"], "Deleted 5 · 280 MB freed");
 }
 
 #[gpui::test]

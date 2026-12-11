@@ -43,6 +43,8 @@ pub const WIDTH: f32 = 440.0;
 /// `CHROME_PX + STATUS_BAR_HEIGHT`: the window header, the caret gap, the panel's header, filter
 /// row, footer and margin, and the status bar. The list scrolls within what is left.
 const CHROME: f32 = 40.0 + 10.0 + 38.0 + 38.0 + 43.0 + 8.0 + 34.0;
+/// The title bar, the gap under the gear and the status bar: the panel ends above the last.
+const AROUND: f32 = 40.0 + 10.0 + 34.0;
 /// About ten rows. Tauri lets the list grow to the window; here it stops sooner, on purpose.
 const LIST_MAX_H: f32 = 420.0;
 
@@ -866,6 +868,7 @@ impl Render for ArchivePanel {
         let list_max_h = (viewport.height - zpx(CHROME).to_pixels(rem))
             .min(zpx(LIST_MAX_H).to_pixels(rem))
             .max(px(0.));
+        let has_footer = !all.is_empty() || purged.is_some();
         tracked(
             "archive",
             popover::panel(cx)
@@ -873,6 +876,8 @@ impl Render for ArchivePanel {
                 .p_0()
                 .w(zpx(WIDTH))
                 .max_w(viewport.width - zpx(16.0).to_pixels(rem))
+                // An error note takes its room from the list, not from below the footer.
+                .max_h(viewport.height - zpx(AROUND).to_pixels(rem))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
@@ -971,7 +976,7 @@ impl Render for ArchivePanel {
                         .on_key_down(cx.listener(Self::list_key))
                         .child(list),
                 ))
-                .when(!all.is_empty(), |el| {
+                .when(has_footer, |el| {
                     let nav = self.nav.clone();
                     el.child(tracked(
                         "archive-footer",
@@ -1488,6 +1493,30 @@ impl Navigation {
                 cx.notify();
             },
             window,
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+impl Navigation {
+    /// Ends a purge that deleted every one of `rows`, as `purge_next` does.
+    pub(crate) fn purged_all(&mut self, rows: &[ArchivedWorkstreamView], cx: &mut Context<Self>) {
+        let mut run = Purge::new(rows);
+        while run.record(true).is_some() {}
+        self.archive_work
+            .gone
+            .extend(rows.iter().map(|a| a.item.id.clone()));
+        self.purge_done(run, cx);
+    }
+
+    pub(crate) fn archive_error(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.archive_failed(
+            UiError {
+                code: "test".into(),
+                message: message.into(),
+                remedy: None,
+            },
             cx,
         );
     }
