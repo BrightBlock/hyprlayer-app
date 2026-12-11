@@ -26,22 +26,19 @@ use super::row::{agent_rows, workstream_rows, ContextUse, Inputs, RowState, Tabl
 use super::{BoardFrame, BoardView, TableRows};
 use crate::format::{clock_time, now_ms, running_elapsed, Hour};
 
-/// Column widths in px, in the order the table shows them. Each fixed column fits its widest
-/// realistic value or its heading, whichever is wider: mono glyphs are 0.6em, headings add +70
-/// tracking.
+/// Column widths in px, in the order the table shows them. Every column but Now has one fixed
+/// width, the same for the heading and every row whatever the cell holds, so cells line up under
+/// their headings; Now takes what's left. Each fits its widest realistic value or its heading,
+/// whichever is wider: mono glyphs are 0.6em, headings add +70 tracking.
 mod width {
     /// The dot and "Needs you".
     pub const STATE: f32 = 80.0;
     /// "59m 59s"; an hour reads "1h 03m".
     pub const TIME: f32 = 50.0;
-    /// Free text: grows from the min to the max, sharing what's left with Now.
-    pub const WORKSTREAM: (f32, f32) = (120.0, 240.0);
-    /// The min fits the Workstreams view's "AGENT (MOST URGENT)" heading.
-    pub const AGENT: (f32, f32) = (132.0, 280.0);
-    /// With the detail column closed, Workstream and Agent size to their text up to these caps
-    /// and don't grow, so Now, which holds the longest strings, gets all the spare width.
-    pub const WORKSTREAM_WIDE: (f32, f32) = (120.0, 180.0);
-    pub const AGENT_WIDE: (f32, f32) = (132.0, 200.0);
+    /// Free text, truncated: about 30 characters, a typical workstream title.
+    pub const WORKSTREAM: f32 = 220.0;
+    /// Free text, truncated: an agent title, and the "AGENT (MOST URGENT)" heading.
+    pub const AGENT: f32 = 220.0;
 
     /// The task meter and "12/12".
     pub const TASKS: f32 = 96.0;
@@ -50,11 +47,15 @@ mod width {
     /// Shown only while the detail column is closed, with Now taking the rest. The cell shows
     /// only the vendor's mark; the "HARNESS" heading sets the width.
     pub const HARNESS: f32 = 48.0;
+    /// Now's least width: below it the table scrolls sideways rather than squeezing a column.
+    pub const NOW_MIN: f32 = 160.0;
     pub const DETAIL: f32 = 280.0;
     pub const DETAIL_KEY: f32 = 84.0;
 }
 
 const GAP: f32 = 16.0;
+/// The heading's and each row's horizontal padding, per side.
+const ROW_PAD: f32 = 10.0;
 const DOT: f32 = 7.0;
 /// One segment per task up to this many; a longer list falls back to a ticked proportional fill.
 const MAX_SEGMENTS: u32 = 12;
@@ -153,24 +154,30 @@ fn cell(width: f32) -> Div {
         .overflow_hidden()
 }
 
-/// A free-text column: between `min` and `max`, truncating below. It shares the row's spare
-/// width, or with `fit` sizes to its text and leaves the spare width to Now.
-fn free_cell((min, max): (f32, f32), fit: bool) -> Div {
-    let base = div();
-    let base = if fit {
-        base.flex_initial()
+/// The widths of the columns ahead of Now, in order; with the detail column open the table
+/// ends at Context.
+fn fixed_widths(wide: bool) -> &'static [f32] {
+    use width::*;
+    const ALL: [f32; 7] = [STATE, TIME, WORKSTREAM, AGENT, TASKS, CONTEXT, HARNESS];
+    if wide {
+        &ALL
     } else {
-        base.flex_1()
-    };
-    base.min_w(zpx(min))
-        .max_w(zpx(max))
-        .flex()
-        .items_center()
-        .overflow_hidden()
+        &ALL[..6]
+    }
 }
 
-fn free_text_cell(width: (f32, f32), fit: bool, text: impl Into<SharedString>) -> Div {
-    free_cell(width, fit).child(div().min_w_0().truncate().child(text.into()))
+/// The heading's and each row's least width. A narrower table scrolls sideways, so a column never
+/// shrinks, wraps or overlaps the next.
+fn row_min_width(wide: bool) -> f32 {
+    let fixed = fixed_widths(wide);
+    let now = if wide { width::NOW_MIN } else { 0.0 };
+    let columns = fixed.len() + usize::from(wide);
+    fixed.iter().sum::<f32>() + now + GAP * (columns - 1) as f32 + ROW_PAD * 2.0
+}
+
+/// Now: the rest of the row, on one line, truncated at its right edge.
+fn now_cell() -> Div {
+    div().flex_1().min_w(zpx(width::NOW_MIN)).truncate()
 }
 
 fn text_cell(width: f32, text: impl Into<SharedString>) -> Div {
@@ -194,12 +201,12 @@ fn state_cell(state: RowState, t: &Tokens) -> Div {
         .child(state_label(state, t))
 }
 
-fn agent_cell(row: &TableRow, wide: bool, t: &Tokens) -> Div {
+fn agent_cell(row: &TableRow, t: &Tokens) -> Div {
     let title = row
         .agent
         .as_ref()
         .map(|a| a.title.clone().unwrap_or_else(|| a.harness.clone()));
-    free_cell(agent_width(wide), wide)
+    cell(width::AGENT)
         .gap(zpx(6.0))
         .text_color(t.ink_2)
         .children(title.map(|title| div().min_w_0().truncate().child(title)))
@@ -208,22 +215,6 @@ fn agent_cell(row: &TableRow, wide: bool, t: &Tokens) -> Div {
                 .text_color(t.ink_4)
                 .child(format!("+{}", row.others))
         }))
-}
-
-fn workstream_width(wide: bool) -> (f32, f32) {
-    if wide {
-        width::WORKSTREAM_WIDE
-    } else {
-        width::WORKSTREAM
-    }
-}
-
-fn agent_width(wide: bool) -> (f32, f32) {
-    if wide {
-        width::AGENT_WIDE
-    } else {
-        width::AGENT
-    }
 }
 
 /// The row to show in the detail column: the selected key's, else the first, else none.
@@ -296,22 +287,23 @@ fn head_row(wide: bool, rows: TableRows, t: &Tokens) -> Div {
     };
     div()
         .h(zpx(26.0))
+        .min_w(zpx(row_min_width(wide)))
         .flex()
         .flex_none()
         .items_center()
         .gap(zpx(GAP))
-        .px(zpx(10.0))
+        .px(zpx(ROW_PAD))
         .typed(Type::Label)
         .text_color(t.ink_4)
         .child(head(width::STATE, "STATE"))
         .child(head(width::TIME, "TIME"))
-        .child(free_text_cell(workstream_width(wide), wide, "WORKSTREAM"))
-        .child(free_text_cell(agent_width(wide), wide, agent))
+        .child(head(width::WORKSTREAM, "WORKSTREAM"))
+        .child(head(width::AGENT, agent))
         .child(head(width::TASKS, "TASKS"))
         .child(head(width::CONTEXT, "CONTEXT"))
         .when(wide, |el| {
             el.child(head(width::HARNESS, "HARNESS"))
-                .child(div().flex_1().min_w_0().child("NOW"))
+                .child(now_cell().child("NOW"))
         })
 }
 
@@ -391,7 +383,7 @@ impl BoardView {
             .id("table")
             .flex_1()
             .min_w_0()
-            .overflow_y_scroll()
+            .overflow_scroll()
             .px(zpx(14.0))
             .pt(zpx(8.0))
             .pb(zpx(6.0))
@@ -409,6 +401,8 @@ impl BoardView {
                 tracked(
                     key.clone(),
                     row(SharedString::from(key), Tier::Standard, cx)
+                        .flex_none()
+                        .min_w(zpx(row_min_width(wide)))
                         .gap(zpx(GAP))
                         .typed(Type::Ui)
                         .when(Some(i) == selected && !wide, |el| {
@@ -430,16 +424,16 @@ impl BoardView {
                                 .children(time),
                         )
                         .child(
-                            free_text_cell(workstream_width(wide), wide, r.workstream.clone())
+                            text_cell(width::WORKSTREAM, r.workstream.clone())
                                 .text_color(t.ink)
                                 .when(r.lead, |el| el.font_weight(FontWeight::SEMIBOLD)),
                         )
-                        .child(agent_cell(r, wide, &t))
+                        .child(agent_cell(r, &t))
                         .child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), meters, &t))
                         .child(context_cell(&r.key, agent.and_then(|a| a.context), meters))
                         .when(wide, |el| {
                             el.child(harness_cell(r, &t)).child(
-                                mono(div().flex_1().min_w_0().truncate())
+                                mono(now_cell())
                                     .text_color(t.ink_dim)
                                     .child(r.now().unwrap_or_default().to_string()),
                             )
@@ -776,10 +770,17 @@ mod tests {
     }
 
     #[test]
-    fn closed_details_cap_the_free_columns_below_the_open_ones() {
-        assert!(width::WORKSTREAM_WIDE.1 < width::WORKSTREAM.1);
-        assert!(width::AGENT_WIDE.1 < width::AGENT.1);
-        assert_eq!(width::AGENT_WIDE.0, width::AGENT.0);
+    fn a_row_holds_every_fixed_column_and_nows_least_width() {
+        use width::*;
+        assert_eq!(fixed_widths(true).len(), 7, "Details closed: Harness too");
+        assert_eq!(fixed_widths(false).len(), 6, "Details open: up to Context");
+        let pad = ROW_PAD * 2.0;
+        let open = STATE + TIME + WORKSTREAM + AGENT + TASKS + CONTEXT;
+        assert_eq!(row_min_width(false), open + 5.0 * GAP + pad);
+        assert_eq!(
+            row_min_width(true),
+            open + HARNESS + NOW_MIN + 7.0 * GAP + pad
+        );
     }
 
     #[test]
