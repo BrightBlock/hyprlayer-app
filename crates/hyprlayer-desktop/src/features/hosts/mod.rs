@@ -472,7 +472,7 @@ impl Hosts {
         cx.notify();
     }
 
-    pub fn open_dialog(&mut self, cx: &mut Context<Self>) {
+    pub fn show_dialog(&mut self, cx: &mut Context<Self>) {
         self.dialog_open = true;
         self.menu_open = false;
         self.reload(cx);

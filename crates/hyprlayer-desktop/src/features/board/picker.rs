@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, Bounds, BoxShadow,
-    Context, Edges, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    anchored, canvas, div, point, px, Anchor, AnyElement, App, Bounds, BoxShadow, Context, Edges,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -92,7 +92,8 @@ impl BoardView {
             // `Popover`'s MARGIN: it flips above or slides left rather than leave the window.
             let margin = zpx(8.0).to_pixels(rem);
             // `Popover`'s modal backdrop: a click anywhere outside the panel closes it.
-            let backdrop = deferred(
+            let backdrop = hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 anchored()
                     .position(point(gpui::px(0.0), gpui::px(0.0)))
                     .child(
@@ -106,9 +107,9 @@ impl BoardView {
                                 cx.listener(|this, _, _, cx| this.close_picker(cx)),
                             ),
                     ),
-            )
-            .with_priority(1);
-            let panel = deferred(
+            );
+            let panel = hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 anchored()
                     .attach(trigger, Anchor::BottomLeft)
                     .offset(point(px(0.0), zpx(4.0).to_pixels(rem)))
@@ -134,8 +135,7 @@ impl BoardView {
                             .whitespace_nowrap()
                             .children(rows.collect::<Vec<_>>()),
                     )),
-            )
-            .with_priority(2);
+            );
             [backdrop.into_any_element(), panel.into_any_element()]
         });
         let trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();

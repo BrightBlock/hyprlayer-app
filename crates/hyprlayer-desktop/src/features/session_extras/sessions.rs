@@ -939,7 +939,7 @@ fn confirm_delete(
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let on_confirm = Rc::new(on_confirm);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let t = tokens(cx);
         let go = on_confirm.clone();
         sized(dialog, DialogSize::Md, window)

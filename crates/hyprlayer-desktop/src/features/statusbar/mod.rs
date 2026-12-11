@@ -240,7 +240,7 @@ impl Navigation {
                     .on_click(cx.listener(|this, _, _, cx| {
                         // Disconnected, the server dialog says why and what to do.
                         if this.connection.read(cx).client().is_none() {
-                            this.hosts.update(cx, |h, cx| h.open_dialog(cx));
+                            this.hosts.update(cx, |h, cx| h.show_dialog(cx));
                             this.status_open = false;
                         } else {
                             this.status_open = !this.status_open;
@@ -363,7 +363,11 @@ impl Navigation {
                         .child(div().flex().items_center().children(sessions).child(server))
                         .children(update),
                 ))
-                .children(popover),
+                .children(
+                    popover.map(|p| {
+                        hyprlayer_ui::popover::layer(hyprlayer_ui::popover::Layer::Page, p)
+                    }),
+                ),
         )
     }
 

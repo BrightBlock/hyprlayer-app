@@ -466,8 +466,9 @@ impl PlanView {
         );
         tracked_div(
             &id,
-            header_button(&id, "Run phase until met", cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.open_sheet(start.clone(), cx))),
+            header_button(&id, "Run phase until met", cx).on_click(
+                cx.listener(move |this, _, _, cx| this.open_start_tab(start.clone(), cx)),
+            ),
         )
         .into_any_element()
     }

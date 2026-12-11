@@ -1496,7 +1496,7 @@ impl Navigation {
         let wizard = cx.new(|cx| AddProject::new(self, weak, reads, mode, url, window, cx));
         self.add_dialog = Some(wizard.downgrade());
         let first = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 let input = wizard.read(cx).first_input().clone();
                 AddProject::focus(&input, window, cx);

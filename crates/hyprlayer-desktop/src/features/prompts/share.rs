@@ -335,7 +335,7 @@ impl PromptLibrary {
         });
         self.export = Some(state.clone());
         let library = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let s = state.read(cx);
             let count = s.checked.len();
@@ -376,11 +376,16 @@ impl PromptLibrary {
                         .px(zpx(10.0))
                         .py(zpx(8.0))
                         .when(!checked, |el| el.opacity(0.5))
-                        .child(tracked_with(|| format!("prompt-export:check:{}", e.id),
+                        .child(tracked_with(
+                            || format!("prompt-export:check:{}", e.id),
                             share_check(format!("prompt-export:check:{}", e.id), checked, cx)
                                 .on_click(flip),
                         ))
-                        .child(div().text_color(t.ink_dim).child(icon(row_icon(e.builtin), Size::Sm)))
+                        .child(
+                            div()
+                                .text_color(t.ink_dim)
+                                .child(icon(row_icon(e.builtin), Size::Sm)),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -435,19 +440,22 @@ impl PromptLibrary {
                     .typed(Type::Ui)
                     .line_height(Type::Ui.leading(PROSE))
                     .text_color(t.ink_dim)
-                    .child("Nothing to export yet. Add a custom prompt or customize a built-in first.")
+                    .child(
+                        "Nothing to export yet. Add a custom prompt or customize a built-in first.",
+                    )
             });
-            let option = |id: &'static str, on: bool, text: &'static str, f: fn(&mut ExportState)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(10.0))
-                    .child(tracked(
-                        id,
-                        share_check(id.into(), on, cx).on_click(toggle(&state, f)),
-                    ))
-                    .child(div().typed(Type::Ui).text_color(t.ink).child(text))
-            };
+            let option =
+                |id: &'static str, on: bool, text: &'static str, f: fn(&mut ExportState)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(10.0))
+                        .child(tracked(
+                            id,
+                            share_check(id.into(), on, cx).on_click(toggle(&state, f)),
+                        ))
+                        .child(div().typed(Type::Ui).text_color(t.ink).child(text))
+                };
             let run = {
                 let (library, state) = (library.clone(), state.clone());
                 move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -677,7 +685,7 @@ impl PromptLibrary {
         let state = cx.new(|_| state);
         self.import = Some(state.clone());
         let library = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let s = state.read(cx);
             let will = will_import_count(&s.rows, &s.decisions);

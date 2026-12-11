@@ -883,6 +883,19 @@ impl HostsLayer {
 }
 
 impl HostsLayer {
+    /// How many of its layers stack: the connection dialog, a confirm, an ssh prompt.
+    pub fn depth(&self, cx: &App) -> usize {
+        let hosts = self.hosts.read(cx);
+        [
+            hosts.dialog_visible(cx),
+            hosts.confirm.is_some(),
+            hosts.prompt().is_some(),
+        ]
+        .into_iter()
+        .filter(|up| *up)
+        .count()
+    }
+
     /// Escape closes the top layer, as `useEscape` does; a blocking dialog has no way out.
     fn escape(&mut self, cx: &mut Context<Self>) {
         match self.top.clone() {
@@ -946,12 +959,11 @@ mod tests {
     use crate::connection::Connection;
     use crate::io::Io;
 
-    #[gpui::test]
-    fn secret_prompt_input_and_focus_sync_run_in_observer_not_render(cx: &mut TestAppContext) {
+    fn hosts(cx: &mut TestAppContext) -> (crate::test_support::TempDir, Entity<Hosts>) {
         cx.executor().allow_parking();
-        let _dir = crate::test_support::TempDir::new("hl-hosts-layer-test");
-        let paths = _dir.app_paths();
-        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
+        let dir = crate::test_support::TempDir::new("hl-hosts-layer-test");
+        let config =
+            crate::config::Config::new("test".into(), dir.app_paths(), None).expect("config");
         let io = Io::start();
         let look =
             crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
@@ -961,6 +973,46 @@ mod tests {
             let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
             cx.new(|cx| Hosts::new(connection, io.clone(), cx))
         });
+        (dir, hosts)
+    }
+
+    fn secret_prompt() -> SshPrompt {
+        SshPrompt {
+            id: "prompt-1".into(),
+            host: hyprlayer_client::hosts::Host {
+                destination: "dev@box".into(),
+                label: String::new(),
+            },
+            message: "Password:".into(),
+            kind: SshPromptKind::Secret,
+            key_type: None,
+            fingerprint: None,
+            key_host: None,
+            retry: false,
+        }
+    }
+
+    #[gpui::test]
+    fn depth_counts_each_open_hosts_modal(cx: &mut TestAppContext) {
+        let (_dir, hosts) = hosts(cx);
+        let (layer, vcx) =
+            cx.add_window_view(|window, cx| HostsLayer::new(hosts.clone(), window, cx));
+        let depth = |vcx: &mut gpui::VisualTestContext| layer.read_with(vcx, |l, cx| l.depth(cx));
+        assert_eq!(depth(vcx), 0);
+        let steps: [fn(&mut Hosts); 3] = [
+            |h| h.dialog_open = true,
+            |h| h.confirm = Some(Confirm::Update),
+            |h| h.prompts.push(secret_prompt()),
+        ];
+        for (n, step) in steps.into_iter().enumerate() {
+            vcx.update(|_, cx| hosts.update(cx, |h, _| step(h)));
+            assert_eq!(depth(vcx), n + 1);
+        }
+    }
+
+    #[gpui::test]
+    fn secret_prompt_input_and_focus_sync_run_in_observer_not_render(cx: &mut TestAppContext) {
+        let (_dir, hosts) = hosts(cx);
         let (layer, vcx) =
             cx.add_window_view(|window, cx| HostsLayer::new(hosts.clone(), window, cx));
 
@@ -977,19 +1029,7 @@ mod tests {
         // Delivering a secret SSH prompt creates the InputState and syncs focus via the observer.
         vcx.update(|_, cx| {
             hosts.update(cx, |h, cx| {
-                h.prompts.push(SshPrompt {
-                    id: "prompt-1".into(),
-                    host: hyprlayer_client::hosts::Host {
-                        destination: "dev@box".into(),
-                        label: String::new(),
-                    },
-                    message: "Password:".into(),
-                    kind: SshPromptKind::Secret,
-                    key_type: None,
-                    fingerprint: None,
-                    key_host: None,
-                    retry: false,
-                });
+                h.prompts.push(secret_prompt());
                 cx.notify();
             });
         });

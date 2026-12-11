@@ -7,11 +7,13 @@ use gpui::{
     div, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
 };
+use gpui_component::WindowExt as _;
 use hyprlayer_core::omarchy::OmarchyStatus;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::PtyAgent;
 use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::popover::PopupsUnderModals;
 use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
 use hyprlayer_ui::track::{Anchors, Tracker};
 use hyprlayer_ui::type_scale::{set_text_scale, Type, Typed as _};
@@ -70,6 +72,7 @@ pub struct Desktop {
     os: Mode,
     /// Every window draw renders the root, so an idle window's count stands still.
     renders: u64,
+    popups: PopupsUnderModals,
     /// The zoom the macOS traffic lights were last placed for.
     #[cfg(target_os = "macos")]
     lights_zoom: f32,
@@ -146,6 +149,11 @@ impl Desktop {
             &io,
             cx,
         );
+        // react-query's 30s staleTime on Tauri's list: rows whose worktree no watch covers catch up
+        // when the window is back from a terminal.
+        workstreams.update(cx, |q, cx| {
+            q.reread_on_focus(|_| std::time::Duration::from_secs(30), cx)
+        });
         let sessions = list(
             &[Topic::ActiveSessions, Topic::Workstreams],
             fetch(|c, ()| async move { c.list_active_sessions().await }),
@@ -299,6 +307,7 @@ impl Desktop {
             setup_gate,
             services,
             renders: 0,
+            popups: PopupsUnderModals::default(),
             #[cfg(target_os = "macos")]
             lights_zoom: 1.0,
             #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -306,6 +315,24 @@ impl Desktop {
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
+    }
+
+    /// How deep the modal layers stack, for `PopupsUnderModals`: whether a gpui-component dialog or
+    /// sheet is up (a dialog stacked on one is counted by `dialog::open`), quit, the Navigation
+    /// overlay, and each of the hosts layer's layers.
+    fn modals(&self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let (dialog, sheet) = (window.has_active_dialog(cx), window.has_active_sheet(cx));
+        let nav = self.navigation.read(cx);
+        let up = [
+            dialog,
+            sheet,
+            nav.system.read(cx).quitting(),
+            nav.overlay.is_some(),
+        ]
+        .into_iter()
+        .filter(|up| *up)
+        .count();
+        up + self.hosts_layer.read(cx).depth(cx)
     }
 
     /// A live read of a missing CLI config opens setup, unless it was closed this launch.
@@ -536,6 +563,8 @@ impl Render for Desktop {
         );
         Tracker::clear(cx);
         Composers::clear(cx);
+        let modals = self.modals(window, cx);
+        self.popups.frame(modals, window, cx);
         let appearance = &self.navigation.read(cx).appearance;
         window.set_rem_size(appearance.rem_size());
         // Only macOS lets a window move the platform's buttons.

@@ -133,6 +133,10 @@ impl System {
         }
     }
 
+    pub fn quitting(&self) -> bool {
+        self.quit.open
+    }
+
     pub fn dump(&self) -> Value {
         json!({
             "quit": self.quit.dump(),

@@ -4,9 +4,9 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    anchored, deferred, div, AnyElement, App, Context, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    anchored, div, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use gpui_component::input::Input;
 use gpui_component::Sizable as _;
@@ -706,13 +706,13 @@ impl LibraryPage {
                 )),
         );
         Some(
-            deferred(
+            hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
                 anchored()
                     .position(at)
                     .snap_to_window_with_margin(gpui::px(8.0))
                     .child(panel),
             )
-            .with_priority(1)
             .into_any_element(),
         )
     }

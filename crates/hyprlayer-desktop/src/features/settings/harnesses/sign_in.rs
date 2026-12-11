@@ -70,7 +70,7 @@ pub fn open(
     let title = format!("Sign in to {provider}");
     let dialog = cx.new(|cx| SignIn::new(ctx, provider, methods, settles, closes, window, cx));
     let weak = dialog.downgrade();
-    window.open_dialog(cx, move |d, window, _| {
+    hyprlayer_ui::dialog::open(window, cx, move |d, window, _| {
         sized(d, Size::Md, window)
             .title(title.clone())
             .child(dialog.clone())
