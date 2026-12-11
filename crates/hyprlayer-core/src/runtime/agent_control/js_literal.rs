@@ -1,37 +1,67 @@
 //! The argument of a code-mode `tools.update_plan(…)` call read as data. codex records only the
 //! script, and its scripts pass JavaScript literals (unquoted keys, single quotes, trailing
 //! commas), sometimes naming a `const` the same script declared. Anything computed is no literal
-//! and reads as `None`.
+//! and reads as `None`, and so does anything past the read's bounds.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use memchr::memmem;
+use regex::Regex;
 use serde_json::{Map, Number, Value};
 
-/// How deep a named binding may lead to another before the read gives up.
-const BINDING_DEPTH: u8 = 4;
+/// How deep brackets and hops to a named binding may nest, together.
+const MAX_DEPTH: u16 = 64;
+/// How many values one read may produce, counting a binding each time it is read.
+const MAX_VALUES: usize = 10_000;
+/// How many string bytes one read may produce, per byte of script.
+const STRING_BYTES_PER_SCRIPT_BYTE: usize = 2;
 
-/// The literal at the start of `text`, with `script` naming the bindings an identifier may refer to.
-pub(crate) fn parse(script: &str, text: &str) -> Option<Value> {
+static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^\w$])(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=")
+        .expect("a valid pattern")
+});
+
+/// The literal starting at byte `at` of `script`; an identifier names a binding the script declared.
+pub(crate) fn parse(script: &str, at: usize) -> Option<Value> {
     Reader {
-        script,
-        text: text.as_bytes(),
-        at: 0,
+        text: script.as_bytes(),
+        at,
         depth: 0,
+        values: MAX_VALUES,
+        string_bytes: script.len().saturating_mul(STRING_BYTES_PER_SCRIPT_BYTE),
+        bindings: bindings(script),
     }
     .value()
 }
 
+/// Where the value of each name's last `const`, `let` or `var` declaration starts.
+fn bindings(script: &str) -> HashMap<&str, usize> {
+    DECLARATION
+        .captures_iter(script)
+        .filter_map(|caps| {
+            let (name, end) = (caps.get(1)?.as_str(), caps.get(0)?.end());
+            (script.as_bytes().get(end) != Some(&b'=')).then_some((name, end))
+        })
+        .collect()
+}
+
 struct Reader<'a> {
-    script: &'a str,
     text: &'a [u8],
     at: usize,
-    depth: u8,
+    depth: u16,
+    values: usize,
+    string_bytes: usize,
+    bindings: HashMap<&'a str, usize>,
 }
 
 impl<'a> Reader<'a> {
     fn value(&mut self) -> Option<Value> {
+        self.values = self.values.checked_sub(1)?;
         self.skip();
         match *self.text.get(self.at)? {
-            b'{' => self.object(),
-            b'[' => self.array(),
+            b'{' => self.nested(Self::object),
+            b'[' => self.nested(Self::array),
             quote @ (b'"' | b'\'' | b'`') => self.string(quote).map(Value::String),
             b'-' | b'0'..=b'9' => self.number(),
             _ => match self.identifier()? {
@@ -41,6 +71,24 @@ impl<'a> Reader<'a> {
                 name => self.binding(name),
             },
         }
+    }
+
+    /// `read` one level deeper, or `None` past the depth bound.
+    fn nested(&mut self, read: impl FnOnce(&mut Self) -> Option<Value>) -> Option<Value> {
+        (self.depth < MAX_DEPTH).then_some(())?;
+        self.depth += 1;
+        let value = read(self);
+        self.depth -= 1;
+        value
+    }
+
+    /// The literal the script's last declaration of `name` gave it.
+    fn binding(&mut self, name: &str) -> Option<Value> {
+        let start = *self.bindings.get(name)?;
+        let resume = std::mem::replace(&mut self.at, start);
+        let value = self.nested(Self::value);
+        self.at = resume;
+        value
     }
 
     fn object(&mut self) -> Option<Value> {
@@ -108,7 +156,10 @@ impl<'a> Reader<'a> {
             let c = *self.text.get(self.at)?;
             self.at += 1;
             match c {
-                c if c == quote => return String::from_utf8(out).ok(),
+                c if c == quote => {
+                    self.string_bytes = self.string_bytes.checked_sub(out.len())?;
+                    return String::from_utf8(out).ok();
+                }
                 // A template's `${…}` is computed.
                 b'$' if quote == b'`' && self.text.get(self.at) == Some(&b'{') => return None,
                 b'\\' => {
@@ -165,76 +216,42 @@ impl<'a> Reader<'a> {
             .flatten()
     }
 
-    /// The literal a `const`, `let` or `var` in the script gave `name`: its last such declaration.
-    fn binding(&self, name: &str) -> Option<Value> {
-        (self.depth < BINDING_DEPTH).then_some(())?;
-        let script = self.script;
-        let start = ["const", "let", "var"]
-            .iter()
-            .filter_map(|kw| declared_at(script, kw, name))
-            .max()?;
-        Reader {
-            script,
-            text: script.as_bytes(),
-            at: start,
-            depth: self.depth + 1,
-        }
-        .value()
-    }
-
-    /// Whitespace and comments.
+    /// Whitespace and comments; an unclosed comment runs to the end.
     fn skip(&mut self) {
         loop {
             while self.text.get(self.at).is_some_and(u8::is_ascii_whitespace) {
                 self.at += 1;
             }
-            match self.text.get(self.at..self.at + 2) {
-                Some(b"//") => {
-                    while self.text.get(self.at).is_some_and(|c| *c != b'\n') {
-                        self.at += 1;
-                    }
-                }
-                Some(b"/*") => {
-                    self.at += 2;
-                    while self
-                        .text
-                        .get(self.at..self.at + 2)
-                        .is_some_and(|w| w != b"*/")
-                    {
-                        self.at += 1;
-                    }
-                    self.at = (self.at + 2).min(self.text.len());
-                }
+            let rest = self.text.get(self.at..).unwrap_or_default();
+            let comment = match rest.get(..2) {
+                Some(b"//") => memchr::memchr(b'\n', rest).unwrap_or(rest.len()),
+                Some(b"/*") => memmem::find(&rest[2..], b"*/").map_or(rest.len(), |end| end + 4),
                 _ => return,
-            }
+            };
+            self.at += comment;
         }
     }
-}
-
-/// Where the value of the last `<keyword> <name> =` in `script` starts.
-fn declared_at(script: &str, keyword: &str, name: &str) -> Option<usize> {
-    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
-    script
-        .match_indices(keyword)
-        .filter(|(at, _)| !script[..*at].ends_with(ident))
-        .filter_map(|(at, _)| {
-            let rest = &script[at + keyword.len()..];
-            let after_kw = rest.strip_prefix(char::is_whitespace)?.trim_start();
-            let after_name = after_kw.strip_prefix(name)?;
-            (!after_name.starts_with(ident)).then_some(())?;
-            let eq = after_name.trim_start().strip_prefix('=')?;
-            (!eq.starts_with('=')).then(|| script.len() - eq.len())
-        })
-        .last()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::{Duration, Instant};
 
     fn read(text: &str) -> Option<Value> {
-        parse(text, text)
+        parse(text, 0)
+    }
+
+    /// The literal after `marker` in `script`.
+    fn read_after(script: &str, marker: &str) -> Option<Value> {
+        parse(script, script.rfind(marker).unwrap() + marker.len())
+    }
+
+    fn timed(script: &str, marker: &str) -> (Option<Value>, Duration) {
+        let start = Instant::now();
+        let value = read_after(script, marker);
+        (value, start.elapsed())
     }
 
     #[test]
@@ -252,23 +269,72 @@ mod tests {
 
     #[test]
     fn a_name_reads_its_declared_literal_and_anything_computed_reads_as_none() {
-        let script =
-            "const steps = [{step:'a'}];\nlet plan = steps;\nawait tools.update_plan({ plan })";
-        let at = script.find("{ plan }").unwrap();
+        let script = "const steps = [{step:'a'}];\nlet plan = steps;\nconst x = 1;\nconst x = 2;\n\
+                      await tools.update_plan({ plan }); f({ plan: plan, x })";
+        assert_eq!(read_after(script, "f("), None, "shorthand is not read");
         assert_eq!(
-            parse(script, "{ plan: plan }"),
-            Some(json!({"plan":[{"step":"a"}]}))
+            parse(
+                &format!("{script} {{ plan: plan, n: x }}"),
+                script.len() + 1
+            ),
+            Some(json!({"plan":[{"step":"a"}],"n":2})),
+            "a name reads its last declaration"
         );
-        assert_eq!(parse(script, &script[at..]), None, "shorthand is not read");
-        assert_eq!(parse("", "{ plan: steps }"), None, "an undeclared name");
+        assert_eq!(read("{ plan: steps }"), None, "an undeclared name");
         assert_eq!(read("{ plan: f() }"), None);
         assert_eq!(read("{ plan: `a ${b}` }"), None);
         assert_eq!(read("{ plan: [1, 2"), None, "cut off");
-        let looped = "const a = b; const b = a;";
+        assert_eq!(read("{ plan: /* never closed"), None);
         assert_eq!(
-            parse(looped, "{ x: a }"),
+            read_after("const a = b; const b = a; (", "("),
             None,
             "a cycle ends at the depth bound"
         );
+    }
+
+    #[test]
+    fn names_that_fan_out_stop_at_the_value_bound() {
+        let row = |name: &str| vec![name; 64].join(",");
+        let script = format!(
+            "const d = {{step:'s',status:'pending'}}; const c = [{}]; const b = [{}]; \
+             const a = [{}]; tools.update_plan({{plan:[{}]}})",
+            row("d"),
+            row("c"),
+            row("b"),
+            row("a"),
+        );
+        let (value, took) = timed(&script, "update_plan(");
+        assert_eq!(value, None);
+        assert!(took < Duration::from_millis(200), "took {took:?}");
+    }
+
+    #[test]
+    fn deep_brackets_stop_at_the_depth_bound_without_overflowing() {
+        let script = format!("tools.update_plan({})", "[".repeat(100_000));
+        let closed = format!(
+            "tools.update_plan({}{})",
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        let reads = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || [&script, &closed].map(|s| read_after(s, "update_plan(")))
+            .unwrap()
+            .join()
+            .expect("no stack overflow");
+        assert_eq!(reads, [None, None]);
+    }
+
+    #[test]
+    fn a_megabyte_of_names_reads_in_linear_time() {
+        let refs = "x,".repeat(500_000);
+        for script in [
+            format!("tools.update_plan({{plan:[{refs}]}})"),
+            format!("const x = 1;\ntools.update_plan({{plan:[{refs}]}})"),
+            format!("{}tools.update_plan(1)", "const x = 1; /* ".repeat(60_000)),
+        ] {
+            let (_, took) = timed(&script, "update_plan(");
+            assert!(took < Duration::from_secs(1), "took {took:?}");
+        }
     }
 }

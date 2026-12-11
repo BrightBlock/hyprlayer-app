@@ -22,6 +22,8 @@ const MARKERS: [&[u8]; 4] = [
 ];
 /// How a code-mode `exec` script calls the plan tool; its argument is a JavaScript literal.
 const PLAN_CALL: &str = "tools.update_plan(";
+/// A longer code-mode script is no plan update; its plan is left unread.
+const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 
 /// One agent's read position; a new path (a resumed or cleared session) starts from the top.
 #[derive(Default)]
@@ -92,7 +94,7 @@ impl RolloutDelta {
                 }));
             }
             ("response_item", Some("function_call" | "custom_tool_call")) => {
-                plans(&payload)
+                plan(&payload)
                     .iter()
                     .flat_map(plan_events)
                     .for_each(|event| {
@@ -104,31 +106,24 @@ impl RolloutDelta {
     }
 }
 
-/// The plans a tool call sets: an `update_plan` call's arguments, or each `tools.update_plan(…)`
-/// in a code-mode script.
-fn plans(payload: &Payload) -> Vec<Value> {
+/// The plan a tool call sets: an `update_plan` call's arguments, or the last
+/// `tools.update_plan(…)` in a code-mode script.
+fn plan(payload: &Payload) -> Option<Value> {
     let text = |v: &Option<Value>| v.as_ref().and_then(Value::as_str).map(str::to_string);
     match payload.kind.as_deref() {
         Some("function_call") if text(&payload.name).as_deref() == Some("update_plan") => {
-            text(&payload.arguments)
-                .and_then(|args| serde_json::from_str(&args).ok())
-                .into_iter()
-                .collect()
+            text(&payload.arguments).and_then(|args| serde_json::from_str(&args).ok())
         }
         // Only code mode's script runs the plan tool: an `apply_patch` may carry the same text.
         Some("custom_tool_call") if text(&payload.name).as_deref() == Some("exec") => {
             text(&payload.input)
-                .map(|script| {
-                    script
-                        .match_indices(PLAN_CALL)
-                        .filter_map(|(at, _)| {
-                            js_literal::parse(&script, &script[at + PLAN_CALL.len()..])
-                        })
-                        .collect()
+                .filter(|script| script.len() <= MAX_SCRIPT_BYTES)
+                .and_then(|script| {
+                    let at = script.rfind(PLAN_CALL)? + PLAN_CALL.len();
+                    js_literal::parse(&script, at)
                 })
-                .unwrap_or_default()
         }
-        _ => Vec::new(),
+        _ => None,
     }
 }
 
@@ -373,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn a_script_with_two_plan_calls_keeps_the_last_and_a_malformed_one_is_skipped() {
+    fn a_script_with_several_plan_calls_reads_only_the_last() {
         let script = r#"await tools.update_plan({"plan":[{"step":"a","status":"in_progress"}]}); await tools.update_plan({plan: oops}); await tools.update_plan({"plan":[{"step":"a","status":"completed"},{"step":"b","status":"pending"}]});"#;
         let line = serde_json::json!({
             "type": "response_item",
