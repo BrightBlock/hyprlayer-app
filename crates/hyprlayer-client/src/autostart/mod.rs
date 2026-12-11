@@ -299,6 +299,12 @@ fn run_command(program: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
+fn system_root() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
 /// Where autostart is turned on or off: the service manager and where its definitions live.
 #[derive(Clone, Debug)]
 pub struct Autostart {
@@ -342,15 +348,22 @@ impl Autostart {
         } else {
             (Manager::Systemd, dirs::config_dir()?.join("systemd/user"))
         };
-        let system_root = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         Some(Self {
             manager,
             definitions,
-            system_root,
+            system_root: system_root(),
             run: run_command,
         })
+    }
+
+    #[cfg(all(test, windows))]
+    fn for_windows() -> Self {
+        Self {
+            manager: Manager::WindowsRun,
+            definitions: PathBuf::new(),
+            system_root: system_root(),
+            run: run_command,
+        }
     }
 
     pub fn manager(&self) -> Manager {
@@ -680,6 +693,80 @@ mod tests {
         assert!(ran().is_empty());
         assert_eq!(autostart.apply(&paths, false, |_| {}), Status::Off);
         assert!(!plist.exists());
+    }
+
+    /// By hand on a Windows test host, never in a suite: it writes an `HKCU\…\Run` value for a
+    /// throwaway profile under `HYPRLAYER_AUTOSTART_LIVE_ROOT` and starts
+    /// `HYPRLAYER_AUTOSTART_LIVE_SERVER` exactly as a login would. `…_LIVE_PHASE` is `install`
+    /// (install, check the value, start and stop the server, leave it installed), `remove`, or
+    /// unset for both.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes HKCU Run and starts a server"]
+    fn windows_run_key_live() {
+        use std::os::windows::process::CommandExt as _;
+        let var = |key: &str| std::env::var_os(key).map(PathBuf::from);
+        let root = var("HYPRLAYER_AUTOSTART_LIVE_ROOT").expect("HYPRLAYER_AUTOSTART_LIVE_ROOT");
+        let server =
+            var("HYPRLAYER_AUTOSTART_LIVE_SERVER").expect("HYPRLAYER_AUTOSTART_LIVE_SERVER");
+        let phase = std::env::var("HYPRLAYER_AUTOSTART_LIVE_PHASE").unwrap_or_default();
+        let paths = AppPaths {
+            config: root.join("config/hyprlayer-autostart-live"),
+            data: root.join("data/hyprlayer-autostart-live"),
+            log: root.join("logs/hyprlayer-autostart-live"),
+        };
+        let autostart = Autostart::for_windows();
+        let name = service_name(&paths.data).unwrap();
+        let query = || {
+            std::process::Command::new("reg")
+                .args(["query", RUN_KEY, "/v", &name])
+                .output()
+                .unwrap()
+        };
+        let server_says = |verb: &str| {
+            std::process::Command::new(&server)
+                .arg(verb)
+                .env("HYPRLAYER_APP_CONFIG_DIR", &paths.config)
+                .env("HYPRLAYER_APP_DATA_DIR", &paths.data)
+                .env(hyprlayer_server::logging::LOG_DIR_ENV, &paths.log)
+                .status()
+                .unwrap()
+                .success()
+        };
+        if phase != "remove" {
+            for dir in [&paths.config, &paths.data, &paths.log] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let status = autostart.apply(&paths, true, |data| {
+                point(data, &server).unwrap();
+            });
+            assert_eq!(status, Status::On);
+            let value = render_windows_run(&autostart.system_root, &launcher(&paths.data)).unwrap();
+            let listed = String::from_utf8_lossy(&query().stdout).into_owned();
+            println!("reg query:\n{listed}");
+            assert!(listed.contains("REG_SZ"), "{listed}");
+            assert!(listed.contains(&value), "{listed}");
+
+            // What a login runs: the value as a whole command line.
+            let (exe, args) = value[1..].split_once('"').unwrap();
+            let mut login = std::process::Command::new(exe)
+                .raw_arg(args.trim_start())
+                .spawn()
+                .unwrap();
+            let up = (0..120).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                server_says("status")
+            });
+            assert!(up, "the server the Run value starts never answered");
+            assert!(server_says("stop"));
+            let exited = login.wait().unwrap();
+            println!("the login command exited {exited} once the server stopped");
+        }
+        if phase != "install" {
+            assert_eq!(autostart.apply(&paths, false, |_| {}), Status::Off);
+            assert!(!query().status.success(), "the Run value is gone");
+            assert!(!installed(&paths.data));
+        }
     }
 
     #[test]
