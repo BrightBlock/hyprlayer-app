@@ -621,6 +621,27 @@ mod tests {
         assert!(systemd_exec(&["/a\n"]).is_err());
     }
 
+    /// The desktop's unit and a headless host's packaged one can both be enabled for one
+    /// profile. Both start at login; the profile lock lets one serve and the other exit 1
+    /// (`runtime_in_use`). Neither may restart that exit, or it retries every few seconds.
+    #[test]
+    fn every_service_restarts_only_a_crash_so_the_one_that_loses_the_lock_stays_stopped() {
+        let packaged_unit = include_str!("../../../../packaging/systemd/hyprlayer-server.service");
+        let packaged_plist =
+            include_str!("../../../../packaging/launchd/ai.brightblock.hyprlayer.server.plist");
+        let desktop_unit = render_systemd_unit("x", "\"/a\"").unwrap();
+        let desktop_plist = render_launchd_plist("x", &["/a"], &["Aqua"]);
+        for unit in [packaged_unit, desktop_unit.as_str()] {
+            let restart: Vec<&str> = unit.lines().filter(|l| l.starts_with("Restart=")).collect();
+            assert_eq!(restart, ["Restart=on-abnormal"]);
+        }
+        for plist in [packaged_plist, desktop_plist.as_str()] {
+            assert!(plist.contains("<key>Crashed</key>"));
+            assert!(!plist.contains("SuccessfulExit"));
+            assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
+        }
+    }
+
     #[test]
     fn the_plist_runs_at_load_and_keeps_alive_only_on_a_crash() {
         let plist = render_launchd_plist(

@@ -19,16 +19,25 @@
     <string>serve</string>
   </array>
 
-  <!-- Restart on a crash, but let `hyprlayer-server stop` stay stopped --
-       the launchd equivalent of Restart=on-failure. -->
+  <!-- Loading the agent is the choice to run it, so it starts at load and at each login.
+       Only a crash restarts it: `hyprlayer-server stop`, an update's stop and a start that
+       finds the profile's server already running all stay stopped. (Keeping a job alive on its
+       exit status would imply RunAtLoad and restart every failed start.) -->
+  <key>RunAtLoad</key>
+  <true/>
+
   <key>KeepAlive</key>
   <dict>
-    <key>SuccessfulExit</key>
-    <false/>
+    <key>Crashed</key>
+    <true/>
   </dict>
 
-  <key>RunAtLoad</key>
-  <false/>
+  <!-- Aqua for a desktop login, Background for a host reached only over ssh. -->
+  <key>LimitLoadToSessionType</key>
+  <array>
+    <string>Aqua</string>
+    <string>Background</string>
+  </array>
 
   <key>StandardOutPath</key>
   <string>/tmp/hyprlayer-server.out.log</string>
