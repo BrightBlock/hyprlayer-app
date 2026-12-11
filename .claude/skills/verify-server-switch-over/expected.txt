@@ -8,6 +8,11 @@ PASS fixed-badremote NoEvictLoop
 PASS fixed-badremote OneServer
 PASS fixed-badremote NoDeadSwap
 PASS fixed-badremote AttachedIsLive
+PASS fixed-badserve TypeOK
+PASS fixed-badserve NoEvictLoop
+PASS fixed-badserve OneServer
+PASS fixed-badserve NoDeadSwap
+PASS fixed-badserve AttachedIsLive
 PASS fixed-local TypeOK
 PASS fixed-local NoSwapUnderWork
 FAIL fixed-local NoSwapUnderPtys
@@ -24,6 +29,11 @@ PASS fixed-remote OneServer
 PASS fixed-remote NoDeadSwap
 PASS fixed-remote AttachedIsLive
 PASS fixed-remote HonestToast
+PASS mut-nokeep TypeOK
+PASS mut-nokeep NoEvictLoop
+PASS mut-nokeep OneServer
+FAIL mut-nokeep NoDeadSwap
+PASS mut-nokeep AttachedIsLive
 PASS mut-nolock TypeOK
 FAIL mut-nolock OneServer
 PASS mut-relay TypeOK

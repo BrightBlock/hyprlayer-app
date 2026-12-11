@@ -15,7 +15,8 @@ CONSTANTS
     VerA, VerB,         \* the server version each desktop ships (SERVER_VERSION)
     InitVer,            \* the server running at the start
     MinVer,             \* MIN_SERVER_VERSION
-    BadVer,             \* a version whose binary cannot start; 0 for none
+    BadVer,             \* a version whose binary cannot serve; 0 for none
+    BadPassesVersion,   \* TRUE: that binary answers --version, then fails to serve
     Remote,             \* TRUE: a host over ssh; FALSE: this machine's own profile
     \* The design. The shipped code is FALSE for the first five, TRUE for the last two;
     \* the fixed design is TRUE for all but IdleCountsShells (the user's call).
@@ -24,6 +25,7 @@ CONSTANTS
     SpawnNewest,        \* a desktop that finds no server starts the newest version installed here, not its own
     Rollback,           \* a replacement that cannot start brings back the version it replaced, is not
                         \* tried again, and on this machine is run with --version before the stop
+    KeepReplaced,       \* this machine keeps a copy of its server for the rollback (kept_server.rs)
     ToastChecksVersion, \* "Server updated" only when the server that answered is the new one
     SpawnTakesLock,     \* mutation FALSE: a server starts while the old one still holds the profile lock
     ConnClosesOnStop    \* mutation FALSE: a stopped server leaves its connections open
@@ -38,6 +40,7 @@ VARIABLES
     newest,      \* the newest version installed here: run, or put in place by an update before its stop
     replaced,    \* the version the last stop replaced; 0 before any
     failed,      \* the swap record's target that failed to start; 0 for none
+    kept,        \* the version kept_server holds on this machine; 0 for none
     work,        \* an agent in progress: a turn, a prompt, a starting agent, a running goal
     shell,       \* a script or a plain shell in a PTY
     conn,        \* per desktop: "none", "attached", or "closed" (hung up, Ended not yet read)
@@ -52,7 +55,7 @@ VARIABLES
     badToast,    \* ghost: "Server updated" announced over a server older than this desktop's
     deadEnd      \* ghost: a replacement failed to start and nothing brought a server back
 
-srvVars   == <<srv, srvVer, stopping, newest, replaced, failed>>
+srvVars   == <<srv, srvVer, stopping, newest, replaced, failed, kept>>
 envVars   == <<work, shell>>
 cliVars   == <<conn, ver, phase, held, announce>>
 cntVars   == <<updates, restarts>>
@@ -64,6 +67,8 @@ Versions == {0, InitVer, VerA, VerB}
 Init ==
     /\ srv = "up" /\ srvVer = InitVer /\ stopping = 0
     /\ newest = InitVer /\ replaced = 0 /\ failed = 0
+    \* The desktop that ran before the update attached to its own server and kept it.
+    /\ kept = IF KeepReplaced /\ ~Remote THEN InitVer ELSE 0
     /\ work = FALSE /\ shell = FALSE
     /\ conn = [c \in Clients |-> "none"]
     /\ ver = [c \in Clients |-> 0]
@@ -101,10 +106,10 @@ StopServer(confirmed) ==
     /\ work' = FALSE /\ shell' = FALSE
     /\ conn' = [d \in Clients |->
                   IF conn[d] = "attached" /\ ConnClosesOnStop THEN "closed" ELSE conn[d]]
-    /\ UNCHANGED <<srvVer, failed>>
+    /\ UNCHANGED <<srvVer, failed, kept>>
 
 ServerExits == stopping > 0 /\ stopping' = stopping - 1
-               /\ UNCHANGED <<srv, srvVer, newest, replaced, failed, envVars, cliVars, cntVars, ghostVars>>
+               /\ UNCHANGED <<srv, srvVer, newest, replaced, failed, kept, envVars, cliVars, cntVars, ghostVars>>
 
 (* The auto-update poll's tick and update_when_idle's probe (update.rs:188, 222, *)
 (* connected_idle 106): an outdated release server, read as idle. With Rollback *)
@@ -117,10 +122,10 @@ Check(c) ==
     /\ phase' = [phase EXCEPT ![c] = "checked"]
     /\ UNCHANGED <<srvVars, envVars, conn, ver, held, announce, cntVars, ghostVars>>
 
-(* On this machine no copy of the replaced build is kept, so with Rollback an    *)
-(* update first runs its own server with --version (preflight_local_swap) and    *)
-(* stops nothing when it can't, recording it failed. A host rolls back instead.  *)
-CannotRun(c) == Rollback /\ ~Remote /\ AppVer(c) = BadVer
+(* On this machine, with Rollback, an update first runs its own server with      *)
+(* --version (preflight_local_swap) and stops nothing when it can't, recording   *)
+(* it failed. A build that answers --version and then fails to serve passes.     *)
+CannotRun(c) == Rollback /\ ~Remote /\ AppVer(c) = BadVer /\ ~BadPassesVersion
 
 (* swap_server (mod.rs:734) with the agents the probe listed, then stop_server   *)
 (* (mod.rs:845): request_shutdown over this desktop's connection, or a host's    *)
@@ -139,7 +144,7 @@ Swap(c) ==
             /\ UNCHANGED <<ver, restarts, badToast, deadEnd>>
        ELSE /\ announce' = [announce EXCEPT ![c] = announce[c] \/ (Remote /\ srv = "down")]
             /\ failed' = IF CannotRun(c) THEN AppVer(c) ELSE failed
-            /\ UNCHANGED <<srv, srvVer, stopping, newest, replaced, envVars, conn, ver, cntVars, ghostVars>>
+            /\ UNCHANGED <<srv, srvVer, stopping, newest, replaced, kept, envVars, conn, ver, cntVars, ghostVars>>
 
 (* The dialog's or the bar's update after its confirm, or Settings' Restart     *)
 (* server under its warning (layer.rs:540, storage.rs:375): the person agreed.  *)
@@ -166,27 +171,35 @@ RetryElapses(c) ==
 
 (* supervisor::connect onto a listening server (connection.rs:259 attempt).   *)
 (* reconnected (mod.rs:327) toasts `announce` whatever version answered.       *)
+(* On this machine, a server that is this desktop's own build is kept, and     *)
+(* the version kept before it removed (connect_own's keep_own_server).         *)
 Attach(c) ==
     /\ conn[c] = "none" /\ srv = "up" /\ srvVer >= MinVer
     /\ conn' = [conn EXCEPT ![c] = "attached"]
     /\ ver' = [ver EXCEPT ![c] = srvVer]
+    /\ kept' = IF KeepReplaced /\ ~Remote /\ srvVer = AppVer(c) THEN srvVer ELSE kept
     /\ badToast' = (badToast \/ (announce[c] /\ ~ToastChecksVersion /\ srvVer < AppVer(c)))
     /\ announce' = [announce EXCEPT ![c] = FALSE]
-    /\ UNCHANGED <<srvVars, envVars, phase, held, cntVars, killedWork, killedShell, deadEnd>>
+    /\ UNCHANGED <<srv, srvVer, stopping, newest, replaced, failed, envVars, phase, held, cntVars,
+                   killedWork, killedShell, deadEnd>>
 
-(* connect for Target::Own on a server below MIN_SERVER_VERSION (supervisor.rs:137): *)
+(* connect for Target::Own on a server below MIN_SERVER_VERSION (connect_own):     *)
 (* replace_own_server stops it with no look at what runs. A host's relay refuses it *)
-(* instead (ssh_relay_connect, supervisor.rs:580) and the auto-update reads it first.  *)
+(* instead (ssh_relay_connect) and the auto-update reads it first. With             *)
+(* KeepReplaced it records the swap first and declines once its target failed.      *)
 ReplaceTooOld(c) ==
     /\ conn[c] = "none" /\ srv = "up" /\ srvVer < MinVer /\ ~Remote
+    /\ ~(Rollback /\ KeepReplaced /\ failed = AppVer(c))
     /\ StopServer(FALSE)
-    /\ UNCHANGED <<newest, ver, phase, held, announce, cntVars, badToast, deadEnd>>
+    /\ newest' = IF KeepReplaced THEN Max(newest, AppVer(c)) ELSE newest
+    /\ UNCHANGED <<ver, phase, held, announce, cntVars, badToast, deadEnd>>
 
 (* A failed target's rollback starts the version it replaced: on a host, its      *)
-(* version slot (ssh_relay_connect, swap_record::start); on this machine, only a   *)
-(* desktop whose own build it is (server_to_start), as no other copy is kept.      *)
+(* version slot (ssh_relay_connect, swap_record::start); on this machine, a desktop *)
+(* whose own build it is, or with KeepReplaced its kept copy (server_to_start).     *)
 CanRollBack(c) ==
-    Rollback /\ replaced # 0 /\ replaced # BadVer /\ (Remote \/ replaced = AppVer(c))
+    /\ Rollback /\ replaced # 0 /\ replaced # BadVer
+    /\ (Remote \/ replaced = AppVer(c) \/ (KeepReplaced /\ kept = replaced))
 
 (* No server listening: connect_or_spawn's spawn_and_connect (supervisor.rs:1306) *)
 (* or the relay's spawn_detached (relay.rs:43) starts this desktop's own build, or *)
@@ -209,7 +222,7 @@ Spawn(c) ==
                \* A dead end only once no desktop here can bring the replaced version back.
                /\ deadEnd' = (deadEnd \/ (replaced # 0 /\ ~\E d \in Clients : CanRollBack(d)))
                /\ UNCHANGED <<srv, srvVer, newest>>
-    /\ UNCHANGED <<stopping, replaced, envVars, cliVars, cntVars, killedWork, killedShell, badToast>>
+    /\ UNCHANGED <<stopping, replaced, kept, envVars, cliVars, cntVars, killedWork, killedShell, badToast>>
 
 Next ==
     \/ StartWork \/ EndWork \/ StartShell \/ EndShell \/ ServerExits
@@ -225,7 +238,7 @@ Bound == updates <= 2 /\ restarts <= 1 /\ stopping <= 2
 ------------------------------------------------------------------------------
 TypeOK ==
     /\ srv \in {"up", "down"} /\ srvVer \in Versions /\ newest \in Versions
-    /\ replaced \in Versions /\ failed \in Versions /\ stopping \in 0..3
+    /\ replaced \in Versions /\ failed \in Versions /\ kept \in Versions /\ stopping \in 0..3
     /\ work \in BOOLEAN /\ shell \in BOOLEAN
     /\ conn \in [Clients -> {"none", "attached", "closed"}]
     /\ ver \in [Clients -> Versions]
