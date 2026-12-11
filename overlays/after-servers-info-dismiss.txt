@@ -1,0 +1,14 @@
+open: 1
+{"ok":true,"keystroke":"escape","handled":true}
+
+after escape: 0
+reopened: 1
+{"ok":true,"id":"servers-page","at":[867.0,234.0]}
+
+after click outside: 1
+toggle twice: 1
+--- click outside, on the destination input
+open: 1
+{"ok":true,"id":"servers-add-destination","at":[727.0,191.0]}
+
+after click outside: 0
