@@ -2135,9 +2135,9 @@ impl Render for Navigation {
         let page = self.render_page(window, cx).into_any_element();
         let overlay = match &self.overlay {
             Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
-            Some(Overlay::Archive(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::Prompts(p, _)) => Some(p.clone().into_any_element()),
-            None => None,
+            // Hangs off the settings gear, as Tauri's does: `QuickSettings` draws it.
+            Some(Overlay::Archive(_)) | None => None,
         };
         div()
             .id("shell")
