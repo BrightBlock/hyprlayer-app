@@ -328,7 +328,7 @@ site_refuse_retracted "$SITE" "$VERSION"
 PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [[ -f $SITE/$MANIFEST ]]; then
   LIVE="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "$SITE/$MANIFEST")"
-  "$V" check "$LIVE" 2>/dev/null || die "the live $MANIFEST serves '$LIVE', which is no x.y.z[-rc.N]"
+  "$V" check "$LIVE" 2>/dev/null || die "the live $MANIFEST serves '$LIVE', which is no x.y.z[-rc.N[.M]]"
   case "$("$V" cmp "$VERSION" "$LIVE")" in
     -1) die "the live $MANIFEST serves $LIVE, above $VERSION: a manifest never goes down" ;;
     # A re-run keeps the first publish's date, so it changes nothing.

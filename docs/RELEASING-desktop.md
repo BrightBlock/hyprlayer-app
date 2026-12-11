@@ -31,6 +31,9 @@ Tags are `v<version>`, shared with the Tauri line's past tags, and the newest on
 | AUR `pkgver` | `0.10.0rc1` |
 | NSIS `VIProductVersion` | `0.10.0.0` |
 
+A point release of a candidate, `0.10.0-rc.3.1`, sorts between `rc.3` and `rc.4` and is an rc everywhere
+(deb `0.10.0~rc.3.1`, AUR `0.10.0rc3.1`); cut it by name: `release.sh 0.10.0-rc.3.1`.
+
 `scripts/desktop/version.sh` owns these spellings and the asset names; `version.test.sh` checks them.
 
 A stable release writes `updates/latest.json`; a release candidate writes `updates/rc.json`. The app on
