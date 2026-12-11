@@ -30,7 +30,7 @@ const LEAD_HOOK_MATCHER: &str = "Bash|apply_patch";
 
 const REQUEST_USER_INPUT_CONFIG: &str = "tools.experimental_request_user_input.enabled=true";
 // Opt-in since codex 0.152; without it `turn/plan/updated` never fires.
-const UPDATE_PLAN_CONFIG: &str = "tools.update_plan.enabled=true";
+pub(crate) const UPDATE_PLAN_CONFIG: &str = "tools.update_plan.enabled=true";
 // Personal custom agents are still guarded independently of the stable
 // multi-agent runtime in Codex 0.149.x. Set the documented agent registry gate
 // so installed persona TOMLs are available in every Hyprlayer Codex session.

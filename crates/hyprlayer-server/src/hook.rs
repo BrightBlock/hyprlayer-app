@@ -8,7 +8,7 @@ use std::time::Duration;
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
 use hyprlayer_core::runtime::agent_control::truncate_last_reply;
 use hyprlayer_models::{
-    AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope,
+    AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope, PlanStep,
     TOOL_TARGET_CHARS,
 };
 use serde_json::Value;
@@ -23,6 +23,9 @@ const CREATE_BUDGET: Duration = Duration::from_secs(90);
 const PROMPT_BYTES: usize = 2 * 1024;
 /// The server keeps a reply whole for `wait_agent` and cuts its own copy for lists and desktops.
 const HOOK_REPLY_BYTES: usize = 1024 * 1024;
+/// A longer plan is no checklist: the hook leaves the agent's last plan as it was.
+const MAX_PLAN_STEPS: usize = 100;
+const PLAN_STEP_CHARS: usize = 200;
 /// claude's answer that skips its "Switch model?" dialog.
 const ALLOW_SWITCH: &str =
     r#"{"hookSpecificOutput":{"hookEventName":"PreModelSwitch","permissionDecision":"allow"}}"#;
@@ -275,6 +278,9 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
     } else {
         (None, None)
     };
+    let plan = (engine == HookEngine::Codex && event == "PostToolUse")
+        .then(|| codex_plan(tool_name.as_deref(), payload))
+        .flatten();
     Some(AgentSignal {
         event,
         session_id: text("session_id"),
@@ -301,7 +307,36 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
         task_started,
         task_stopped,
         pending_tasks: None,
+        plan,
     })
+}
+
+/// An `update_plan` call's steps; `None` for any other tool or a plan that isn't a list of steps.
+fn codex_plan(
+    tool_name: Option<&str>,
+    payload: &serde_json::Map<String, Value>,
+) -> Option<Vec<PlanStep>> {
+    (tool_name == Some("update_plan")).then_some(())?;
+    let steps = payload.get("tool_input")?.get("plan")?.as_array()?;
+    (steps.len() <= MAX_PLAN_STEPS).then_some(())?;
+    let text = |step: &Value, key: &str| -> Option<String> {
+        Some(
+            step.get(key)?
+                .as_str()?
+                .chars()
+                .take(PLAN_STEP_CHARS)
+                .collect(),
+        )
+    };
+    steps
+        .iter()
+        .map(|step| {
+            Some(PlanStep {
+                step: text(step, "step")?,
+                status: text(step, "status")?,
+            })
+        })
+        .collect()
 }
 
 fn trim_antigravity(raw: &[u8], event: Option<String>) -> Option<AgentSignal> {
@@ -1473,6 +1508,67 @@ fn resolve(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use super::{trim, HookEngine, PlanStep};
+
+    /// codex 0.174's `PostToolUse` for a code-mode `update_plan`, its paths left out.
+    fn codex_plan_hook(tool_input: serde_json::Value) -> Vec<u8> {
+        serde_json::json!({
+            "session_id": "01a26610-ecba-7cf0-8d0a-dc11102bed83",
+            "turn_id": "01a26610-ef26-7df0-aa77-c1a86f4ceb29",
+            "hook_event_name": "PostToolUse",
+            "model": "gpt-6.2-sol",
+            "permission_mode": "default",
+            "tool_name": "update_plan",
+            "tool_input": tool_input,
+            "tool_response": "Plan updated",
+            "tool_use_id": "exec-485d3adc-1581-40d6-b3da-c3986295230b",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_codex_update_plan_hook_carries_its_plan() {
+        let raw = codex_plan_hook(serde_json::json!({ "plan": [
+            { "step": "Write a C program that prints Hello, world!", "status": "in_progress" },
+            { "step": "Compile the program with a C compiler.", "status": "pending" },
+        ]}));
+        let step = |step: &str, status: &str| PlanStep {
+            step: step.into(),
+            status: status.into(),
+        };
+        assert_eq!(
+            trim(&raw, HookEngine::Codex, None).unwrap().plan,
+            Some(vec![
+                step("Write a C program that prints Hello, world!", "in_progress"),
+                step("Compile the program with a C compiler.", "pending"),
+            ])
+        );
+        assert_eq!(
+            trim(&raw, HookEngine::Claude, None).unwrap().plan,
+            None,
+            "only codex's plan tool"
+        );
+    }
+
+    #[test]
+    fn a_malformed_update_plan_input_carries_no_plan() {
+        let too_long = serde_json::json!({ "plan":
+            vec![serde_json::json!({ "step": "s", "status": "pending" }); super::MAX_PLAN_STEPS + 1]
+        });
+        for input in [
+            serde_json::json!("plan"),
+            serde_json::json!({}),
+            serde_json::json!({ "plan": "steps" }),
+            serde_json::json!({ "plan": [{ "step": "a" }] }),
+            serde_json::json!({ "plan": [{ "step": 1, "status": "pending" }] }),
+            too_long,
+        ] {
+            let signal = trim(&codex_plan_hook(input.clone()), HookEngine::Codex, None).unwrap();
+            assert_eq!(signal.plan, None, "{input}");
+        }
+    }
+
     #[test]
     fn without_the_server_a_leads_worktree_is_refused_and_a_users_is_made() {
         let dir = tempfile::tempdir().unwrap();

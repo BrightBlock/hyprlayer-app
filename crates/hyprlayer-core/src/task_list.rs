@@ -243,6 +243,11 @@ impl EventFold {
         &self.tasks
     }
 
+    /// Whether a call still waits on its result, so a reader knows results are worth parsing.
+    pub fn awaiting(&self) -> bool {
+        !self.awaiting.is_empty()
+    }
+
     /// True when the event changed the list.
     pub fn apply(&mut self, event: &SessionEvent) -> bool {
         let before = self.tasks.clone();

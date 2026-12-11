@@ -1861,6 +1861,7 @@ mod tests {
             spawned_by: None,
             status: Default::default(),
             turn_started_at: None,
+            tasks: None,
         }
     }
 

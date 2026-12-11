@@ -684,6 +684,7 @@ impl TerminalService<'_> {
                 last_reply_stale: false,
                 status: Default::default(),
                 pending_tasks: superseded_tasks,
+                tasks: None,
             },
         });
         if let Some(lineage) = req.lineage {
@@ -727,6 +728,7 @@ impl TerminalService<'_> {
                 title,
                 status,
                 turn_started_at: None,
+                tasks: resume_of.as_ref().and_then(|row| row.tasks.clone()),
             },
             session: pty.clone(),
             token,
@@ -933,6 +935,8 @@ impl TerminalService<'_> {
                     Vec::new()
                 });
             args.extend(hooks);
+            // The plan tool is what fills a codex agent's Tasks; codex leaves it off by default.
+            args.extend(["-c", crate::codex::driver::UPDATE_PLAN_CONFIG].map(String::from));
             return Some(args);
         }
         let settings = inject::claude_settings(ctl).to_string();
