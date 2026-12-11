@@ -110,7 +110,8 @@ fn tasks_json(tasks: Option<&TaskProgress>) -> Option<String> {
 }
 
 impl Db {
-    /// A launch, or a resume of the same terminal, which keeps its turn state and resume count.
+    /// A launch, or a resume of the same terminal, which keeps its turn state and resume count. The
+    /// launch decides the task list: a resume keeps it, a fresh start has none.
     pub fn upsert_pty_agent(&self, agent: &PtyAgentRow) -> Result<()> {
         let launch = serde_json::to_string(&PtyLaunchSession {
             session_id: None,
@@ -137,7 +138,8 @@ impl Db {
                     launch = excluded.launch,
                     provider_session_id = COALESCE(excluded.provider_session_id, provider_session_id),
                     last_reply = COALESCE(excluded.last_reply, last_reply),
-                    status = COALESCE(excluded.status, status)",
+                    status = COALESCE(excluded.status, status),
+                    tasks = excluded.tasks",
                 params![
                     agent.terminal_id,
                     agent.workstream_id,
@@ -425,5 +427,24 @@ mod tests {
         assert!(!stored.status.controllable);
         assert_eq!(stored.pending_tasks, tasks);
         assert!(stored.needs_restart_resume());
+    }
+
+    #[test]
+    fn a_relaunch_stores_the_task_list_it_was_given() {
+        let db = seeded();
+        let mut first = agent("t1");
+        first.tasks = Some(TaskProgress {
+            done: 1,
+            total: 3,
+            active: None,
+        });
+        db.upsert_pty_agent(&first).unwrap();
+        let fresh = PtyAgentRow {
+            provider_session_id: None,
+            tasks: None,
+            ..agent("t1")
+        };
+        db.upsert_pty_agent(&fresh).unwrap();
+        assert_eq!(db.pty_agent("t1").unwrap().unwrap().tasks, None);
     }
 }

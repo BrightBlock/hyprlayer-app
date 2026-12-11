@@ -45,23 +45,17 @@ pub(crate) struct ClaudeTaskTail {
     finished: HashSet<String>,
     /// The task list folded over the main thread's calls, as a composer session folds its events.
     list: EventFold,
-    /// The progress the last read handed out, so a reset whose next open fails still reports.
-    reported: Option<TaskProgress>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ClaudeTaskDelta {
     pub started: Vec<AgentTask>,
     pub stopped: Vec<String>,
-    /// The task list's progress when this read changed it; `Some(None)` when it emptied.
-    pub list: Option<Option<TaskProgress>>,
+    /// The transcript's task list as this read leaves it: the whole of it, changed or not.
+    pub list: Option<TaskProgress>,
 }
 
 impl ClaudeTaskDelta {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.started.is_empty() && self.stopped.is_empty() && self.list.is_none()
-    }
-
     pub(crate) fn apply(
         self,
         pending: &mut Vec<AgentTask>,
@@ -160,11 +154,7 @@ impl ClaudeTaskTail {
                 self.fold_record(&value, &mut delta);
             }
         }
-        let progress = self.list.tasks().progress();
-        if progress != self.reported {
-            self.reported.clone_from(&progress);
-            delta.list = Some(progress);
-        }
+        delta.list = self.list.tasks().progress();
         Ok(delta)
     }
 
@@ -473,8 +463,8 @@ mod tests {
         std::io::Write::write_all(&mut file, body.as_bytes()).unwrap();
     }
 
-    fn progress(list: Option<Option<TaskProgress>>) -> Option<Option<(u32, u32, Option<String>)>> {
-        list.map(|p| p.map(|p| (p.done, p.total, p.active)))
+    fn progress(list: Option<TaskProgress>) -> Option<(u32, u32, Option<String>)> {
+        list.map(|p| (p.done, p.total, p.active))
     }
 
     #[test]
@@ -486,18 +476,18 @@ mod tests {
         let first = tail.read(&path).unwrap();
         assert_eq!(
             progress(first.list),
-            Some(Some((1, 3, Some("Fix the warnings".into())))),
+            Some((1, 3, Some("Fix the warnings".into()))),
             "a subagent's TodoWrite stays out of the list"
         );
-        assert!(
-            tail.read(&path).unwrap().is_empty(),
-            "nothing new, nothing read"
+        let again = tail.read(&path).unwrap();
+        assert!(again.started.is_empty(), "nothing new");
+        assert_eq!(
+            progress(again.list),
+            Some((1, 3, Some("Fix the warnings".into()))),
+            "each read hands out the whole list"
         );
         append(&path, TODO_DONE);
-        assert_eq!(
-            progress(tail.read(&path).unwrap().list),
-            Some(Some((3, 3, None)))
-        );
+        assert_eq!(progress(tail.read(&path).unwrap().list), Some((3, 3, None)));
     }
 
     #[test]
@@ -509,18 +499,21 @@ mod tests {
         let first = tail.read(&path).unwrap();
         assert_eq!(
             progress(first.list.clone()),
-            Some(Some((2, 3, Some("Open the PR".into())))),
+            Some((2, 3, Some("Open the PR".into()))),
             "the first signal after a restart reports the list as it stood"
         );
         assert!(
             first.started.is_empty(),
             "a pre-restart background task stays dead"
         );
-        assert!(tail.read(&path).unwrap().is_empty(), "and only once");
+        assert!(
+            tail.read(&path).unwrap().started.is_empty(),
+            "nor on the next read"
+        );
         append(&path, TODO_DONE);
         assert_eq!(
             progress(tail.read(&path).unwrap().list),
-            Some(Some((3, 3, None))),
+            Some((3, 3, None)),
             "then it tails from the end"
         );
     }
@@ -532,7 +525,7 @@ mod tests {
         append(&path, NO_TASKS);
         let delta = ClaudeTaskTail::default().read(&path).unwrap();
         assert_eq!(delta.list, None);
-        assert!(delta.is_empty());
+        assert!(delta.started.is_empty());
     }
 
     #[test]
@@ -544,7 +537,7 @@ mod tests {
         let mut tail = ClaudeTaskTail::default();
         assert_eq!(
             progress(tail.read(&path).unwrap().list),
-            Some(Some((0, 2, None))),
+            Some((0, 2, None)),
             "a call counts before its result names its id"
         );
         append(
@@ -553,7 +546,7 @@ mod tests {
         );
         assert_eq!(
             progress(tail.read(&path).unwrap().list),
-            Some(Some((1, 2, Some("Test the reader".into())))),
+            Some((1, 2, Some("Test the reader".into()))),
             "the results' ids replace the pending keys, so updates land on them"
         );
     }
@@ -570,7 +563,7 @@ mod tests {
         append(&fresh, NO_TASKS);
         assert_eq!(
             tail.read(&fresh).unwrap().list,
-            Some(None),
+            None,
             "a cleared session's list empties"
         );
     }
