@@ -142,7 +142,7 @@ When finding 4 is fixed in the code, set the model's code mode to match (fold
 Run this from the repo root:
 
 ```sh
-git diff --stat 1cca19f3f6de6ece02f11c6bb7185602537e7c28 -- \
+git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-core/src/runtime/agent_control/notices.rs \
   crates/hyprlayer-core/src/runtime/agent_control/wake.rs \
   crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
@@ -174,11 +174,11 @@ spawner.
 |---|---|
 | `StartTurn`, `HaltSend` (`Open`) | forwarder.rs `open_turn` :1319 (`turn_since`), then `announce_revision` :1409 (`working: true`, `closed_turn: None`) |
 | `EndTurn`, `IdleCommit` | `handle_event_inner` reads `closed_turn` (`turn_started_at`, :1145) before `close_turn` :1353, then the persist and `announce_revision` (`working: false`). An idle commit (lapsed reservations, `release_reservation`) carries `closed_turn: None`. The actor answers `rev_state` only between events, so this is one step to `is_idle` |
-| `HaltBegin` | `AgentControlService::cut`, notices.rs:912: `halting` :896 (is the caller the spawner? forget its relays). Callers: dispatch.rs:1795 (`interrupt_session`), :1820 (`kill_session`), spawn.rs:493 (`send_message` with interrupt, after its own `is_idle`; an idle child gets only `halting`, :502) |
+| `HaltBegin` | `AgentControlService::cut`, notices.rs:912: `halting` :896 (is the caller the spawner? forget its relays). Callers: dispatch.rs:1826 (`interrupt_session`), :1851 (`kill_session`), spawn.rs:493 (`send_message` with interrupt, after its own `is_idle`; an idle child gets only `halting`, :502) |
 | `HaltStamp` | `Old` only: the former `halting` stamped `now_ms()` after `is_idle` |
 | `HaltAct` | `sessions.interrupt_marking`/`kill_marking` (service.rs:606, :635) → `SessionActors::cut` (sessions/mod.rs:292) → `Control::Cut` → `ActorState::cut` (forwarder.rs:1325): `turn_started_at`, then `on_cut` (`ChildNotices::halt`, notices.rs:146, the spawner only), then `driver.interrupt()` or `driver.kill()`, in one step. A kill's Exited event commits a `working: false` revision with the closed turn, then `SessionLifecycle` Killed (`lifecycle_for` :1686) |
 | `HaltSettle`, `HaltSend` | spawn.rs:495–500 (poll `is_idle` up to `INTERRUPT_SETTLE`), then the message is sent |
-| `WaitStart`, `WaitReturn` | `wait_session`, spawn.rs:387 (`awaiting`, `returned(returned_idle(..))` :1724); `Awaiting::drop`, notices.rs:97 |
+| `WaitStart`, `WaitReturn` | `wait_session`, spawn.rs:387 (`awaiting`, `returned(returned_idle(..))` :1725); `Awaiting::drop`, notices.rs:97 |
 | `GraceEnds` | `awaited`'s prune after `WAIT_GRACE`, notices.rs:205 |
 | `WorkerStep` | `spawn_worker` :361 → `on_event` :399: `Running`/`working: true` mark `working`. On `working: false`: `take_halt(closed_turn)` :152, then `notice_turn_end` :508 (skipped while `awaited`) if the worker saw the turn running, the revision closed a turn, and it was not cut. End states run `drop_halt` :174 and `children.remove` |
 | `Lag` | `RecvError::Lagged` → `resync` :465 (keeps live sessions' entries, lets missed turn ends go, keeps `halted` until a later turn's close drops it) |
@@ -192,7 +192,7 @@ spawner.
 | `Raise` | the child's `PermissionAsk`/`QuestionAsk` → `SessionLifecycle` Awaiting* (forwarder.rs `lifecycle_for` :1686) |
 | `OwnTab` | the person answers in the child's tab; the resumed turn's events follow (`settles_last_ask`, forwarder.rs:1364) |
 | `ExitChild` | the child exits; `SessionLifecycle` end state |
-| `Halt` | `halting`, notices.rs:896: `ChildNotices::forget` (:141) only when the caller is the spawner; then the kill or interrupt. PTY: spawn.rs:1063, :1101 |
+| `Halt` | `halting`, notices.rs:896: `ChildNotices::forget` (:141) only when the caller is the spawner; then the kill or interrupt. PTY: spawn.rs:1064, :1102 |
 | `WorkerStep` | `spawn_worker` :361 → `on_child_event` :392 (`settle_relays`, then `unwatch` → `withdraw_dead_relays` for a watched child), then `on_event` → `notice_asks` :480 (`Child.noticed`) |
 | `Lag` | `resync` :465 (`settle_relays` for every `relayed_children`, then `notice_asks` and `withdraw_dead_relays` for each live session) |
 | `Settle` (in the above) | `settle_relays` :750 → `settled` :698 → `take_relay` :117 → `tell_settled` :762 → `withdraw_relayed_questions` :851 or `settle` + an `AskSettled` notice |
@@ -203,7 +203,7 @@ spawner.
 | `RelayToUser` | the spawner's AskUserQuestion with `metadata.source = relay:<child>` (claude/driver.rs:484) |
 | `CheckRelayQuestion` | the worker reads the spawner's `SessionLifecycle` AwaitingQuestion (forwarder.rs emits one per `QuestionAsk`) → `on_event` → `withdraw_dead_relays` |
 | `UserAnswers`, `AnswerLands` | `answering`, notices.rs:949 (`take_relay`; on error `put_back`, `settle_relays`, and `read_settles` for `PromptAnswered`); callers prompts.rs:311, :355 |
-| `TabClose` | dispatch.rs:1835 → `withdraw_relays`, notices.rs:927 (`forget` only if it answered a question) |
+| `TabClose` | dispatch.rs:1866 → `withdraw_relays`, notices.rs:927 (`forget` only if it answered a question) |
 | `Restart` | runtime/mod.rs:754: both processes die with their ask and question; `relayed`, `settled`, `noticed`, `watched` are memory |
 
 Granularity: an action is one step only where the code makes it one. That
@@ -293,4 +293,4 @@ action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `1cca19f3f6de6ece02f11c6bb7185602537e7c28`.
+Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`.
