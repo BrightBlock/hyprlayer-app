@@ -31,6 +31,9 @@ pub(crate) struct RewindOutcome {
     pub removed: Vec<StoredEvent>,
 }
 
+/// Told the turn an interrupt or kill is about to cut, before the harness hears of it.
+pub(crate) type OnCut = Box<dyn FnOnce(f64) + Send>;
+
 pub(crate) enum Control {
     Attach {
         echo_user_messages: bool,
@@ -61,6 +64,13 @@ pub(crate) enum Control {
         cutoff: i64,
         removed: Vec<StoredEvent>,
         reply: oneshot::Sender<Result<()>>,
+    },
+    /// Interrupts or kills the harness between events, so the turn it cuts is the one open now.
+    Cut {
+        driver: Arc<dyn AgentDriver>,
+        kill: bool,
+        on_cut: Option<OnCut>,
+        reply: oneshot::Sender<Result<Option<f64>>>,
     },
     SetWorkflow {
         workflow: WorkflowChannel,
@@ -195,6 +205,26 @@ impl ActorHandle {
             })
             .map_err(|_| actor_gone())?;
         reply_rx.await.map_err(|_| actor_gone())?
+    }
+
+    /// The open turn's start, if one was open when the cut went out; `None` when the actor is
+    /// gone and never cut.
+    pub(crate) async fn cut(
+        &self,
+        driver: Arc<dyn AgentDriver>,
+        kill: bool,
+        on_cut: Option<OnCut>,
+    ) -> Option<Result<Option<f64>>> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.control
+            .send(Control::Cut {
+                driver,
+                kill,
+                on_cut,
+                reply,
+            })
+            .ok()?;
+        reply_rx.await.ok()
     }
 
     pub(crate) async fn restore_after_failed_relaunch(
@@ -394,6 +424,9 @@ async fn run(
                     }
                     Some(Control::RestoreAfterFailedRelaunch { cutoff, removed, reply }) => {
                         let _ = reply.send(state.restore_after_failed_relaunch(cutoff, removed).await);
+                    }
+                    Some(Control::Cut { driver, kill, on_cut, reply }) => {
+                        let _ = reply.send(state.cut(driver.as_ref(), kill, on_cut));
                     }
                     Some(Control::SetWorkflow { workflow, reply }) => {
                         state.set_workflow(workflow);
@@ -1109,6 +1142,7 @@ impl ActorState {
         let closes_turn = exited || matches!(event, SessionEvent::TurnDone { .. });
         let announce_close =
             closes_turn && (self.in_turn || exited && !self.reservations.is_empty());
+        let closed_turn = closes_turn.then(|| self.turn_started_at()).flatten();
         if closes_turn {
             // Ahead of the persist, whose early return below must not leave the turn open.
             self.close_turn(exited);
@@ -1155,7 +1189,7 @@ impl ActorState {
                         self.session_id
                     );
                     if announce_close {
-                        self.announce_revision(self.current_author());
+                        self.announce_revision(self.current_author(), closed_turn);
                     }
                     self.announce_working_if_flipped(was_working);
                     return;
@@ -1170,14 +1204,14 @@ impl ActorState {
             // An exit tells viewers the session ended; a send is never stale against it.
             Some(rev) if exited => {
                 self.rev = rev;
-                self.announce_revision(author.clone());
+                self.announce_revision(author.clone(), closed_turn);
             }
             Some(rev) => {
                 self.record_commit(rev, &author);
-                self.announce_revision(author.clone());
+                self.announce_revision(author.clone(), closed_turn);
             }
             None if announce_close => {
-                self.announce_revision(self.current_author());
+                self.announce_revision(self.current_author(), closed_turn);
             }
             None => {}
         }
@@ -1288,6 +1322,25 @@ impl ActorState {
         self.turn_author = author;
     }
 
+    fn cut(
+        &self,
+        driver: &dyn AgentDriver,
+        kill: bool,
+        on_cut: Option<OnCut>,
+    ) -> Result<Option<f64>> {
+        let turn = self.turn_started_at();
+        if let (Some(turn), Some(on_cut)) = (turn, on_cut) {
+            on_cut(turn);
+        }
+        match kill {
+            true => {
+                driver.kill();
+                Ok(turn)
+            }
+            false => driver.interrupt().map(|()| turn),
+        }
+    }
+
     fn turn_started_at(&self) -> Option<f64> {
         self.turn_since.filter(|_| self.in_turn)
     }
@@ -1353,7 +1406,7 @@ impl ActorState {
         }
     }
 
-    fn announce_revision(&mut self, author: Option<ClientRef>) {
+    fn announce_revision(&mut self, author: Option<ClientRef>, closed_turn: Option<f64>) {
         let _ = self.events.send(RuntimeEvent::SessionRevised {
             session_id: self.session_id.clone(),
             workstream_id: self.workstream_id.clone(),
@@ -1362,6 +1415,7 @@ impl ActorState {
             author,
             working: self.in_turn,
             at: crate::store::now_ms(),
+            closed_turn,
         });
     }
 
@@ -1562,7 +1616,7 @@ impl ActorState {
         }
         if self.reservations.len() < before {
             // Same rev, no turns: readers drop the in-flight count it carried.
-            self.announce_revision(self.current_author());
+            self.announce_revision(self.current_author(), None);
         }
     }
 
@@ -1573,7 +1627,7 @@ impl ActorState {
 
     fn release_reservation(&mut self, id: &str) {
         if self.reservations.remove(id).is_some() {
-            self.announce_revision(self.current_author());
+            self.announce_revision(self.current_author(), None);
         }
     }
 }

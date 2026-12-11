@@ -28,6 +28,7 @@ use crate::store::{Db, LogCursor, SessionLogEntry};
 
 pub use delivery::{LiveReceiver, SessionAttachment, SessionStreamError};
 pub use forwarder::ActorRevState;
+pub(crate) use forwarder::OnCut;
 pub use held::MessageSender;
 pub use service::{
     ActiveSession, LaunchAndConverseParams, LaunchSessionParams, RewindSessionOutcome,
@@ -285,6 +286,30 @@ impl SessionActors {
         let mut handles = self.handles.lock().await;
         let handle = self.known_actor(&mut handles, session_id).await?;
         handle.list_turns(cursor, limit, caller, open).await
+    }
+
+    /// Interrupts or kills the harness. With no actor running no turn is open, so nothing is cut.
+    pub(crate) async fn cut(
+        &self,
+        session_id: &str,
+        driver: Arc<dyn AgentDriver>,
+        kill: bool,
+        on_cut: Option<forwarder::OnCut>,
+    ) -> Result<Option<f64>> {
+        let handles = self.handles.lock().await;
+        if let Some(cut) = match handles.get(session_id) {
+            Some(handle) => handle.cut(driver.clone(), kill, on_cut).await,
+            None => None,
+        } {
+            return cut;
+        }
+        match kill {
+            true => {
+                driver.kill();
+                Ok(None)
+            }
+            false => driver.interrupt().map(|()| None),
+        }
     }
 
     /// Stops a deleted session's actor: its control channel closes, ending its open streams.

@@ -219,6 +219,7 @@ fn map(handle: &AppHandle, event: RuntimeEvent) {
             author,
             working,
             at,
+            ..
         } => {
             let _ = events::SessionRevised {
                 session_id,
