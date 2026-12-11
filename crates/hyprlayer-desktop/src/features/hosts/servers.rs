@@ -32,7 +32,7 @@ use super::widgets::{
     card, error_note, field, icon_button, label, remedy, spinner, text, work_status, Button,
     Variant,
 };
-use super::Hosts;
+use super::{AutostartState, Hosts};
 use crate::keymap::Dismiss;
 
 struct Fields {
@@ -754,16 +754,28 @@ impl Render for ServersPage {
     }
 }
 
-/// What the autostart switch says under its title.
-fn autostart_detail(on: bool, status: Option<&AutostartStatus>) -> String {
-    match (on, status) {
-        (false, _) => "Your servers start when Hyprlayer opens.".into(),
-        (true, Some(AutostartStatus::Unavailable(why))) => {
+const PICK_UP: &str = "and agents that were working pick up where they stopped";
+
+/// What the autostart switch says under its title, for the server connected.
+fn autostart_detail(on: bool, state: Option<&AutostartState>) -> String {
+    let host = state.and_then(|s| s.host.as_deref());
+    match (on, host, state.map(|s| &s.status)) {
+        (false, _, _) => "Your servers start when Hyprlayer opens.".into(),
+        (true, None, Some(AutostartStatus::Unavailable(why))) => {
             format!("This machine's server can't start at login: {why}.")
         }
-        (true, _) => "This machine's server starts when you log in, and agents that were \
-                      working pick up where they stopped."
-            .into(),
+        (true, None, _) => format!("This machine's server starts when you log in, {PICK_UP}."),
+        (true, Some(host), Some(AutostartStatus::Unavailable(why))) => {
+            format!("{host}'s server can't start on its own: {why}.")
+        }
+        (true, Some(host), Some(AutostartStatus::AtLogin { remedy: Some(fix) })) => format!(
+            "{host}'s server starts when you log in there. To start it when {host} boots, \
+             run `{fix}` there."
+        ),
+        (true, Some(host), Some(AutostartStatus::AtLogin { remedy: None })) => {
+            format!("{host}'s server starts when you log in there, {PICK_UP}.")
+        }
+        (true, Some(host), _) => format!("{host}'s server starts when {host} boots, {PICK_UP}."),
     }
 }
 
@@ -971,16 +983,32 @@ mod tests {
 
     #[test]
     fn the_autostart_switch_says_where_it_stands() {
+        let state = |host: Option<&str>, status| AutostartState {
+            host: host.map(str::to_string),
+            status,
+        };
         assert_eq!(
-            autostart_detail(false, Some(&AutostartStatus::On)),
+            autostart_detail(false, Some(&state(None, AutostartStatus::On))),
             "Your servers start when Hyprlayer opens."
         );
         assert!(autostart_detail(true, None)
             .starts_with("This machine's server starts when you log in"));
         let why = AutostartStatus::Unavailable("systemd isn't running".into());
         assert_eq!(
-            autostart_detail(true, Some(&why)),
+            autostart_detail(true, Some(&state(None, why))),
             "This machine's server can't start at login: systemd isn't running."
+        );
+        assert!(
+            autostart_detail(true, Some(&state(Some("devbox"), AutostartStatus::On)))
+                .starts_with("devbox's server starts when devbox boots")
+        );
+        let no_linger = AutostartStatus::AtLogin {
+            remedy: Some("sudo loginctl enable-linger dev".into()),
+        };
+        assert_eq!(
+            autostart_detail(true, Some(&state(Some("devbox"), no_linger))),
+            "devbox's server starts when you log in there. To start it when devbox boots, run \
+             `sudo loginctl enable-linger dev` there."
         );
     }
 }

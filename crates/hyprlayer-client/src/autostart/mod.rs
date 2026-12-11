@@ -27,6 +27,8 @@ const LAUNCHER: &str = if cfg!(windows) { "start.cmd" } else { "start" };
 const RUN_WRITTEN: &str = "run";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
+pub mod remote;
+
 /// Set it to keep a launch from installing a service: a test, a sandbox, a dev run.
 pub const DISABLE_ENV: &str = "HYPRLAYER_NO_AUTOSTART";
 
@@ -110,7 +112,7 @@ fn plain(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| format!("{} can't be written into a launcher", path.display()))
 }
 
-fn sh_quote(text: &str) -> String {
+pub(crate) fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -164,22 +166,26 @@ fn systemd_quote(text: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-/// A user unit that starts `exec` at login, or at boot with lingering. It restarts only a
-/// server that died on a signal: a stop for an update or `hyprlayer-server stop` exits 0 and
-/// stays stopped, and a start that finds the profile's server already running exits 1.
-pub fn render_systemd_unit(description: &str, exec: &[&str]) -> Result<String, String> {
-    if exec
-        .iter()
-        .chain([&description])
-        .any(|a| a.contains(['\n', '\r']))
-    {
+/// `args` as an `ExecStart` line, each quoted so systemd expands nothing in it.
+pub fn systemd_exec(args: &[&str]) -> Result<String, String> {
+    if args.iter().any(|a| a.contains(['\n', '\r'])) {
         return Err("a unit line can't hold a line break".into());
     }
-    let exec = exec
+    Ok(args
         .iter()
         .map(|a| systemd_quote(a))
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" "))
+}
+
+/// A user unit that runs `exec`, an `ExecStart` line, at login, or at boot with lingering. It
+/// restarts only a server that died on a signal: a stop for an update or `hyprlayer-server
+/// stop` exits 0 and stays stopped, and a start that finds the profile's server already
+/// running exits 1.
+pub fn render_systemd_unit(description: &str, exec: &str) -> Result<String, String> {
+    if [description, exec].iter().any(|a| a.contains(['\n', '\r'])) {
+        return Err("a unit line can't hold a line break".into());
+    }
     Ok(format!(
         "# Written by Hyprlayer. Turn it off in Settings, Servers.\n\
          [Unit]\n\
@@ -317,6 +323,12 @@ pub enum Status {
     Off,
     /// It is on, but the service couldn't be installed; the reason.
     Unavailable(String),
+    /// A host's service is installed but starts only when the person logs in there: a macOS
+    /// host, or a Linux host that couldn't turn on lingering. `remedy` is the command that
+    /// would make it start at boot.
+    AtLogin {
+        remedy: Option<String>,
+    },
 }
 
 impl Autostart {
@@ -427,7 +439,10 @@ impl Autostart {
     }
 
     fn install_unit(&self, name: &str, launcher: &str) -> Result<(), String> {
-        let unit = render_systemd_unit("Hyprlayer server, started at login", &[launcher])?;
+        let unit = render_systemd_unit(
+            "Hyprlayer server, started at login",
+            &systemd_exec(&[launcher])?,
+        )?;
         let unit_file = format!("{name}.service");
         let wanted = self
             .definitions
@@ -593,12 +608,17 @@ mod tests {
 
     #[test]
     fn the_unit_restarts_only_a_crash_and_quotes_what_systemd_expands() {
-        let unit = render_systemd_unit("Hyprlayer server", &["/home/a b/100%/$x/start"]).unwrap();
+        let unit = render_systemd_unit(
+            "Hyprlayer server",
+            &systemd_exec(&["/home/a b/100%/$x/start"]).unwrap(),
+        )
+        .unwrap();
         assert!(unit.contains("ExecStart=\"/home/a b/100%%/$$x/start\"\n"));
         assert!(unit.contains("Restart=on-abnormal\n"));
         assert!(!unit.contains("Restart=on-failure"));
         assert!(unit.contains("WantedBy=default.target\n"));
-        assert!(render_systemd_unit("x\n[Service]", &["/a"]).is_err());
+        assert!(render_systemd_unit("x\n[Service]", "/a").is_err());
+        assert!(systemd_exec(&["/a\n"]).is_err());
     }
 
     #[test]

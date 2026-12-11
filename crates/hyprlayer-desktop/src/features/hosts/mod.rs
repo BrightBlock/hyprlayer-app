@@ -164,10 +164,17 @@ pub struct Hosts {
     pub auto: AutoUpdate,
     /// The person leaves this machine's server, and each host's, to start at login.
     pub autostart_on: bool,
-    /// Where this machine's autostart stands, once a connect has applied it; `None` where this
-    /// launch installs no service.
-    pub autostart: Option<autostart::Status>,
+    /// Where the connected server's autostart stands, once a connect has applied it; `None`
+    /// where this launch installs no service.
+    pub autostart: Option<AutostartState>,
     _tasks: Vec<Task<()>>,
+}
+
+/// The connected server's autostart: `host` is its label, `None` for this machine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutostartState {
+    pub host: Option<String>,
+    pub status: autostart::Status,
 }
 
 /// A queued `hosts.json` write waiting its turn so concurrent saves never race on disk.
@@ -385,39 +392,62 @@ impl Hosts {
         cx.notify();
     }
 
-    /// Makes this machine's service match the person's choice, pointed at the server running.
-    /// A host's service is set up from its own connect.
+    /// Makes the connected server's service, on this machine or its host, match the person's
+    /// choice, pointed at the server running. Another profile's server is left to its owner.
     fn apply_autostart(&mut self, cx: &mut Context<Self>) {
-        let (service, paths, running) = {
+        let (service, config, running) = {
             let c = self.connection.read(cx);
-            let config = c.config();
-            let Some(service) = config
-                .autostart
-                .clone()
-                .filter(|_| config.target == Target::Own)
-            else {
+            let config = c.config().clone();
+            let Some(service) = config.autostart.clone() else {
                 return;
             };
             let running = c
                 .client()
                 .and_then(|client| client.server_semver().map(str::to_string));
-            (service, config.paths.clone(), running)
+            (service, config, running)
         };
         let on = self.autostart_on;
-        let applied = self.io.spawn(async move {
-            tokio::task::spawn_blocking(move || {
-                service.apply(&paths, on, |data| {
-                    supervisor::point_local_autostart(data, running.as_deref())
+        let applied = match config.target.clone() {
+            Target::Own => {
+                let paths = config.paths.clone();
+                self.io.spawn(async move {
+                    let status = tokio::task::spawn_blocking(move || {
+                        service.apply(&paths, on, |data| {
+                            supervisor::point_local_autostart(data, running.as_deref())
+                        })
+                    })
+                    .await
+                    .ok()?;
+                    Some(AutostartState { host: None, status })
                 })
-            })
-            .await
-        });
+            }
+            Target::Remote(host) => {
+                let ssh = config.ssh.batch();
+                let paths = config.paths.clone();
+                self.io.spawn(async move {
+                    // Off is off everywhere: this machine's service goes too.
+                    if !on {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            service.apply(&paths, false, |_| {})
+                        })
+                        .await;
+                    }
+                    let status =
+                        autostart::remote::apply(&host, &ssh, on, running.as_deref()).await;
+                    Some(AutostartState {
+                        host: Some(host.label),
+                        status,
+                    })
+                })
+            }
+            Target::LocalProfile(_) => return,
+        };
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(status)) = applied.await else {
+            let Ok(Some(state)) = applied.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.autostart = Some(status);
+                this.autostart = Some(state);
                 cx.notify();
             });
         })
