@@ -1668,7 +1668,8 @@ mod tests {
         );
 
         // answer_prompt's own fold, then the agent's next prompt before the notice is delivered.
-        rt.pty_agents.answered(&child_id);
+        rt.pty_agents
+            .answered(&child_id, rt.pty_agents.snapshot(&child_id).unwrap().ask);
         rt.pty_agents.apply(&child_id, &signal("PermissionRequest"));
         let second = guard_now();
         assert!(
@@ -1680,7 +1681,8 @@ mod tests {
             "the new prompt's notice is live"
         );
 
-        rt.pty_agents.answered(&child_id);
+        rt.pty_agents
+            .answered(&child_id, rt.pty_agents.snapshot(&child_id).unwrap().ask);
         rt.pty_agents.apply(&child_id, &signal("Stop"));
         assert!(!second.still_valid(&rt).await, "an idle agent asks nothing");
 
@@ -2037,7 +2039,8 @@ mod tests {
 
         rt.agent_control()
             .answering(ask, async {
-                rt.pty_agents.answered(&child);
+                rt.pty_agents
+                    .answered(&child, rt.pty_agents.snapshot(&child).unwrap().ask);
                 Ok(())
             })
             .await

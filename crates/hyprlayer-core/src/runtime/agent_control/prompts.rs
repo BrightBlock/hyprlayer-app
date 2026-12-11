@@ -365,6 +365,7 @@ impl AgentControlService<'_> {
         option: u32,
     ) -> Result<()> {
         let terminal_id = now.agent.terminal_id.as_str();
+        let ask = now.ask;
         let agents = &self.runtime.pty_agents;
         let engine_id = now.agent.engine_id.clone();
         let shown = asking(now.agent.state)
@@ -408,7 +409,7 @@ impl AgentControlService<'_> {
             parse_prompt(&engine_id, rows)
         })
         .await?;
-        agents.answered(terminal_id);
+        agents.answered(terminal_id, ask);
         // claude fires no hook after a deny; the settle idles it once its input box is back.
         agents.note_input(terminal_id);
         tracing::info!(
