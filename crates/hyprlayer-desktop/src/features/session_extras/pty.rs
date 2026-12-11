@@ -21,7 +21,9 @@ use crate::catalog::{
 use crate::features::goals::PERMISSIONS;
 use crate::features::terminal::{AgentLaunch, TerminalView};
 use crate::navigation::{Navigation, Toast, Tone};
-use crate::status_controls::{Choice, ContextUse, Controls, Group, Item, Permission, Pick};
+use crate::status_controls::{
+    Choice, ContextUse, Controls, Group, Item, Permission, Pick, NO_MODELS,
+};
 
 const BYPASS: &str = "bypassPermissions";
 /// What the relaunch toggle can reach: the engine's bypass flag, on or off.
@@ -264,6 +266,7 @@ fn models(
                     brand: Brand::OpenAi,
                     items,
                     more: Vec::new(),
+                    empty: NO_MODELS,
                 },
                 codex_efforts(supported)
                     .into_iter()
@@ -302,6 +305,7 @@ fn models(
                     brand: Brand::Claude,
                     items,
                     more: Vec::new(),
+                    empty: NO_MODELS,
                 },
                 // Ultracode is a Tab toggle in claude's /effort, which the driver never presses.
                 tiers
