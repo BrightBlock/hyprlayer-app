@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, Entity, Subscription};
+use gpui::{App, Context, Entity, Subscription, Task};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_proto::WireError;
@@ -42,6 +42,14 @@ pub fn sign_in_stale(signed_in: bool) -> Duration {
     Duration::from_secs(if signed_in { 300 } else { 10 })
 }
 
+/// A read the server answered with an error is tried again after 1, 2, 4 and 8 s, then waits
+/// for a reconnect, a gap, an event or a refresh.
+const RETRIES: u32 = 4;
+
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_secs(1 << failures.min(RETRIES - 1))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Read {
     Fresh,
@@ -70,7 +78,10 @@ pub struct Query<K, T> {
     read: Read,
     active: bool,
     fetches: u64,
+    /// Failed reads in a row since the last good one or reconnect.
+    failures: u32,
     in_flight: Option<AbortHandle>,
+    _retry: Option<Task<()>>,
     _notices: Subscription,
     _focus: Option<Subscription>,
 }
@@ -94,7 +105,11 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
     ) -> Self {
         let notices = cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
             let wanted = match notice {
-                Notice::Connected | Notice::EventsMissed => true,
+                Notice::Connected => {
+                    this.failures = 0;
+                    true
+                }
+                Notice::EventsMissed => true,
                 Notice::Runtime(event) => {
                     this.apply_patch(event, cx);
                     topics_for(event).iter().any(|t| this.topics.contains(t))
@@ -121,7 +136,9 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             read: Read::Stale,
             active: true,
             fetches: 0,
+            failures: 0,
             in_flight: None,
+            _retry: None,
             _notices: notices,
             _focus: None,
         };
@@ -147,6 +164,10 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             _ => false,
         };
         if changed {
+            // A read that started before this event would land without it.
+            if let Read::InFlight { again } = &mut self.read {
+                *again = true;
+            }
             cx.notify();
         }
     }
@@ -241,6 +262,22 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         }
     }
 
+    fn retry_later(&mut self, cx: &mut Context<Self>) {
+        if self.failures >= RETRIES {
+            return;
+        }
+        let delay = retry_delay(self.failures);
+        self.failures += 1;
+        self._retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.read == Read::Fresh && this.error.is_some() {
+                    this.invalidate(cx);
+                }
+            });
+        }));
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         if !self.active || self.read != Read::Stale {
             return;
@@ -269,8 +306,14 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
                         this.value_read = read;
                         this.read_at = Some(Instant::now());
                         this.error = None;
+                        this.failures = 0;
                     }
-                    Ok(Err(error)) => this.error = Some(error),
+                    Ok(Err(error)) => {
+                        this.error = Some(error);
+                        if !again {
+                            this.retry_later(cx);
+                        }
+                    }
                     Err(_) => this.read = Read::Stale,
                 }
                 cx.notify();
@@ -465,6 +508,102 @@ pub(crate) mod tests {
         qb.update(&mut cx, |q, cx| q.set_active(true, cx));
         wait_settled(&mut cx);
         assert_eq!(calls_b.load(Ordering::SeqCst), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn settle<K: Clone + Send + 'static, T: Send + 'static>(
+        query: &Entity<Query<K, T>>,
+        cx: &mut TestAppContext,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            cx.run_until_parked();
+            if query.read_with(cx, |q, _| q.settled()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_read_the_server_failed_is_tried_again() {
+        let io = Io::start();
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        let (dir, conn) = connected_test_env(&mut cx, &io);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let flaky: Fetch<(), usize> = Arc::new(move |_, ()| {
+            let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move {
+                match n {
+                    1 => Err(UiError::from(WireError::internal("starting up"))),
+                    n => Ok(n),
+                }
+            })
+        });
+        let query = cx.new(|cx| Query::new((), &[], flaky, conn.clone(), io.clone(), cx));
+        settle(&query, &mut cx);
+        assert!(query.read_with(&cx, |q, _| q.error().is_some()));
+
+        cx.executor().advance_clock(retry_delay(0));
+        settle(&query, &mut cx);
+        assert_eq!(query.read_with(&cx, |q, _| q.last().copied()), Some(2));
+        assert!(query.read_with(&cx, |q, _| q.error().is_none()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_event_patched_in_during_a_read_is_not_lost() {
+        let io = Io::start();
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        let (dir, conn) = connected_test_env(&mut cx, &io);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let open = Arc::new(AtomicBool::new(true));
+        let (counted, gate) = (calls.clone(), open.clone());
+        let gated: Fetch<(), usize> = Arc::new(move |_, ()| {
+            let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            let gate = gate.clone();
+            Box::pin(async move {
+                while !gate.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                Ok(n)
+            })
+        });
+        let query = cx.new(|cx| {
+            let mut q = Query::new((), &[], gated, conn.clone(), io.clone(), cx);
+            q.set_patch(|value, event| {
+                let config = matches!(event, RuntimeEvent::ConfigChanged);
+                if config {
+                    *value = 100;
+                }
+                config
+            });
+            q
+        });
+        settle(&query, &mut cx);
+        assert_eq!(query.read_with(&cx, |q, _| q.last().copied()), Some(1));
+
+        // A read starts, the event lands while it waits, then the read answers from before it.
+        open.store(false, Ordering::SeqCst);
+        query.update(&mut cx, |q, cx| q.invalidate(cx));
+        conn.update(&mut cx, |_, cx| {
+            cx.emit(Notice::Runtime(Arc::new(RuntimeEvent::ConfigChanged)))
+        });
+        assert_eq!(query.read_with(&cx, |q, _| q.last().copied()), Some(100));
+        open.store(true, Ordering::SeqCst);
+        settle(&query, &mut cx);
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "the stale read is followed by another"
+        );
+        assert_eq!(query.read_with(&cx, |q, _| q.last().copied()), Some(3));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
