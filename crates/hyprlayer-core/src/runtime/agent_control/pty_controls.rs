@@ -224,27 +224,27 @@ impl PtyControlService<'_> {
             .await?
             .ok_or_else(|| failed("claude's footer shows no permission mode"))?;
         let reached = if start == want {
-            true
+            Ok(true)
         } else if want == "plan" {
             drive.command("/plan").await?;
             drive
                 .until(PLAN_CONFIRM, |rows| footer_mode(rows) == Some(want))
-                .await?
+                .await
         } else {
-            drive.cycle_to(start, want).await?
+            drive.cycle_to(start, want).await
         };
-        // Every mode shift+tab passed through took effect, so the bar shows where it stopped.
+        // Every mode shift+tab passed through took effect, so the bar shows where it stopped,
+        // a cycle cut short included.
         if let Ok(Some(now)) = drive.settled_some(footer_mode).await {
             self.runtime
                 .pty_agents
                 .set_permission_mode(terminal_id, now);
         }
-        if reached {
-            Ok(())
-        } else {
-            Err(failed(format!(
+        match reached? {
+            true => Ok(()),
+            false => Err(failed(format!(
                 "claude's shift+tab cycle never reached {want} in this session"
-            )))
+            ))),
         }
     }
 
@@ -404,8 +404,10 @@ impl Drive {
         }
     }
 
-    /// One key once `on` holds, then the new value `read` settles on, or the old one when nothing
-    /// moved within `SCREEN_WAIT`.
+    /// One key once `on` holds, then the new value `read` settles on. A screen that hasn't moved
+    /// within `SCREEN_WAIT` is an error, never a cue to press again: the key may only be late, and
+    /// a second one would land past the target, where the route's next Enter or key would pick
+    /// whatever it reaches.
     async fn press<T: PartialEq>(
         &self,
         key: &[u8],
@@ -422,7 +424,9 @@ impl Drive {
                 return self.settled_some(&read).await;
             }
             if Instant::now() >= deadline {
-                return Ok(before);
+                return Err(failed(
+                    "claude didn't show a key's effect in time, so the change stopped there",
+                ));
             }
         }
     }
@@ -1580,6 +1584,111 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `highlight` against `fake_model_picker.py`, a 2.1.345 `/model` list that takes each key
+    /// after the matching stall in `stalls` (seconds) and logs every Enter and wrap-round.
+    #[cfg(unix)]
+    async fn highlight_on_fake_picker(stalls: &str, start: usize, label: &str) -> (bool, String) {
+        use super::super::pty_agents::{PtyLaunchEntry, CLAUDE_ENGINE};
+        use crate::terminal::SpawnTerminal;
+        use hyprlayer_models::PtyAgent;
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let log = dir.path().join("keys.log");
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/claude_tui/fake_model_picker.py"
+        );
+        let pty = PtySession::spawn(SpawnTerminal {
+            shell: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("exec python3 {script} {} '{stalls}' {start}", log.display()),
+            ],
+            cwd: dir.path().to_path_buf(),
+            cols: 120,
+            rows: 45,
+            env: Vec::new(),
+            workstream_id: "ws".into(),
+        })
+        .unwrap();
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: PtyAgent {
+                terminal_id: "t-model".into(),
+                workstream_id: "ws".into(),
+                engine_id: CLAUDE_ENGINE.into(),
+                state: PtyAgentState::Idle,
+                provider_session_id: Some("p1".into()),
+                activity: None,
+                last_reply: None,
+                last_reply_stale: false,
+                spawned_by: None,
+                hooked: true,
+                title: None,
+                status: Default::default(),
+                turn_started_at: None,
+                tasks: None,
+            },
+            session: pty.clone(),
+            token: None,
+            remote: None,
+            record: None,
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: Default::default(),
+            claude_tasks: None,
+        });
+        let target = rt.pty_agents.snapshot("t-model").unwrap();
+        let drive = Drive {
+            agents: rt.pty_agents.clone(),
+            pty: target.session,
+            screen: target.screen.unwrap(),
+            terminal_id: "t-model".into(),
+            _input: target.input.try_lock_owned().unwrap(),
+        };
+        assert!(
+            drive
+                .until(SCREEN_WAIT, |rows| model_picker(rows).is_some())
+                .await
+                .unwrap(),
+            "the fake picker never painted: {:?}",
+            drive.rows()
+        );
+        let reached = matches!(drive.highlight(label).await, Ok(true));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        pty.kill();
+        (reached, std::fs::read_to_string(&log).unwrap_or_default())
+    }
+
+    /// The control: a picker that keeps up gets one Enter, on "More models", and no wrap.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_route_unfolds_more_models_on_a_picker_that_keeps_up() {
+        let (reached, keys) = highlight_on_fake_picker("", 4, "Haiku 4.5").await;
+        assert!(reached, "never reached Haiku 4.5; keys {keys:?}");
+        assert_eq!(keys, "ENTER on <more>\n");
+    }
+
+    /// claude reads input late while busy (see `ECHO_WAIT`). A down arrow it holds past
+    /// `SCREEN_WAIT` makes `press` give up and `highlight` press again from the stale screen; the
+    /// first lands on a folded "More models", the Enter for it goes out, and claude takes the
+    /// second arrow first: round the wrap onto Default, then Enter saves it as the account default.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_arrow_never_turns_the_unfold_enter_into_a_saved_default() {
+        let (_, keys) = highlight_on_fake_picker("5.5,1.0", 4, "Haiku 4.5").await;
+        let wrong: Vec<&str> = keys
+            .lines()
+            .filter(|l| {
+                l.starts_with("WRAP") || (l.starts_with("ENTER") && *l != "ENTER on <more>")
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "claude took {wrong:?}; every key: {keys:?}"
+        );
     }
 
     #[test]
