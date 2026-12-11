@@ -5,6 +5,7 @@ interface Vars {
   pstopped: Record<number, boolean>;
   live: Record<number, boolean>;
   holder: Record<number, number>;
+  recs: [number, number][];
   setting: string;
   pc: string;
   lastEngine: string;
@@ -14,8 +15,10 @@ export const title = "Who sits as a project's Lead, and who holds what it starte
 
 const rowsOf = (v: Vars) => Array.from({ length: v.rows }, (_, i) => i + 1);
 
+const replaced = (v: Vars, r: number) => v.pstopped[r] && v.recs.some(([from]) => from === r);
+
 const seat = (v: Vars) => {
-  const open = rowsOf(v).filter((r) => !v.archived[r]);
+  const open = rowsOf(v).filter((r) => !v.archived[r] && !replaced(v, r));
   return open.length ? Math.max(...open) : 0;
 };
 
@@ -31,6 +34,7 @@ export const state = (v: Vars) => {
     launching: ", the new Lead is starting",
     failed: ", the new Lead failed and is archived",
     personSend: ", a person resumed a Lead to send to it",
+    redirect: ", the resumed Lead is marked stopped and the message goes to the one that sits",
   };
   const seated = s ? `${lead(v, s)} sits` : "No Lead sits";
   const runs = running.length ? `, ${running.map((r) => lead(v, r)).join(" and ")} running` : "";
@@ -47,7 +51,8 @@ export const colors = { settled: "teal", busy: "orange", split: "pink" };
 const labels: Record<string, string> = {
   MessageLead: "you message the project's Lead",
   PersonResumes: "you reopen a Lead's chat to send to it",
-  PersonSends: "the server takes your send (it may go to the seated Lead, or fail)",
+  PersonSends: "the server takes your send",
+  Redirect: "your message goes to the Lead that sits (it may fail)",
   MarkPrevStopped: "the old Lead is marked stopped",
   MoveHoldings: "its agents and worktrees move to the new Lead",
   Launched: "the new Lead starts and the old one is stopped",

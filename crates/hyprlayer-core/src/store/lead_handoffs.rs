@@ -1,5 +1,7 @@
 //! The record of one Lead taking over from another: what moved, and from whom.
 
+use std::collections::HashSet;
+
 use hyprlayer_models::AgentCaller;
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -67,6 +69,33 @@ impl Db {
         }
     }
 
+    /// The Lead rows in a workstream that `lead_replacement` names a successor for.
+    pub fn replaced_leads(&self, workstream_id: &str) -> Result<HashSet<String>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT DISTINCT h.from_session FROM lead_handoffs h
+                   JOIN sessions s ON s.id = h.from_session
+                  WHERE s.workstream_id = ?1 AND h.reverted = 0
+                    AND s.person_stopped_at IS NOT NULL",
+            )?;
+            let rows = statement.query_map([workstream_id], |row| row.get(0))?;
+            rows.collect()
+        })
+    }
+
+    /// Whether a Lead still holds an agent it spawned or a worktree it owns.
+    pub fn lead_holds(&self, session_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE parent_session_id = ?1 AND origin = 'agent')
+                     OR EXISTS(SELECT 1 FROM pty_agents WHERE spawned_by = ?2)
+                     OR EXISTS(SELECT 1 FROM lead_worktree_owners WHERE session_id = ?1 AND revoked = 0)",
+                params![session_id, spawner(session_id)?],
+                |row| row.get(0),
+            )
+        })
+    }
+
     /// The Lead now holding what `session_id` led, following later handoffs.
     pub fn lead_successor(&self, session_id: &str) -> Result<Option<String>> {
         self.with(|conn| {
@@ -87,17 +116,19 @@ impl Db {
     }
 }
 
+/// How `pty_agents.spawned_by` names a session.
+fn spawner(id: &str) -> rusqlite::Result<String> {
+    serde_json::to_string(&AgentCaller::Session {
+        session_id: id.to_string(),
+    })
+    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
+}
+
 fn move_holdings(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<LeadHandoff> {
     let ids = |sql: &str, old: &str, new: &str| -> rusqlite::Result<Vec<String>> {
         let mut statement = conn.prepare(sql)?;
         let rows = statement.query_map([old, new], |row| row.get(0))?;
         rows.collect()
-    };
-    let spawner = |id: &str| {
-        serde_json::to_string(&AgentCaller::Session {
-            session_id: id.to_string(),
-        })
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
     };
     Ok(LeadHandoff {
         seq: 0,
