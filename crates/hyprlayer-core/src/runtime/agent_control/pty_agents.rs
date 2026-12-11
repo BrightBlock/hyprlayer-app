@@ -749,7 +749,10 @@ impl PtyAgents {
             .transcript_path
             .as_ref()
             .filter(|_| entry.agent.engine_id == "codex" && remote.is_none())
-            .map(|path| (entry.rollout.clone(), PathBuf::from(path)));
+            .map(|path| {
+                let session = entry.agent.provider_session_id.clone();
+                (entry.rollout.clone(), PathBuf::from(path), session)
+            });
         let claude_tasks = signal
             .transcript_path
             .as_ref()
@@ -771,8 +774,8 @@ impl PtyAgents {
             self.save(entry);
         }
         drop(entries);
-        if let Some((tail, path)) = rollout {
-            self.read_rollout(terminal_id, tail, path);
+        if let Some((tail, path, session)) = rollout {
+            self.read_rollout(terminal_id, tail, path, session);
         }
         if let Some((tail, path, session)) = claude_tasks {
             self.read_claude_tasks(terminal_id, tail, path, session);
@@ -842,6 +845,10 @@ impl PtyAgents {
                 tracing::debug!("a status report for a gone terminal");
                 return;
             };
+            if stale_report(entry, report.session_id.as_deref()) {
+                tracing::debug!("a status report from another session of {terminal_id}");
+                return;
+            }
             let before = entry.agent.clone();
             let is_agy = entry.agent.engine_id == ANTIGRAVITY_ENGINE;
             if let Some(session_id) = report.session_id.filter(|id| !id.is_empty()) {
@@ -919,12 +926,14 @@ impl PtyAgents {
         screen.rows().as_deref().and_then(footer_mode)
     }
 
-    /// Off the async runtime: a first read walks the whole rollout.
+    /// Off the async runtime: a first read walks the whole rollout. What it reads belongs to
+    /// `session`, and lands only while the agent is in it.
     fn read_rollout(
         self: &Arc<Self>,
         terminal_id: &str,
         tail: Arc<Mutex<RolloutTail>>,
         path: PathBuf,
+        session: Option<String>,
     ) {
         let agents = self.clone();
         let id = terminal_id.to_string();
@@ -938,7 +947,10 @@ impl PtyAgents {
                 }
             };
             let mut entries = lock(&agents.entries);
-            if let Some(entry) = entries.get_mut(&id) {
+            let entry = entries
+                .get_mut(&id)
+                .filter(|entry| entry.agent.provider_session_id == session);
+            if let Some(entry) = entry {
                 let before = entry.agent.clone();
                 delta.apply(&mut entry.agent.status);
                 agents.publish(entry, &id, &before);
@@ -1225,6 +1237,19 @@ fn fold_turn(agent: &mut PtyAgent, before: PtyAgentState, signal: &AgentSignal, 
         false => agent.turn_started_at.unwrap_or(now),
     });
     started
+}
+
+/// Whether a claude statusLine report belongs to a session other than the one its hooks put the
+/// agent in. Its runs race the hooks across `/clear`, so one may land on either side of
+/// `SessionStart`. A fallback-captured id is still open to the report.
+fn stale_report(entry: &Entry, session_id: Option<&str>) -> bool {
+    let current = entry.agent.provider_session_id.as_deref();
+    entry.agent.engine_id == CLAUDE_ENGINE
+        && !entry.session_id_captured
+        && session_id
+            .filter(|id| !id.is_empty())
+            .zip(current)
+            .is_some_and(|(reported, current)| reported != current)
 }
 
 /// The row a change leaves, or `None` when it leaves it as it was. A launch or a server's kill
@@ -2637,6 +2662,89 @@ mod tests {
             rt.db.pty_agent("t-clear").unwrap().unwrap().last_reply,
             None,
             "/clear's new session has no reply yet, so a restart must not show the old one"
+        );
+        rt.shutdown().await;
+    }
+
+    fn started(session: &str) -> AgentSignal {
+        AgentSignal {
+            event: "SessionStart".into(),
+            session_id: Some(session.into()),
+            ..Default::default()
+        }
+    }
+
+    fn context(tokens: u32) -> hyprlayer_models::PtyAgentContext {
+        hyprlayer_models::PtyAgentContext {
+            tokens,
+            window: 200_000,
+            percent: Some(1),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_status_report_from_before_clear_leaves_the_new_session_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-sl", CLAUDE_ENGINE, None).await;
+        let agents = &rt.pty_agents;
+        agents.apply("t-sl", &started("s1"));
+        let report = |session: &str, tokens| AgentStatusReport {
+            session_id: Some(session.into()),
+            context: Some(context(tokens)),
+            ..Default::default()
+        };
+        agents.report_status("t-sl", report("p1", 90_000));
+        let status = |agents: &PtyAgents| {
+            let agent = agents.snapshot("t-sl").unwrap().agent;
+            (agent.provider_session_id, agent.status.context)
+        };
+        assert_eq!(
+            status(agents),
+            (Some("s1".into()), None),
+            "the old session's report must not take the agent back to it"
+        );
+        agents.report_status("t-sl", report("s1", 2_000));
+        assert_eq!(status(agents), (Some("s1".into()), Some(context(2_000))));
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rollout_read_of_the_old_session_lands_nowhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-ro", "codex", None).await;
+        let agents = &rt.pty_agents;
+        let rollout = dir.path().join("rollout-p1.jsonl");
+        std::fs::write(
+            &rollout,
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":\
+             {\"last_token_usage\":{\"total_tokens\":90000},\"model_context_window\":200000}}}\n",
+        )
+        .unwrap();
+        let tail = lock(&agents.entries).get("t-ro").unwrap().rollout.clone();
+        let held = lock(&tail);
+        agents.apply(
+            "t-ro",
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                session_id: Some("p1".into()),
+                tool_name: Some("Bash".into()),
+                transcript_path: Some(rollout.display().to_string()),
+                ..Default::default()
+            },
+        );
+        agents.apply("t-ro", &started("s1"));
+        drop(held);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&tail) > 2 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(Arc::strong_count(&tail), 2, "the read never finished");
+        assert_eq!(
+            agents.snapshot("t-ro").unwrap().agent.status.context,
+            None,
+            "the old session's token count must not land on the new one"
         );
         rt.shutdown().await;
     }
