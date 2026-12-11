@@ -1376,8 +1376,17 @@ impl AgentLibrary {
     fn move_dialog(&mut self, agent: AgentFile, window: &mut Window, cx: &mut Context<Self>) {
         let all = self.agents(cx).to_vec();
         let folders = self.listing(&all, cx).folders;
-        let combo =
-            cx.new(|cx| FolderCombo::new("agent-move-target", "", folders, zpx(400.0), window, cx));
+        let combo = cx.new(|cx| {
+            FolderCombo::new(
+                "agent-move-target",
+                "",
+                folders,
+                zpx(400.0),
+                hyprlayer_ui::popover::Layer::Menu,
+                window,
+                cx,
+            )
+        });
         let library = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let submit = {

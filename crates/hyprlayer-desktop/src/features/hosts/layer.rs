@@ -883,6 +883,12 @@ impl HostsLayer {
 }
 
 impl HostsLayer {
+    /// Whether any of its layers shows: the connection dialog, a confirm or an ssh prompt.
+    pub fn shown(&self, cx: &App) -> bool {
+        let hosts = self.hosts.read(cx);
+        hosts.dialog_visible(cx) || hosts.confirm.is_some() || hosts.prompt().is_some()
+    }
+
     /// Escape closes the top layer, as `useEscape` does; a blocking dialog has no way out.
     fn escape(&mut self, cx: &mut Context<Self>) {
         match self.top.clone() {

@@ -84,7 +84,7 @@ impl Controls {
 }
 
 pub(super) struct Dialog {
-    open: bool,
+    pub(super) open: bool,
     dont_ask_again: bool,
     busy: bool,
     error: Option<UiError>,

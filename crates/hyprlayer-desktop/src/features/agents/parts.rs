@@ -263,6 +263,8 @@ pub struct FolderCombo {
     pub input: Entity<InputState>,
     folders: Vec<String>,
     width: Rems,
+    /// The list's layer: `Menu` when the combo sits in a dialog, whose priority a page panel is under.
+    layer: hyprlayer_ui::popover::Layer,
     open: bool,
     active: Option<usize>,
     disabled: bool,
@@ -277,6 +279,7 @@ impl FolderCombo {
         value: &str,
         folders: Vec<String>,
         width: Rems,
+        layer: hyprlayer_ui::popover::Layer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -304,6 +307,7 @@ impl FolderCombo {
             input,
             folders,
             width,
+            layer,
             open: false,
             active: None,
             disabled: false,
@@ -421,7 +425,7 @@ impl Render for FolderCombo {
                 })
                 .collect();
             hyprlayer_ui::popover::layer(
-                hyprlayer_ui::popover::Layer::Page,
+                self.layer,
                 anchored().snap_to_window_with_margin(gpui::px(8.0)).child(
                     div()
                         .id(SharedString::from(format!("{id}-folders")))

@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, AvailableSpace, Bounds,
-    BoxShadow, Deferred, Div, Edges, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful,
+    BoxShadow, Deferred, Div, Edges, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_base::{GlobalState, TextSelection};
@@ -53,6 +53,45 @@ impl Layer {
 /// tree, wherever its parent sits in a scroll area or an `overflow_hidden` card.
 pub fn layer(on: Layer, el: impl IntoElement) -> Deferred {
     deferred(el).with_priority(on.priority())
+}
+
+/// gpui-component's own popups (`Popover`, dropdown and context menus) paint at its popup
+/// priority, over every modal, and nothing closes them when a modal opens on its own: the hosts
+/// layer on a dropped connection, quit on ⌘Q, a dialog from a shortcut. Each holds focus while open,
+/// so the root view calls [`LibraryPopups::frame`] every render with how many modals are up: it
+/// remembers the popup that has focus, and when a modal opens it sends that popup `Cancel`, which
+/// closes it as Escape would. A popup opened inside a modal is left alone until another opens.
+#[derive(Default)]
+pub struct LibraryPopups {
+    held: Option<FocusHandle>,
+    modals: usize,
+}
+
+impl LibraryPopups {
+    pub fn frame(&mut self, modals: usize, window: &mut Window, cx: &mut App) {
+        if modals > self.modals {
+            if let Some(held) = self.held.take() {
+                // After this frame: the popup's handlers may update the view that is rendering.
+                window.defer(cx, move |window, cx| {
+                    held.dispatch_action(&gpui_base::actions::Cancel, window, cx)
+                });
+            }
+        }
+        self.modals = modals;
+        self.held = window
+            .focused(cx)
+            .filter(|focused| in_library_popup(focused, window, cx));
+    }
+}
+
+/// Whether `focused` is inside a gpui-component popup, by its key contexts in the last frame.
+/// Checked only once the handle was drawn: before the first frame there is no dispatch tree.
+fn in_library_popup(focused: &FocusHandle, window: &Window, cx: &App) -> bool {
+    window.is_action_available_in(&gpui_base::actions::Cancel, focused, cx)
+        && window
+            .context_stack()
+            .iter()
+            .any(|c| c.contains("PopupMenu") || c.contains("PopoverContent"))
 }
 
 /// The corner of its trigger a floating panel hangs from, and the way it opens.
@@ -697,5 +736,152 @@ mod tests {
     #[gpui::test]
     fn a_menu_opened_inside_a_modal_paints_over_it(cx: &mut TestAppContext) {
         assert_eq!(press_under_scrim(Layer::Menu, cx), (true, false));
+    }
+
+    /// A dialog at gpui-component's dialog priority with a menu nested in it, as `FolderCombo`'s
+    /// list is in "Move to folder". Each canvas notes when it paints.
+    struct NestedProbe {
+        on: Layer,
+        painted: Rc<std::cell::RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for NestedProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let note = |name: &'static str, painted: &Rc<std::cell::RefCell<Vec<_>>>| {
+                let painted = painted.clone();
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, _, _| painted.borrow_mut().push(name),
+                )
+            };
+            div().size_full().child(
+                deferred(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(note("dialog", &self.painted).absolute().inset_0())
+                        .child(layer(self.on, note("menu", &self.painted).size(px(10.)))),
+                )
+                .with_priority(10),
+            )
+        }
+    }
+
+    fn nested_paint_order(on: Layer, cx: &mut TestAppContext) -> Vec<&'static str> {
+        let painted = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let probe = NestedProbe {
+            on,
+            painted: painted.clone(),
+        };
+        let (_, cx) = cx.add_window_view(|_, _| probe);
+        cx.run_until_parked();
+        let order = painted.borrow().clone();
+        order
+    }
+
+    #[gpui::test]
+    fn a_menu_nested_in_a_dialog_paints_over_it(cx: &mut TestAppContext) {
+        assert_eq!(nested_paint_order(Layer::Menu, cx)[..2], ["dialog", "menu"]);
+    }
+
+    #[gpui::test]
+    fn a_page_panel_nested_in_a_dialog_paints_under_it(cx: &mut TestAppContext) {
+        assert_eq!(nested_paint_order(Layer::Page, cx)[..2], ["menu", "dialog"]);
+    }
+
+    /// A page with a gpui-component `Popover` open on it, then a modal scrim that opens on its
+    /// own, as the hosts layer does when the connection drops.
+    struct LibraryProbe {
+        popups: Option<LibraryPopups>,
+        open: bool,
+        modal: bool,
+        popup_pressed: Rc<Cell<bool>>,
+        scrim_pressed: Rc<Cell<bool>>,
+    }
+
+    impl Render for LibraryProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if let Some(popups) = self.popups.as_mut() {
+                popups.frame(usize::from(self.modal), window, cx);
+            }
+            let (popup, scrim) = (self.popup_pressed.clone(), self.scrim_pressed.clone());
+            let this = cx.weak_entity();
+            div()
+                .size_full()
+                .child(
+                    popover("library")
+                        .trigger(trigger(div().id("trigger").size(px(20.))))
+                        .open(self.open)
+                        .on_open_change(move |open, _, cx| {
+                            let _ = this.update(cx, |p, cx| {
+                                p.open = *open;
+                                cx.notify();
+                            });
+                        })
+                        .content(move |_, _, _| {
+                            let popup = popup.clone();
+                            div()
+                                .id("popup")
+                                .size(px(200.))
+                                .on_mouse_down(MouseButton::Left, move |_, _, _| popup.set(true))
+                        }),
+                )
+                .when(self.modal, |el| {
+                    el.child(
+                        deferred(
+                            div()
+                                .id("scrim")
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, move |_, _, _| scrim.set(true)),
+                        )
+                        .with_priority(30),
+                    )
+                })
+        }
+    }
+
+    /// Opens the popup, then the modal, then presses where the popup was: (popup still open,
+    /// popup pressed, scrim pressed).
+    fn press_after_a_modal_opens(track: bool, cx: &mut TestAppContext) -> (bool, bool, bool) {
+        cx.update(gpui_component::init);
+        let popup_pressed = Rc::new(Cell::new(false));
+        let scrim_pressed = Rc::new(Cell::new(false));
+        let probe = cx.new(|_| LibraryProbe {
+            popups: track.then(LibraryPopups::default),
+            open: true,
+            modal: false,
+            popup_pressed: popup_pressed.clone(),
+            scrim_pressed: scrim_pressed.clone(),
+        });
+        let (_, cx) = cx.add_window_view({
+            let probe = probe.clone();
+            move |window, cx| Root::new(probe, window, cx)
+        });
+        cx.run_until_parked();
+        // The popup takes focus after the frame it opens in; the app draws again on that change.
+        probe.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        probe.update(cx, |p, cx| {
+            p.modal = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at = point(px(100.), px(120.));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        let open = probe.read_with(cx, |p, _| p.open);
+        (open, popup_pressed.get(), scrim_pressed.get())
+    }
+
+    #[gpui::test]
+    fn a_library_popup_closes_when_a_modal_opens_over_it(cx: &mut TestAppContext) {
+        assert_eq!(press_after_a_modal_opens(true, cx), (false, false, true));
+    }
+
+    #[gpui::test]
+    fn untracked_a_library_popup_takes_the_press_over_a_later_modal(cx: &mut TestAppContext) {
+        assert_eq!(press_after_a_modal_opens(false, cx), (true, true, false));
     }
 }
