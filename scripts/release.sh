@@ -34,10 +34,12 @@ if [[ "${RELEASE_SKIP_CHECKS:-}" != "1" ]]; then
   if [[ "$(uname -s)" == Darwin && "${GATE_HOST:-}" != local ]]; then
     # The container tier runs on the test host's Docker: the Rust half runs there, and its bindings.ts comes back.
     echo "  the Rust tests run on the Linux test host (GATE_HOST=local runs them here)"
-    step scripts/remote-host.sh run 'bash scripts/gate-tests.sh'
+    # Before the sync, which would rewrite the tree under a gate already running from this checkout.
+    scripts/remote-host.sh gate-probe
+    step scripts/remote-host.sh run 'bash scripts/gate-tests-tauri.sh'
     scripts/remote-host.sh fetch src/lib/bindings.ts src/lib/bindings.ts
   else
-    bash scripts/gate-tests.sh
+    bash scripts/gate-tests-tauri.sh
   fi
   step pnpm typecheck
   step pnpm lint

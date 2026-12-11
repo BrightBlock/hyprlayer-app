@@ -1,6 +1,18 @@
 {
   "versions": [
     {
+      "version": "0.10.0-rc.3.1",
+      "date": "2026-12-11",
+      "summary": "Table view fixes for column alignment, narrow and wide windows, and Details.",
+      "notes": [
+        "Table columns now line up across the heading and every row.",
+        "Harness and Now now show whether Details is open or closed.",
+        "On narrow windows, the table drops Tasks, then Context, then Agent, and scrolls sideways only as a last resort.",
+        "On wide windows, Workstream and Agent now grow to use some of the empty space.",
+        "Fixed the Details toggle sometimes switching the side column the wrong way."
+      ]
+    },
+    {
       "version": "0.10.0-rc.3",
       "date": "2026-12-10",
       "summary": "A live agent table on the board, fixes for agent questions, relaunching and terminal scrollback, plus faster scrolling.",

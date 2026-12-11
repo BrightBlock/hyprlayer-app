@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Docker work on the Linux test host (x86_64, HL_LINUX_HOST in scripts/hosts.env.example) instead of this Mac.
-# usage: eval "$(scripts/remote-host.sh env)" | remote-host.sh sync | ssh <cmd> | run <cmd> | fetch <path> <dest> | win-clippy [clippy args]
+# usage: eval "$(scripts/remote-host.sh env)" | remote-host.sh sync | ssh <cmd> | run <cmd> | fetch <path> <dest> | gate-probe | win-clippy [clippy args]
 set -euo pipefail
 
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -46,6 +46,12 @@ case "$cmd" in
     ;;
   # Copies <path> (relative to the synced tree) back to <dest> on this machine; more args go to rsync.
   fetch) rsync -a -e "$SHIM/ssh -p 22" "${@:3}" "$DEST:$SRC/$1" "$2" ;;
+  # Fails unless the host's release-gate lock (scripts/gate-lock.pl) is free. Syncs nothing. The script goes in argv, and
+  # only its own answer passes: an empty program, from a stdin or payload that never arrived, would exit 0 too.
+  gate-probe)
+    answer=$(on_host "perl -e \"\$(echo $(base64 <"$ROOT/scripts/gate-lock.pl" | tr -d '\n') | base64 -d)\" probe")
+    [[ $answer == "gate-lock: free" ]] || { echo "✗ the test host did not report its release-gate lock free${answer:+: $answer}" >&2; exit 1; }
+    ;;
   win-clippy)
     src=$(sync_tree | tail -1)
     export DOCKER_HOST=ssh://$DEST:22 PATH=$SHIM:$PATH
