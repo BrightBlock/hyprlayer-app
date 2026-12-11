@@ -18,8 +18,7 @@ CONSTANTS
   SpawnerAnswers,         \* the spawner answers prompts with answer_prompt
   CodexDeclineContinues,  \* codex goes on with the turn after a declined call
   MaxTurns,
-  MaxPipe,                \* hooks in flight at once
-  Fixed                   \* TRUE: the suggested fixes (see SKILL.md)
+  MaxPipe                 \* hooks in flight at once
 
 Claude == Engine = "claude"
 Q == "AskUserQuestion"
@@ -74,7 +73,7 @@ Init ==
 
 (* ---------------- The server ---------------- *)
 
-\* fold, pty_agents.rs:1373; the asks clear at its end, :1503.
+\* fold, pty_agents.rs:1400; the asks clear at its end, :1530.
 Fold(s, a, h) ==
   LET was == Asking(s)
       e == h.ev
@@ -101,16 +100,16 @@ Fold(s, a, h) ==
              [] OTHER -> <<s, a>>
   IN <<r[1], IF Asking(r[1]) THEN r[2] ELSE {}>>
 
-\* publish, :987: entering an ask bumps entry.ask.
+\* publish, :1004: entering an ask bumps entry.ask.
 Gen(before, after) == IF Asking(after) /\ ~Asking(before) THEN askGen + 1 ELSE askGen
 
-\* settles, :1365: without a screen (codex) only Working settles.
+\* settles, :1392: without a screen (codex) only Working settles.
 Settles(s) == s = "Working" \/ (Asking(s) /\ Claude)
 
-\* note_input, :1024: arms (or re-arms) the settle; leaves it alone when the state doesn't settle.
+\* note_input, :1041: arms (or re-arms) the settle; leaves it alone when the state doesn't settle.
 NoteInput(s) == IF Settles(s) THEN "armed" ELSE settle
 
-\* apply, :701: entry.signals bumps, startup_prompt is taken (unprompt, :1358), then fold.
+\* apply, :706: entry.signals bumps, startup_prompt is taken (unprompt, :1385), then fold.
 Deliver ==
   /\ pipe # <<>>
   /\ \E i \in IF Async THEN 1..Len(pipe) ELSE {1}:
@@ -125,7 +124,7 @@ Deliver ==
           /\ pipe' = SubSeq(pipe, 1, i - 1) \o SubSeq(pipe, i + 1, Len(pipe))
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, first, answering, turns, idleNoted>>
 
-\* settle, :1054: 2 s with no output and no signal since the last input idles it, once
+\* settle, :1071: 2 s with no output and no signal since the last input idles it, once
 \* claude's screen shows its input box (codex has no screen, so any quiet will do); a prompt
 \* on screen ends it; 30 s of output gives up.
 Quiet == phase \in {"trust", "boot", "prompt"} \/ open # {}
@@ -139,7 +138,7 @@ SettleWake ==
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, startup, pipe, first, answering,
                  turns, idleNoted>>
 
-\* first_prompt's loop, spawn.rs:1638-1689: startup_prompt(covered) each poll, :686.
+\* first_prompt's loop, spawn.rs:1638-1689: startup_prompt(covered) each poll, :691.
 Covered == phase = "trust" \/ open # {}
 StartupEffect ==
   IF Covered
@@ -179,14 +178,16 @@ SendFirst ==
   /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ first' = "sent" /\ turns' = turns + 1
   /\ UNCHANGED <<running, open, allowed, state, asks, askGen, startup, settle, answering, idleNoted>>
 
-\* answered, pty_agents.rs:672, then note_input (prompts.rs:411-413). Fixed: it settles only the
-\* ask it answered (entry.ask unchanged), and a startup prompt goes back to Starting.
+\* answered(terminal_id, ask), pty_agents.rs, then note_input (prompts.rs choose_on_screen). It
+\* acts only on the ask answer_screen read (entry.ask unchanged) while one ask at most is open. A
+\* startup prompt goes back to Starting (unprompt), for SessionStart to idle; any other ask clears.
 AnswerLands ==
   /\ answering # -1
-  /\ LET clear == Asking(state) /\ Cardinality(asks) <= 1 /\
-                  (~Fixed \/ (askGen = answering /\ asks # {}))
-         back == Fixed /\ startup /\ state = "AwaitingPermission"
-         s1 == IF clear THEN "Working" ELSE IF back THEN "Starting" ELSE state
+  /\ LET own == askGen = answering /\ Asking(state) /\ Cardinality(asks) <= 1
+         back == own /\ startup
+         clear == own /\ ~startup
+         s1 == IF clear THEN "Working"
+               ELSE IF back /\ state = "AwaitingPermission" THEN "Starting" ELSE state
      IN /\ state' = s1
         /\ asks' = IF clear THEN {} ELSE asks
         /\ startup' = IF back THEN FALSE ELSE startup
@@ -205,7 +206,7 @@ PersonTrust ==
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, pipe, first,
                  answering, turns, idleNoted>>
 
-\* answer_screen: choose_with picks an option and returns once the prompt is gone (prompts.rs:406).
+\* answer_screen: choose_with picks an option and returns once the prompt is gone (prompts.rs:407).
 \* The screen must show a numbered prompt while the agent reads as asking (:365), and `choice`
 \* (:63) takes only a bare "Yes" or a "No..." option: claude's own trust prompt offers neither one
 \* that lets it go on, but a startup prompt such as its custom API key one ("Yes" / "No
