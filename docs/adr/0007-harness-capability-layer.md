@@ -160,6 +160,13 @@ Two related, harness-aware seams sit alongside it:
     `thread/rollback`'s turn count. 0.156 removes the method, and its "unknown
     variant" error maps to the harness's "rewind is not supported", so the app log
     is truncated and the session relaunched without a model-level rewind.
+    0.174 still lacks it, while 0.155.1 through 0.174 all start a thread as
+    paginated when `thread/start` names no `historyMode`, so every thread the app
+    creates rewinds with `thread/revert`. Only a legacy thread from codex before
+    0.151, resumed on a newer codex, gets the app-log-only rewind. If that ever
+    matters, `thread/fork {threadId, beforeTurnId}` rewinds a legacy thread on
+    0.174, but it mints a new thread id: the driver would have to re-root on the
+    fork and rebind the session's stored harness id.
 
   The planning tool is opt-in since 0.152, so `APP_SERVER_ARGS` also carries
   `-c tools.update_plan.enabled=true`; without it `turn/plan/updated` never fires
