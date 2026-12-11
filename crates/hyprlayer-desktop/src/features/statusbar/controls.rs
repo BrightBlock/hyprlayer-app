@@ -9,6 +9,7 @@ use hyprlayer_core::codex::CodexModel;
 use hyprlayer_core::models::Session as Row;
 use hyprlayer_core::opencode::catalog::CatalogProvider;
 use hyprlayer_core::opencode::support::opencode_model_is_supported;
+use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, PermissionMode, SessionState, Stage};
 use hyprlayer_ui::brand::Brand;
@@ -25,6 +26,7 @@ const LOCKED: &str =
     "Locked to this session's provider. Start a new agent to use a different provider";
 
 pub use crate::status_controls::{Choice, ContextUse, Controls, Group, Item, Permission, Pick};
+use crate::status_controls::{NOT_INSTALLED, NO_MODELS};
 pub use crate::tabs::tree::Picks;
 
 /// What the tab knows of its session: its row while listed and its entry once read.
@@ -46,6 +48,17 @@ pub struct Sources<'a> {
     pub claude: &'a [ModelOption],
     pub codex: &'a [CodexModel],
     pub opencode: &'a [CatalogProvider],
+    /// The bootstrap's binaries; empty before it is read.
+    pub binaries: &'a [BinaryStatus],
+}
+
+/// What an empty group says: its binary is missing, or it is there and reports no models. An
+/// unread bootstrap says nothing about the binary, so it reads as there.
+fn empty_note(kind: BinaryKind, binaries: &[BinaryStatus]) -> &'static str {
+    match binaries.iter().find(|b| b.kind == kind) {
+        Some(b) if b.state != BinaryState::Ok => NOT_INSTALLED,
+        _ => NO_MODELS,
+    }
 }
 
 /// The controls, what a start launches with, and what the picks act on.
@@ -282,6 +295,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
             brand: Brand::Claude,
             items: listed.into_iter().map(claude_row).collect(),
             more: unlisted.into_iter().map(claude_row).collect(),
+            empty: empty_note(BinaryKind::Claude, sources.binaries),
         }),
         Some(Group {
             key: "codex",
@@ -297,6 +311,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 })
                 .collect(),
             more: Vec::new(),
+            empty: empty_note(BinaryKind::Codex, sources.binaries),
         }),
         Some(Group {
             key: "opencode",
@@ -309,6 +324,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 })
                 .collect(),
             more: Vec::new(),
+            empty: empty_note(BinaryKind::OpenCode, sources.binaries),
         }),
         (!ollama.is_empty()).then(|| Group {
             key: "ollama",
@@ -321,6 +337,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 })
                 .collect(),
             more: Vec::new(),
+            empty: NO_MODELS,
         }),
     ]
     .into_iter()
@@ -581,5 +598,33 @@ impl Resolved {
                 ..picks
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binary(kind: BinaryKind, state: BinaryState) -> BinaryStatus {
+        BinaryStatus {
+            kind,
+            name: String::new(),
+            path: None,
+            version: None,
+            state,
+            optional: true,
+            overridden: false,
+        }
+    }
+
+    #[test]
+    fn an_empty_group_is_not_installed_only_when_its_binary_is_missing() {
+        let binaries = [
+            binary(BinaryKind::Codex, BinaryState::Missing),
+            binary(BinaryKind::OpenCode, BinaryState::Ok),
+        ];
+        assert_eq!(empty_note(BinaryKind::Codex, &binaries), "Not installed");
+        assert_eq!(empty_note(BinaryKind::OpenCode, &binaries), "No models");
+        assert_eq!(empty_note(BinaryKind::Codex, &[]), "No models");
     }
 }

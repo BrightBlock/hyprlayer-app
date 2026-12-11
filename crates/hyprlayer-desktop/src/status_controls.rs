@@ -45,7 +45,14 @@ pub struct Group {
     pub brand: Brand,
     pub items: Vec<Item>,
     pub more: Vec<Item>,
+    /// What shows under the heading when the group lists no model.
+    pub empty: &'static str,
 }
+
+/// `Group::empty` for a harness with models to list.
+pub const NO_MODELS: &str = "No models";
+/// `Group::empty` for a harness whose binary isn't there.
+pub const NOT_INSTALLED: &str = "Not installed";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choice {

@@ -67,6 +67,15 @@ pub fn session_tab(s: &Session) -> TabSpec {
     }
 }
 
+/// Whether the agent tab bound to `terminal` takes its agent's `title`. An action's tab keeps its
+/// own; any other follows each title the agent gets, as a `/clear`'s new conversation gets one.
+fn takes_pty_title(spec: &TabSpec, terminal: &str, title: &str) -> bool {
+    is_agent_tab(spec)
+        && spec.action.is_none()
+        && running(spec) == Some(terminal)
+        && spec.title != title
+}
+
 /// A PTY agent's tab, titled as the agent is, which then holds that title.
 pub(crate) fn pty_tab(p: PtyAgent) -> TabSpec {
     TabSpec {
@@ -518,14 +527,13 @@ impl Navigation {
         }
     }
 
-    /// `adoptPtyTitle`: into the agent tab bound to `terminal`, unless an action's or already held.
+    /// `adoptPtyTitle`: into the agent tab bound to `terminal`, unless an action's.
     fn adopt_pty_title(&mut self, workstream: &str, terminal: &str, title: &str) -> bool {
         let Some(tabs) = self.state.tabs.get_mut(workstream) else {
             return false;
         };
         (tabs.tabs.iter_mut().map(|t| &mut t.spec))
-            .filter(|s| is_agent_tab(s) && s.action.is_none() && !s.title_locked)
-            .filter(|s| running(s) == Some(terminal))
+            .filter(|s| takes_pty_title(s, terminal, title))
             .fold(false, |_, spec| {
                 spec.title = title.to_string();
                 spec.title_locked = true;
@@ -560,5 +568,35 @@ impl Navigation {
                 true
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After `/clear` the server titles the new conversation; the tab that held the old title
+    /// takes the new one, while an action's tab keeps its own.
+    #[test]
+    fn a_pty_tab_takes_its_agents_title_for_each_conversation() {
+        let mut agent: PtyAgent = serde_json::from_value(serde_json::json!({
+            "terminalId": "t1",
+            "workstreamId": "w",
+            "engineId": "claude-code",
+            "state": "idle",
+            "title": "Fix the build",
+        }))
+        .expect("a listed agent");
+        let held = pty_tab(agent.clone());
+        assert!(held.title_locked);
+        assert!(!takes_pty_title(&held, "t1", "Fix the build"));
+        assert!(takes_pty_title(&held, "t1", "Write the docs"));
+        assert!(!takes_pty_title(&held, "t2", "Write the docs"));
+        agent.title = None;
+        let action = TabSpec {
+            action: Some(Stage::Validate),
+            ..pty_tab(agent)
+        };
+        assert!(!takes_pty_title(&action, "t1", "Write the docs"));
     }
 }
