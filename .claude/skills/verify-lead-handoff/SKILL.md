@@ -41,10 +41,11 @@ TLC_HEAP=4g`. Each config is checked once per rule, and the
 script exits non-zero on any difference. The whole run takes about 45 s with 4
 workers, and `OUT=dir` keeps the logs.
 
-Read every result with the pstack `/statechart` skill and `statechart-view.ts`.
-Add `CHECK_DEADLOCK FALSE` under `SPECIFICATION` in the config you hand it: the
-row bound leaves end states. A failing rule comes back as its shortest path in
-plain words. `current-calm` (236 states) also draws as a full chart.
+Once `check.sh` has finished, read a rule that fails, or any output that differs
+from `expected.txt`, with the pstack `/statechart` skill and `statechart-view.ts`. A
+plain pass needs no statechart run. Add `CHECK_DEADLOCK FALSE` under `SPECIFICATION`
+in the config you hand it: the row bound leaves end states. A failing rule comes
+back as its shortest path in plain words.
 
 ## Configs
 
