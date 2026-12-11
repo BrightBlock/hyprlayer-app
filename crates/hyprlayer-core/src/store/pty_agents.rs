@@ -137,7 +137,7 @@ impl Db {
                  ON CONFLICT(terminal_id) DO UPDATE SET
                     launch = excluded.launch,
                     provider_session_id = COALESCE(excluded.provider_session_id, provider_session_id),
-                    last_reply = COALESCE(excluded.last_reply, last_reply),
+                    last_reply = excluded.last_reply,
                     status = COALESCE(excluded.status, status),
                     tasks = excluded.tasks",
                 params![
@@ -175,7 +175,7 @@ impl Db {
                     title = COALESCE(?3, title),
                     working = ?4,
                     resumes = CASE WHEN ?5 THEN 0 ELSE resumes END,
-                    last_reply = COALESCE(?6, last_reply),
+                    last_reply = ?6,
                     last_reply_stale = ?7,
                     status = COALESCE(?8, status),
                     pending_tasks = ?9,
