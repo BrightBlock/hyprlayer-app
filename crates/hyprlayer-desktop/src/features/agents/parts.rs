@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Rems, Render,
+    anchored, div, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Rems, Render,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -214,46 +214,42 @@ pub fn context_menu(
     let t = tokens(cx);
     let size = window.viewport_size();
     div()
-        .child(
-            deferred(
-                anchored()
-                    .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("{id}-backdrop")))
-                            .w(size.width)
-                            .h(size.height)
-                            .occlude()
-                            .on_any_mouse_down(move |_, window, cx| dismiss(window, cx)),
-                    ),
-            )
-            .with_priority(1),
-        )
-        .child(
-            deferred(
-                anchored()
-                    .position(at)
-                    .snap_to_window_with_margin(gpui::px(8.0))
-                    .child(tracked(
-                        id,
-                        div()
-                            .id(id)
-                            .relative()
-                            .min_w(zpx(176.0))
-                            .rounded(zpx(5.0))
-                            .border_1()
-                            .border_color(t.edge)
-                            .bg(t.panel)
-                            .p(zpx(4.0))
-                            .shadow_md()
-                            .flex()
-                            .flex_col()
-                            .occlude()
-                            .children(items),
-                    )),
-            )
-            .with_priority(2),
-        )
+        .child(hyprlayer_ui::popover::layer(
+            hyprlayer_ui::popover::Layer::Page,
+            anchored()
+                .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-backdrop")))
+                        .w(size.width)
+                        .h(size.height)
+                        .occlude()
+                        .on_any_mouse_down(move |_, window, cx| dismiss(window, cx)),
+                ),
+        ))
+        .child(hyprlayer_ui::popover::layer(
+            hyprlayer_ui::popover::Layer::Page,
+            anchored()
+                .position(at)
+                .snap_to_window_with_margin(gpui::px(8.0))
+                .child(tracked(
+                    id,
+                    div()
+                        .id(id)
+                        .relative()
+                        .min_w(zpx(176.0))
+                        .rounded(zpx(5.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel)
+                        .p(zpx(4.0))
+                        .shadow_md()
+                        .flex()
+                        .flex_col()
+                        .occlude()
+                        .children(items),
+                )),
+        ))
         .into_any_element()
 }
 
@@ -267,6 +263,8 @@ pub struct FolderCombo {
     pub input: Entity<InputState>,
     folders: Vec<String>,
     width: Rems,
+    /// The list's layer: `Menu` when the combo sits in a dialog, whose priority a page panel is under.
+    layer: hyprlayer_ui::popover::Layer,
     open: bool,
     active: Option<usize>,
     disabled: bool,
@@ -281,6 +279,7 @@ impl FolderCombo {
         value: &str,
         folders: Vec<String>,
         width: Rems,
+        layer: hyprlayer_ui::popover::Layer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -308,6 +307,7 @@ impl FolderCombo {
             input,
             folders,
             width,
+            layer,
             open: false,
             active: None,
             disabled: false,
@@ -424,7 +424,8 @@ impl Render for FolderCombo {
                     .into_any_element()
                 })
                 .collect();
-            deferred(
+            hyprlayer_ui::popover::layer(
+                self.layer,
                 anchored().snap_to_window_with_margin(gpui::px(8.0)).child(
                     div()
                         .id(SharedString::from(format!("{id}-folders")))
@@ -443,7 +444,6 @@ impl Render for FolderCombo {
                         .children(rows),
                 ),
             )
-            .with_priority(2)
         });
         div()
             .id(id)

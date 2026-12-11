@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, Anchor, AnyElement, App, AppContext as _, Context, Entity,
+    anchored, div, Anchor, AnyElement, App, AppContext as _, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -494,13 +494,13 @@ impl HostList {
                 );
                 // A portal, as `Popover` is: the dialog's scroll area would clip it.
                 let menu = (self.menu_for == Some(i)).then(|| {
-                    deferred(
+                    hyprlayer_ui::popover::layer(
+                        hyprlayer_ui::popover::Layer::Menu,
                         anchored()
                             .anchor(Anchor::TopRight)
                             .snap_to_window()
                             .child(self.render_menu(i, cx)),
                     )
-                    .with_priority(40)
                 });
                 let dragged = name.clone();
                 base.child(tracked(id("select"), select))

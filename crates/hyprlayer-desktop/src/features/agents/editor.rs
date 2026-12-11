@@ -615,6 +615,7 @@ impl AgentLibrary {
                         &folder_value,
                         folders.clone(),
                         zpx(220.0),
+                        hyprlayer_ui::popover::Layer::Page,
                         window,
                         cx,
                     )
