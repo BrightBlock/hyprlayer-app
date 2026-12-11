@@ -332,9 +332,18 @@ impl FolderCombo {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.dismiss();
+        cx.notify();
+    }
+
+    fn dismiss(&mut self) {
         self.open = false;
         self.active = None;
-        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn layer(&self) -> hyprlayer_ui::popover::Layer {
+        self.layer
     }
 
     fn commit(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -384,6 +393,9 @@ impl Render for FolderCombo {
         } else {
             Vec::new()
         };
+        if !suggestions.is_empty() {
+            hyprlayer_ui::popover::close_under_modal(&cx.entity(), |c, _| c.dismiss(), cx);
+        }
         let value = self.value(cx);
         let id = self.id;
         let list = (!suggestions.is_empty()).then(|| {

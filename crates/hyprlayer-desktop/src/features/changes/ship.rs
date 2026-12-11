@@ -325,7 +325,7 @@ pub fn ship_button(
 
 /// `ShipCheckDialog`, read from the panel on every frame.
 pub fn open_check(panel: Entity<ChangesPanel>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         check_dialog(dialog, &panel, window, cx)
     });
 }

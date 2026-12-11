@@ -463,7 +463,7 @@ impl Navigation {
         });
         self.remove_dialog = Some(dialog.downgrade());
         let first = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |d, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |d, window, cx| {
             // `useFocusTrap` focuses the first tabbable on open.
             if first.replace(false) {
                 let first = dialog.read(cx).order()[0].clone();

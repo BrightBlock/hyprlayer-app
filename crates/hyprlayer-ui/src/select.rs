@@ -7,8 +7,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, canvas, deferred, div, Anchor, AnyElement, App, Bounds, Edges, ElementId, Entity,
-    Global, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use serde_json::{json, Value};
@@ -71,37 +71,6 @@ impl Menus {
             "max": f32::from(self.scroll.max_offset().y),
         })
     }
-}
-
-/// Every `Menus` with a list open, so `PopupsUnderModals` can close them when a modal opens: the
-/// list paints at the menu layer, over every modal, and holds no focus to send `Cancel` to.
-#[derive(Default)]
-struct OpenLists(Vec<WeakEntity<Menus>>);
-
-impl Global for OpenLists {}
-
-/// Closes every open list; for `PopupsUnderModals`, as a modal opens over them.
-pub(crate) fn close_open_lists(cx: &mut App) {
-    let lists = cx
-        .try_global::<OpenLists>()
-        .map(|l| l.0.clone())
-        .unwrap_or_default();
-    cx.set_global(OpenLists::default());
-    lists
-        .iter()
-        .filter_map(WeakEntity::upgrade)
-        .for_each(|menus| {
-            menus.update(cx, |m, cx| {
-                m.open = None;
-                cx.notify();
-            })
-        });
-}
-
-fn note_open(menus: &Entity<Menus>, cx: &mut App) {
-    let lists = cx.default_global::<OpenLists>();
-    lists.0.retain(|m| m.upgrade().is_some());
-    lists.0.push(menus.downgrade());
 }
 
 /// `DropdownSelect`'s placement, measured from the trigger when the list opens.
@@ -189,7 +158,7 @@ pub fn select_as(
                 m.open.is_some()
             });
             if opened {
-                note_open(&menus, cx);
+                crate::popover::close_under_modal(&menus, |m, _| m.open = None, cx);
             }
         }
     };

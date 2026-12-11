@@ -513,7 +513,7 @@ impl SessionTab {
             ),
         };
         let tab = cx.entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let confirm = {
                 let tab = tab.clone();
                 move |window: &mut Window, cx: &mut App| {

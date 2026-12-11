@@ -85,7 +85,7 @@ pub fn open(
     });
     let weak = picker.downgrade();
     let first = Rc::new(Cell::new(true));
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         if first.replace(false) {
             let focus = picker.read(cx).query.read(cx).focus_handle(cx);
             focus.focus(window, cx);

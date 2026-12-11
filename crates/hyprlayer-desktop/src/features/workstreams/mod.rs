@@ -122,7 +122,7 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) {
         let nav = cx.entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let confirm = {
                 let nav = nav.clone();
                 move |window: &mut Window, cx: &mut gpui::App| {

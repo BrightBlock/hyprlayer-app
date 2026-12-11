@@ -905,7 +905,7 @@ impl Render for AddSkill {
 /// Opens `AddSkillDialog`; it can't close while a preview or the install is in flight.
 pub fn open_add_dialog(add: Entity<AddSkill>, window: &mut Window, cx: &mut App) {
     let first = Rc::new(Cell::new(true));
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         if first.replace(false) {
             let link = add.read(cx).link.clone();
             link.read(cx).focus_handle(cx).focus(window, cx);
@@ -933,7 +933,7 @@ pub fn open_review_dialog(
         } => "Restore skill",
         _ => "Update skill",
     };
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let busy = flow.read(cx).busy();
         let finished = flow.read(cx).report().is_some();
         let closed = {
@@ -980,7 +980,7 @@ pub fn open_pick_dialog(
     cx: &mut App,
 ) {
     let on_done = Rc::new(on_done);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let busy = flow.read(cx).busy();
         let done = flow.read(cx).report().is_some().then(|| {
             let on_done = on_done.clone();

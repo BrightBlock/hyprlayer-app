@@ -283,7 +283,7 @@ impl Navigation {
             window,
             cx,
         );
-        window.open_dialog(cx, move |d, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |d, window, cx| {
             let pending = dialog.read(cx).pending;
             sized(d, Size::Md, window)
                 .close_button(false)

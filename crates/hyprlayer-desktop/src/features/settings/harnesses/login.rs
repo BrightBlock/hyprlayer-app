@@ -42,7 +42,7 @@ pub fn open(
     let signed_in = Rc::new(signed_in);
     let login = cx.new(|cx| Login::new(&ctx, spec, signed_in, window, cx));
     let focus = login.read(cx).view.read(cx).focus_handle(cx);
-    window.open_dialog(cx, move |d, window, _| {
+    hyprlayer_ui::dialog::open(window, cx, move |d, window, _| {
         sized(d, Size::X2, window)
             .title(hyprlayer_ui::dialog::title(title))
             .child(login.clone())

@@ -31,7 +31,7 @@ impl CreateWorkstream {
         let this = cx.weak_entity();
         let count = change_count(self.dirty().flatten());
         let folder = basename(&self.project).to_string();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let discard = {
                 let this = this.clone();

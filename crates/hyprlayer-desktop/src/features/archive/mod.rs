@@ -986,7 +986,7 @@ fn confirm(
 ) {
     let on_confirm = Rc::new(on_confirm);
     let c = Rc::new(c);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let t = tokens(cx);
         let go = on_confirm.clone();
         let (busy, error) = {
@@ -1153,7 +1153,7 @@ impl Navigation {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(path));
         let (nav, id) = (cx.entity(), id.to_string());
         let first = Rc::new(std::cell::Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 input.read(cx).focus_handle(cx).focus(window, cx);
             }

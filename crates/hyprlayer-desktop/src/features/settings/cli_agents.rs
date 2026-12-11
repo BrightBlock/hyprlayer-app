@@ -142,7 +142,7 @@ impl CliAgents {
         let (label, command, args) = (d.label.clone(), d.command.clone(), d.args.clone());
         let this = self.this.clone();
         let focus = std::rc::Rc::new(std::cell::Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             if focus.replace(false) {
                 label.read(cx).focus_handle(cx).focus(window, cx);
             }

@@ -431,7 +431,7 @@ impl Navigation {
         let form = cx.new(|cx| CreateDoc::new(nav, projects, initial, window, cx));
         self.library.create = Some(form.downgrade());
         let first = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 form.read(cx)
                     .title

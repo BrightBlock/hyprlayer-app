@@ -419,7 +419,7 @@ fn comment_body(
 /// Delete asks first; only a pending or saved comment offers it.
 fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx: &mut App) {
     let (tab, id) = (tab.clone(), id.to_string());
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let confirm = {
             let (tab, id) = (tab.clone(), id.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {

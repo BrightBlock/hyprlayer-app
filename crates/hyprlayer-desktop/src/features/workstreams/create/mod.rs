@@ -844,7 +844,7 @@ impl Navigation {
         }
         self.create_form = Some(form.downgrade());
         let first = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 let input = form.read(cx).title.clone();
                 input.read(cx).focus_handle(cx).focus(window, cx);

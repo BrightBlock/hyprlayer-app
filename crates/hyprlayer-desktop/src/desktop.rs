@@ -312,21 +312,22 @@ impl Desktop {
         }
     }
 
-    /// How many modal layers are up, for `PopupsUnderModals`: gpui-component's dialogs and sheets,
-    /// the hosts layer, quit, and the Navigation overlay.
+    /// How deep the modal layers stack, for `PopupsUnderModals`: whether a gpui-component dialog or
+    /// sheet is up (a dialog stacked on one is counted by `dialog::open`), quit, the Navigation
+    /// overlay, and each of the hosts layer's layers.
     fn modals(&self, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let (dialog, sheet) = (window.has_active_dialog(cx), window.has_active_sheet(cx));
         let nav = self.navigation.read(cx);
-        [
+        let up = [
             dialog,
             sheet,
-            self.hosts_layer.read(cx).shown(cx),
             nav.system.read(cx).quitting(),
             nav.overlay.is_some(),
         ]
         .into_iter()
         .filter(|up| *up)
-        .count()
+        .count();
+        up + self.hosts_layer.read(cx).depth(cx)
     }
 
     /// A live read of a missing CLI config opens setup, unless it was closed this launch.
