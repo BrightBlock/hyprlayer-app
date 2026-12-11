@@ -67,11 +67,12 @@
         },
         {
           "evidence": {
-            "docked": false,
+            "docked": true,
             "flagged": true,
+            "undocked": true,
             "unflagged": true
           },
-          "guard": "the scripts button opens and closes the Lead's dock, which the board never mounts",
+          "guard": "the scripts button opens and closes the Lead's dock, which the board mounts while it is open",
           "ok": true
         },
         {
