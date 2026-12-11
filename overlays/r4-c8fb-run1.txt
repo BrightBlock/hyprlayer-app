@@ -1,0 +1,20 @@
+--- Move to folder: right-click scout, Move to folder..., Down opens the folder list
+"id":"agent-move-submit" "id":"agent-move-target" "id":"agent-move-target:Research" "id":"agent-move-target:Review" "id":"agent-move-target:Testing" "id":"agent-move-target:Writing" 
+captured r4-c8fb-move-to-folder.png
+--- composer mode menu open, then ctrl-q
+"id":"composer:mode:general" "id":"composer:mode:implement" "id":"composer:mode:plan" "id":"composer:mode:research" "id":"composer:mode:validate" 
+--- after ctrl-q:
+"id":"composer:mode:general" "id":"composer:mode:implement" "id":"composer:mode:plan" "id":"composer:mode:research" "id":"composer:mode:validate" 
+"id":"quit-dialog" "id":"quit-dialog-title" 
+captured r4-c8fb-mode-menu-then-quit.png
+--- composer / list open, then ctrl-q
+"id":"composer:suggestion:0" 
+captured r4-c8fb-slash-list-then-quit.png
+--- composer / list open, then ctrl-k (prompt palette)
+"id":"overlay" 
+captured r4-c8fb-slash-list-then-palette.png
+--- composer / list open, then the server drops (hosts dialog)
+
+"connection":{"state":"lost","code":"server_unavailable","message":"Could not reach the Hyprlayer server for nimble-gecko: Connection refused (os error 111)"}
+captured r4-c8fb-slash-list-then-connection-lost.png
+"connection":{"state":"connected","outdated":false}
