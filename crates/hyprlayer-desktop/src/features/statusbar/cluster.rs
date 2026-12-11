@@ -630,7 +630,13 @@ impl SessionControls {
         }
     }
 
-    #[cfg(test)]
+    /// A composer command's pick (`/plan`), made as this cluster's menu makes it.
+    pub(crate) fn pick_focused(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((target, _)) = self.target(cx) {
+            self.act(&target, Act::Pick(pick), window, cx);
+        }
+    }
+
     pub(crate) fn open_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.controls.close();
         self.controls.open = Some(menu);
@@ -774,7 +780,6 @@ impl SessionControls {
         }
     }
 
-    #[cfg(test)]
     fn target(&self, cx: &App) -> Option<(Target, String)> {
         let nav = self.nav.upgrade()?;
         Self::target_in(nav.read(cx), cx)

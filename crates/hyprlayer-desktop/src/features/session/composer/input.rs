@@ -196,8 +196,11 @@ impl Composer {
         if self.question.is_some() || (guarded && self.sync_blocks(cx)) {
             return;
         }
+        if self.attachments.is_empty() && self.ran_builtin(&text, window, cx) {
+            return;
+        }
         let project = self.project().to_string();
-        let matched = complete::match_prompt(&text, &self.offered())
+        let matched = complete::match_prompt(&text, &self.offered(cx))
             .map(|(prompt, typed)| (prompt.clone(), typed));
         let Some((prompt, typed)) = matched else {
             self.deliver(text, None, steer, window, cx);

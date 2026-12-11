@@ -554,3 +554,20 @@ async fn a_message_queued_behind_a_stopped_turn_is_handed_back_and_unread() {
     );
     assert!(!inbox.contains(CODEWORD), "nor does its inbox: {inbox}");
 }
+
+#[tokio::test]
+#[ignore = "requires opencode; runs an opencode/*-free model (or HYPRLAYER_OPENCODE_FREE_MODEL)"]
+async fn a_compact_command_compacts_the_session() {
+    let mut live = Live::open().await;
+    let first = live.turn("Reply with exactly the word: alpha.").await;
+    live.driver
+        .send_user_turn("/compact", None, None, None)
+        .expect("send /compact");
+    let events = until_turn_done(&mut live.events).await;
+    println!("{first:?}\n{events:#?}");
+    live.close().await;
+    let boundary = events
+        .iter()
+        .any(|e| matches!(e, SessionEvent::CompactBoundary { .. }));
+    assert!(boundary, "the session compacted: {events:#?}");
+}

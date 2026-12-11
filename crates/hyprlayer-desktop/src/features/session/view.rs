@@ -144,6 +144,8 @@ impl SessionView {
                     ComposerEvent::Started(..)
                     | ComposerEvent::DismissNudge
                     | ComposerEvent::ClearAndResume
+                    | ComposerEvent::Menu(_)
+                    | ComposerEvent::Pick(_)
                     | ComposerEvent::Goal(_)
                     | ComposerEvent::Clear
                     | ComposerEvent::Library

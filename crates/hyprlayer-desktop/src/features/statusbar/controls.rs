@@ -84,7 +84,7 @@ pub fn permission_items() -> Vec<(PermissionMode, Item)> {
 }
 
 /// `effectiveHarnessKey`.
-fn default_harness(settings: Option<&AppSettings>) -> Harness {
+pub(crate) fn default_harness(settings: Option<&AppSettings>) -> Harness {
     match settings.and_then(|s| s.providers.default_harness.as_deref()) {
         Some("opencode" | "ollama") => Harness::Opencode,
         Some("codex") => Harness::Codex,

@@ -17,10 +17,12 @@ use crate::agent::{declined_message, AgentDriver, AskReply, AskTaken, KillFlag, 
 use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
 use crate::models::session::{ClientRef, QuestionAnswers};
+use crate::models::Harness;
 use crate::opencode::runtime::OpenCodeServer;
 use crate::opencode::translate::{
     failure_text, form_answer, form_ask, form_fields, permission_ask, OcEvent, Outcome, Translator,
 };
+use crate::slash::{self, Protocol};
 
 const EVENT_CAP: usize = 1024;
 const RESYNC_MESSAGES: u32 = 50;
@@ -79,6 +81,11 @@ struct Turn {
 /// One POST, sent in order with every other.
 enum Post {
     Prompt {
+        id: String,
+        body: Value,
+    },
+    /// `/compact`: a summary queued like a prompt, under the same id.
+    Compact {
         id: String,
         body: Value,
     },
@@ -863,6 +870,15 @@ impl OpenCodeDriver {
     fn invocation_body(&self, id: &str, text: &str, prompt_name: Option<&str>) -> Post {
         let model = self.model.lock().ok().and_then(|model| model.clone());
         let prompt = json!({ "id": id, "text": text, "delivery": "steer" });
+        if prompt_name.is_none()
+            && slash::protocol(Harness::Opencode, text).map(|(call, _)| call)
+                == Some(Protocol::Compact)
+        {
+            return Post::Compact {
+                id: id.to_string(),
+                body: json!({ "id": id, "delivery": "steer" }),
+            };
+        }
         let Some(invocation) = leading_invocation(text, prompt_name) else {
             return Post::Prompt {
                 id: id.to_string(),
@@ -943,9 +959,11 @@ async fn send_post(
             .await
             .and_then(reqwest::Response::error_for_status)
     };
+    let is_compact = matches!(post, Post::Compact { .. });
     match post {
-        Post::Prompt { id, body } => {
-            match sent(post_json(format!("/session/{session}/prompt"), body)).await {
+        Post::Prompt { id, body } | Post::Compact { id, body } => {
+            let route = if is_compact { "compact" } else { "prompt" };
+            match sent(post_json(format!("/session/{session}/{route}"), body)).await {
                 Ok(_) => with_core(&|c| c.admitted(&id)),
                 Err(e) => with_core(&|c| c.post_failed(&id, &e.to_string())),
             }

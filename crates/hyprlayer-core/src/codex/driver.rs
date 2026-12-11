@@ -18,7 +18,9 @@ use crate::agent::{
 };
 use crate::claude::events::{ExitOutcome, SessionEvent};
 use crate::error::{CoreError, Result};
+use crate::slash::{self, Protocol};
 use hyprlayer_models::session::{ClientRef, QuestionAnswers};
+use hyprlayer_models::Harness;
 
 const STDERR_RING_LINES: usize = 200;
 const EVENT_CHANNEL_CAP: usize = 1024;
@@ -402,11 +404,36 @@ impl CodexDriver {
             .lock()
             .ok()
             .and_then(|s| s.running_turn().map(str::to_string));
+        let command = prompt_name
+            .is_none()
+            .then(|| slash::protocol(Harness::Codex, text))
+            .flatten();
+        if let Some((call, args)) = command {
+            // Codex's TUI runs these only between turns: the sender resends it after this one.
+            if let (Some(_), Some(declined)) = (&running, declined_message(&echo)) {
+                let _ = self.events.send(declined);
+                return Ok(());
+            }
+            let _ = self.events.send(echo);
+            return match call {
+                Protocol::Init => self.start_turn(slash::CODEX_INIT_PROMPT),
+                Protocol::Compact => self.command_turn(
+                    "thread/compact/start",
+                    json!({ "threadId": self.thread_id }),
+                ),
+                Protocol::Review => {
+                    self.command_turn("review/start", review_params(&self.thread_id, args))
+                }
+            };
+        }
         if let (Some(turn), Some(client)) = (running, client_message_id) {
             return self.steer(&turn, client, text, echo);
         }
         let _ = self.events.send(echo);
+        self.start_turn(text)
+    }
 
+    fn start_turn(&self, text: &str) -> Result<()> {
         let model = self.model.lock().ok().and_then(|m| m.clone());
         let effort = self.effort.lock().ok().and_then(|e| e.clone());
         let collab_mode = self.collab_mode.lock().ok().and_then(|mut m| m.take());
@@ -420,11 +447,16 @@ impl CodexDriver {
             thread_model.as_deref(),
         );
 
+        self.command_turn("turn/start", params)
+    }
+
+    /// A request whose answer starts a turn: a failure ends the turn it never started.
+    fn command_turn(&self, method: &str, params: Value) -> Result<()> {
         let rpc_id = self.next_rpc_id();
         if let Ok(mut s) = self.state.lock() {
             s.pending_turn_starts.insert(rpc_id);
         }
-        let rx = self.open_request(rpc_id, "turn/start", params)?;
+        let rx = self.open_request(rpc_id, method, params)?;
         let events = self.events.clone();
         tokio::spawn(async move {
             if let Ok(Err(e)) = rx.await {
@@ -925,6 +957,15 @@ fn turn_params(
         });
     }
     params
+}
+
+/// `/review` with no arguments reviews the working tree; with some, they are its instructions.
+fn review_params(thread_id: &str, instructions: &str) -> Value {
+    let target = match instructions {
+        "" => json!({ "type": "uncommittedChanges" }),
+        text => json!({ "type": "custom", "instructions": text }),
+    };
+    json!({ "threadId": thread_id, "target": target, "delivery": "inline" })
 }
 
 fn text_input(text: &str) -> Value {
@@ -2049,6 +2090,72 @@ mod tests {
             none,
             "a refused turn's stop is not carried over"
         );
+    }
+
+    #[tokio::test]
+    async fn builtin_commands_become_their_app_server_requests() {
+        let mut state = Translator::default();
+        state.set_root_thread_id("t1".into());
+        let (driver, mut codex) = fake_driver(true, state);
+        let mut events = driver.subscribe();
+        let mut written = || -> Vec<Value> {
+            std::iter::from_fn(|| codex.requests.try_recv().ok())
+                .map(|line| serde_json::from_str(line.trim()).unwrap())
+                .collect()
+        };
+        let sent = |text: &str, written: &mut dyn FnMut() -> Vec<Value>| {
+            driver.send_user_turn(text, None, None, Some("c1")).unwrap();
+            let lines = written();
+            assert_eq!(lines.len(), 1, "{text}: {lines:?}");
+            (lines[0]["method"].clone(), lines[0]["params"].clone())
+        };
+
+        let (method, params) = sent("/compact", &mut written);
+        assert_eq!(method, json!("thread/compact/start"));
+        assert_eq!(params, json!({ "threadId": "t1" }));
+
+        let (method, params) = sent("/review", &mut written);
+        assert_eq!(method, json!("review/start"));
+        assert_eq!(params["target"], json!({ "type": "uncommittedChanges" }));
+        assert_eq!(params["delivery"], json!("inline"));
+        let (_, params) = sent("/review only the parser", &mut written);
+        assert_eq!(
+            params["target"],
+            json!({ "type": "custom", "instructions": "only the parser" })
+        );
+
+        let (method, params) = sent("/init", &mut written);
+        assert_eq!(method, json!("turn/start"));
+        assert_eq!(params["input"][0]["text"], json!(slash::CODEX_INIT_PROMPT));
+
+        let (method, params) = sent("/compactness please", &mut written);
+        assert_eq!(method, json!("turn/start"), "not a command");
+        assert_eq!(params["input"][0]["text"], json!("/compactness please"));
+
+        // The transcript shows what was typed, not the prompt it became.
+        let echoed: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|e| match e {
+                SessionEvent::UserMessage { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(echoed.contains(&"/init".to_string()), "{echoed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_builtin_command_sent_mid_turn_is_handed_back() {
+        let mut state = Translator::default();
+        state.set_root_thread_id("t1".into());
+        state.active_turn = Some("turn-1".into());
+        let (driver, mut codex) = fake_driver(true, state);
+        let mut events = driver.subscribe();
+        driver
+            .send_user_turn("/compact", None, None, Some("c9"))
+            .unwrap();
+        assert!(codex.requests.try_recv().is_err(), "nothing reaches codex");
+        let declined = std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, SessionEvent::CommandLifecycle { ref state, .. } if state == "cancelled"));
+        assert!(declined);
     }
 
     #[tokio::test]

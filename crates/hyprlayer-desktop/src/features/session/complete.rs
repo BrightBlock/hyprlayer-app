@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::{SlashCommand, SlashKind};
+use hyprlayer_core::slash::{self, Action, Builtin};
 use hyprlayer_core::Harness;
 use hyprlayer_server::rpc::PromptContext;
 use regex::Regex;
@@ -98,7 +99,11 @@ fn is_claude_family(model: &str) -> bool {
     id.starts_with("anthropic/") || id.contains("claude")
 }
 
+/// The server's `builtin` rows are Claude's; each harness's own come from `slash::builtins`.
 pub fn resolves_in_harness(command: &SlashCommand, harness: Option<Harness>) -> bool {
+    if command.source == "builtin" {
+        return false;
+    }
     // The server's orchestration plugin reaches claude and codex launches only.
     if command.source == "agent-control" {
         return matches!(harness, None | Some(Harness::Claude | Harness::Codex));
@@ -148,7 +153,19 @@ pub fn offered<'a>(
         .collect()
 }
 
-/// Offered prompts first, then the harness's commands.
+/// Names a custom prompt can't take: the harness's built-ins and the server's commands.
+pub fn taken(slash: &[SlashCommand], harness: Harness) -> Vec<SlashCommand> {
+    let builtins = slash::builtins(harness).iter().map(|b| SlashCommand {
+        name: b.name.to_string(),
+        description: b.description.to_string(),
+        source: "builtin".into(),
+        kind: SlashKind::Command,
+    });
+    let own = slash.iter().filter(|c| c.source != "builtin").cloned();
+    builtins.chain(own).collect()
+}
+
+/// Offered prompts first, then the harness's built-ins and commands by name.
 pub fn commands(
     offered: &[(String, &CustomPrompt)],
     project: &str,
@@ -165,16 +182,64 @@ pub fn commands(
         prompt: true,
         skill: true,
     });
-    let slash = slash
+    let builtins = slash::builtins(harness.unwrap_or_default());
+    let own = slash
         .iter()
         .filter(|c| resolves_in_harness(c, harness))
+        .filter(|c| !builtins.iter().any(|b| b.name == c.name))
         .map(|c| Command {
             name: c.name.clone(),
             description: c.description.clone(),
             prompt: false,
             skill: matches!(c.kind, SlashKind::Skill),
         });
-    prompts.chain(slash).collect()
+    let mut listed: Vec<Command> = builtins
+        .iter()
+        .map(|b| Command {
+            name: b.name.to_string(),
+            description: b.description.to_string(),
+            prompt: false,
+            skill: false,
+        })
+        .chain(own)
+        .collect();
+    listed.sort_by(|a, b| a.name.cmp(&b.name));
+    prompts.chain(listed).collect()
+}
+
+/// What a sent draft does before it reaches the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    /// One of the harness's commands the app runs itself, with what was typed after it.
+    App(Action, String),
+    /// A command only the harness's terminal UI has: refused, never sent to the model.
+    TerminalOnly(String),
+    Send,
+}
+
+/// A custom prompt, skill or command of the same name wins over a built-in.
+pub fn typed(
+    draft: &str,
+    harness: Harness,
+    slash: &[SlashCommand],
+    offered: &[(String, &CustomPrompt)],
+) -> Typed {
+    let Some((name, args)) = slash::invocation(draft) else {
+        return Typed::Send;
+    };
+    let own = offered.iter().any(|(slug, _)| slug == name)
+        || slash
+            .iter()
+            .any(|c| c.name == name && resolves_in_harness(c, Some(harness)));
+    if own {
+        return Typed::Send;
+    }
+    match slash::find(harness, name).map(|b: &Builtin| b.action) {
+        Some(Action::Passthrough | Action::Protocol(_)) => Typed::Send,
+        Some(action) => Typed::App(action, args.to_string()),
+        None if slash::terminal_only(harness, name) => Typed::TerminalOnly(name.to_string()),
+        None => Typed::Send,
+    }
 }
 
 static COMPOSER_PROMPT: LazyLock<Regex> =
@@ -310,4 +375,204 @@ pub fn resolve(
         format!("{name}: {typed}")
     };
     Resolved { text, title }
+}
+
+#[cfg(test)]
+mod tests {
+    use hyprlayer_core::slash::Action;
+
+    use super::*;
+
+    fn server(name: &str, source: &str, kind: SlashKind) -> SlashCommand {
+        SlashCommand {
+            name: name.into(),
+            description: format!("{name} from {source}"),
+            source: source.into(),
+            kind,
+        }
+    }
+
+    /// What `list_slash_commands` answers: Claude's built-ins, a skill, a project command.
+    fn listed() -> Vec<SlashCommand> {
+        vec![
+            server("init", "builtin", SlashKind::Command),
+            server("pr-comments", "builtin", SlashKind::Command),
+            server("create_plan", "user", SlashKind::Skill),
+            server("deploy", "project", SlashKind::Command),
+        ]
+    }
+
+    fn names(harness: Harness) -> Vec<String> {
+        commands(&[], "/repo", &listed(), Some(harness))
+            .into_iter()
+            .map(|c| c.name)
+            .collect()
+    }
+
+    #[test]
+    fn each_harness_lists_its_own_built_ins() {
+        let claude = names(Harness::Claude);
+        for name in [
+            "compact",
+            "context",
+            "security-review",
+            "init",
+            "model",
+            "deploy",
+        ] {
+            assert!(
+                claude.iter().any(|n| n == name),
+                "claude lacks /{name}: {claude:?}"
+            );
+        }
+        assert!(
+            !claude.iter().any(|n| n == "pr-comments"),
+            "gone from claude 2.1.345"
+        );
+
+        let codex = names(Harness::Codex);
+        for name in ["compact", "review", "init", "new", "create_plan"] {
+            assert!(
+                codex.iter().any(|n| n == name),
+                "codex lacks /{name}: {codex:?}"
+            );
+        }
+        for name in ["security-review", "context", "deploy"] {
+            assert!(!codex.iter().any(|n| n == name), "codex lists /{name}");
+        }
+
+        let opencode = names(Harness::Opencode);
+        for name in ["compact", "variants", "undo", "models", "deploy"] {
+            assert!(
+                opencode.iter().any(|n| n == name),
+                "opencode lacks /{name}: {opencode:?}"
+            );
+        }
+        assert!(!opencode.iter().any(|n| n == "security-review"));
+    }
+
+    #[test]
+    fn the_list_is_by_name_and_each_name_once() {
+        for harness in [Harness::Claude, Harness::Codex, Harness::Opencode] {
+            let listed = names(harness);
+            let mut sorted = listed.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(listed, sorted, "{harness:?}");
+        }
+    }
+
+    #[test]
+    fn a_built_in_takes_its_name_from_a_custom_prompt() {
+        let prompt = |name: &str| CustomPrompt {
+            id: name.into(),
+            name: name.into(),
+            body: "do it".into(),
+            overrides: Default::default(),
+            chord: None,
+            pinned: false,
+        };
+        let prompts = [prompt("Compact"), prompt("Ship it")];
+        let taken = taken(&listed(), Harness::Codex);
+        let slugs: Vec<_> = offered(&prompts, "/repo", &taken)
+            .into_iter()
+            .map(|(slug, _)| slug)
+            .collect();
+        assert_eq!(slugs, ["ship-it"]);
+    }
+
+    #[test]
+    fn a_sent_command_runs_in_the_app_or_is_refused() {
+        let slash = listed();
+        let run = |text: &str, harness| typed(text, harness, &slash, &[]);
+        assert_eq!(
+            run("/model", Harness::Claude),
+            Typed::App(Action::Model, "".into())
+        );
+        assert_eq!(
+            run("/models", Harness::Opencode),
+            Typed::App(Action::Model, "".into())
+        );
+        assert_eq!(
+            run("/effort", Harness::Claude),
+            Typed::App(Action::Effort, "".into())
+        );
+        assert_eq!(
+            run("/thinking", Harness::Opencode),
+            Typed::App(Action::Effort, "".into())
+        );
+        assert_eq!(
+            run("/clear", Harness::Codex),
+            Typed::App(Action::Clear, "".into())
+        );
+        assert_eq!(
+            run("/new", Harness::Opencode),
+            Typed::App(Action::Clear, "".into())
+        );
+        assert_eq!(
+            run("/plan", Harness::Codex),
+            Typed::App(Action::Plan, "".into())
+        );
+        assert_eq!(
+            run("/undo", Harness::Opencode),
+            Typed::App(Action::Rewind, "".into())
+        );
+        assert_eq!(
+            run("/goal ship the parser", Harness::Codex),
+            Typed::App(Action::Goal, "ship the parser".into())
+        );
+        assert_eq!(
+            run("/vim", Harness::Claude),
+            Typed::TerminalOnly("vim".into())
+        );
+        assert_eq!(
+            run("/theme", Harness::Codex),
+            Typed::TerminalOnly("theme".into())
+        );
+        assert_eq!(
+            run("/exit", Harness::Opencode),
+            Typed::TerminalOnly("exit".into())
+        );
+    }
+
+    #[test]
+    fn a_harness_or_model_command_is_sent() {
+        let slash = listed();
+        let run = |text: &str, harness| typed(text, harness, &slash, &[]);
+        assert_eq!(
+            run("/compact", Harness::Claude),
+            Typed::Send,
+            "claude reads it"
+        );
+        assert_eq!(
+            run("/compact", Harness::Codex),
+            Typed::Send,
+            "codex's driver maps it"
+        );
+        assert_eq!(run("/review auth", Harness::Codex), Typed::Send);
+        assert_eq!(run("/init", Harness::Opencode), Typed::Send);
+        assert_eq!(run("/deploy", Harness::Claude), Typed::Send);
+        assert_eq!(run("/unknown", Harness::Claude), Typed::Send);
+        assert_eq!(run("fix /vim mode", Harness::Claude), Typed::Send);
+    }
+
+    #[test]
+    fn a_skill_or_prompt_of_the_same_name_wins() {
+        let mut slash = listed();
+        slash.push(server("status", "user", SlashKind::Skill));
+        assert_eq!(typed("/status", Harness::Claude, &slash, &[]), Typed::Send);
+        let prompt = CustomPrompt {
+            id: "p".into(),
+            name: "vim".into(),
+            body: "b".into(),
+            overrides: Default::default(),
+            chord: None,
+            pinned: false,
+        };
+        let offered = [("vim".to_string(), &prompt)];
+        assert_eq!(
+            typed("/vim", Harness::Claude, &slash, &offered),
+            Typed::Send
+        );
+    }
 }
