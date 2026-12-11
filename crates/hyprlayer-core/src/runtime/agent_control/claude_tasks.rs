@@ -3,7 +3,7 @@
 //! completions, and the task list its TodoWrite and Task* tools keep.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use hyprlayer_models::{AgentTask, SessionEvent, TaskProgress};
@@ -26,6 +26,13 @@ const MARKERS: [&[u8]; 5] = [
 /// Parsed only while a task-list call waits on its result.
 const RESULT_MARKER: &[u8] = b"\"tool_result\"";
 const LIST_TOOLS: [&str; 4] = ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList"];
+/// A resume's backlog is scanned for these alone: only the task list is rebuilt from it.
+const LIST_MARKERS: [&[u8]; 4] = [
+    b"\"TodoWrite\"",
+    b"\"TaskCreate\"",
+    b"\"TaskUpdate\"",
+    b"\"TaskList\"",
+];
 
 #[derive(Default)]
 pub(crate) struct ClaudeTaskTail {
@@ -78,13 +85,48 @@ impl ClaudeTaskDelta {
 
 impl ClaudeTaskTail {
     /// Starts at the current EOF of an existing transcript so a resumed process never resurrects
-    /// pre-restart background tasks that died with the previous process.
+    /// pre-restart background tasks that died with the previous process. The task list, which
+    /// does outlive the process, is folded from the lines before it, so the first read reports it.
     pub(crate) fn from_existing(path: &Path) -> Self {
         let offset = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        Self {
+        let mut tail = Self {
             path: Some(path.to_path_buf()),
             offset,
             ..Self::default()
+        };
+        if let Err(e) = tail.fold_list_backlog(path, offset) {
+            tracing::debug!("claude transcript {} unread: {e}", path.display());
+        }
+        tail
+    }
+
+    /// The task list over the transcript's first `end` bytes; nothing else is folded.
+    fn fold_list_backlog(&mut self, path: &Path, end: u64) -> std::io::Result<()> {
+        let mut reader = BufReader::new(std::fs::File::open(path)?.take(end));
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line)? > 0 {
+            let listed = LIST_MARKERS
+                .iter()
+                .any(|m| memmem::find(&line, m).is_some())
+                || (self.list.awaiting() && memmem::find(&line, RESULT_MARKER).is_some());
+            if listed {
+                if let Ok(value) = serde_json::from_slice::<Value>(&line) {
+                    self.fold_list_record(&value);
+                }
+            }
+            line.clear();
+        }
+        Ok(())
+    }
+
+    fn fold_list_record(&mut self, value: &Value) {
+        if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            return;
+        }
+        match value.get("type").and_then(Value::as_str) {
+            Some("assistant") => self.fold_list_calls(value),
+            Some("user") => self.fold_list_results(value),
+            _ => {}
         }
     }
 
@@ -420,6 +462,7 @@ mod tests {
     const NO_TASKS: &str = include_str!("../../../tests/fixtures/pty_tasks/claude_no_tasks.jsonl");
     const TASK_TOOLS: &str =
         include_str!("../../../tests/fixtures/pty_tasks/claude_task_tools.jsonl");
+    const RESUME: &str = include_str!("../../../tests/fixtures/pty_tasks/claude_resume.jsonl");
 
     fn append(path: &Path, body: &str) {
         let mut file = std::fs::OpenOptions::new()
@@ -454,6 +497,31 @@ mod tests {
         assert_eq!(
             progress(tail.read(&path).unwrap().list),
             Some(Some((3, 3, None)))
+        );
+    }
+
+    #[test]
+    fn a_resumed_tail_rebuilds_the_list_from_the_top_but_not_the_dead_background_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        append(&path, RESUME);
+        let mut tail = ClaudeTaskTail::from_existing(&path);
+        let first = tail.read(&path).unwrap();
+        assert_eq!(
+            progress(first.list.clone()),
+            Some(Some((2, 3, Some("Open the PR".into())))),
+            "the first signal after a restart reports the list as it stood"
+        );
+        assert!(
+            first.started.is_empty(),
+            "a pre-restart background task stays dead"
+        );
+        assert!(tail.read(&path).unwrap().is_empty(), "and only once");
+        append(&path, TODO_DONE);
+        assert_eq!(
+            progress(tail.read(&path).unwrap().list),
+            Some(Some((3, 3, None))),
+            "then it tails from the end"
         );
     }
 

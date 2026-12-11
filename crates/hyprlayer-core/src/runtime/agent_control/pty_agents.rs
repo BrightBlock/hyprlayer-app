@@ -2447,6 +2447,7 @@ mod tests {
         dir: &std::path::Path,
         terminal_id: &str,
         engine: &str,
+        claude_tasks: Option<ClaudeTaskTail>,
     ) -> Arc<crate::runtime::HyprlayerRuntime> {
         let rt = super::super::test_runtime(dir).await;
         let pty = crate::terminal::PtySession::spawn(crate::terminal::SpawnTerminal {
@@ -2471,7 +2472,7 @@ mod tests {
             nudge_owed: false,
             mode_held: true,
             dead_task_ids: HashSet::new(),
-            claude_tasks: None,
+            claude_tasks,
         });
         rt
     }
@@ -2500,7 +2501,7 @@ mod tests {
     #[tokio::test]
     async fn a_claude_agents_todo_write_reaches_its_listed_tasks() {
         let dir = tempfile::tempdir().unwrap();
-        let rt = tasked_agent(dir.path(), "t-claude", CLAUDE_ENGINE).await;
+        let rt = tasked_agent(dir.path(), "t-claude", CLAUDE_ENGINE, None).await;
         let agents = &rt.pty_agents;
         let transcript = dir.path().join("session.jsonl");
         let signal = |tool: &str| AgentSignal {
@@ -2540,7 +2541,7 @@ mod tests {
     #[tokio::test]
     async fn a_codex_agents_update_plan_reaches_its_listed_tasks() {
         let dir = tempfile::tempdir().unwrap();
-        let rt = tasked_agent(dir.path(), "t-codex", "codex").await;
+        let rt = tasked_agent(dir.path(), "t-codex", "codex", None).await;
         let agents = &rt.pty_agents;
         let rollout = dir.path().join("rollout.jsonl");
         std::fs::write(
@@ -2558,6 +2559,36 @@ mod tests {
             },
         );
         assert_eq!(listed_tasks(agents, Some((0, 3))).await, Some((0, 3)));
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resumed_claude_agents_first_signal_shows_its_task_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("session.jsonl");
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_resume.jsonl"),
+        )
+        .unwrap();
+        let tail = ClaudeTaskTail::from_existing(&transcript);
+        let rt = tasked_agent(dir.path(), "t-resumed", CLAUDE_ENGINE, Some(tail)).await;
+        let agents = &rt.pty_agents;
+        assert_eq!(
+            listed_tasks(agents, None).await,
+            None,
+            "nothing before a signal"
+        );
+        agents.apply(
+            "t-resumed",
+            &AgentSignal {
+                event: "UserPromptSubmit".into(),
+                transcript_path: Some(transcript.display().to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(listed_tasks(agents, Some((2, 3))).await, Some((2, 3)));
         rt.shutdown().await;
     }
 }
