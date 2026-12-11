@@ -1,0 +1,72 @@
+PASS PtyAskFold-claude-async.TypeOK
+FAIL PtyAskFold-claude-async.AskingIffAsk               # finding 8: hooks folded out of order
+FAIL PtyAskFold-claude-async.IdleAfterStop              # finding 8
+FAIL PtyAskFold-claude-async.BusyWhileTurn              # finding 8: a late idle_prompt idles a running turn
+FAIL PtyAskFold-claude-async.FirstPromptLands           # finding 8
+FAIL PtyAskFold-claude-async.NeverAnswered              # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-claude.TypeOK
+FAIL PtyAskFold-claude.AskingIffAsk                     # finding 2: answered() settles a newer ask
+FAIL PtyAskFold-claude.IdleAfterStop                    # finding 1: answer_prompt on a startup prompt leaves Working
+PASS PtyAskFold-claude.BusyWhileTurn
+FAIL PtyAskFold-claude.FirstPromptLands                 # finding 1
+FAIL PtyAskFold-claude.NeverAnswered                    # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-claude-fixed.TypeOK
+PASS PtyAskFold-claude-fixed.AskingIffAsk
+PASS PtyAskFold-claude-fixed.IdleAfterStop
+PASS PtyAskFold-claude-fixed.BusyWhileTurn
+PASS PtyAskFold-claude-fixed.FirstPromptLands
+FAIL PtyAskFold-claude-fixed.NeverAnswered              # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-codex-async.TypeOK
+FAIL PtyAskFold-codex-async.AskingIffAsk                # finding 8
+FAIL PtyAskFold-codex-async.IdleAfterStop               # finding 8
+FAIL PtyAskFold-codex-async.BusyWhileTurn               # finding 8
+FAIL PtyAskFold-codex-async.FirstPromptLands            # finding 8
+FAIL PtyAskFold-codex-async.NeverAnswered               # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-codex.TypeOK
+PASS PtyAskFold-codex.AskingIffAsk
+PASS PtyAskFold-codex.IdleAfterStop
+PASS PtyAskFold-codex.BusyWhileTurn
+PASS PtyAskFold-codex.FirstPromptLands
+FAIL PtyAskFold-codex.NeverAnswered                     # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-codex-decline.TypeOK
+FAIL PtyAskFold-codex-decline.AskingIffAsk              # finding 3: a declined call that goes on (needs a live codex check)
+PASS PtyAskFold-codex-decline.IdleAfterStop
+PASS PtyAskFold-codex-decline.BusyWhileTurn
+PASS PtyAskFold-codex-decline.FirstPromptLands
+FAIL PtyAskFold-codex-decline.NeverAnswered             # not a rule: must FAIL (the path is reachable)
+PASS PtySessionRow-claude-async.TypeOK
+FAIL PtySessionRow-claude-async.SessionDataFresh        # findings 5, 8
+FAIL PtySessionRow-claude-async.RowMatchesLive          # findings 4, 8
+FAIL PtySessionRow-claude-async.ResumeMatchesCut        # findings 7, 8
+FAIL PtySessionRow-claude-async.ResumesItsConversation  # findings 5, 7, 8
+FAIL PtySessionRow-claude-async.NeverResumed            # not a rule: must FAIL (the path is reachable)
+PASS PtySessionRow-claude.TypeOK
+FAIL PtySessionRow-claude.SessionDataFresh              # finding 5: a late statusLine report brings the old session id back
+FAIL PtySessionRow-claude.RowMatchesLive                # finding 4: COALESCE keeps the last session's last_reply
+PASS PtySessionRow-claude.ResumeMatchesCut
+FAIL PtySessionRow-claude.ResumesItsConversation        # finding 5
+FAIL PtySessionRow-claude.NeverResumed                  # not a rule: must FAIL (the path is reachable)
+PASS PtySessionRow-claude-crash.TypeOK
+FAIL PtySessionRow-claude-crash.SessionDataFresh        # finding 5
+FAIL PtySessionRow-claude-crash.RowMatchesLive          # finding 4
+FAIL PtySessionRow-claude-crash.ResumeMatchesCut        # finding 7: a crash loses the writer's queue
+FAIL PtySessionRow-claude-crash.ResumesItsConversation  # findings 5, 7
+FAIL PtySessionRow-claude-crash.NeverResumed            # not a rule: must FAIL (the path is reachable)
+PASS PtySessionRow-claude-fixed.TypeOK
+PASS PtySessionRow-claude-fixed.SessionDataFresh
+PASS PtySessionRow-claude-fixed.RowMatchesLive
+PASS PtySessionRow-claude-fixed.ResumeMatchesCut
+PASS PtySessionRow-claude-fixed.ResumesItsConversation
+FAIL PtySessionRow-claude-fixed.NeverResumed            # not a rule: must FAIL (the path is reachable)
+PASS PtySessionRow-codex-async.TypeOK
+FAIL PtySessionRow-codex-async.SessionDataFresh         # findings 6, 8
+FAIL PtySessionRow-codex-async.RowMatchesLive           # findings 4, 8
+FAIL PtySessionRow-codex-async.ResumeMatchesCut         # findings 7, 8
+FAIL PtySessionRow-codex-async.ResumesItsConversation   # findings 7, 8
+FAIL PtySessionRow-codex-async.NeverResumed             # not a rule: must FAIL (the path is reachable)
+PASS PtySessionRow-codex.TypeOK
+FAIL PtySessionRow-codex.SessionDataFresh               # finding 6: a late rollout read brings the old context back
+FAIL PtySessionRow-codex.RowMatchesLive                 # finding 4
+PASS PtySessionRow-codex.ResumeMatchesCut
+PASS PtySessionRow-codex.ResumesItsConversation
+FAIL PtySessionRow-codex.NeverResumed                   # not a rule: must FAIL (the path is reachable)
