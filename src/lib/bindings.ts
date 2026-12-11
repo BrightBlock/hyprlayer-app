@@ -1816,6 +1816,11 @@ export type PtyAgent = {
 	 *  predates it never sends it.
 	 */
 	turnStartedAt?: number | null,
+	/**
+	 *  Its task list's progress, read from its transcript or rollout; `None` until it keeps one.
+	 *  A server that predates it never sends it.
+	 */
+	tasks?: TaskProgress | null,
 };
 
 export type PtyAgentChanged = {
@@ -2569,6 +2574,13 @@ export type TabTitleSettings = {
 };
 
 export type TagMode = "and" | "or";
+
+export type TaskProgress = {
+	done: number,
+	total: number,
+	/**  The subject of the task in progress, if one is. */
+	active?: string | null,
+};
 
 export type TerminalEvent = { kind: "output"; 
 /**  Base64. */

@@ -876,6 +876,7 @@ impl AgentControlService<'_> {
                 title: None,
                 status: Default::default(),
                 turn_started_at: None,
+                tasks: None,
             },
             |s| s.agent.clone(),
         );

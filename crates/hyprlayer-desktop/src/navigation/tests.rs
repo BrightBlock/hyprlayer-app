@@ -121,6 +121,7 @@ fn sample_pty(workstream_id: &str, terminal_id: &str, engine_id: &str) -> PtyAge
         spawned_by: None,
         status: Default::default(),
         turn_started_at: None,
+        tasks: None,
     }
 }
 

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Harness, PermissionMode, Stage};
-use crate::session::Session;
+use crate::session::{Session, TaskProgress};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -225,6 +225,10 @@ pub struct PtyAgent {
     /// predates it never sends it.
     #[serde(default)]
     pub turn_started_at: Option<f64>,
+    /// Its task list's progress, read from its transcript or rollout; `None` until it keeps one.
+    /// A server that predates it never sends it.
+    #[serde(default)]
+    pub tasks: Option<TaskProgress>,
 }
 
 /// What a hooked PTY agent's own CLI last reported about its settings; never an app-side estimate.

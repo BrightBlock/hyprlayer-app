@@ -737,11 +737,12 @@ impl PtyAgents {
         }
         let hook_mode = remote.as_ref().is_none_or(|r| !r.mode_reported());
         fold_status(&mut entry.agent, signal, hook_mode);
+        // Over an app-server the API reports the settings, but only the rollout holds the plan.
         let rollout = signal
             .transcript_path
             .as_ref()
-            .filter(|_| entry.agent.engine_id == "codex" && remote.is_none())
-            .map(|path| (entry.rollout.clone(), PathBuf::from(path)));
+            .filter(|_| entry.agent.engine_id == "codex")
+            .map(|path| (entry.rollout.clone(), PathBuf::from(path), remote.is_none()));
         let claude_tasks = signal
             .transcript_path
             .as_ref()
@@ -760,8 +761,8 @@ impl PtyAgents {
             self.save(entry);
         }
         drop(entries);
-        if let Some((tail, path)) = rollout {
-            self.read_rollout(terminal_id, tail, path);
+        if let Some((tail, path, settings)) = rollout {
+            self.read_rollout(terminal_id, tail, path, settings);
         }
         if let Some((tail, path)) = claude_tasks {
             self.read_claude_tasks(terminal_id, tail, path);
@@ -908,18 +909,20 @@ impl PtyAgents {
         screen.rows().as_deref().and_then(footer_mode)
     }
 
-    /// Off the async runtime: a first read walks the whole rollout.
+    /// Off the async runtime: a first read walks the whole rollout. `settings` is false when the
+    /// app-server reports them, which leaves only the task list to take.
     fn read_rollout(
         self: &Arc<Self>,
         terminal_id: &str,
         tail: Arc<Mutex<RolloutTail>>,
         path: PathBuf,
+        settings: bool,
     ) {
         let agents = self.clone();
         let id = terminal_id.to_string();
         tokio::task::spawn_blocking(move || {
             let mut tail = lock(&tail);
-            let delta = match tail.read(&path) {
+            let mut delta = match tail.read(&path) {
                 Ok(delta) => delta,
                 Err(e) => {
                     tracing::debug!("codex rollout {} unread: {e}", path.display());
@@ -929,7 +932,12 @@ impl PtyAgents {
             let mut entries = lock(&agents.entries);
             if let Some(entry) = entries.get_mut(&id) {
                 let before = entry.agent.clone();
-                delta.apply(&mut entry.agent.status);
+                if let Some(tasks) = delta.tasks.take() {
+                    entry.agent.tasks = tasks;
+                }
+                if settings {
+                    delta.apply(&mut entry.agent.status);
+                }
                 agents.publish(entry, &id, &before);
             }
         });
@@ -959,12 +967,18 @@ impl PtyAgents {
             let mut entries = lock(&agents.entries);
             if let Some(entry) = entries.get_mut(&id) {
                 let before = entry.pending_tasks.clone();
+                let agent_before = entry.agent.clone();
+                if let Some(list) = delta.list.clone() {
+                    entry.agent.tasks = list;
+                }
                 delta.apply(
                     &mut entry.pending_tasks,
                     &entry.dead_task_ids,
                     &mut entry.finished_task_ids,
                 );
-                if entry.pending_tasks != before {
+                if entry.agent != agent_before {
+                    agents.publish(entry, &id, &agent_before);
+                } else if entry.pending_tasks != before {
                     agents.save(entry);
                 }
             }
@@ -1649,6 +1663,7 @@ mod tests {
             title: None,
             status: Default::default(),
             turn_started_at: None,
+            tasks: None,
         }
     }
 
@@ -2423,6 +2438,126 @@ mod tests {
             vec![screen_task]
         );
 
+        rt.shutdown().await;
+    }
+
+    /// Registers a hooked agent of this engine over a sleeping PTY.
+    #[cfg(unix)]
+    async fn tasked_agent(
+        dir: &std::path::Path,
+        terminal_id: &str,
+        engine: &str,
+    ) -> Arc<crate::runtime::HyprlayerRuntime> {
+        let rt = super::super::test_runtime(dir).await;
+        let pty = crate::terminal::PtySession::spawn(crate::terminal::SpawnTerminal {
+            shell: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: dir.to_path_buf(),
+            cols: 80,
+            rows: 24,
+            env: Vec::new(),
+            workstream_id: "w1".into(),
+        })
+        .unwrap();
+        let mut initial = agent(PtyAgentState::Working);
+        initial.terminal_id = terminal_id.into();
+        initial.engine_id = engine.into();
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: pty,
+            token: None,
+            remote: None,
+            record: None,
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        rt
+    }
+
+    /// The listed agent's task progress once the blocking read lands.
+    #[cfg(unix)]
+    async fn listed_tasks(agents: &PtyAgents, want: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        let read = || {
+            agents
+                .list(None)
+                .into_iter()
+                .next()
+                .and_then(|a| a.tasks)
+                .map(|t| (t.done, t.total))
+        };
+        for _ in 0..100 {
+            if read() == want {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        read()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_agents_todo_write_reaches_its_listed_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-claude", CLAUDE_ENGINE).await;
+        let agents = &rt.pty_agents;
+        let transcript = dir.path().join("session.jsonl");
+        let signal = |tool: &str| AgentSignal {
+            event: "PostToolUse".into(),
+            tool_name: Some(tool.into()),
+            transcript_path: Some(transcript.display().to_string()),
+            ..Default::default()
+        };
+        agents.apply("t-claude", &signal("TodoWrite"));
+        assert_eq!(
+            listed_tasks(agents, None).await,
+            None,
+            "a missing transcript leaves Tasks empty"
+        );
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl"),
+        )
+        .unwrap();
+        agents.apply("t-claude", &signal("TodoWrite"));
+        assert_eq!(listed_tasks(agents, Some((1, 3))).await, Some((1, 3)));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_done.jsonl").as_bytes(),
+        )
+        .unwrap();
+        agents.apply("t-claude", &signal("TodoWrite"));
+        assert_eq!(listed_tasks(agents, Some((3, 3))).await, Some((3, 3)));
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_agents_update_plan_reaches_its_listed_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-codex", "codex").await;
+        let agents = &rt.pty_agents;
+        let rollout = dir.path().join("rollout.jsonl");
+        std::fs::write(
+            &rollout,
+            include_str!("../../../tests/fixtures/pty_tasks/codex_update_plan.jsonl"),
+        )
+        .unwrap();
+        agents.apply(
+            "t-codex",
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                tool_name: Some("update_plan".into()),
+                transcript_path: Some(rollout.display().to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(listed_tasks(agents, Some((0, 3))).await, Some((0, 3)));
         rt.shutdown().await;
     }
 }

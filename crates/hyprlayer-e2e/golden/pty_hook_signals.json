@@ -131,6 +131,7 @@
                 "permissionMode": null,
                 "planning": false
               },
+              "tasks": null,
               "terminalId": "$CLAUDE_TERMINAL",
               "title": null,
               "turnStartedAt": null,
@@ -253,6 +254,7 @@
                 "permissionMode": null,
                 "planning": false
               },
+              "tasks": null,
               "terminalId": "$CLAUDE_TERMINAL",
               "title": null,
               "turnStartedAt": null,
@@ -341,7 +343,7 @@
       "guards": [
         {
           "evidence": {
-            "argc": 27,
+            "argc": 29,
             "hooked": true,
             "launchSessionId": null,
             "shape": {
@@ -357,10 +359,11 @@
                 "Stop",
                 "UserPromptSubmit"
               ],
-              "mcp": true
+              "mcp": true,
+              "planTool": true
             }
           },
-          "guard": "argv is the MCP pairs, a -c hook per event running `<ctl> hook codex <Event>`, then the trust bypass, and nothing else",
+          "guard": "argv is the MCP pairs, a -c hook per event running `<ctl> hook codex <Event>`, the plan tool, then the trust bypass, and nothing else",
           "ok": true
         },
         {

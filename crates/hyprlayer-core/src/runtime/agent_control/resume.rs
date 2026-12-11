@@ -445,6 +445,7 @@ impl AgentControlService<'_> {
                         ..row.status
                     },
                     turn_started_at: None,
+                    tasks: None,
                 });
             }
             Ok(stopped)

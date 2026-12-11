@@ -1,14 +1,16 @@
 //! A Claude Code session `.jsonl` read incrementally from where the last read stopped, tracking
-//! background `Bash` commands, `Monitor` watches, `TaskStop` cancellations, and `<task-notification>`
-//! completions.
+//! background `Bash` commands, `Monitor` watches, `TaskStop` cancellations, `<task-notification>`
+//! completions, and the task list its TodoWrite and Task* tools keep.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use hyprlayer_models::AgentTask;
+use hyprlayer_models::{AgentTask, SessionEvent, TaskProgress};
 use memchr::memmem;
 use serde_json::Value;
+
+use crate::task_list::EventFold;
 
 const LABEL_CHARS: usize = 80;
 const MAX_TOOL_LABELS: usize = 256;
@@ -21,6 +23,9 @@ const MARKERS: [&[u8]; 5] = [
     b"\"task_id\"",
     b"<task-notification>",
 ];
+/// Parsed only while a task-list call waits on its result.
+const RESULT_MARKER: &[u8] = b"\"tool_result\"";
+const LIST_TOOLS: [&str; 4] = ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList"];
 
 #[derive(Default)]
 pub(crate) struct ClaudeTaskTail {
@@ -31,17 +36,23 @@ pub(crate) struct ClaudeTaskTail {
     /// Task ids already seen completed/stopped so a later `tool_result` carrying `backgroundTaskId`
     /// never re-adds a fast-finishing task.
     finished: HashSet<String>,
+    /// The task list folded over the main thread's calls, as a composer session folds its events.
+    list: EventFold,
+    /// The progress the last read handed out, so a reset whose next open fails still reports.
+    reported: Option<TaskProgress>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ClaudeTaskDelta {
     pub started: Vec<AgentTask>,
     pub stopped: Vec<String>,
+    /// The task list's progress when this read changed it; `Some(None)` when it emptied.
+    pub list: Option<Option<TaskProgress>>,
 }
 
 impl ClaudeTaskDelta {
     pub(crate) fn is_empty(&self) -> bool {
-        self.started.is_empty() && self.stopped.is_empty()
+        self.started.is_empty() && self.stopped.is_empty() && self.list.is_none()
     }
 
     pub(crate) fn apply(
@@ -73,8 +84,7 @@ impl ClaudeTaskTail {
         Self {
             path: Some(path.to_path_buf()),
             offset,
-            tool_labels: HashMap::new(),
-            finished: HashSet::new(),
+            ..Self::default()
         }
     }
 
@@ -82,15 +92,11 @@ impl ClaudeTaskTail {
     pub(crate) fn read(&mut self, path: &Path) -> std::io::Result<ClaudeTaskDelta> {
         if self.path.as_deref() != Some(path) {
             self.path = Some(path.to_path_buf());
-            self.offset = 0;
-            self.tool_labels.clear();
-            self.finished.clear();
+            self.restart();
         }
         let mut file = std::fs::File::open(path)?;
         if file.metadata()?.len() < self.offset {
-            self.offset = 0;
-            self.tool_labels.clear();
-            self.finished.clear();
+            self.restart();
         }
         file.seek(SeekFrom::Start(self.offset))?;
         let mut reader = BufReader::new(file);
@@ -100,16 +106,32 @@ impl ClaudeTaskTail {
             line.clear();
             let n = reader.read_until(b'\n', &mut line)?;
             if n == 0 || line.last() != Some(&b'\n') {
-                return Ok(delta);
+                break;
             }
             self.offset += n as u64;
-            if !MARKERS.iter().any(|m| memmem::find(&line, m).is_some()) {
+            let marked = MARKERS.iter().any(|m| memmem::find(&line, m).is_some())
+                || (self.list.awaiting() && memmem::find(&line, RESULT_MARKER).is_some());
+            if !marked {
                 continue;
             }
             if let Ok(value) = serde_json::from_slice::<Value>(&line) {
                 self.fold_record(&value, &mut delta);
             }
         }
+        let progress = self.list.tasks().progress();
+        if progress != self.reported {
+            self.reported.clone_from(&progress);
+            delta.list = Some(progress);
+        }
+        Ok(delta)
+    }
+
+    /// A new or rewritten transcript: everything read from the old one goes.
+    fn restart(&mut self) {
+        self.offset = 0;
+        self.tool_labels.clear();
+        self.finished.clear();
+        self.list = EventFold::default();
     }
 
     fn fold_record(&mut self, value: &Value, delta: &mut ClaudeTaskDelta) {
@@ -117,8 +139,12 @@ impl ClaudeTaskTail {
             return;
         }
         match value.get("type").and_then(Value::as_str) {
-            Some("assistant") => self.remember_tool_uses(value),
+            Some("assistant") => {
+                self.remember_tool_uses(value);
+                self.fold_list_calls(value);
+            }
             Some("user") => {
+                self.fold_list_results(value);
                 self.fold_tool_result(value, delta);
                 if let Some(text) = value
                     .get("message")
@@ -169,6 +195,42 @@ impl ClaudeTaskTail {
             let label = task_label(name, block.get("input"));
             self.tool_labels
                 .insert(id.to_string(), (name.to_string(), label));
+        }
+    }
+
+    fn fold_list_calls(&mut self, value: &Value) {
+        let calls = content_blocks(value)
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+            .filter_map(|b| {
+                let name = b.get("name")?.as_str().filter(|n| LIST_TOOLS.contains(n))?;
+                Some(SessionEvent::ToolUse {
+                    id: b.get("id")?.as_str()?.to_string(),
+                    name: name.to_string(),
+                    input: b.get("input").map(Value::to_string).unwrap_or_default(),
+                    parent_id: None,
+                })
+            });
+        for call in calls {
+            self.list.apply(&call);
+        }
+    }
+
+    fn fold_list_results(&mut self, value: &Value) {
+        if !self.list.awaiting() {
+            return;
+        }
+        let results = content_blocks(value)
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .filter_map(|b| {
+                Some(SessionEvent::ToolResult {
+                    tool_use_id: b.get("tool_use_id")?.as_str()?.to_string(),
+                    content: result_text(b.get("content")),
+                    is_error: b.get("is_error").and_then(Value::as_bool) == Some(true),
+                    parent_id: None,
+                })
+            });
+        for result in results {
+            self.list.apply(&result);
         }
     }
 
@@ -287,6 +349,28 @@ impl ClaudeTaskTail {
     }
 }
 
+fn content_blocks(value: &Value) -> impl Iterator<Item = &Value> {
+    value
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// A `tool_result`'s content: a string, or text blocks joined.
+fn result_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 /// Extracts a concise human-readable label for a Claude `Bash` or `Monitor` tool call.
 pub fn task_label(tool_name: &str, input: Option<&Value>) -> String {
     let raw = input
@@ -328,6 +412,100 @@ fn xml_tags<'a>(text: &'a str, tag: &str) -> Vec<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TODO_IN_PROGRESS: &str =
+        include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl");
+    const TODO_DONE: &str =
+        include_str!("../../../tests/fixtures/pty_tasks/claude_todo_done.jsonl");
+    const NO_TASKS: &str = include_str!("../../../tests/fixtures/pty_tasks/claude_no_tasks.jsonl");
+    const TASK_TOOLS: &str =
+        include_str!("../../../tests/fixtures/pty_tasks/claude_task_tools.jsonl");
+
+    fn append(path: &Path, body: &str) {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, body.as_bytes()).unwrap();
+    }
+
+    fn progress(list: Option<Option<TaskProgress>>) -> Option<Option<(u32, u32, Option<String>)>> {
+        list.map(|p| p.map(|p| (p.done, p.total, p.active)))
+    }
+
+    #[test]
+    fn todo_write_in_progress_then_all_done_reads_forward() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        append(&path, TODO_IN_PROGRESS);
+        let mut tail = ClaudeTaskTail::default();
+        let first = tail.read(&path).unwrap();
+        assert_eq!(
+            progress(first.list),
+            Some(Some((1, 3, Some("Fix the warnings".into())))),
+            "a subagent's TodoWrite stays out of the list"
+        );
+        assert!(
+            tail.read(&path).unwrap().is_empty(),
+            "nothing new, nothing read"
+        );
+        append(&path, TODO_DONE);
+        assert_eq!(
+            progress(tail.read(&path).unwrap().list),
+            Some(Some((3, 3, None)))
+        );
+    }
+
+    #[test]
+    fn a_transcript_without_a_task_list_leaves_tasks_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        append(&path, NO_TASKS);
+        let delta = ClaudeTaskTail::default().read(&path).unwrap();
+        assert_eq!(delta.list, None);
+        assert!(delta.is_empty());
+    }
+
+    #[test]
+    fn task_create_takes_its_id_from_a_result_read_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut lines = TASK_TOOLS.lines();
+        append(&path, &format!("{}\n", lines.next().unwrap()));
+        let mut tail = ClaudeTaskTail::default();
+        assert_eq!(
+            progress(tail.read(&path).unwrap().list),
+            Some(Some((0, 2, None))),
+            "a call counts before its result names its id"
+        );
+        append(
+            &path,
+            &(lines.map(|l| format!("{l}\n")).collect::<String>()),
+        );
+        assert_eq!(
+            progress(tail.read(&path).unwrap().list),
+            Some(Some((1, 2, Some("Test the reader".into())))),
+            "the results' ids replace the pending keys, so updates land on them"
+        );
+    }
+
+    #[test]
+    fn a_missing_transcript_is_an_error_the_caller_ignores_and_a_new_one_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tail = ClaudeTaskTail::default();
+        assert!(tail.read(&dir.path().join("gone.jsonl")).is_err());
+        let old = dir.path().join("old.jsonl");
+        append(&old, TODO_IN_PROGRESS);
+        tail.read(&old).unwrap();
+        let fresh = dir.path().join("fresh.jsonl");
+        append(&fresh, NO_TASKS);
+        assert_eq!(
+            tail.read(&fresh).unwrap().list,
+            Some(None),
+            "a cleared session's list empties"
+        );
+    }
 
     #[test]
     fn claude_task_tail_tracks_bash_monitor_task_stop_and_notifications() {
