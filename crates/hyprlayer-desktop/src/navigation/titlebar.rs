@@ -425,11 +425,7 @@ impl Navigation {
                     "titlebar-panel",
                     control("titlebar-panel", t)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.lead_panel_hidden = !this.state.lead_panel_hidden;
-                            this.save();
-                            let dock_props = this.lead_dock_props();
-                            this.lead_dock.update(cx, |d, cx| d.sync(dock_props, cx));
-                            cx.notify();
+                            this.set_lead_panel_hidden(!this.state.lead_panel_hidden, cx);
                         }))
                         .child(icon(Key::Panels, Size::Md)),
                 ))
