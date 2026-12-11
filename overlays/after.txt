@@ -1,0 +1,6 @@
+--- Move to folder, folder list open:
+"id":"agent-move-target:Research" "id":"agent-move-target:Review" "id":"agent-move-target:Testing" "id":"agent-move-target:Writing" 
+--- then ctrl-q:
+
+"id":"quit-dialog" "id":"quit-dialog-title" 
+captured after-folder-list-then-quit.png
