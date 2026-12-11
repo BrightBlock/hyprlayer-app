@@ -825,6 +825,28 @@ mod tests {
         );
     }
 
+    /// Enter on a refused command leaves the draft as typed, without the newline Enter inserted.
+    #[gpui::test]
+    fn enter_on_a_refused_command_leaves_the_draft_as_typed(cx: &mut TestAppContext) {
+        let mut t = setup(cx);
+        t.composer
+            .update_in(t.vcx, |c, window, cx| c.type_text("/vim", window, cx));
+        t.draw();
+        t.press("escape");
+        t.press("enter");
+        let (text, error) = t
+            .composer
+            .read_with(&*t.vcx, |c, cx| (c.text(cx), c.error.clone()));
+        assert_eq!(
+            error.as_deref(),
+            Some("/vim only works in the Claude Code terminal UI.")
+        );
+        assert_eq!(text, "/vim");
+        t.press("shift-enter");
+        let text = t.composer.read_with(&*t.vcx, |c, cx| c.text(cx));
+        assert_eq!(text, "/vim\n", "shift-enter still breaks the line");
+    }
+
     /// A tab nobody picked for starts on the default harness, so its `/` list is that harness's.
     #[gpui::test]
     fn an_unpicked_tab_lists_the_default_harness_commands(cx: &mut TestAppContext) {
