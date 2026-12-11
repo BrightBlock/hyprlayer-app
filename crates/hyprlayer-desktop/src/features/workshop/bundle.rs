@@ -428,7 +428,7 @@ fn failure_body(
 
 /// The landed update's dialog, built from the footer's `outcome` each frame.
 fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let Some(outcome) = footer.read(cx).outcome.clone() else {
             return sized(dialog, Size::Lg, window).close_button(false);
         };

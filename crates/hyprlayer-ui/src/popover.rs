@@ -6,9 +6,9 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, AvailableSpace, Bounds,
-    BoxShadow, Deferred, Div, Edges, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window,
+    BoxShadow, Context, Deferred, Div, Edges, ElementId, Entity, EntityId, FocusHandle, Global,
+    Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Rems,
+    RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_base::{GlobalState, TextSelection};
 use gpui_component::popover::Popover;
@@ -55,35 +55,89 @@ pub fn layer(on: Layer, el: impl IntoElement) -> Deferred {
     deferred(el).with_priority(on.priority())
 }
 
-/// gpui-component's own popups (`Popover`, dropdown and context menus) and `select`'s list paint
-/// at the popup priority, over every modal, and nothing closed them when a modal opened on its own:
-/// the hosts layer on a dropped connection, quit on ⌘Q, a dialog from a shortcut. The root view
-/// calls [`PopupsUnderModals::frame`] every render with how many modals are up. A library popup
-/// holds focus while open, so it remembers the one that has focus; when a modal opens it sends that
-/// popup `Cancel`, which closes it as Escape would, and closes every open `select` list. A popup
-/// opened inside a modal is left alone until another modal opens.
+/// gpui-component's own popups (`Popover`, dropdown and context menus) and the menu-layer panels
+/// (`select`'s list, the hosts row menu, `FolderCombo` in a dialog) paint at the popup priority,
+/// over every modal, and nothing closed them when a modal opened on its own: the hosts layer on a
+/// dropped connection, quit on ⌘Q, a dialog from a shortcut or over another dialog. The root view
+/// calls [`PopupsUnderModals::frame`] every render with how deep the app's own modals stack; a
+/// dialog opened through [`crate::dialog::open`] counts too, since gpui-component keeps its stack
+/// private. When either rises, the library popup that had focus gets `Cancel`, which closes it as
+/// Escape would, and every panel registered with [`close_under_modal`] closes. A popup opened
+/// inside a modal stays open until another modal opens over it.
 #[derive(Default)]
 pub struct PopupsUnderModals {
     held: Option<FocusHandle>,
     modals: usize,
+    opened: u64,
 }
 
 impl PopupsUnderModals {
     pub fn frame(&mut self, modals: usize, window: &mut Window, cx: &mut App) {
-        if modals > self.modals {
+        let opened = cx.try_global::<DialogsOpened>().map_or(0, |d| d.0);
+        if modals > self.modals || opened > self.opened {
             if let Some(held) = self.held.take() {
                 // After this frame: the popup's handlers may update the view that is rendering.
                 window.defer(cx, move |window, cx| {
                     held.dispatch_action(&gpui_base::actions::Cancel, window, cx)
                 });
             }
-            window.defer(cx, |_, cx| crate::select::close_open_lists(cx));
+            window.defer(cx, |_, cx| close_open_menus(cx));
         }
-        self.modals = modals;
+        (self.modals, self.opened) = (modals, opened);
         self.held = window
             .focused(cx)
             .filter(|focused| in_library_popup(focused, window, cx));
     }
+}
+
+/// How many dialogs [`crate::dialog::open`] has opened: gpui-component counts its stack privately.
+#[derive(Default)]
+struct DialogsOpened(u64);
+
+impl Global for DialogsOpened {}
+
+pub(crate) fn note_dialog_opened(cx: &mut App) {
+    cx.default_global::<DialogsOpened>().0 += 1;
+}
+
+/// Menu-layer panels that hold no focus to send `Cancel` to, by owner: what closes each.
+#[derive(Default)]
+struct OpenMenus(Vec<(EntityId, Close)>);
+
+type Close = Box<dyn Fn(&mut App)>;
+
+impl Global for OpenMenus {}
+
+/// Registers `owner`'s open menu-layer panel for `PopupsUnderModals` to close with `close` when a
+/// modal opens over it. Call it whenever the panel opens or renders: an owner is kept once.
+pub fn close_under_modal<T: 'static>(
+    owner: &Entity<T>,
+    close: fn(&mut T, &mut Context<T>),
+    cx: &mut App,
+) {
+    let (id, weak) = (owner.entity_id(), owner.downgrade());
+    let menus = &mut cx.default_global::<OpenMenus>().0;
+    if !menus.iter().any(|(open, _)| *open == id) {
+        menus.push((
+            id,
+            Box::new(move |cx| {
+                let _ = weak.update(cx, |owner, cx| {
+                    close(owner, cx);
+                    cx.notify();
+                });
+            }),
+        ));
+    }
+}
+
+fn close_open_menus(cx: &mut App) {
+    let menus = std::mem::take(&mut cx.default_global::<OpenMenus>().0);
+    menus.iter().for_each(|(_, close)| close(cx));
+}
+
+#[cfg(test)]
+pub(crate) fn open_menu_count(cx: &App) -> usize {
+    cx.try_global::<OpenMenus>().map_or(0, |m| m.0.len())
 }
 
 /// Whether `focused` is inside a gpui-component popup, by its key contexts in the last frame.
@@ -885,5 +939,99 @@ mod tests {
     #[gpui::test]
     fn untracked_a_library_popup_takes_the_press_over_a_later_modal(cx: &mut TestAppContext) {
         assert_eq!(press_after_a_modal_opens(false, cx), (true, true, false));
+    }
+
+    /// A menu-layer panel's owner that holds no focus, as the hosts row menu and `FolderCombo` do.
+    struct Panel {
+        open: bool,
+    }
+
+    /// A root that reports `depth` app modals and stacks gpui-component dialogs through
+    /// `dialog::open`, with a menu-layer panel opened inside the first one.
+    struct StackProbe {
+        popups: PopupsUnderModals,
+        depth: usize,
+    }
+
+    impl Render for StackProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use gpui_component::WindowExt as _;
+            let modals = self.depth + usize::from(window.has_active_dialog(cx));
+            self.popups.frame(modals, window, cx);
+            div().size_full()
+        }
+    }
+
+    fn stack_probe(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<StackProbe>,
+        Entity<Panel>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let probe = cx.new(|_| StackProbe {
+            popups: PopupsUnderModals::default(),
+            depth: 1,
+        });
+        let (_, vcx) = cx.add_window_view({
+            let probe = probe.clone();
+            move |window, cx| Root::new(probe, window, cx)
+        });
+        vcx.run_until_parked();
+        let panel = vcx.update(|_, cx| {
+            let panel = cx.new(|_| Panel { open: true });
+            close_under_modal(&panel, |p, _| p.open = false, cx);
+            panel
+        });
+        vcx.run_until_parked();
+        (probe, panel, vcx)
+    }
+
+    #[gpui::test]
+    fn a_menu_closes_when_a_dialog_opens_over_the_dialog_it_sits_in(cx: &mut TestAppContext) {
+        let (probe, panel, cx) = stack_probe(cx);
+        cx.update(|window, cx| {
+            crate::dialog::open(window, cx, |d, _, _| d);
+        });
+        probe.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        // The first dialog: the panel opens inside it after, and stays open.
+        let reopened = cx.update(|_, cx| {
+            panel.update(cx, |p, _| p.open = true);
+            close_under_modal(&panel, |p, _| p.open = false, cx);
+            panel.read(cx).open
+        });
+        probe.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(reopened && panel.read_with(cx, |p, _| p.open));
+
+        cx.update(|window, cx| {
+            crate::dialog::open(window, cx, |d, _, _| d);
+        });
+        probe.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |p, _| p.open));
+    }
+
+    #[gpui::test]
+    fn a_menu_closes_when_an_app_modal_stacks_on_another(cx: &mut TestAppContext) {
+        let (probe, panel, cx) = stack_probe(cx);
+        assert!(panel.read_with(cx, |p, _| p.open));
+        probe.update(cx, |p, cx| {
+            p.depth = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |p, _| p.open));
+    }
+
+    #[gpui::test]
+    fn a_menu_is_registered_once_however_often_it_opens(cx: &mut TestAppContext) {
+        let panel = cx.new(|_| Panel { open: true });
+        cx.update(|cx| {
+            (0..3).for_each(|_| close_under_modal(&panel, |p, _| p.open = false, cx));
+            assert_eq!(open_menu_count(cx), 1);
+        });
     }
 }

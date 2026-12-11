@@ -543,7 +543,7 @@ impl LibraryPage {
     pub(super) fn ask(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.pending = Some(Prompt::Asking(target));
         let page = cx.entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let shown = page.read(cx).detail.as_ref().map(|(d, _)| d.clone());
             let (saving, error) = shown.map_or((false, None), |d| {

@@ -1160,7 +1160,7 @@ fn remove_body(detail: &Entity<SkillDetail>, cx: &App) -> AnyElement {
 }
 
 fn open_remove_dialog(detail: Entity<SkillDetail>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let (name, busy) = {
             let d = detail.read(cx);
             (

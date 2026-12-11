@@ -479,7 +479,7 @@ pub fn open(composer: Entity<Composer>, place: &TabPlace, window: &mut Window, c
             weak.upgrade().map(|p| p.read(cx).dump(cx))
         }));
     });
-    window.open_dialog(cx, move |dialog, window, _| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, _| {
         sized(dialog, Size::X2, window)
             .title(title("Attach context from library"))
             .child(panel.clone())

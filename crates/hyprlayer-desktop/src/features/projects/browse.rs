@@ -534,7 +534,7 @@ pub fn open(
         picker
     });
     let first = Rc::new(std::cell::Cell::new(true));
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let t = tokens(cx);
         if first.replace(false) {
             let handle = picker.read(cx).input.read(cx).focus_handle(cx);

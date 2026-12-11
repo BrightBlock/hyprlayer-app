@@ -1506,7 +1506,7 @@ fn restore_step(_scope: SkillScope, e: &SkillRestoreEntry, cx: &App) -> AnyEleme
 }
 
 fn open_restore_dialog(library: Entity<SkillLibrary>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, window, cx| {
+    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let done = {
             let library = library.downgrade();
             move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {

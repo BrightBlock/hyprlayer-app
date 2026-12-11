@@ -883,10 +883,17 @@ impl HostsLayer {
 }
 
 impl HostsLayer {
-    /// Whether any of its layers shows: the connection dialog, a confirm or an ssh prompt.
-    pub fn shown(&self, cx: &App) -> bool {
+    /// How many of its layers stack: the connection dialog, a confirm, an ssh prompt.
+    pub fn depth(&self, cx: &App) -> usize {
         let hosts = self.hosts.read(cx);
-        hosts.dialog_visible(cx) || hosts.confirm.is_some() || hosts.prompt().is_some()
+        [
+            hosts.dialog_visible(cx),
+            hosts.confirm.is_some(),
+            hosts.prompt().is_some(),
+        ]
+        .into_iter()
+        .filter(|up| *up)
+        .count()
     }
 
     /// Escape closes the top layer, as `useEscape` does; a blocking dialog has no way out.
