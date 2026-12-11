@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
+use hyprlayer_client::autostart;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::{AppError, SERVER_BUSY};
 use hyprlayer_client::hosts::{self, Host, HostsFile, Target};
@@ -161,6 +162,11 @@ pub struct Hosts {
     /// The idle terminal agents the server being replaced ran.
     swapped: Vec<PtyAgent>,
     pub auto: AutoUpdate,
+    /// The person leaves this machine's server, and each host's, to start at login.
+    pub autostart_on: bool,
+    /// Where this machine's autostart stands, once a connect has applied it; `None` where this
+    /// launch installs no service.
+    pub autostart: Option<autostart::Status>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -215,6 +221,7 @@ impl Hosts {
             }
         })
         .detach();
+        let autostart_on = autostart::enabled(&config_dir);
         let mut this = Self {
             connection,
             io,
@@ -250,6 +257,8 @@ impl Hosts {
             settle_gen: 0,
             swapped: Vec::new(),
             auto: AutoUpdate::default(),
+            autostart_on,
+            autostart: None,
             _tasks: vec![watch],
         };
         this.reload(cx);
@@ -360,7 +369,59 @@ impl Hosts {
             cx.emit(HostsEvent::Toast { message, bad });
         }
         self.resume_agents(cx);
+        self.apply_autostart(cx);
         cx.notify();
+    }
+
+    /// Settings' switch: installs or removes the service now, and the choice holds for every
+    /// connect after.
+    pub fn set_autostart(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Err(e) = autostart::set_enabled(&self.config_dir, on) {
+            log::warn!("could not save the autostart choice: {e}");
+            return;
+        }
+        self.autostart_on = on;
+        self.apply_autostart(cx);
+        cx.notify();
+    }
+
+    /// Makes this machine's service match the person's choice, pointed at the server running.
+    /// A host's service is set up from its own connect.
+    fn apply_autostart(&mut self, cx: &mut Context<Self>) {
+        let (service, paths, running) = {
+            let c = self.connection.read(cx);
+            let config = c.config();
+            let Some(service) = config
+                .autostart
+                .clone()
+                .filter(|_| config.target == Target::Own)
+            else {
+                return;
+            };
+            let running = c
+                .client()
+                .and_then(|client| client.server_semver().map(str::to_string));
+            (service, config.paths.clone(), running)
+        };
+        let on = self.autostart_on;
+        let applied = self.io.spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                service.apply(&paths, on, |data| {
+                    supervisor::point_local_autostart(data, running.as_deref())
+                })
+            })
+            .await
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(status)) = applied.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.autostart = Some(status);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn is_loaded(&self) -> bool {

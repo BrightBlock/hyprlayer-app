@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+use hyprlayer_client::autostart::Autostart;
 use hyprlayer_client::client_identity::{self, ClientIdentity};
 use hyprlayer_client::editors::EditorTarget;
 use hyprlayer_client::hosts::{self, Target};
@@ -202,6 +203,9 @@ pub struct Config {
     pub updates: UpdateConfig,
     /// The running version and its release notes; a test brings its own.
     pub release: Release,
+    /// The service manager that starts this machine's server at login; `main` sets it, so a test
+    /// never installs a service.
+    pub autostart: Option<Autostart>,
 }
 
 impl Config {
@@ -230,6 +234,7 @@ impl Config {
             disk_access: DiskAccess::Fixed(FullDiskAccess::Unknown),
             updates: UpdateConfig::new(crate::update::running(), None),
             release: Release::bundled(),
+            autostart: None,
             identifier,
             paths,
         })

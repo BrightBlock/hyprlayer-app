@@ -28,7 +28,12 @@ CONSTANTS
     KeepReplaced,       \* this machine keeps a copy of its server for the rollback (kept_server.rs)
     ToastChecksVersion, \* "Server updated" only when the server that answered is the new one
     SpawnTakesLock,     \* mutation FALSE: a server starts while the old one still holds the profile lock
-    ConnClosesOnStop    \* mutation FALSE: a stopped server leaves its connections open
+    ConnClosesOnStop,   \* mutation FALSE: a stopped server leaves its connections open
+    \* The service manager (autostart.rs): a systemd user unit, a LaunchAgent or a login start.
+    Service,            \* TRUE: the host starts its server at boot, and again after a crash of one it started
+    SvcRestartsCleanExit, \* mutation TRUE: it also restarts a server that stopped cleanly, as a swap stops it
+    SvcFollowsSwap      \* TRUE: its launcher is re-pointed with every swap record write, so it starts
+                        \* what server_to_start would; FALSE: only when a desktop keeps the server it runs
 
 AppVer(c) == IF c = A THEN VerA ELSE VerB
 Max(x, y) == IF x > y THEN x ELSE y
@@ -53,14 +58,21 @@ VARIABLES
     killedWork,  \* ghost: a stop nobody confirmed ended an agent in progress
     killedShell, \* ghost: a stop nobody confirmed ended a script or shell
     badToast,    \* ghost: "Server updated" announced over a server older than this desktop's
-    deadEnd      \* ghost: a replacement failed to start and nothing brought a server back
+    deadEnd,     \* ghost: a replacement failed to start and nothing brought a server back
+    reverted,    \* ghost: a server started older than the update's target, which had not failed
+    unit,        \* with ~SvcFollowsSwap, the version the service's launcher points at
+    svcRan,      \* the running server is one the service started
+    svcStart,    \* the service is about to start its server: at boot, or after a crash it restarts
+    boots,       \* reboots of the host
+    crashes      \* crashes of its server
 
 srvVars   == <<srv, srvVer, stopping, newest, replaced, failed, kept>>
 envVars   == <<work, shell>>
 cliVars   == <<conn, ver, phase, held, announce>>
 cntVars   == <<updates, restarts>>
-ghostVars == <<killedWork, killedShell, badToast, deadEnd>>
-vars      == <<srvVars, envVars, cliVars, cntVars, ghostVars>>
+ghostVars == <<killedWork, killedShell, badToast, deadEnd, reverted>>
+svcVars   == <<unit, svcRan, svcStart, boots, crashes>>
+vars      == <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars>>
 
 Versions == {0, InitVer, VerA, VerB}
 
@@ -77,7 +89,8 @@ Init ==
     /\ announce = [c \in Clients |-> FALSE]
     /\ updates = 0 /\ restarts = 0
     /\ killedWork = FALSE /\ killedShell = FALSE
-    /\ badToast = FALSE /\ deadEnd = FALSE
+    /\ badToast = FALSE /\ deadEnd = FALSE /\ reverted = FALSE
+    /\ unit = InitVer /\ svcRan = FALSE /\ svcStart = FALSE /\ boots = 0 /\ crashes = 0
 
 (* is_idle, update.rs:75: no session working, starting or asking, no terminal *)
 (* agent at work, no running goal. Scripts and plain shells do not count.    *)
@@ -86,13 +99,13 @@ Idle == ~work /\ (~IdleCountsShells \/ ~shell)
 (* Agents start and finish on their own: another desktop's message, a goal's *)
 (* next turn, a hook.                                                        *)
 StartWork == srv = "up" /\ ~work /\ work' = TRUE
-             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars>>
+             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars, svcVars>>
 EndWork   == work /\ work' = FALSE
-             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars>>
+             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars, svcVars>>
 StartShell == srv = "up" /\ ~shell /\ shell' = TRUE
-              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars>>
+              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars, svcVars>>
 EndShell   == shell /\ shell' = FALSE
-              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars>>
+              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars, svcVars>>
 
 (* Control::Shutdown (server lib.rs:1026) or stop_script's `stop` (provision.rs:151): *)
 (* the accept loop ends and every connection is dropped (SocketServer::run); the    *)
@@ -106,10 +119,14 @@ StopServer(confirmed) ==
     /\ work' = FALSE /\ shell' = FALSE
     /\ conn' = [d \in Clients |->
                   IF conn[d] = "attached" /\ ConnClosesOnStop THEN "closed" ELSE conn[d]]
-    /\ UNCHANGED <<srvVer, failed, kept>>
+    \* A clean exit: a service restarts it only if it restarts every exit.
+    /\ svcStart' = (svcStart \/ (Service /\ svcRan /\ SvcRestartsCleanExit))
+    /\ svcRan' = FALSE
+    /\ UNCHANGED <<srvVer, failed, kept, unit, boots, crashes, reverted>>
 
 ServerExits == stopping > 0 /\ stopping' = stopping - 1
-               /\ UNCHANGED <<srv, srvVer, newest, replaced, failed, kept, envVars, cliVars, cntVars, ghostVars>>
+               /\ UNCHANGED <<srv, srvVer, newest, replaced, failed, kept, envVars, cliVars, cntVars,
+                              ghostVars, svcVars>>
 
 (* The auto-update poll's tick and update_when_idle's probe (update.rs:188, 222, *)
 (* connected_idle 106): an outdated release server, read as idle. With Rollback *)
@@ -118,9 +135,11 @@ Check(c) ==
     /\ conn[c] = "attached" /\ phase[c] = "idle" /\ ~held[c]
     /\ ver[c] < AppVer(c)
     /\ ~(Rollback /\ failed = AppVer(c))
+    \* may_update's other half: an update to this version already replaced the one running.
+    /\ ~(Rollback /\ newest = AppVer(c) /\ replaced = ver[c])
     /\ Idle
     /\ phase' = [phase EXCEPT ![c] = "checked"]
-    /\ UNCHANGED <<srvVars, envVars, conn, ver, held, announce, cntVars, ghostVars>>
+    /\ UNCHANGED <<srvVars, envVars, conn, ver, held, announce, cntVars, ghostVars, svcVars>>
 
 (* On this machine, with Rollback, an update first runs its own server with      *)
 (* --version (preflight_local_swap) and stops nothing when it can't, recording   *)
@@ -144,7 +163,8 @@ Swap(c) ==
             /\ UNCHANGED <<ver, restarts, badToast, deadEnd>>
        ELSE /\ announce' = [announce EXCEPT ![c] = announce[c] \/ (Remote /\ srv = "down")]
             /\ failed' = IF CannotRun(c) THEN AppVer(c) ELSE failed
-            /\ UNCHANGED <<srv, srvVer, stopping, newest, replaced, kept, envVars, conn, ver, cntVars, ghostVars>>
+            /\ UNCHANGED <<srv, srvVer, stopping, newest, replaced, kept, envVars, conn, ver, cntVars,
+                           ghostVars, svcVars>>
 
 (* The dialog's or the bar's update after its confirm, or Settings' Restart     *)
 (* server under its warning (layer.rs:540, storage.rs:375): the person agreed.  *)
@@ -161,13 +181,13 @@ Confirmed(c) ==
 Ended(c) ==
     /\ conn[c] = "closed"
     /\ conn' = [conn EXCEPT ![c] = "none"]
-    /\ UNCHANGED <<srvVars, envVars, ver, phase, held, announce, cntVars, ghostVars>>
+    /\ UNCHANGED <<srvVars, envVars, ver, phase, held, announce, cntVars, ghostVars, svcVars>>
 
 (* update::RETRY passes. *)
 RetryElapses(c) ==
     /\ held[c]
     /\ held' = [held EXCEPT ![c] = FALSE]
-    /\ UNCHANGED <<srvVars, envVars, conn, ver, phase, announce, cntVars, ghostVars>>
+    /\ UNCHANGED <<srvVars, envVars, conn, ver, phase, announce, cntVars, ghostVars, svcVars>>
 
 (* supervisor::connect onto a listening server (connection.rs:259 attempt).   *)
 (* reconnected (mod.rs:327) toasts `announce` whatever version answered.       *)
@@ -178,10 +198,12 @@ Attach(c) ==
     /\ conn' = [conn EXCEPT ![c] = "attached"]
     /\ ver' = [ver EXCEPT ![c] = srvVer]
     /\ kept' = IF KeepReplaced /\ ~Remote /\ srvVer = AppVer(c) THEN srvVer ELSE kept
+    \* Without SvcFollowsSwap the launcher moves only when a desktop keeps its own build.
+    /\ unit' = IF Service /\ ~SvcFollowsSwap /\ srvVer = AppVer(c) THEN srvVer ELSE unit
     /\ badToast' = (badToast \/ (announce[c] /\ ~ToastChecksVersion /\ srvVer < AppVer(c)))
     /\ announce' = [announce EXCEPT ![c] = FALSE]
     /\ UNCHANGED <<srv, srvVer, stopping, newest, replaced, failed, envVars, phase, held, cntVars,
-                   killedWork, killedShell, deadEnd>>
+                   killedWork, killedShell, deadEnd, reverted, svcRan, svcStart, boots, crashes>>
 
 (* connect for Target::Own on a server below MIN_SERVER_VERSION (connect_own):     *)
 (* replace_own_server stops it with no look at what runs. A host's relay refuses it *)
@@ -201,6 +223,9 @@ CanRollBack(c) ==
     /\ Rollback /\ replaced # 0 /\ replaced # BadVer
     /\ (Remote \/ replaced = AppVer(c) \/ (KeepReplaced /\ kept = replaced))
 
+(* Starting v goes back past the update's target, which has not failed. *)
+Reverts(v) == v < newest /\ ~(Rollback /\ failed = newest)
+
 (* No server listening: connect_or_spawn's spawn_and_connect (supervisor.rs:1306) *)
 (* or the relay's spawn_detached (relay.rs:43) starts this desktop's own build, or *)
 (* with SpawnNewest the swap record's newer target. A target that fails is marked  *)
@@ -214,18 +239,70 @@ Spawn(c) ==
                 THEN Max(AppVer(c), newest) ELSE AppVer(c)
        IN IF v # BadVer
           THEN /\ srv' = "up" /\ srvVer' = v /\ newest' = Max(newest, v)
+               /\ reverted' = (reverted \/ Reverts(v))
                /\ UNCHANGED <<failed, deadEnd>>
           ELSE IF CanRollBack(c)
           THEN /\ srv' = "up" /\ srvVer' = replaced /\ failed' = v
+               /\ reverted' = (reverted \/ (replaced < newest /\ v # newest))
                /\ UNCHANGED <<newest, deadEnd>>
           ELSE /\ failed' = IF Rollback THEN v ELSE failed
                \* A dead end only once no desktop here can bring the replaced version back.
                /\ deadEnd' = (deadEnd \/ (replaced # 0 /\ ~\E d \in Clients : CanRollBack(d)))
-               /\ UNCHANGED <<srv, srvVer, newest>>
-    /\ UNCHANGED <<stopping, replaced, kept, envVars, cliVars, cntVars, killedWork, killedShell, badToast>>
+               /\ UNCHANGED <<srv, srvVer, newest, reverted>>
+    /\ UNCHANGED <<stopping, replaced, kept, envVars, cliVars, cntVars, killedWork, killedShell, badToast,
+                   svcVars>>
+
+(* What the service starts: its launcher's target. With SvcFollowsSwap the       *)
+(* desktop re-points it with each swap record write, rollback and keep            *)
+(* (autostart::point from record_swap, restore_local_swap, start_own and          *)
+(* keep_own_server; on a host, stop_script and mark_failed_script): the target,   *)
+(* or the version it replaced once that target failed.                            *)
+UnitVer == IF ~SvcFollowsSwap THEN unit
+           ELSE IF Rollback /\ failed = newest /\ replaced # 0 THEN replaced ELSE newest
+
+(* The host restarts: every process ends (nobody's swap: no ghost), and the      *)
+(* service is due to start its server (WantedBy=default.target, RunAtLoad, the   *)
+(* Run key). Modeled only where a service is installed.                           *)
+Reboot ==
+    /\ Service
+    /\ srv' = "down" /\ stopping' = 0
+    /\ work' = FALSE /\ shell' = FALSE
+    /\ conn' = [d \in Clients |-> IF conn[d] = "attached" THEN "closed" ELSE conn[d]]
+    /\ svcRan' = FALSE /\ svcStart' = TRUE
+    /\ boots' = boots + 1
+    /\ UNCHANGED <<srvVer, newest, replaced, failed, kept, ver, phase, held, announce, cntVars,
+                   ghostVars, unit, crashes>>
+
+(* The server dies on a signal. The service restarts it only if it started it    *)
+(* (Restart=on-abnormal, KeepAlive Crashed).                                     *)
+Crash ==
+    /\ Service /\ srv = "up"
+    /\ srv' = "down"
+    /\ work' = FALSE /\ shell' = FALSE
+    /\ conn' = [d \in Clients |-> IF conn[d] = "attached" THEN "closed" ELSE conn[d]]
+    /\ svcStart' = (svcStart \/ svcRan) /\ svcRan' = FALSE
+    /\ crashes' = crashes + 1
+    /\ UNCHANGED <<srvVer, stopping, newest, replaced, failed, kept, ver, phase, held, announce,
+                   cntVars, ghostVars, unit, boots>>
+
+(* The service starts its launcher's target. While another server holds the      *)
+(* profile lock the start exits with runtime_in_use, which no service restarts,  *)
+(* and so does a binary that cannot serve: the desktop's rollback handles that    *)
+(* one when it next finds no server.                                              *)
+ServiceStart ==
+    /\ svcStart
+    /\ svcStart' = FALSE
+    /\ IF srv = "down" /\ (stopping = 0 \/ ~SpawnTakesLock) /\ UnitVer \notin {0, BadVer}
+       THEN /\ srv' = "up" /\ srvVer' = UnitVer /\ newest' = Max(newest, UnitVer)
+            /\ svcRan' = TRUE
+            /\ reverted' = (reverted \/ Reverts(UnitVer))
+       ELSE UNCHANGED <<srv, srvVer, newest, svcRan, reverted>>
+    /\ UNCHANGED <<stopping, replaced, failed, kept, envVars, cliVars, cntVars,
+                   killedWork, killedShell, badToast, deadEnd, unit, boots, crashes>>
 
 Next ==
     \/ StartWork \/ EndWork \/ StartShell \/ EndShell \/ ServerExits
+    \/ Reboot \/ Crash \/ ServiceStart
     \/ \E c \in Clients :
         \/ Check(c) \/ Swap(c) \/ Confirmed(c) \/ Ended(c) \/ RetryElapses(c)
         \/ Attach(c) \/ ReplaceTooOld(c) \/ Spawn(c)
@@ -233,7 +310,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 (* Bounds the counters; every rule is a state invariant inside it. *)
-Bound == updates <= 2 /\ restarts <= 1 /\ stopping <= 2
+Bound == updates <= 2 /\ restarts <= 1 /\ stopping <= 2 /\ boots <= 1 /\ crashes <= 1
 
 ------------------------------------------------------------------------------
 TypeOK ==
@@ -244,6 +321,8 @@ TypeOK ==
     /\ ver \in [Clients -> Versions]
     /\ phase \in [Clients -> {"idle", "checked"}]
     /\ held \in [Clients -> BOOLEAN] /\ announce \in [Clients -> BOOLEAN]
+    /\ unit \in Versions /\ svcRan \in BOOLEAN /\ svcStart \in BOOLEAN
+    /\ boots \in 0..2 /\ crashes \in 0..2
 
 (* A server is never stopped under an agent in progress unless the person confirmed. *)
 NoSwapUnderWork == ~killedWork
@@ -267,4 +346,8 @@ AttachedIsLive ==
 
 (* "Server updated" is said only over a server at least as new as this desktop's. *)
 HonestToast == ~badToast
+
+(* No start, by a desktop or a service, brings back a version older than the    *)
+(* update's target unless that target failed: an update stays done.              *)
+NoRevert == ~reverted
 ==============================================================================
