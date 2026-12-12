@@ -634,6 +634,7 @@ fn newest_lead<'a>(sessions: &'a [Session], replaced: &HashSet<String>) -> Optio
 mod tests {
     use super::*;
     use crate::store::{Db, NewSession, NewWorkstream};
+    #[cfg(unix)]
     use hyprlayer_models::SessionOrigin;
 
     #[test]

@@ -2564,6 +2564,7 @@ mod tests {
         rt
     }
 
+    #[cfg(unix)]
     fn hook(event: &str, tool: Option<&str>, target: Option<&str>) -> AgentSignal {
         AgentSignal {
             event: event.into(),
@@ -2574,6 +2575,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn state_of(agents: &PtyAgents, terminal_id: &str) -> PtyAgentState {
         agents.snapshot(terminal_id).unwrap().agent.state
     }
@@ -2901,6 +2903,7 @@ mod tests {
         rt.shutdown().await;
     }
 
+    #[cfg(unix)]
     fn started(session: &str) -> AgentSignal {
         AgentSignal {
             event: "SessionStart".into(),
@@ -2909,6 +2912,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn context(tokens: u32) -> hyprlayer_models::PtyAgentContext {
         hyprlayer_models::PtyAgentContext {
             tokens,
@@ -3190,6 +3194,7 @@ mod tests {
         restarted.shutdown().await;
     }
 
+    #[cfg(unix)]
     fn plan_signal(steps: &[(&str, &str)]) -> AgentSignal {
         AgentSignal {
             event: "PostToolUse".into(),
@@ -3207,6 +3212,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn listed_progress(agents: &PtyAgents) -> Option<(u32, u32, Option<String>)> {
         agents
             .list(None)
