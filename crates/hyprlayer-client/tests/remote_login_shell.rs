@@ -54,9 +54,10 @@ async fn a_fish_login_shell_runs_every_remote_script() {
         .args(["e2e-fish", "r=\"$HOME\"; echo \"$r\""])
         .output()
         .unwrap();
+    // fish 3.6 rejects the line yet exits 0, so only the missing output shows it never ran.
     assert!(
-        !raw.status.success(),
-        "fish rejects a bare sh line, so the scripts below would fail unwrapped: {raw:?}"
+        !String::from_utf8_lossy(&raw.stdout).contains("/home/e2e"),
+        "fish rejects a bare sh line, so the scripts below would not run unwrapped: {raw:?}"
     );
 
     let staged = provision::cache_path(&sandbox.app_data, TRIPLE);
