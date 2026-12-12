@@ -338,7 +338,6 @@ fn relevant_docs(io: &Io, client: &RpcClient, session: &str) -> Vec<String> {
 fn gpui_agent_tab() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_agent_tab", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
@@ -748,15 +747,14 @@ fn gpui_agent_tab() {
             })
             .0;
     let picked = shell.click("status:permission:bypassPermissions");
-    let relaunched = poll(START, || {
+    // The click's relaunch runs on the shell's executor, so the wait pumps it rather than polling.
+    let (relaunched, _) = shell.wait(START, |_| {
         let lines = launches();
-        (lines.len() > before
+        lines.len() > before
             && lines
                 .last()
-                .is_some_and(|l| l.contains("--dangerously-skip-permissions")))
-        .then_some(())
-    })
-    .is_some();
+                .is_some_and(|l| l.contains("--dangerously-skip-permissions"))
+    });
     let (bypassed, d) = shell.wait(SETTLE, |d| {
         d["extras"]["pty"]["permission"] == "bypassPermissions"
             && d["extras"]["pty"]["terminal"].is_string()

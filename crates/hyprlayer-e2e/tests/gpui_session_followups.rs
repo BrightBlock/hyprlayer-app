@@ -217,7 +217,6 @@ fn rows_painted(d: &Value) -> usize {
 fn gpui_session_followups() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_session_followups", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
