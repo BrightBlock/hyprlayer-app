@@ -321,6 +321,7 @@
               "claude-code",
               "codex",
               "antigravity",
+              "opencode",
               "chat",
               "configure"
             ],
@@ -329,7 +330,7 @@
               "terminal:agent:codex"
             ]
           },
-          "guard": "the menu lists Claude Code, Codex and Antigravity but not the disabled Gemini, marks Codex, and Codex opens a codex agent tab",
+          "guard": "the menu lists Claude Code, Codex, Antigravity and OpenCode but not the disabled Gemini, marks Codex, and Codex opens a codex agent tab",
           "ok": true
         },
         {

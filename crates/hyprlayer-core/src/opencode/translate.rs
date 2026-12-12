@@ -442,7 +442,7 @@ fn content_text(content: Option<&Value>) -> String {
 }
 
 /// OpenCode 2's tool names and input fields in the Claude vocabulary the transcript renders.
-pub(crate) fn normalize_tool(tool: &str, mut input: Value) -> (String, Value) {
+pub fn normalize_tool(tool: &str, mut input: Value) -> (String, Value) {
     fn rename(input: &mut Value, from: &str, to: &str) {
         if let Some(obj) = input.as_object_mut() {
             if let Some(v) = obj.remove(from) {

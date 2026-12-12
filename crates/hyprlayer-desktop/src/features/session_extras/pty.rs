@@ -40,7 +40,10 @@ struct Keep {
 
 /// `engineBypassArgs(..).length > 0`.
 fn has_bypass(engine: &str) -> bool {
-    matches!(engine, "claude-code" | "gemini" | "codex" | "antigravity")
+    matches!(
+        engine,
+        "claude-code" | "gemini" | "codex" | "antigravity" | "opencode"
+    )
 }
 
 /// `engineChecksSessionOnDisk`.

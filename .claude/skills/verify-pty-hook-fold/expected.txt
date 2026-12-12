@@ -33,6 +33,20 @@ PASS PtyAskFold-codex-decline.BusyWhileTurn
 PASS PtyAskFold-codex-decline.FirstPromptLands
 FAIL PtyAskFold-codex-decline.AnsweredNotAsking         # finding 10: no screen or hook says the ask was allowed
 FAIL PtyAskFold-codex-decline.NeverAnswered             # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-opencode-async.TypeOK
+FAIL PtyAskFold-opencode-async.AskingIffAsk             # finding 8
+FAIL PtyAskFold-opencode-async.IdleAfterStop            # finding 8
+FAIL PtyAskFold-opencode-async.BusyWhileTurn            # finding 8
+FAIL PtyAskFold-opencode-async.FirstPromptLands         # finding 8
+FAIL PtyAskFold-opencode-async.AnsweredNotAsking        # finding 8
+FAIL PtyAskFold-opencode-async.NeverAnswered            # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-opencode.TypeOK
+PASS PtyAskFold-opencode.AskingIffAsk                   # finding 16
+PASS PtyAskFold-opencode.IdleAfterStop
+PASS PtyAskFold-opencode.BusyWhileTurn
+PASS PtyAskFold-opencode.FirstPromptLands
+PASS PtyAskFold-opencode.AnsweredNotAsking              # its reply says the ask was allowed
+FAIL PtyAskFold-opencode.NeverAnswered                  # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-claude-async.TypeOK
 PASS PtySessionRow-claude-async.SessionDataFresh
 PASS PtySessionRow-claude-async.RowMatchesLive

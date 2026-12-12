@@ -27,6 +27,12 @@ use crate::terminal::{PtySession, RingReader};
 
 pub(crate) const CLAUDE_ENGINE: &str = "claude-code";
 pub(crate) const ANTIGRAVITY_ENGINE: &str = "antigravity";
+pub(crate) const OPENCODE_ENGINE: &str = "opencode";
+
+/// The engines a launch can hook, so that they report their turns, asks and sessions.
+pub(crate) fn hookable(engine_id: &str) -> bool {
+    [CLAUDE_ENGINE, "codex", ANTIGRAVITY_ENGINE, OPENCODE_ENGINE].contains(&engine_id)
+}
 pub const LAST_REPLY_BYTES: usize = 4 * 1024;
 const ACTIVITY_THROTTLE: Duration = Duration::from_millis(500);
 const CONTEXT_SAVE_THROTTLE: Duration = Duration::from_secs(15);
@@ -1567,7 +1573,11 @@ fn fold(
                 Some(key) => {
                     // A question's own `PreToolUse` already holds its key, and only one `PostToolUse` follows.
                     if key.0 != "AskUserQuestion" {
-                        asks.retain(|a| a.0 != "AskUserQuestion");
+                        // Another call asking means the question is gone, unless the engine says
+                        // when one closes: an opencode form stays open beside a permission ask.
+                        if agent.engine_id != OPENCODE_ENGINE {
+                            asks.retain(|a| a.0 != "AskUserQuestion");
+                        }
                         asks.push(key);
                     } else if !asks.contains(&key) {
                         asks.push(key);
@@ -1871,6 +1881,97 @@ mod tests {
             &mut finished,
             signal,
         );
+    }
+
+    /// The signals the hook face makes of an opencode turn (hook.rs `trim_opencode`): its
+    /// plugin's ready, a session, a run with a permission ask, a todo list and a question.
+    #[test]
+    fn an_opencode_turn_folds_its_asks_replies_and_todos() {
+        let mut opencode = agent(PtyAgentState::Starting);
+        opencode.engine_id = OPENCODE_ENGINE.into();
+        let (mut asks, mut captured) = (Vec::new(), false);
+        let hook = |event: &str, tool: Option<&str>, target: Option<&str>| AgentSignal {
+            event: event.into(),
+            session_id: Some("ses_1".into()),
+            tool_name: tool.map(str::to_string),
+            tool_target: target.map(str::to_string),
+            ..Default::default()
+        };
+        let mut step = |signal: AgentSignal| {
+            fold_signal(&mut opencode, &mut asks, &mut captured, &signal);
+            (opencode.state, asks.len())
+        };
+        let ready = AgentSignal {
+            event: "SessionStart".into(),
+            ..Default::default()
+        };
+        assert_eq!(step(ready), (PtyAgentState::Idle, 0));
+        assert_eq!(
+            step(hook("SessionStart", None, None)),
+            (PtyAgentState::Idle, 0)
+        );
+        assert_eq!(
+            step(hook("UserPromptSubmit", None, None)),
+            (PtyAgentState::Working, 0)
+        );
+        step(hook("PreToolUse", Some("Bash"), Some("echo hi")));
+        assert_eq!(
+            step(hook("PermissionRequest", Some("Bash"), Some("echo hi"))),
+            (PtyAgentState::AwaitingPermission, 1)
+        );
+        let todos = AgentSignal {
+            plan: Some(vec![
+                PlanStep {
+                    step: "probe".into(),
+                    status: "completed".into(),
+                },
+                PlanStep {
+                    step: "fix".into(),
+                    status: "in_progress".into(),
+                },
+                PlanStep {
+                    step: "skip".into(),
+                    status: "cancelled".into(),
+                },
+            ]),
+            ..hook("PreToolUse", Some("TodoWrite"), None)
+        };
+        assert_eq!(
+            step(todos),
+            (PtyAgentState::AwaitingPermission, 1),
+            "a parallel call doesn't answer the ask"
+        );
+        assert_eq!(
+            step(hook("PostToolUse", Some("Bash"), Some("echo hi"))),
+            (PtyAgentState::Working, 0),
+            "the reply answers it"
+        );
+        step(hook("PostToolUse", Some("Bash"), None));
+        assert_eq!(
+            step(hook("PreToolUse", Some("AskUserQuestion"), None)),
+            (PtyAgentState::AwaitingQuestion, 1)
+        );
+        assert_eq!(
+            step(hook("PermissionRequest", Some("Bash"), Some("ls"))),
+            (PtyAgentState::AwaitingPermission, 2),
+            "a parallel call's ask leaves the form open"
+        );
+        let (state, open) = step(hook("PostToolUse", Some("Bash"), Some("ls")));
+        assert!(asking(state) && open == 1, "the form still waits");
+        assert_eq!(
+            step(hook("PostToolUse", Some("AskUserQuestion"), None)),
+            (PtyAgentState::Working, 0)
+        );
+        let stop = AgentSignal {
+            last_assistant_message: Some("done".into()),
+            ..hook("Stop", None, None)
+        };
+        assert_eq!(step(stop), (PtyAgentState::Idle, 0));
+        assert_eq!(opencode.provider_session_id.as_deref(), Some("ses_1"));
+        assert_eq!(opencode.last_reply.as_deref(), Some("done"));
+        let tasks = opencode.tasks.clone().expect("the todo list");
+        assert_eq!((tasks.done, tasks.total), (2, 3));
+        assert_eq!(tasks.active.as_deref(), Some("fix"));
     }
 
     #[test]

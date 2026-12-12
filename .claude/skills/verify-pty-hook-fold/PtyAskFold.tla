@@ -2,15 +2,17 @@
 (* How the server folds one hooked PTY agent's hook signals into its state       *)
 (* (pty_agents.rs: apply, fold, the asks per tool, startup_prompt, answered,     *)
 (* note_input and settle), against what the agent process really does. One      *)
-(* agent, claude or codex, launched with a first prompt (first_prompt's loop in  *)
-(* spawn.rs), its person, and its spawner answering its prompts (answer_screen   *)
-(* in prompts.rs). Each hook is its own short connection (hook.rs run_hook), so  *)
-(* signals queue in `pipe`: Async = FALSE delivers them in the order the agent   *)
-(* sent them, Async = TRUE in any order.                                         *)
+(* agent, claude, codex or opencode, launched with a first prompt (first_prompt's *)
+(* loop in spawn.rs), its person, and its spawner answering its prompts          *)
+(* (answer_screen in prompts.rs). Each hook is its own short connection (hook.rs *)
+(* run_hook), so signals queue in `pipe`: Async = FALSE delivers them in the     *)
+(* order the agent sent them, Async = TRUE in any order. opencode's hooks come   *)
+(* from hyprlayer's plugin in its server (opencode_plugin.js), which runs one at *)
+(* a time and maps each event as hook.rs trim_opencode does.                     *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
-  Engine,                 \* "claude" | "codex"
+  Engine,                 \* "claude" | "codex" | "opencode"
   Tools,                  \* tool calls that may ask permission, e.g. {"A", "B"}
   Async,                  \* hooks reach the server in any order
   Parallel,               \* the agent runs several tool calls at once
@@ -21,8 +23,11 @@ CONSTANTS
   MaxPipe                 \* hooks in flight at once
 
 Claude == Engine = "claude"
+Codex == Engine = "codex"
+Opencode == Engine = "opencode"
 Q == "AskUserQuestion"
-AllTools == IF Claude THEN Tools \cup {Q} ELSE Tools
+\* opencode's question is a form (form.created), folded as claude's AskUserQuestion.
+AllTools == IF Claude \/ Opencode THEN Tools \cup {Q} ELSE Tools
 NoTool == ""
 Events == {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
            "Notification", "Stop", "Interrupt", "SessionEnd"}
@@ -66,7 +71,7 @@ TypeOK ==
   /\ answering \in {-1} \cup Nat
 
 Init ==
-  /\ phase = IF Claude /\ Trust THEN "trust" ELSE IF Claude THEN "boot" ELSE "prompt"
+  /\ phase = IF Claude /\ Trust THEN "trust" ELSE IF Codex THEN "prompt" ELSE "boot"
   /\ started = FALSE /\ running = {} /\ open = {} /\ asked = {} /\ allowed = {}
   /\ state = "Starting" /\ asks = {} /\ askGen = 0 /\ startup = FALSE /\ settle = "off"
   /\ pipe = <<>> /\ first = "owed" /\ answering = -1 /\ turns = 0 /\ idleNoted = FALSE
@@ -91,7 +96,8 @@ Fold(s, a, h) ==
              [] e = "PermissionRequest" ->
                   <<"AwaitingPermission",
                     IF t = NoTool THEN {}
-                    ELSE IF t # Q THEN (a \ {Q}) \cup {t} ELSE a \cup {t}>>
+                    ELSE IF t # Q THEN (IF Opencode THEN a ELSE a \ {Q}) \cup {t}
+                    ELSE a \cup {t}>>
              [] e = "Notification" /\ was -> <<s, a>>
              [] e = "Notification" /\ h.note = "permission_prompt" -> <<"AwaitingPermission", a>>
              [] e = "Notification" /\ h.note = "idle_prompt" -> <<"Idle", a>>
@@ -176,9 +182,10 @@ AgentReady == Async \/ pipe = <<>>
 \* idle(), spawn.rs:1636: paste once it is Idle at its input box. codex fires no hook before its
 \* first turn, so its launch pastes after a quiet spell while still Starting (:1675).
 CanPaste == phase = "prompt" /\ open = {} /\
-            (state = "Idle" \/ (~Claude /\ state = "Starting"))
-\* codex sends SessionStart with its first turn.
-PromptHooks == IF ~Claude /\ ~started
+            (state = "Idle" \/ (Codex /\ state = "Starting"))
+\* codex sends SessionStart with its first turn; opencode makes its session (session.created)
+\* with the first prompt, after its plugin's ready went out at Boot.
+PromptHooks == IF (Codex /\ ~started) \/ (Opencode /\ turns = 0)
                THEN <<Hook("SessionStart", NoTool, ""), Hook("UserPromptSubmit", NoTool, "")>>
                ELSE <<Hook("UserPromptSubmit", NoTool, "")>>
 SendFirst ==
@@ -229,7 +236,8 @@ SpawnerTrust ==
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe, first,
                  turns, idleNoted>>
 
-\* claude starts its session once the startup prompt is gone.
+\* claude starts its session once the startup prompt is gone; opencode's plugin reports ready
+\* (hyprlayer.ready) once the server it runs in is up.
 Boot ==
   /\ AgentReady
   /\ phase = "boot"
@@ -241,7 +249,7 @@ Boot ==
 \* The person types a prompt.
 PersonPrompt ==
   /\ AgentReady
-  /\ phase = "prompt" /\ open = {} /\ turns < MaxTurns /\ (started \/ ~Claude)
+  /\ phase = "prompt" /\ open = {} /\ turns < MaxTurns /\ (started \/ Codex)
   /\ Emit(PromptHooks)
   /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ turns' = turns + 1
   /\ settle' = NoteInput(state)
@@ -258,10 +266,10 @@ ToolStart(t) ==
   /\ UNCHANGED <<phase, started, open, asked, allowed, state, asks, askGen, startup, settle, first,
                  answering, turns, idleNoted>>
 
-\* claude's AskUserQuestion: its PreToolUse is the ask.
+\* claude's AskUserQuestion: its PreToolUse is the ask. opencode's form.created is its question's.
 AskQuestion ==
   /\ AgentReady
-  /\ Claude /\ CanStartTool(Q)
+  /\ (Claude \/ Opencode) /\ CanStartTool(Q)
   /\ Emit(<<Hook("PreToolUse", Q, "")>>)
   /\ running' = running \cup {Q} /\ open' = open \cup {Q} /\ asked' = asked \cup {Q}
   /\ UNCHANGED <<phase, started, allowed, state, asks, askGen, startup, settle, first, answering, turns,
@@ -279,12 +287,15 @@ AskPermission(t) ==
                  turns, idleNoted>>
 
 \* The person allows a call or answers the question; the call goes on to its PostToolUse.
+\* opencode says so (permission.replied, form.replied), which the plugin sends carrying the ask
+\* it answers, so trim_opencode names the call as its PermissionRequest did.
 PersonAllow(t) ==
   /\ AgentReady
   /\ t \in open
   /\ open' = open \ {t} /\ allowed' = allowed \cup {t}
   /\ settle' = NoteInput(state)
-  /\ UNCHANGED <<phase, started, running, asked, state, asks, askGen, startup, pipe, first,
+  /\ IF Opencode THEN Emit(<<Hook("PostToolUse", t, "")>>) ELSE UNCHANGED pipe
+  /\ UNCHANGED <<phase, started, running, asked, state, asks, askGen, startup, first,
                  answering, turns, idleNoted>>
 
 \* The spawner allows it through answer_prompt; answered() follows as AnswerLands.
@@ -306,10 +317,16 @@ ToolEnd(t) ==
 
 \* A declined call or an Esc on a prompt. claude ends the turn and fires no hook (the settle
 \* idles it); codex either aborts the turn with Interrupt or, if CodexDeclineContinues, goes on
-\* without the call and fires nothing for it.
-DeclineEnds(by) ==
+\* without the call and fires nothing for it. opencode 2.5.1 replies (reject), fails the call
+\* and interrupts the run, in that order.
+DeclineHooks(t) ==
+  CASE Claude -> <<>>
+    [] Codex -> <<Hook("Interrupt", NoTool, "")>>
+    [] Opencode -> <<Hook("PostToolUse", t, ""), Hook("PostToolUse", t, ""),
+                     Hook("Interrupt", NoTool, "")>>
+DeclineEnds(t, by) ==
   /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
-  /\ IF Claude THEN UNCHANGED pipe ELSE Emit(<<Hook("Interrupt", NoTool, "")>>)
+  /\ IF Claude THEN UNCHANGED pipe ELSE Emit(DeclineHooks(t))
   /\ IF by = "person"
      THEN settle' = NoteInput(state) /\ UNCHANGED answering
      ELSE answering' = askGen /\ UNCHANGED settle
@@ -318,8 +335,8 @@ Decline(t) ==
   /\ t \in open
   /\ \E by \in IF SpawnerAnswers /\ Asking(state) /\ answering = -1 /\ Claude
                THEN {"person", "spawner"} ELSE {"person"}:
-       \/ DeclineEnds(by)
-       \/ /\ ~Claude /\ CodexDeclineContinues /\ by = "person"
+       \/ DeclineEnds(t, by)
+       \/ /\ Codex /\ CodexDeclineContinues /\ by = "person"
           /\ open' = open \ {t} /\ running' = running \ {t}
           /\ settle' = NoteInput(state)
           /\ UNCHANGED <<phase, pipe, answering, allowed>>
@@ -333,7 +350,9 @@ TurnEnds ==
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, first,
                  answering, turns, idleNoted>>
 
-\* Esc mid-turn, by the person or a spawner's interrupt (spawn.rs:1517 note_input).
+\* Esc mid-turn, by the person or a spawner's interrupt (spawn.rs:1517 note_input). Once
+\* opencode's run is interrupted, its plugin marks a reply to an ask still open as outside the
+\* run (busy: false), and trim_opencode drops it.
 Interrupt ==
   /\ AgentReady
   /\ phase = "turn"

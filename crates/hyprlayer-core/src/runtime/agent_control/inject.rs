@@ -231,6 +231,59 @@ pub fn toml_literal(value: &str) -> Option<String> {
     (!value.contains(['\'', '\n', '\r'])).then(|| format!("'{value}'"))
 }
 
+/// Runs the TUI with a server of its own, which inherits the launch's env: opencode's default
+/// background service is shared, and started without this launch's identity, config or plugin.
+pub const OPENCODE_STANDALONE: &str = "--standalone";
+
+/// The plugin opencode loads from a directory, as a package with its entry point.
+pub const OPENCODE_PLUGIN_PACKAGE: &str =
+    r#"{"name":"hyprlayer","version":"1.0.0","type":"module","main":"index.js"}"#;
+
+/// The plugin's `index.js`, running `<ctl> hook opencode` for each event it forwards.
+pub fn opencode_plugin(ctl: &Path) -> String {
+    let ctl = serde_json::Value::from(ctl.to_string_lossy()).to_string();
+    include_str!("opencode_plugin.js").replace("__HYPRLAYER_CTL__", &ctl)
+}
+
+/// `OPENCODE_CONFIG_CONTENT`, which opencode merges over the user's own config: the plugin's
+/// directory and the `hyprlayer` MCP server, added to whatever content the env already set.
+pub fn opencode_config_content(
+    existing: Option<&str>,
+    plugin_dir: &Path,
+    ctl: &Path,
+    identity_env: &[(String, String)],
+    read_only: bool,
+) -> String {
+    let mut config = existing
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let environment: serde_json::Map<String, serde_json::Value> = mcp_env(identity_env)
+        .map(|(k, v)| (k.clone(), v.clone().into()))
+        .collect();
+    let command = [ctl.to_string_lossy().into_owned(), "mcp".into()]
+        .into_iter()
+        .chain(read_only.then(|| "--read-only".to_string()))
+        .collect::<Vec<_>>();
+    let plugins = &mut config["plugins"];
+    if !plugins.is_array() {
+        *plugins = serde_json::json!([]);
+    }
+    if let Some(list) = plugins.as_array_mut() {
+        list.push(plugin_dir.to_string_lossy().into_owned().into());
+    }
+    let mcp = &mut config["mcp"];
+    if !mcp.is_object() {
+        *mcp = serde_json::json!({});
+    }
+    mcp[MCP_SERVER] = serde_json::json!({
+        "type": "local",
+        "command": command,
+        "environment": environment,
+    });
+    config.to_string()
+}
+
 /// Antigravity permission allow rules naming every read tool of the `hyprlayer` MCP server.
 pub fn antigravity_mcp_allow_rules() -> Vec<String> {
     READ_TOOLS
@@ -459,6 +512,64 @@ mod tests {
             assert_eq!(pinned["agentMode"], expected_agent_mode, "mode={mode}");
             assert_eq!(pinned["toolPermission"], expected_perm, "mode={mode}");
         }
+    }
+
+    #[test]
+    fn opencode_config_adds_the_plugin_and_mcp_to_what_the_env_set() {
+        let ctl = Path::new("/opt/hyprlayer-server");
+        let env = vec![
+            ("HYPRLAYER_CTL".into(), "/opt/hyprlayer-server".into()),
+            ("HYPRLAYER_AGENT_TOKEN".into(), "tok".into()),
+        ];
+        let theirs = r#"{"plugins":["/home/u/mine"],"mcp":{"theirs":{"type":"local","command":["x"]}},"model":"a/b"}"#;
+        let plugin = Path::new("/launch/t1/opencode/plugin");
+        let merged: serde_json::Value = serde_json::from_str(&opencode_config_content(
+            Some(theirs),
+            plugin,
+            ctl,
+            &env,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(
+            merged["plugins"],
+            serde_json::json!(["/home/u/mine", "/launch/t1/opencode/plugin"])
+        );
+        assert_eq!(merged["model"], "a/b");
+        assert!(merged["mcp"]["theirs"].is_object());
+        let ours = &merged["mcp"]["hyprlayer"];
+        assert_eq!(ours["type"], "local");
+        assert_eq!(
+            ours["command"],
+            serde_json::json!(["/opt/hyprlayer-server", "mcp", "--read-only"])
+        );
+        assert_eq!(ours["environment"]["HYPRLAYER_AGENT_TOKEN"], "tok");
+        assert!(ours["environment"].get("HYPRLAYER_CTL").is_none());
+
+        let fresh: serde_json::Value = serde_json::from_str(&opencode_config_content(
+            Some("not json"),
+            plugin,
+            ctl,
+            &env,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(
+            fresh["plugins"],
+            serde_json::json!(["/launch/t1/opencode/plugin"])
+        );
+        assert_eq!(
+            fresh["mcp"]["hyprlayer"]["command"],
+            serde_json::json!(["/opt/hyprlayer-server", "mcp"])
+        );
+    }
+
+    #[test]
+    fn opencode_plugin_runs_the_ctl_as_a_quoted_literal() {
+        let plugin = opencode_plugin(Path::new(r#"C:\Program Files\hy "x"\s.exe"#));
+        assert!(!plugin.contains("__HYPRLAYER_CTL__"));
+        assert!(plugin.contains(r#"const CTL = "C:\\Program Files\\hy \"x\"\\s.exe";"#));
+        assert!(plugin.contains(r#"spawn(CTL, ["hook", "opencode"]"#));
     }
 
     #[test]
