@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 
-import { configDefaults, defineConfig } from "vitest/config";
+import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -44,10 +44,5 @@ export default defineConfig(async () => ({
     watch: {
       ignored: ["**/src-tauri/**", "**/target/**", "**/archived-contexts/**"],
     },
-  },
-
-  test: {
-    exclude: [...configDefaults.exclude, ".claude/**", "archived-contexts/**"],
-    setupFiles: ["./src/test-setup.ts"],
   },
 }));

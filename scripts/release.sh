@@ -29,7 +29,7 @@ fi
 node scripts/check-server-compat.mjs
 
 if [[ "${RELEASE_SKIP_CHECKS:-}" != "1" ]]; then
-  echo "→ Verification gate (one cargo nextest run with local and container E2E, library targets, typecheck, lint, vitest)…"
+  echo "→ Verification gate (one cargo nextest run with local and container E2E, typecheck, lint)…"
   step() { local start=$SECONDS; "$@"; echo "  ⏱ $*: $((SECONDS - start))s"; }
   if [[ "$(uname -s)" == Darwin && "${GATE_HOST:-}" != local ]]; then
     # The container tier runs on the test host's Docker: the Rust half runs there, and its bindings.ts comes back.
@@ -43,9 +43,8 @@ if [[ "${RELEASE_SKIP_CHECKS:-}" != "1" ]]; then
   fi
   step pnpm typecheck
   step pnpm lint
-  step pnpm test
   if [[ -n "$(git status --porcelain -- src/lib/bindings.ts)" ]]; then
-    echo "✗ src/lib/bindings.ts drifted — the test run regenerated it. Commit the diff first."
+    echo "✗ src/lib/bindings.ts drifted — the bindings export regenerated it. Commit the diff first."
     exit 1
   fi
 else

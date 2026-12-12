@@ -39,8 +39,6 @@ pub struct System {
     focus: FocusHandle,
     quit_signal: Entity<()>,
     _subscriptions: Vec<Subscription>,
-    #[cfg(test)]
-    focus_syncs: usize,
 }
 
 /// The quit chord and the menu's actions, on the app so they work wherever focus sits.
@@ -122,8 +120,6 @@ impl System {
             focus: cx.focus_handle(),
             quit_signal,
             _subscriptions: subscriptions,
-            #[cfg(test)]
-            focus_syncs: 0,
         }
     }
 

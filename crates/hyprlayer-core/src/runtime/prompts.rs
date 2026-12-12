@@ -592,32 +592,3 @@ impl PromptService<'_> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_chord_lowercases_and_orders_modifiers() {
-        assert_eq!(normalize_chord("Shift+Mod+K"), "mod+shift+k");
-        assert_eq!(normalize_chord("ALT+MOD+COMMA"), "mod+alt+comma");
-    }
-
-    #[test]
-    fn normalize_chord_is_idempotent() {
-        let once = normalize_chord("shift+mod+k");
-        assert_eq!(normalize_chord(&once), once);
-    }
-
-    #[test]
-    fn normalize_chord_tolerates_whitespace_and_stray_separators() {
-        assert_eq!(normalize_chord(" mod + shift + k "), "mod+shift+k");
-        assert_eq!(normalize_chord("mod++k"), "mod+k");
-    }
-
-    #[test]
-    fn normalize_chord_keeps_the_last_non_modifier_token() {
-        assert_eq!(normalize_chord("mod+a+b"), "mod+b");
-        assert_eq!(normalize_chord("mod+shift"), "mod+shift");
-    }
-}

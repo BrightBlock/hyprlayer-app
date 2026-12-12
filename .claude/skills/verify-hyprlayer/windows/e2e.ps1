@@ -2,7 +2,7 @@
 # $Tests build with --features gpui, $CoreTests without: gpui's serde_json preserve_order breaks the other goldens.
 param([string]$Branch, [string]$Root = $PSScriptRoot,
   [string[]]$Tests = @("gpui_archive", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams"),
-  [string[]]$CoreTests = @("project_management", "session_recap"))
+  [string[]]$CoreTests = @("project_management", "settings_persistence", "worktree_files"))
 $audit = "$env:USERPROFILE\thoughts", "$env:USERPROFILE\.claude", "$env:USERPROFILE\.claude.json", "$env:USERPROFILE\.codex", "$env:APPDATA\hyprlayer", "$env:USERPROFILE\hyprlayer", "$env:APPDATA\ai.brightblock.hyprlayer", "$env:LOCALAPPDATA\ai.brightblock.hyprlayer", "$env:USERPROFILE\.config\opencode"
 function Snapshot($name) { $audit | % { if (Test-Path $_) { "$_ $((Get-Item -Force $_).LastWriteTimeUtc.ToString('o'))" } else { "$_ missing" } } | Set-Content "$Root\audit-$name.txt" }
 Snapshot "before"

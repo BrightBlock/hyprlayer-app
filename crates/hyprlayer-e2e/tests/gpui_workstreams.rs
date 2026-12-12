@@ -1,4 +1,4 @@
-//! `workstream_lifecycle` and `workstream_mutations` through the GPUI shell: create from the
+//! `workstream_lifecycle` through the GPUI shell: create from the
 //! dialog, drive every tab and pane chord, rename, cycle the stage, and archive from the
 //! sidebar's menu, asserting the sidebar, the board and the tab tree the user sees. Needs
 //! `--features gpui`.
@@ -46,6 +46,7 @@ fn tab_counts(dump: &Value) -> Vec<usize> {
 fn gpui_workstreams() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_workstreams", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));

@@ -11,6 +11,7 @@ repository.workspace = true
 publish = false
 
 [lib]
+doctest = false
 name = "hyprlayer_desktop"
 
 [[bin]]
@@ -57,10 +58,6 @@ regex = "1"
 semver = "1"
 url = "2.5"
 uuid = { version = "1.23.3", features = ["v4"] }
-
-[dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
-hyprlayer-ui = { workspace = true, features = ["drive-bridge"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

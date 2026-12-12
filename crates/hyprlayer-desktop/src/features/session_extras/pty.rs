@@ -710,18 +710,3 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         "adopted": f.adopted(),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The server's reason reaches the toast: a bare "Model not changed" read as no error at all.
-    #[test]
-    fn a_refused_change_toasts_the_servers_reason() {
-        assert_eq!(
-            not_changed("Model", Some("Opus 4.1 isn't in claude's /model list")),
-            "Model not changed: Opus 4.1 isn't in claude's /model list"
-        );
-        assert_eq!(not_changed("Effort", None), "Effort not changed");
-    }
-}

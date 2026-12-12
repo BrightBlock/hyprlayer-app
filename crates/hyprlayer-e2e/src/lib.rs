@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 
 pub use hyprlayer_core::RuntimeEvent;
 pub use hyprlayer_server::rpc::Request;
-pub use journey::Journey;
+pub use journey::{artifact_dir, Journey};
 pub use sandbox::Sandbox;
 pub use serde_json::{json, Value};
 pub use server::{server_binary, Server, Stopped};

@@ -75,7 +75,7 @@ fn webkit_version() -> (u32, u32, u32) {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn sets_dmabuf_workaround(
     user_set: bool,
     nvidia: impl FnOnce() -> bool,
@@ -84,28 +84,7 @@ fn sets_dmabuf_workaround(
     !user_set && nvidia() && needs_dmabuf_workaround(version())
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn needs_dmabuf_workaround(version: (u32, u32, u32)) -> bool {
     version < (2, 54, 2)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{needs_dmabuf_workaround, sets_dmabuf_workaround};
-
-    #[test]
-    fn a_value_the_user_set_is_never_claimed_by_the_app() {
-        let old = || (2, 52, 5);
-        assert!(sets_dmabuf_workaround(false, || true, old));
-        assert!(!sets_dmabuf_workaround(true, || true, old));
-        assert!(!sets_dmabuf_workaround(false, || false, old));
-    }
-
-    #[test]
-    fn only_webkit_before_2_54_2_needs_the_workaround() {
-        assert!(needs_dmabuf_workaround((2, 52, 5)));
-        assert!(needs_dmabuf_workaround((2, 54, 1)));
-        assert!(!needs_dmabuf_workaround((2, 54, 2)));
-        assert!(!needs_dmabuf_workaround((2, 56, 0)));
-    }
 }

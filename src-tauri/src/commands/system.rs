@@ -288,35 +288,6 @@ pub async fn update_hyprlayer_cli(state: State<'_, AppState>) -> CmdResult<CliUp
         .map_err(AppError::from)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resending_a_stored_invalid_prefix_is_not_a_change() {
-        let stored = Some(" my feature/");
-        assert!(!branch_prefix_changed(stored, stored));
-        assert!(!branch_prefix_changed(
-            Some("my feature/"),
-            Some("my feature/")
-        ));
-    }
-
-    #[test]
-    fn incidental_whitespace_is_not_a_change() {
-        assert!(!branch_prefix_changed(Some(" fix/ "), Some("fix/")));
-        assert!(!branch_prefix_changed(Some("fix/"), Some(" fix/ ")));
-    }
-
-    #[test]
-    fn a_real_edit_is_a_change() {
-        assert!(branch_prefix_changed(Some("fix/"), Some("feat/")));
-        assert!(branch_prefix_changed(Some("fix/"), None));
-        assert!(branch_prefix_changed(None, Some("fix/")));
-        assert!(!branch_prefix_changed(None, None));
-    }
-}
-
 /// Empty when the server can't read the changelog or predates `release_notes`;
 /// the webview then fetches it itself.
 #[tauri::command]

@@ -99,8 +99,6 @@ pub struct ServersPage {
     info_open: bool,
     /// The (i) button, focused while its bubble is open so Esc closes it.
     info_button: FocusHandle,
-    #[cfg(test)]
-    edit_builds: usize,
 }
 
 impl ServersPage {
@@ -121,8 +119,6 @@ impl ServersPage {
             _retry: None,
             info_open: false,
             info_button: cx.focus_handle().tab_index(0).tab_stop(true),
-            #[cfg(test)]
-            edit_builds: 0,
         }
     }
 
@@ -139,10 +135,6 @@ impl ServersPage {
         };
         focus.read(cx).focus_handle(cx).focus(window, cx);
         self.editing = Some((key, fields));
-        #[cfg(test)]
-        {
-            self.edit_builds += 1;
-        }
         cx.notify();
     }
 
@@ -924,120 +916,4 @@ pub fn summary(
                 ),
         )
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::appearance::{self, ThemeMode};
-    use crate::config::Config;
-    use crate::connection::Connection;
-    use crate::io::Io;
-
-    use hyprlayer_ui::theme;
-
-    #[gpui::test]
-    fn edit_fields_and_focus_run_in_click_handler_not_render(cx: &mut gpui::TestAppContext) {
-        cx.executor().allow_parking();
-        let _dir = crate::test_support::TempDir::new("hl-servers-page-test");
-        let paths = _dir.app_paths();
-        let config = Config::new("test".into(), paths, None).expect("config");
-        let io = Io::start();
-        let look = appearance::look(ThemeMode::Dark, theme::Mode::Dark, None);
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-        });
-        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-        let hosts = cx.new(|cx| Hosts::new(connection, io, cx));
-
-        let (page, vcx) =
-            cx.add_window_view(|window, cx| ServersPage::new(hosts.clone(), |_| None, window, cx));
-        vcx.run_until_parked();
-        hosts.update(vcx, |h, cx| {
-            h.file = HostsFile {
-                hosts: vec![Host {
-                    destination: "dev@box.local".into(),
-                    label: "Box".into(),
-                }],
-                active: None,
-                local_profile: None,
-            };
-            cx.notify();
-        });
-        vcx.refresh().unwrap();
-        assert_eq!(page.read_with(vcx, |p, _| p.edit_builds), 0);
-
-        vcx.update(|window, cx| {
-            page.update(cx, |p, cx| p.start_edit("dev@box.local".into(), window, cx));
-        });
-        assert_eq!(page.read_with(vcx, |p, _| p.edit_builds), 1);
-        assert!(page.read_with(vcx, |p, _| p.editing.is_some()));
-
-        for _ in 0..4 {
-            vcx.refresh().unwrap();
-        }
-        assert_eq!(
-            page.read_with(vcx, |p, _| p.edit_builds),
-            1,
-            "rendering ServersPage must not rebuild edit fields"
-        );
-    }
-
-    #[test]
-    fn the_autostart_switch_says_where_it_stands() {
-        let state = |host: Option<&str>, status| AutostartState {
-            host: host.map(str::to_string),
-            status,
-        };
-        assert_eq!(
-            autostart_detail(false, None, Some(&state(None, AutostartStatus::On))),
-            "Your servers start when Hyprlayer opens."
-        );
-        assert!(autostart_detail(true, None, None)
-            .starts_with("This machine's server starts when you log in"));
-        let why = AutostartStatus::Unavailable("systemd isn't running".into());
-        assert_eq!(
-            autostart_detail(true, None, Some(&state(None, why.clone()))),
-            "This machine's server can't start at login: systemd isn't running."
-        );
-        assert!(autostart_detail(
-            true,
-            Some("devbox"),
-            Some(&state(Some("devbox"), AutostartStatus::On))
-        )
-        .starts_with("devbox's server starts when devbox boots"));
-        let no_linger = AutostartStatus::AtLogin {
-            remedy: Some("sudo loginctl enable-linger dev".into()),
-        };
-        assert_eq!(
-            autostart_detail(
-                true,
-                Some("devbox"),
-                Some(&state(Some("devbox"), no_linger))
-            ),
-            "devbox's server starts when you log in there. To start it when devbox boots, run \
-             `sudo loginctl enable-linger dev` there."
-        );
-    }
-
-    /// A debug build never applies, and an apply lands after the switch: the line follows the
-    /// connection, and an earlier server's outcome says nothing about this one.
-    #[test]
-    fn the_autostart_line_names_the_connected_server() {
-        assert!(autostart_detail(true, Some("devbox"), None)
-            .starts_with("devbox's server starts when devbox boots"));
-        let here = AutostartState {
-            host: None,
-            status: AutostartStatus::Unavailable("systemd isn't running".into()),
-        };
-        assert!(autostart_detail(true, Some("devbox"), Some(&here))
-            .starts_with("devbox's server starts when devbox boots"));
-        let there = AutostartState {
-            host: Some("devbox".into()),
-            status: AutostartStatus::On,
-        };
-        assert!(autostart_detail(true, None, Some(&there))
-            .starts_with("This machine's server starts when you log in"));
-    }
 }

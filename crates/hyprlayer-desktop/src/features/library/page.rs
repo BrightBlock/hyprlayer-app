@@ -154,10 +154,6 @@ pub struct LibraryPage {
     pub(super) anchors: Anchors,
     /// Each painted row's id and its child index in the scroller.
     pub(super) row_slots: Vec<(String, usize)>,
-    #[cfg(test)]
-    pub(super) built_rows: std::rc::Rc<std::cell::Cell<usize>>,
-    #[cfg(test)]
-    pub(super) test_result: Option<QueryResult>,
     pub(super) list_focus: FocusHandle,
     pub(super) nav_scroll: ScrollHandle,
     /// Whether the nav and the list overflowed last frame, so their scrollbar takes width.
@@ -173,8 +169,6 @@ pub struct LibraryPage {
     pub sync: Entity<ThoughtsSync>,
     arrival_signal: Entity<()>,
     search_debounce: Option<gpui::Task<()>>,
-    #[cfg(test)]
-    pub(crate) sync_updates: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -306,10 +300,6 @@ impl LibraryPage {
             list_keys: Vec::new(),
             anchors: Anchors::default(),
             row_slots: Vec::new(),
-            #[cfg(test)]
-            built_rows: std::rc::Rc::default(),
-            #[cfg(test)]
-            test_result: None,
             list_focus: cx.focus_handle(),
             nav_scroll: ScrollHandle::new(),
             gutters: [false; 2],
@@ -320,8 +310,6 @@ impl LibraryPage {
             sync: cx.new(|_| ThoughtsSync::new()),
             arrival_signal,
             search_debounce: None,
-            #[cfg(test)]
-            sync_updates: 0,
             _subscriptions: subscriptions
                 .into_iter()
                 .chain([refocus, arrival_focus])
@@ -342,16 +330,6 @@ impl LibraryPage {
         self.arrived = false;
         self.sync_thoughts(true, cx);
         self.focus_on_arrival(window, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn list_query(&self) -> Option<ListQuery> {
-        self.list.as_ref().map(|(_, _, q)| q.clone())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn list_focus_handle(&self) -> FocusHandle {
-        self.list_focus.clone()
     }
 
     fn focus_on_arrival(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -391,10 +369,6 @@ impl LibraryPage {
                 s.revisit(cx);
             }
         });
-        #[cfg(test)]
-        {
-            self.sync_updates += 1;
-        }
     }
 
     /// Entering the page: `search`, `from` and the open doc as the opener chose them.
@@ -865,17 +839,8 @@ impl LibraryPage {
 
     /// The list's last read, or the one before it while the new key loads.
     pub fn result<'a>(&'a self, cx: &'a App) -> Option<&'a QueryResult> {
-        #[cfg(test)]
-        if let Some(result) = &self.test_result {
-            return Some(result);
-        }
         let current = self.list.as_ref().and_then(|(_, _, q)| q.read(cx).last());
         current.or_else(|| self.stale.as_ref().and_then(|q| q.read(cx).last()))
-    }
-
-    #[cfg(test)]
-    pub(super) fn pages(&self) -> u32 {
-        self.pages
     }
 
     pub(super) fn loading(&self, cx: &App) -> bool {

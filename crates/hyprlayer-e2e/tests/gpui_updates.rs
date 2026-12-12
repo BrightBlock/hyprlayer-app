@@ -165,6 +165,7 @@ fn open_settings(shell: &mut Shell) -> bool {
 fn gpui_updates() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_updates", &sandbox);
     let server = io.handle().block_on(Server::start(&sandbox));
     let (base, served) = io.handle().block_on(site());

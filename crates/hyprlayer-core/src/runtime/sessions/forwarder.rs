@@ -109,10 +109,6 @@ pub(crate) enum Control {
     Retire {
         reply: oneshot::Sender<bool>,
     },
-    #[cfg(any(test, feature = "test-support"))]
-    AttachmentCount {
-        reply: oneshot::Sender<usize>,
-    },
 }
 
 /// A live actor's revision state as `caller` sees it; "working" is its `in_turn` (R1).
@@ -338,19 +334,6 @@ impl ActorHandle {
         }
         reply_rx.await.unwrap_or(true)
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn attachment_count(&self) -> usize {
-        let (reply, reply_rx) = oneshot::channel();
-        if self
-            .control
-            .send(Control::AttachmentCount { reply })
-            .is_err()
-        {
-            return 0;
-        }
-        reply_rx.await.unwrap_or(0)
-    }
 }
 
 fn actor_gone() -> CoreError {
@@ -462,10 +445,6 @@ async fn run(
                             break;
                         }
                         let _ = reply.send(false);
-                    }
-                    #[cfg(any(test, feature = "test-support"))]
-                    Some(Control::AttachmentCount { reply }) => {
-                        let _ = reply.send(state.attachments.len());
                     }
                     None => break,
                 }

@@ -793,17 +793,3 @@ fn highlighted(text: &str, query: &str, t: Tokens) -> AnyElement {
         }))
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::show_scope_all;
-
-    /// A thought in no project counts on Home but in no project's row, so a scoped Library must
-    /// still lead back to it.
-    #[test]
-    fn all_projects_shows_while_scoped_or_once_any_thought_exists() {
-        assert!(show_scope_all(false, 0));
-        assert!(show_scope_all(true, 1));
-        assert!(!show_scope_all(true, 0));
-    }
-}

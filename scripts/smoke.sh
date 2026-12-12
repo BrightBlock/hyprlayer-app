@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# The codex and OpenCode driver smokes: real CLIs and real model calls, run on the Linux test host from macOS.
-# usage: scripts/smoke.sh codex|opencode [test filter…]   SMOKE_HOST=local runs them here.
+# The claude, codex and OpenCode driver smokes: real CLIs and real model calls, run on the Linux test host from macOS.
+# usage: scripts/smoke.sh claude|codex|opencode [test filter…]   SMOKE_HOST=local runs them here.
 set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 case ${1:-} in
-  codex | opencode) test=${1}_driver_smoke ;;
+  claude | codex | opencode) test=${1}_driver_smoke ;;
   *) sed -n 3p "$0" >&2; exit 2 ;;
 esac
 shift
-cmd="cargo test -p hyprlayer-core --features test-support --test $test --$(printf ' %q' "$@") --ignored"
+cmd="cargo test -p hyprlayer-e2e --test $test --$(printf ' %q' "$@") --ignored"
 if [[ $(uname -s) != Darwin || ${SMOKE_HOST:-} == local ]]; then
   . "$root/scripts/zig.sh"
   hl_zig "$root"

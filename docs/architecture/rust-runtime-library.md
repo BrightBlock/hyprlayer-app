@@ -5,11 +5,9 @@ facade ADR-0008 describes: `hyprlayer-models` (dependency-light contracts) →
 `hyprlayer-core` (all application logic, exposed through `HyprlayerRuntime`) →
 `hyprlayer-app` (Tauri transport and desktop carve-outs).
 
-`crates/hyprlayer-core/tests/headless_runtime.rs` is a complete embedder that
-runs on every `cargo test --workspace` and in the release gate's `cargo nextest run`:
-open, start, import, observe an event, shut down twice concurrently, and assert
-nothing was written outside the supplied paths. Read it alongside this document — it
-is the worked example, and unlike a prose snippet it cannot rot silently.
+`hyprlayer-server` is the one complete embedder: `crates/hyprlayer-server/src/lib.rs`
+opens, starts and shuts down a runtime on the paths it resolves, and every E2E
+scenario drives it. Read it alongside this document as the worked example.
 
 This document describes the surface **as it exists**, which in several places is
 not the surface ADR-0008's outline table or the implementation plan sketched. The
@@ -463,8 +461,8 @@ scans what never was and asks `gh` about unknown or open PRs, each at most every
 deletes the local one only with `git branch -d`, so it can lose uncommitted
 files, never commits. `restore` with a `target` rewrites the workstream's path
 and its sessions' `cwd` in the unarchive transaction, then copies each Claude
-transcript to the new path's project key for `--resume`. The `archive_retention`
-E2E scenario is their headless test.
+transcript to the new path's project key for `--resume`. The `gpui_archive` E2E
+scenario drives them through the desktop.
 
 `project_memory` resolves the workstream's project to Claude Code's auto-memory
 directory. That is `claude_config_dir/projects/<key>/memory`, or an
@@ -573,8 +571,8 @@ Every status, step or iteration change sends `RuntimeEvent::GoalChanged`. The se
 forwards it only to connections that announced `GoalChanged`, watching the session or
 not; a `subscribe()` receiver hears every one. While a goal is running or paused its
 session carries a `GoalBrief` in `Session.goal`; an ended goal is read with `get`. The
-`goal_met`, `goal_iteration_limit` and `goal_user_stop` E2E scenarios and the
-`goal_runtime` suite are its headless tests.
+`goal_met` and `goal_server_restart` E2E scenarios are its headless tests, and
+`verify-goal-runners` models the runner protocol.
 
 ### `AttachmentService`
 
@@ -771,8 +769,7 @@ for that kind, which is a skip and not a failure.
 `CoreError` and the `Result<T, E = CoreError>` alias are both re-exported at the
 crate root. `CoreError::code()` gives a stable string code and
 `CoreError::remedy()` an optional call-to-action; the desktop shell converts
-both into its IPC error envelope, and `src-tauri/tests/fixtures/compat/v0_7/app-errors.json`
-pins the mapping. A `remedy` of `None` means there is no useful action to offer,
+both into its IPC error envelope. A `remedy` of `None` means there is no useful action to offer,
 not that one was forgotten.
 
 The lifecycle-specific codes: `runtime_in_use`, `runtime_already_started`,
@@ -806,11 +803,6 @@ They are public only because `hyprlayer-app` still reaches through them for the
 desktop carve-outs ADR-0008 enumerates. That is a migration aid, not a contract:
 renamed fields and inherent methods under those modules change without notice,
 and no pre-refactor path carries a compatibility guarantee.
-
-`runtime::builder::RuntimeBuilder` is `#[doc(hidden)]` and compiled only under
-`cfg(test)` or the non-default `test-support` feature. It is a failure-injection
-seam for core's own tests and is not part of the facade; a headless embedder
-uses `HyprlayerRuntime::open`.
 
 Adding a method to the supported surface requires an update to this document and
 a headless integration test.

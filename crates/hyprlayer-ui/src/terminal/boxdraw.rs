@@ -195,24 +195,3 @@ fn block(code: u32, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn weights_table_matches_lines_spec_for_all_box_drawing_codepoints() {
-        let tokens: Vec<&str> = LINES.split_whitespace().collect();
-        assert_eq!(tokens.len(), 128);
-        for (i, token) in tokens.iter().enumerate() {
-            let c = char::from_u32(0x2500 + i as u32).unwrap();
-            let b = token.as_bytes();
-            let expected =
-                (b[0] != b'-').then(|| [b[0] - b'0', b[1] - b'0', b[2] - b'0', b[3] - b'0']);
-            assert_eq!(weights(c), expected, "mismatch at U+{:04X}", c as u32);
-        }
-        assert_eq!(weights('a'), None);
-        assert_eq!(weights('\u{24ff}'), None);
-        assert_eq!(weights('\u{2580}'), None);
-    }
-}

@@ -69,9 +69,9 @@ one goes in the spec and in this table, with how archive confirms it is gone.
   so a watcher or tool process it keeps in the worktree is not a holder here. Add it
   if a trace ever names it.
 - The model proves the order of steps, not Windows itself. Prove a change on a real
-  Windows machine with `archive_moves_a_worktree_a_terminal_is_still_running_in`
-  in `crates/hyprlayer-core/tests/workstream_runtime.rs`. It passes trivially on
-  macOS and Linux, which allow the rename.
+  Windows machine with a live verify-hyprlayer check: archive a workstream while a
+  terminal is still running in its worktree, and see the worktree move. It proves
+  nothing on macOS and Linux, which allow the rename.
 
 ## When a change is intended
 

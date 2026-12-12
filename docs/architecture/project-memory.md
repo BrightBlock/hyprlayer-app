@@ -392,5 +392,4 @@ B.
 | `useProjectMemory`, `useSaveProjectMemoryFile` | `src/lib/queries.ts` |
 | The memory view | `src/features/workstreams/ChangesPanel.tsx` |
 | Edit mode and drafts | `src/features/session/DocPreviewTab.tsx` |
-| Headless tests for the listing and the save | `crates/hyprlayer-core/tests/workstream_runtime.rs` |
 | The three diagrams | `docs/architecture/diagrams/src/gen_memory.py` |

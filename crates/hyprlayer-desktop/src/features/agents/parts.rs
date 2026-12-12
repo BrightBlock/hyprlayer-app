@@ -341,11 +341,6 @@ impl FolderCombo {
         self.active = None;
     }
 
-    #[cfg(test)]
-    pub fn layer(&self) -> hyprlayer_ui::popover::Layer {
-        self.layer
-    }
-
     fn commit(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
         self.input
             .update(cx, |s, cx| s.set_value(folder.clone(), window, cx));

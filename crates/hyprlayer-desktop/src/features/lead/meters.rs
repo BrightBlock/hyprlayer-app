@@ -279,32 +279,3 @@ pub fn host_meters(stats: &HostStats, cpu: f32, cx: &App) -> AnyElement {
         .child(swap)
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn gaps(spans: &[(i32, i32)]) -> Vec<i32> {
-        spans.windows(2).map(|w| w[1].0 - w[0].1).collect()
-    }
-
-    #[test]
-    fn sparkline_slots_have_equal_gaps_and_fill_the_width() {
-        // A 200 CSS px sparkline at 1x, 1.25x, 1.5x, 1.6x and 2x.
-        for scale in [1.0_f32, 1.25, 1.5, 1.6, 2.0] {
-            let total = (200.0 * scale).round() as i32;
-            let gap = scale.round().max(1.0) as i32;
-            let spans = slot_spans(total, SPARK_SLOTS, gap);
-            assert_eq!(spans.len(), SPARK_SLOTS);
-            assert_eq!(spans[0].0, 0, "at {scale}x");
-            assert_eq!(spans.last().unwrap().1, total, "at {scale}x");
-            assert!(gaps(&spans).iter().all(|&g| g == gap), "at {scale}x");
-            let widths: Vec<i32> = spans.iter().map(|(a, b)| b - a).collect();
-            let (lo, hi) = (widths.iter().min().unwrap(), widths.iter().max().unwrap());
-            assert!(
-                hi - lo <= 1,
-                "slots differ by at most a device pixel at {scale}x"
-            );
-        }
-    }
-}

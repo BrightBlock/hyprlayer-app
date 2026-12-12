@@ -1,4 +1,4 @@
-//! `archive_retention` and `archive_ends_sessions`' archive and restore through the GPUI
+//! `archive_ends_sessions`' archive and restore through the GPUI
 //! shell's archive panel: list, filter, restore, restore to a new path when the old one is
 //! taken, and delete behind an in-app confirm. Another client's archive shows its row
 //! archiving until it fails or the row leaves. Needs `--features gpui`.

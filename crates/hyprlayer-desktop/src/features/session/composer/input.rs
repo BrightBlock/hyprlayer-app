@@ -150,11 +150,6 @@ impl Composer {
             .contains_focused(window, cx)
     }
 
-    #[cfg(test)]
-    pub(crate) fn cursor_offset(&self, cx: &App) -> usize {
-        self.input.read(cx).cursor()
-    }
-
     pub(super) fn take_returned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let returned = self
             .update_session(cx, |m, _| m.take_returned())

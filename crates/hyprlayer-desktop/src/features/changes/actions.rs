@@ -346,10 +346,6 @@ impl ChangesPanel {
 
     /// Ship for this git workstream; `None` for a folder or before the lists load.
     pub fn ship_gate(&self, cx: &App) -> Option<ship::Gate> {
-        #[cfg(test)]
-        if let Some(gate) = &self.test_gate {
-            return gate.clone();
-        }
         let view = self.view(cx).filter(|_| !self.folder)?;
         // `useShipCheck`'s in-flight flag alone: `shipNow` focuses a working Ship session.
         Some(ship::gate(

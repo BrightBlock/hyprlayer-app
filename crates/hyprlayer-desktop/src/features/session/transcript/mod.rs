@@ -67,8 +67,6 @@ pub struct Transcript {
     store: markdown::Store,
     /// Fingerprints of entries already synced into `store`, so unchanged rows skip escaping.
     synced: HashMap<String, SyncStamp>,
-    #[cfg(test)]
-    store_syncs: usize,
     scroll: ScrollHandle,
     built: Built,
     /// Read scrolled up, the window ends here, so turns landing below don't mount.
@@ -176,8 +174,6 @@ impl Transcript {
             cwd,
             store: markdown::Store::default(),
             synced: HashMap::new(),
-            #[cfg(test)]
-            store_syncs: 0,
             scroll: ScrollHandle::new(),
             place: Rc::default(),
             anchor_at: Rc::default(),
@@ -300,11 +296,6 @@ impl Transcript {
     #[cfg(feature = "perf-probe")]
     pub fn perf_scroll(&self) -> ScrollHandle {
         self.scroll.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rebuilds_for_test(&self) -> u64 {
-        self.built_at
     }
 
     pub fn model(&self) -> &Entity<SessionModel> {

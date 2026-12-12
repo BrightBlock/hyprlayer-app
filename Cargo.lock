@@ -4100,7 +4100,6 @@ dependencies = [
  "gtk",
  "hyprlayer-client",
  "hyprlayer-core",
- "hyprlayer-e2e",
  "hyprlayer-proto",
  "hyprlayer-server",
  "log",
@@ -4127,7 +4126,6 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tauri-specta",
- "tempfile",
  "time",
  "tokio",
  "uuid",
@@ -4144,7 +4142,6 @@ dependencies = [
  "gethostname",
  "ghostty-vt",
  "hyprlayer-core",
- "hyprlayer-e2e",
  "hyprlayer-proto",
  "hyprlayer-server",
  "log",
@@ -4155,7 +4152,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "specta",
- "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "url",
@@ -4180,7 +4176,6 @@ dependencies = [
  "hyprlayer-models",
  "junction",
  "libc",
- "log",
  "memchr",
  "notify 8.2.0",
  "notify-debouncer-full",
@@ -4195,7 +4190,6 @@ dependencies = [
  "shellexpand",
  "specta",
  "sysinfo 0.40.4",
- "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite",
@@ -4252,12 +4246,12 @@ name = "hyprlayer-e2e"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "dirs 5.0.1",
  "dunce",
  "ghostty-vt",
  "git2",
  "gpui-component",
  "gpui-pre",
- "gpui-pre-apple",
  "gpui-pre-platform",
  "hyprlayer-client",
  "hyprlayer-core",
@@ -4266,6 +4260,7 @@ dependencies = [
  "hyprlayer-server",
  "hyprlayer-ui",
  "libc",
+ "log",
  "reqwest 0.12.28",
  "rusqlite",
  "serde_json",
@@ -4273,7 +4268,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.8.23",
+ "uuid",
  "vt100",
+ "which 7.0.3",
 ]
 
 [[package]]
@@ -4281,7 +4278,6 @@ name = "hyprlayer-models"
 version = "0.9.4"
 dependencies = [
  "serde",
- "serde_json",
  "specta",
 ]
 
@@ -4290,7 +4286,6 @@ name = "hyprlayer-proto"
 version = "0.9.4"
 dependencies = [
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4306,7 +4301,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "tokio",
  "tracing",
  "tracing-appender",

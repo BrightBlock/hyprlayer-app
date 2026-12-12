@@ -22,7 +22,7 @@ use hyprlayer_e2e::agent_stub::{
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, eventually, json, keystrokes, text, wait_for_exit, Journey, Request,
+    events_until, eventually, json, keystrokes, read_until, text, wait_for_exit, Journey, Request,
     RuntimeEvent, Sandbox, Server, Value,
 };
 use hyprlayer_server::client::RpcClient;
@@ -251,6 +251,9 @@ async fn pty_hook_signals() {
     );
 
     j.step("another tool's hooks leave the ask open");
+    // A line typed before the prompt is drawn lands under the input box, which reads as the ask
+    // answered (no hook reports one), so each line typed at a prompt waits for it.
+    read_until(&mut claude_events, "Tab to amend", IO).await;
     // A parallel or subagent tool: its PreToolUse and PostToolUse don't answer the prompt on screen.
     type_line(&c, &term, "tools").await;
     let parallel = changes_within(&mut rx, &term, SETTLE_BOUND).await;
@@ -288,9 +291,11 @@ async fn pty_hook_signals() {
     let seen = changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Idle).await;
     let elapsed = denied_at.elapsed();
     let stops_after = count(&log.join("hooks.log"), "Stop ");
+    // No hook tells a deny from an allow: output under the box that comes back reads as the
+    // allowed call running, until the quiet.
     j.guard(
-        "the typed deny settles to idle after the quiet window, within 4 s, with no Stop",
-        states(&seen) == ["idle"]
+        "the typed deny closes the prompt, reads working while the box redraws, and settles to idle after the quiet window, within 4 s, with no Stop",
+        states(&seen) == ["working", "idle"]
             && elapsed >= Duration::from_millis(1900)
             && elapsed < SETTLE_BOUND
             && stops_after == stops_before,
@@ -315,6 +320,7 @@ async fn pty_hook_signals() {
     );
 
     j.step("/clear tracks the new session id");
+    read_until(&mut claude_events, "Enter to select", IO).await;
     let cleared = format!("{sid}-cleared");
     type_line(&c, &term, "clear").await;
     let seen = changes_until(&mut rx, &term, |c| {
@@ -355,6 +361,7 @@ async fn pty_hook_signals() {
     );
 
     j.step("the asked tool's own result ends the ask");
+    read_until(&mut claude_events, "Tab to amend", IO).await;
     type_line(&c, &term, "approve").await;
     let seen = changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Idle).await;
     j.guard(

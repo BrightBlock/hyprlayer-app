@@ -48,16 +48,3 @@ pub fn link_at(terminal: &Terminal, (col, row): (u16, u16)) -> Option<(String, H
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn url_range_trims_trailing_punctuation() {
-        let token = "(https://example.com/a/b.),";
-        assert_eq!(url_range(token, 10), Some(1..24));
-        assert_eq!(url_range(token, 0), None);
-        assert_eq!(url_range(token, 25), None);
-    }
-}

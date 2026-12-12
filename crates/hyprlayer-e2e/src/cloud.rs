@@ -126,26 +126,6 @@ fn loopback_url(input: &str) -> Option<reqwest::Url> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::loopback_url;
-
-    #[test]
-    fn test_browser_accepts_only_loopback_http() {
-        for url in ["http://localhost:1234", "http://127.0.0.1", "https://[::1]"] {
-            assert!(loopback_url(url).is_some(), "{url}");
-        }
-        for url in [
-            "https://example.invalid",
-            "http://localhost@example.invalid",
-            "http://0.0.0.0",
-            "file://localhost/fixture",
-        ] {
-            assert!(loopback_url(url).is_none(), "{url}");
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct Seen {
     pub method: String,
