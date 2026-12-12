@@ -9,7 +9,7 @@
 (* `SessionTurns` covers the echo's way to the log.                               *)
 EXTENDS Integers, FiniteSets
 
-CONSTANTS Notices, MaxDeaths, MaxRestarts, MaxRefusals, Tries
+CONSTANTS Notices, MaxDeaths, MaxRestarts, MaxRefusals, Tries, MaxReloads
 
 Leads == {"old", "new"}
 None == "none"
@@ -31,10 +31,11 @@ VARIABLES
   gaveUp,    \* notices dropped after their one resend
   stale,     \* notices whose child is no longer asking (or session prompt closed)
   dropped,   \* notices released unsent by is_stale_notice (send_notices / send_again)
-  deaths, restarts, refusals
+  reloading, \* the Lead a reload has killed and not yet relaunched, or None
+  deaths, restarts, refusals, reloads
 
 vars == <<cur, arrived, row, resent, recover, alive, due, handed, pipe, tries, switch,
-          taken, given, gaveUp, deaths, restarts, refusals, stale, dropped>>
+          taken, given, gaveUp, deaths, restarts, refusals, stale, dropped, reloading, reloads>>
 
 Init ==
   /\ cur = "old" /\ arrived = {} /\ row = [n \in Notices |-> None]
@@ -44,6 +45,7 @@ Init ==
   /\ taken = [n \in Notices |-> 0] /\ given = [n \in Notices |-> 0]
   /\ gaveUp = {} /\ deaths = 0 /\ restarts = 0 /\ refusals = 0
   /\ stale = {} /\ dropped = {}
+  /\ reloading = None /\ reloads = 0
 
 \* keep_notice -> keep_for_relaunch: the row is written, then recover_late_hold runs.
 Keep(n) ==
@@ -190,6 +192,32 @@ SwitchFail ==
   /\ UNCHANGED <<arrived, recover, alive, due, handed, pipe, taken, given, gaveUp,
                  deaths, restarts, refusals>>
 
+\* live_on_current_settings, inside a send under the Lead lock and the op lock: a Lead whose
+\* rules changed, or a person asked to restart, is killed once idle (nothing given is still
+\* untaken, its resend done) and relaunched with resume (kill_for_relaunch, relaunch_in_place).
+ReloadKill(l) ==
+  /\ reloading = None /\ reloads < MaxReloads
+  /\ l = cur /\ l \in alive /\ l \notin due /\ pipe[l] = {} /\ switch /= "launching"
+  /\ reloading' = l /\ reloads' = reloads + 1
+  /\ Gone({l})
+  /\ UNCHANGED <<cur, arrived, row, resent, recover, tries, switch, taken, given, gaveUp,
+                 deaths, restarts, refusals, stale, dropped>>
+
+\* launch_if_exited_held: the harness is registered and held::resend is due, or the launch fails.
+ReloadUp ==
+  /\ reloading /= None
+  /\ \/ alive' = alive \cup {reloading} /\ due' = due \cup {reloading}
+     \/ UNCHANGED <<alive, due>>
+  /\ reloading' = None
+  /\ UNCHANGED <<cur, arrived, row, resent, recover, handed, pipe, tries, switch, taken, given,
+                 gaveUp, deaths, restarts, refusals, stale, dropped, reloads>>
+
+\* What runs while a reload holds the Lead lock: nothing that takes it or the op lock.
+Unlocked ==
+  \/ \E n \in Notices : RecoverLate(n) \/ Keep(n)
+  \/ \E l \in Leads : Resend(l) \/ Die(l)
+  \/ \E l \in Leads, n \in Notices : TakeIn(l, n)
+
 Progress ==
   \/ \E n \in Notices : RecoverLate(n)
   \/ \E l \in Leads : Resend(l) \/ Deliver(l)
@@ -197,7 +225,7 @@ Progress ==
   \/ SwitchUp \/ SwitchFail
 
 Quiet ==
-  /\ recover = {} /\ due = {} /\ switch /= "launching"
+  /\ recover = {} /\ due = {} /\ switch /= "launching" /\ reloading = None
   /\ \A l \in Leads : pipe[l] = {} /\ tries[l] = 0
 
 Done == Quiet /\ UNCHANGED vars
@@ -227,8 +255,12 @@ Old ==
   \/ Restart \/ SwitchStart
 
 Next ==
-  \/ Old /\ UNCHANGED <<stale, dropped>>
-  \/ \E n \in Notices : Resolve(n) \/ DropStale(n)
+  \/ reloading = None /\ Old /\ UNCHANGED <<stale, dropped, reloading, reloads>>
+  \/ reloading /= None /\ Unlocked /\ UNCHANGED <<stale, dropped, reloading, reloads>>
+  \/ reloading /= None /\ Restart /\ reloading' = None /\ UNCHANGED <<stale, dropped, reloads>>
+  \/ \E l \in Leads : ReloadKill(l)
+  \/ ReloadUp
+  \/ (\E n \in Notices : Resolve(n) \/ DropStale(n)) /\ UNCHANGED <<reloading, reloads>>
   \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -239,6 +271,7 @@ TypeOK ==
   /\ due \subseteq alive /\ \A l \in Leads : pipe[l] \subseteq handed[l]
   /\ switch \in {"idle", "launching", "done"} /\ gaveUp \subseteq Notices
   /\ stale \subseteq Notices /\ dropped \subseteq Notices
+  /\ reloading \in Leads \cup {None} /\ reloads \in 0..MaxReloads
 
 \* A notice is taken in, still held for whoever is Lead now, dropped after its resend, or dropped stale.
 NoLostNotice ==

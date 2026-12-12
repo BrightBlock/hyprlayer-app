@@ -17,6 +17,7 @@ use gpui::{
     Window,
 };
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::error::AppError;
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_core::models::{RuntimeEvent, UiRequest};
 use hyprlayer_models::{HostStats, LeadView};
@@ -98,6 +99,7 @@ pub struct LeadDock {
     question: Option<Entity<Question>>,
     notes: HashMap<String, Note>,
     remote_pending: bool,
+    restart_pending: bool,
     focus_chat: bool,
     /// The project a send from the dock landed for; it expands once the Lead has a session.
     pub expand_on_send: Option<String>,
@@ -887,6 +889,7 @@ impl LeadDockView {
             .pr(zpx(6.0))
             .pl(zpx(24.0))
             .child(title)
+            .children((expanded && started).then(|| self.restart_button(cx)))
             .child(self.remote_control(lead, prefix, cx))
             .children(chevron);
         let header_id = if expanded {
@@ -973,6 +976,65 @@ impl LeadDockView {
             .children(actions.into_iter().flatten())
             .child(toggle)
             .into_any_element()
+    }
+
+    fn restart_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let id = "lead-dock-panel-restart";
+        let pending = self.dock.restart_pending;
+        tracked(
+            id,
+            icon_button(id, false, cx)
+                .tooltip(tip(
+                    "Restart the Lead in its own conversation. A turn in progress finishes first.",
+                ))
+                .when(pending, |el| {
+                    el.opacity(0.5).cursor_default().child(spinner(t))
+                })
+                .when(!pending, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| this.ask_lead_restart(cx)))
+                        .child(icon(Key::Retry, Size::Xs))
+                }),
+        )
+        .into_any_element()
+    }
+
+    pub fn ask_lead_restart(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.props.project.clone() else {
+            return;
+        };
+        self.dock.restart_pending = true;
+        cx.notify();
+        self.services.call(
+            move |c| async move {
+                if !c.server_features().lead_restart {
+                    return Err(AppError::server_unavailable_with(
+                        "This Hyprlayer server can't restart the Lead.",
+                        "Update it from the Hyprlayer server panel.",
+                    )
+                    .into());
+                }
+                // server-compat: gated on lead_restart
+                c.restart_lead(project).await
+            },
+            move |this: &mut Self, result, cx| {
+                this.dock.restart_pending = false;
+                this.leads.update(cx, |q, cx| q.invalidate(cx));
+                let _ = this.nav.update(cx, |n, cx| match result {
+                    Ok(true) => n.note("Lead restarted", cx),
+                    Ok(false) => n.note("The Lead restarts once its turn ends", cx),
+                    Err(e) => {
+                        let err = crate::error::UiError {
+                            message: format!("Couldn't restart the Lead: {}", e.message),
+                            ..e
+                        };
+                        n.fail(&err, cx)
+                    }
+                });
+                cx.notify();
+            },
+            cx,
+        );
     }
 
     pub fn toggle_remote_control(&mut self, enabled: bool, cx: &mut Context<Self>) {
