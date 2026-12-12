@@ -29,7 +29,7 @@ PASS CodexTurns-agentcompact.TurnProgress
 PASS CodexTurns-agentcompact.AskResolution
 PASS CodexTurns-agentcompact.AskVisible
 PASS CodexTurns-agentcompact.InterruptSafe
-FAIL CodexTurns-agentcompact.InterruptHonored  # finding 33, open
+PASS CodexTurns-agentcompact.InterruptHonored
 PASS CodexTurns-compact.TypeOK
 PASS CodexTurns-compact.NoLostUserMessage
 PASS CodexTurns-compact.NoLostAgentMessage
@@ -39,7 +39,7 @@ PASS CodexTurns-compact.TurnProgress
 PASS CodexTurns-compact.AskResolution
 PASS CodexTurns-compact.AskVisible
 PASS CodexTurns-compact.InterruptSafe
-FAIL CodexTurns-compact.InterruptHonored  # finding 33, open
+PASS CodexTurns-compact.InterruptHonored
 PASS OpenCodeTurns.TypeOK
 PASS OpenCodeTurns.NoLostUserMessage
 PASS OpenCodeTurns.NoLostAgentMessage
