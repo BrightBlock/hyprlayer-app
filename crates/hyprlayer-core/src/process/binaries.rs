@@ -812,6 +812,48 @@ mod tests {
         );
     }
 
+    /// tcsh sets `prompt` only when it reads commands from a terminal, never under `-c`, and an
+    /// rc's `$<` would eat commands fed on stdin; `.login` holds csh's classic PATH.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_path_capture_reads_a_csh_shells_interactive_and_login_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(real) = ["tcsh", "csh"]
+            .into_iter()
+            .find_map(|s| which::which(s).ok())
+        else {
+            eprintln!("skipped: no tcsh or csh here");
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let dir = |name: &str| home.path().join(name);
+        let rc =
+            "if ($?prompt) then\n  setenv PATH $HOME/onlyint:$PATH\n  set answer = $<\nendif\n";
+        std::fs::write(dir(".tcshrc"), rc).unwrap();
+        std::fs::write(dir(".cshrc"), rc).unwrap();
+        std::fs::write(dir(".login"), "setenv PATH $HOME/onlylogin:$PATH\n").unwrap();
+        let wrapper = dir("csh");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nHOME='{}' exec '{}' \"$@\"\n",
+                home.path().display(),
+                real.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let captured = capture_login_shell_path(Some(wrapper.as_os_str()))
+            .await
+            .expect("a PATH");
+        let dirs: Vec<PathBuf> = env::split_paths(&captured).collect();
+        assert!(
+            dirs.contains(&dir("onlyint")) && dirs.contains(&dir("onlylogin")),
+            "{captured:?}"
+        );
+    }
+
     #[cfg(unix)]
     fn bash_with(home: &std::path::Path, bashrc: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;

@@ -31,7 +31,7 @@ fn activity(name: &str, input: &str) -> String {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct GlanceFold {
+pub(crate) struct GlanceFold {
     tasks: EventFold,
     activity: Option<String>,
     tokens: Option<u32>,
@@ -41,7 +41,7 @@ pub(super) struct GlanceFold {
 }
 
 impl GlanceFold {
-    pub(super) fn from_log<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Self {
+    pub(crate) fn from_log<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Self {
         events.into_iter().fold(Self::default(), |mut fold, event| {
             fold.apply(event);
             fold
@@ -95,7 +95,7 @@ impl GlanceFold {
         self.tasks.apply(event);
     }
 
-    pub(super) fn glance(&self, turn_started_at: Option<f64>) -> SessionGlance {
+    pub(crate) fn glance(&self, turn_started_at: Option<f64>) -> SessionGlance {
         SessionGlance {
             turn_started_at,
             activity: self.activity.clone().filter(|_| turn_started_at.is_some()),

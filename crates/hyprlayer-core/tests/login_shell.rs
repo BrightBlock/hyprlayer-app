@@ -299,3 +299,54 @@ async fn a_versioned_bash_still_runs_the_line_itself() {
     assert_eq!(login_command(&shell, "greet", false).program, shell);
     assert_eq!(run(&shell, home.path(), "greet").await, b"hello");
 }
+
+/// `yes`'s own exit status once `head` has gone: 141 when SIGPIPE kills it, as under bash, and 1
+/// when the line inherited SIGPIPE ignored (pwsh's .NET ignores it, and exec passes that on).
+const YES_STATUS: &str =
+    r#"s=$( { { yes; echo $? >&3; } | head -n 1 >/dev/null; } 2>/dev/null 3>&1 ); printf %s "$s""#;
+
+#[tokio::test]
+async fn the_line_starts_with_the_signal_dispositions_bash_gives_it() {
+    let home = home_with("");
+    let bash = run(Path::new("/bin/bash"), home.path(), YES_STATUS).await;
+    assert_eq!(bash, b"141");
+    for shell in non_sh_shells() {
+        let out = run(&shell, home.path(), YES_STATUS).await;
+        assert_eq!(String::from_utf8_lossy(&out), "141", "{}", shell.display());
+    }
+}
+
+/// `bash -lc ''` runs the profile and nothing else.
+#[tokio::test]
+async fn an_empty_line_is_a_no_op() {
+    let home = home_with("");
+    for shell in non_sh_shells() {
+        let out = run_with(&shell, home.path(), home.path(), "", Vec::new()).await;
+        assert!(
+            out.status.success() && out.stdout.is_empty(),
+            "{}: {out:?}",
+            shell.display()
+        );
+    }
+}
+
+/// A profile that defines its own `exec`, `Switch-Process`, `perl` or `source` still hands the
+/// line on.
+#[tokio::test]
+async fn a_profile_cannot_shadow_the_hand_off() {
+    let home = home_with("");
+    let write = |path: &str, body: &str| std::fs::write(home.path().join(path), body).unwrap();
+    write(
+        ".config/powershell/Microsoft.PowerShell_profile.ps1",
+        "function exec { 'HIJACK' }\nfunction perl { 'HIJACK' }\n\
+         Set-Alias -Name Switch-Process -Value Write-Output\n\
+         Set-Alias -Name Microsoft.PowerShell.Core\\Switch-Process -Value Write-Output\n",
+    );
+    let csh_rc = "alias exec echo HIJACK\nalias source echo HIJACK\nalias if echo HIJACK\n";
+    write(".tcshrc", csh_rc);
+    write(".cshrc", csh_rc);
+    for shell in non_sh_shells() {
+        let out = run(&shell, home.path(), "printf ran").await;
+        assert_eq!(String::from_utf8_lossy(&out), "ran", "{}", shell.display());
+    }
+}

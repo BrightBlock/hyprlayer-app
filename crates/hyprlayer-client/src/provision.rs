@@ -16,7 +16,7 @@ use crate::autostart;
 use crate::error::AppError;
 use crate::hosts::Host;
 use crate::server_version::{self, SERVER_VERSION};
-use crate::ssh::Ssh;
+use crate::ssh::{RemoteScript, Ssh};
 use crate::supervisor;
 use crate::swap_record::SwapRecord;
 use hyprlayer_server::IF_IDLE_BUSY;
@@ -202,7 +202,9 @@ fn mark_failed_script(version: &str) -> String {
 }
 
 pub(crate) async fn mark_failed(host: &Host, version: &str, ssh: &Ssh) {
-    if let Err(e) = supervisor::ssh_capture(host, &mark_failed_script(version), ssh).await {
+    if let Err(e) =
+        supervisor::ssh_capture(host, &RemoteScript::sh(&mark_failed_script(version)), ssh).await
+    {
         log::warn!(
             "could not record on {} that server {version} failed to start: {}",
             host.destination,
@@ -271,7 +273,7 @@ pub async fn update(
         ),
     };
     let script = stop_script(SERVER_VERSION, when_idle, record.as_ref());
-    stopped(&supervisor::ssh_capture(host, &script, ssh).await?)?;
+    stopped(&supervisor::ssh_capture(host, &RemoteScript::sh(&script), ssh).await?)?;
     on_step(ProvisionStep::Done);
     Ok(())
 }
@@ -436,7 +438,12 @@ pub struct Inspection {
 /// `readiness`, plus the hash of the binary the relay will run — what a
 /// server that relay attaches to should report as its build — and the host's swap record.
 pub async fn inspect(host: &Host, app_data_dir: &Path, ssh: &Ssh) -> Result<Inspection, AppError> {
-    let stdout = supervisor::ssh_capture(host, &inspect_script(SERVER_VERSION), ssh).await?;
+    let stdout = supervisor::ssh_capture(
+        host,
+        &RemoteScript::sh(&inspect_script(SERVER_VERSION)),
+        ssh,
+    )
+    .await?;
     let seen = parse_inspect(&stdout);
     let triple = supervisor::triple_for_uname(host, &seen.uname)?;
     let local = resolve_local(app_data_dir, exe_dir().as_deref(), triple);
@@ -523,7 +530,7 @@ async fn install(
     let triple = match known_triple {
         Some(triple) => triple,
         None => {
-            let uname = supervisor::ssh_capture(host, "uname -sm", ssh).await?;
+            let uname = supervisor::ssh_capture(host, &RemoteScript::sh("uname -sm"), ssh).await?;
             supervisor::triple_for_uname(host, &uname)?
         }
     };
@@ -545,9 +552,20 @@ async fn install(
         .len();
 
     on_step(ProvisionStep::Upload);
-    supervisor::ssh_send_file(host, &stage_script(SERVER_VERSION), &local, ssh).await?;
+    supervisor::ssh_send_file(
+        host,
+        &RemoteScript::sh(&stage_script(SERVER_VERSION)),
+        &local,
+        ssh,
+    )
+    .await?;
     on_step(ProvisionStep::Install);
-    supervisor::ssh_capture(host, &commit_script(SERVER_VERSION, bytes), ssh).await?;
+    supervisor::ssh_capture(
+        host,
+        &RemoteScript::sh(&commit_script(SERVER_VERSION, bytes)),
+        ssh,
+    )
+    .await?;
     on_step(ProvisionStep::Done);
     Ok(())
 }

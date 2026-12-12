@@ -11,7 +11,7 @@ use hyprlayer_server::APP_IDENTIFIER;
 
 use super::{render_launchd_plist, render_systemd_unit, sh_quote, Status};
 use crate::hosts::Host;
-use crate::ssh::Ssh;
+use crate::ssh::{RemoteScript, Ssh};
 use crate::supervisor;
 
 const LAUNCHER: &str = "#!/bin/sh\n\
@@ -125,7 +125,7 @@ pub fn parse(stdout: &str) -> Status {
 /// stops the host's server.
 pub async fn apply(host: &Host, ssh: &Ssh, on: bool, running: Option<&str>) -> Status {
     let running = running.filter(|v| crate::provision::shell_safe(v));
-    match supervisor::ssh_capture(host, &script(on, running), ssh).await {
+    match supervisor::ssh_capture(host, &RemoteScript::sh(&script(on, running)), ssh).await {
         Ok(stdout) => parse(&stdout),
         Err(e) => {
             log::warn!("autostart on {}: {}", host.destination, e.message);

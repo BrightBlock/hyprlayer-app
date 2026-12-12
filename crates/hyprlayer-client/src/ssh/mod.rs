@@ -4,6 +4,7 @@
 //! has no working `ControlMaster`.
 
 mod askpass;
+mod script;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -19,6 +20,7 @@ use crate::supervisor::hide_console;
 
 pub(crate) use askpass::{Ended, SignIn};
 pub use askpass::{SshPrompt, SshPromptKind};
+pub(crate) use script::RemoteScript;
 
 /// ssh's default is the OS TCP timeout, over a minute for an asleep host.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -110,7 +112,7 @@ struct Shared {
     resolved: Mutex<HashMap<String, (Instant, Resolved)>>,
 }
 
-/// A command up to the destination; the caller adds the remote command.
+/// An ssh run of one remote script.
 pub(crate) struct SshCommand {
     pub cmd: tokio::process::Command,
     pub sign_in: Option<SignIn>,
@@ -164,7 +166,7 @@ impl Ssh {
             .is_some_and(|askpass| askpass.answer(id, answer))
     }
 
-    pub(crate) async fn command(&self, host: &Host) -> SshCommand {
+    pub(crate) async fn command(&self, host: &Host, script: &RemoteScript) -> SshCommand {
         let resolved = self.resolve(host).await;
         let mut cmd = tokio::process::Command::new(&self.shared.program);
         hide_console(&mut cmd);
@@ -203,7 +205,7 @@ impl Ssh {
                 }
             }
         }
-        cmd.arg(&host.destination);
+        cmd.arg(&host.destination).arg(script.command());
         SshCommand {
             cmd,
             sign_in,
@@ -390,8 +392,8 @@ mod tests {
             label: "Buildbox".into(),
         };
 
-        let _ = ssh.batch().command(&host).await;
-        let _ = ssh.batch().command(&host).await;
+        let _ = ssh.batch().command(&host, &RemoteScript::sh("true")).await;
+        let _ = ssh.batch().command(&host, &RemoteScript::sh("true")).await;
         let calls_after_batch = std::fs::read_to_string(&counter).unwrap().lines().count();
         assert_eq!(
             calls_after_batch, 1,
@@ -399,7 +401,7 @@ mod tests {
         );
 
         // User-initiated runs (`ask == true`, e.g. Test / Sign in) bypass the cache and refresh it.
-        let _ = ssh.command(&host).await;
+        let _ = ssh.command(&host, &RemoteScript::sh("true")).await;
         let calls_after_ask = std::fs::read_to_string(&counter).unwrap().lines().count();
         assert_eq!(
             calls_after_ask, 2,
@@ -407,7 +409,7 @@ mod tests {
         );
 
         // Subsequent batch call reuses the refreshed cache entry.
-        let _ = ssh.batch().command(&host).await;
+        let _ = ssh.batch().command(&host, &RemoteScript::sh("true")).await;
         let calls_after_recheck = std::fs::read_to_string(&counter).unwrap().lines().count();
         assert_eq!(calls_after_recheck, 2);
     }

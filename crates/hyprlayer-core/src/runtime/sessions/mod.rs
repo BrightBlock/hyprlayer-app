@@ -1,7 +1,7 @@
 pub mod delivery;
 mod followup;
 mod forwarder;
-mod glance;
+pub(crate) mod glance;
 pub(crate) mod goal_loop;
 pub(crate) mod held;
 pub(crate) mod lead_summary;
