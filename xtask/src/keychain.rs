@@ -120,6 +120,7 @@ impl Drop for Keychain {
 }
 
 /// Locks the open keychain, for a signal about to end the process.
+#[cfg(unix)]
 fn lock_open() {
     if let Some(path) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).take() {
         lock(&path);
