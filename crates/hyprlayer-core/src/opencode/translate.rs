@@ -1075,4 +1075,52 @@ mod tests {
             vec![SessionEvent::Compacting { active: false }]
         );
     }
+
+    /// opencode 2.5.1's `todowrite`: `{ todos: [{ content, status }] }`, streamed as a call and
+    /// read back as a stored message's tool part.
+    #[test]
+    fn a_todowrite_reaches_the_sessions_glance_streamed_or_read_back() {
+        use crate::runtime::sessions::glance::GlanceFold;
+        let todos = json!({ "todos": [
+            { "content": "Read the sidebar", "status": "completed" },
+            { "content": "Derive the list", "status": "in_progress" },
+            { "content": "Render it", "status": "pending" },
+        ] });
+        let progress = |events: &[SessionEvent]| {
+            GlanceFold::from_log(events)
+                .glance(None)
+                .tasks
+                .map(|t| (t.done, t.total, t.active))
+        };
+        let want = Some((1, 3, Some("Derive the list".to_string())));
+
+        let mut streamed = Translator::default();
+        let events: Vec<SessionEvent> = [
+            ev(
+                "session.tool.input.started",
+                json!({ "id": "c1", "name": "todowrite" }),
+            ),
+            ev("session.tool.called", json!({ "id": "c1", "input": todos })),
+            ev(
+                "session.tool.success",
+                json!({ "id": "c1", "content": [{ "type": "text", "text": "1/3 completed" }] }),
+            ),
+        ]
+        .iter()
+        .flat_map(|e| streamed.content(e))
+        .collect();
+        assert_eq!(progress(&events), want);
+
+        let read_back = Translator::default().replay(&json!({
+            "id": "m1",
+            "content": [{
+                "type": "tool",
+                "id": "c1",
+                "name": "todowrite",
+                "state": { "status": "completed", "input": todos,
+                           "content": [{ "type": "text", "text": "1/3 completed" }] },
+            }],
+        }));
+        assert_eq!(progress(&read_back), want);
+    }
 }
