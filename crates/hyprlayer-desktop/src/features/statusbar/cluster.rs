@@ -491,6 +491,7 @@ fn row_element(
 }
 
 /// What a keyboard menu's panel needs, captured when the cluster renders.
+#[cfg_attr(test, derive(Clone))]
 struct Panel {
     menu: Menu,
     id: &'static str,
@@ -1543,6 +1544,7 @@ impl Navigation {
 mod tests {
     use super::*;
     use crate::status_controls::{Group, NOT_INSTALLED, NO_MODELS};
+    use gpui::{px, Render};
 
     fn group(key: &'static str, items: Vec<Item>, empty: &'static str) -> Group {
         Group {
@@ -1584,5 +1586,162 @@ mod tests {
             notes,
             [("codex", "Not installed"), ("opencode", "No models")]
         );
+    }
+
+    /// The model menu of ad23's captures 08 and 09: claude's catalog with More models open,
+    /// codex's and OpenCode's, then Harnesses.
+    fn full_catalog() -> Controls {
+        let items = |key: &str, n: usize| {
+            (0..n)
+                .map(|i| Item::new(format!("{key}:m{i}"), format!("{key} {i}")))
+                .collect::<Vec<_>>()
+        };
+        Controls {
+            harness: None,
+            interactive: true,
+            context: None,
+            permission: None,
+            choices: None,
+            model: None,
+            groups: vec![
+                Group {
+                    more: items("claude-more", 5),
+                    ..group("claude", items("claude", 14), NO_MODELS)
+                },
+                group("codex", items("codex", 8), NO_MODELS),
+                group("opencode", items("opencode", 10), NO_MODELS),
+            ],
+            effort: None,
+            restart: false,
+        }
+    }
+
+    /// The status bar's model menu as `SessionControls::menu` places it: a popover over the right
+    /// end of a 32px bar, its panel capped at 60% of the window, over a pane that scrolls too.
+    struct PickerHost {
+        panel: Panel,
+        behind: ScrollHandle,
+    }
+
+    impl Render for PickerHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let panel = self.panel.clone();
+            let rows = (0..200).map(|i| div().h(px(24.)).child(format!("transcript {i}")));
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(tokens(cx).surface)
+                .child(
+                    div()
+                        .id("behind")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.behind)
+                        .children(rows),
+                )
+                .child(
+                    div().h(px(32.)).flex().justify_end().child(
+                        popover("status:model:popover")
+                            .anchor(Anchor::BottomRight)
+                            .appearance(false)
+                            .open(true)
+                            .trigger(popover::trigger(
+                                div().id("status:model").w(px(80.)).h(px(24.)),
+                            ))
+                            .content(move |_, window, cx| {
+                                panel.render(Some(window.viewport_size().height * 0.6), cx)
+                            }),
+                    ),
+                )
+        }
+    }
+
+    fn picker(
+        height: f32,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<PickerHost>, &mut gpui::VisualTestContext) {
+        cx.update(crate::shell::init);
+        let look = crate::appearance::look(
+            crate::appearance::ThemeMode::Dark,
+            hyprlayer_ui::theme::Mode::Dark,
+            None,
+        );
+        cx.update(|cx| hyprlayer_ui::theme::install(look.mode, look.tokens, cx));
+        let expanded: HashSet<&'static str> = ["claude"].into();
+        let (host, vcx) = cx.add_window_view(|_, cx| PickerHost {
+            panel: Panel {
+                menu: Menu::Model,
+                id: "status:model",
+                rows: rows(Menu::Model, &full_catalog(), &expanded),
+                cursor: None,
+                focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
+                controls: WeakEntity::new_invalid(),
+                tab: Target::Pty,
+            },
+            behind: ScrollHandle::new(),
+        });
+        vcx.simulate_resize(gpui::size(px(1600.), px(height)));
+        vcx.run_until_parked();
+        (host, vcx)
+    }
+
+    fn wheel(vcx: &mut gpui::VisualTestContext, at: gpui::Point<Pixels>, lines: f32) {
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., lines)),
+            ..gpui::ScrollEvent::default()
+        });
+        vcx.run_until_parked();
+    }
+
+    /// Captures 08 and 09 showed the menu at a 1300px window with OpenCode's group below the fold.
+    /// The panel stays inside 60% of the window, above the bar, and the wheel anywhere over it,
+    /// the composer's strip included, scrolls it to the last row and back.
+    #[gpui::test]
+    fn the_wheel_scrolls_the_model_menu_through_the_whole_catalog(cx: &mut gpui::TestAppContext) {
+        for height in [1300., 900., 620.] {
+            let (host, vcx) = picker(height, cx);
+            let (scroll, behind) =
+                host.read_with(vcx, |h, _| (h.panel.scroll.clone(), h.behind.clone()));
+            let panel = scroll.bounds();
+            assert!(
+                panel.size.height <= px(height * 0.6 + 1.),
+                "{height}: the panel is {:?} tall",
+                panel.size.height
+            );
+            assert!(
+                panel.bottom() <= px(height - 32.),
+                "{height}: {panel:?} runs into the bar"
+            );
+            let max = scroll.max_offset().y;
+            assert!(max > Pixels::ZERO, "{height}: the catalog overflows");
+            let behind_before = behind.offset().y;
+            for at in [
+                panel.center(),
+                panel.bottom_left() + gpui::point(px(20.), px(-8.)),
+            ] {
+                scroll.set_offset(gpui::Point::default());
+                for _ in 0..200 {
+                    wheel(vcx, at, -3.);
+                }
+                assert_eq!(
+                    scroll.offset().y,
+                    -max,
+                    "{height}: the wheel at {at:?} reaches the end"
+                );
+                for _ in 0..200 {
+                    wheel(vcx, at, 3.);
+                }
+                assert_eq!(scroll.offset().y, Pixels::ZERO, "{height}: and comes back");
+            }
+            assert_eq!(
+                behind.offset().y,
+                behind_before,
+                "{height}: the pane behind stays put"
+            );
+        }
     }
 }
