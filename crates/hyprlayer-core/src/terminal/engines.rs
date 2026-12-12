@@ -71,6 +71,17 @@ fn engine_session(engine_id: &str) -> EngineSession {
             permission_mode: Some("--mode"),
             effort: Some("--effort"),
         },
+        // The TUI names no model, mode or effort; `--session` continues one, `--auto` allows all.
+        "opencode" => EngineSession {
+            mode: SessionMode::Capture,
+            fresh: None,
+            resume_by_id: Some(|id| owned(&["--session", id])),
+            resume_latest: &["--continue"],
+            bypass: &["--auto"],
+            model: None,
+            permission_mode: None,
+            effort: None,
+        },
         _ => EngineSession {
             mode: SessionMode::None,
             fresh: None,
@@ -109,6 +120,7 @@ pub fn harness_of(engine_id: &str) -> Option<Harness> {
     match engine_id {
         "claude-code" => Some(Harness::Claude),
         "codex" => Some(Harness::Codex),
+        "opencode" => Some(Harness::Opencode),
         _ => None,
     }
 }

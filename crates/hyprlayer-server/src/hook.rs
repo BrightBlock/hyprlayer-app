@@ -1,4 +1,4 @@
-//! `hyprlayer-server hook <engine> [Event]`: a claude, codex or antigravity hook that reports one signal and gets out of the way.
+//! `hyprlayer-server hook <engine> [Event]`: a claude, codex, antigravity or opencode hook that reports one signal and gets out of the way.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -35,6 +35,8 @@ pub enum HookEngine {
     Claude,
     Codex,
     Antigravity,
+    /// hyprlayer's plugin in opencode's server, one event per run; see `opencode_plugin.js`.
+    Opencode,
 }
 
 impl HookEngine {
@@ -43,6 +45,7 @@ impl HookEngine {
             "claude" => Some(HookEngine::Claude),
             "codex" => Some(HookEngine::Codex),
             "antigravity" => Some(HookEngine::Antigravity),
+            "opencode" => Some(HookEngine::Opencode),
             _ => None,
         }
     }
@@ -249,8 +252,10 @@ pub(crate) fn read_stdin() -> Option<Vec<u8>> {
 
 /// The fields the fold reads, cut to size; `None` for a payload that isn't a JSON object.
 fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSignal> {
-    if engine == HookEngine::Antigravity {
-        return trim_antigravity(raw, event);
+    match engine {
+        HookEngine::Antigravity => return trim_antigravity(raw, event),
+        HookEngine::Opencode => return trim_opencode(raw),
+        HookEngine::Claude | HookEngine::Codex => {}
     }
     let payload: Value = serde_json::from_slice(raw).ok()?;
     let payload = payload.as_object()?;
@@ -454,6 +459,174 @@ fn trim_antigravity(raw: &[u8], event: Option<String>) -> Option<AgentSignal> {
         }
         _ => None,
     }
+}
+
+/// One event the opencode plugin forwarded, as the hook signal claude would send for it. A
+/// subagent's run says nothing of the TUI's, and a tool or an ask outside the TUI's run (a
+/// background subagent's, or a reply after an Esc) would leave a resting agent working.
+fn trim_opencode(raw: &[u8]) -> Option<AgentSignal> {
+    let report: Value = serde_json::from_slice(raw).ok()?;
+    let kind = report.get("type")?.as_str()?;
+    let data = report.get("data").unwrap_or(&Value::Null);
+    let flag = |key: &str| report.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let text = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let subagent = flag("subagent");
+    let outside_run = !flag("busy");
+    let session_id = text(data, "sessionID").filter(|_| !subagent);
+    let signal = |event: &str| AgentSignal {
+        event: event.into(),
+        session_id: session_id.clone(),
+        ..Default::default()
+    };
+    match kind {
+        "hyprlayer.ready" => Some(AgentSignal {
+            event: "SessionStart".into(),
+            ..Default::default()
+        }),
+        _ if subagent && !kind.starts_with("permission.") && !kind.starts_with("form.") => None,
+        "session.created" => Some(signal("SessionStart")),
+        "session.execution.started" => Some(AgentSignal {
+            prompt: text(&report, "prompt").map(|p| truncate(p, PROMPT_BYTES)),
+            ..signal("UserPromptSubmit")
+        }),
+        "session.execution.succeeded" => Some(AgentSignal {
+            last_assistant_message: text(&report, "reply")
+                .map(|m| truncate_last_reply(&m, HOOK_REPLY_BYTES)),
+            ..signal("Stop")
+        }),
+        "session.execution.failed" => Some(AgentSignal {
+            reason: data
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .and_then(|e| e.lines().next())
+                .map(|l| l.trim().chars().take(TOOL_TARGET_CHARS).collect()),
+            ..signal("StopFailure")
+        }),
+        "session.execution.interrupted" => Some(signal("Interrupt")),
+        _ if outside_run => None,
+        "session.tool.called" | "session.tool.success" | "session.tool.failed" => {
+            let (name, input) = opencode_tool(&report, data)?;
+            let called = kind == "session.tool.called";
+            let cwd = text(&report, "cwd");
+            Some(AgentSignal {
+                tool_target: opencode_tool_target(&input),
+                plan: called.then(|| opencode_plan(&name, &input)).flatten(),
+                written_paths: match called {
+                    true => Vec::new(),
+                    false => opencode_written_paths(&name, &input, cwd.as_deref()),
+                },
+                tool_name: Some(name),
+                ..signal(if called { "PreToolUse" } else { "PostToolUse" })
+            })
+        }
+        // An ask's reply carries the ask, so it names the ask the way its request did.
+        "permission.asked" | "permission.replied" => {
+            let ask = match kind {
+                "permission.asked" => data,
+                _ => report.get("ask")?,
+            };
+            let (name, target) = opencode_permission(ask);
+            Some(AgentSignal {
+                tool_name: Some(name),
+                tool_target: target,
+                ..signal(match kind {
+                    "permission.asked" => "PermissionRequest",
+                    _ => "PostToolUse",
+                })
+            })
+        }
+        "form.created" | "form.replied" | "form.cancelled" => {
+            if kind != "form.created" {
+                report.get("ask")?;
+            }
+            Some(AgentSignal {
+                tool_name: Some("AskUserQuestion".into()),
+                ..signal(match kind {
+                    "form.created" => "PreToolUse",
+                    _ => "PostToolUse",
+                })
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A tool event's name, in claude's words, and the input its call carried.
+fn opencode_tool(report: &Value, data: &Value) -> Option<(String, Value)> {
+    let name = report.get("name")?.as_str().filter(|n| !n.is_empty())?;
+    let input = data
+        .get("input")
+        .or_else(|| report.get("input"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    Some(hyprlayer_core::opencode::normalize_tool(name, input))
+}
+
+fn opencode_tool_target(input: &Value) -> Option<String> {
+    ["command", "file_path", "pattern", "url"]
+        .iter()
+        .find_map(|key| input.get(key)?.as_str())
+        .map(|target| target.chars().take(TOOL_TARGET_CHARS).collect())
+}
+
+/// A `todowrite`'s list, as the plan a codex `update_plan` sets; it replaces the last one.
+fn opencode_plan(name: &str, input: &Value) -> Option<Vec<PlanStep>> {
+    (name == "TodoWrite").then_some(())?;
+    let todos = input.get("todos")?.as_array()?;
+    (todos.len() <= MAX_PLAN_STEPS).then_some(())?;
+    todos
+        .iter()
+        .map(|todo| {
+            let text = |key: &str| -> Option<String> {
+                Some(
+                    todo.get(key)?
+                        .as_str()?
+                        .chars()
+                        .take(PLAN_STEP_CHARS)
+                        .collect(),
+                )
+            };
+            Some(PlanStep {
+                step: text("content")?,
+                status: text("status")?,
+            })
+        })
+        .collect()
+}
+
+fn opencode_written_paths(name: &str, input: &Value, cwd: Option<&str>) -> Vec<String> {
+    let path = input.get("file_path").and_then(Value::as_str);
+    let (Some(path), "Write" | "Edit") = (path, name) else {
+        return Vec::new();
+    };
+    match cwd {
+        Some(cwd) => vec![Path::new(cwd).join(path).to_string_lossy().into_owned()],
+        // Without its `cwd` a relative path would resolve against the server's.
+        None if Path::new(path).is_absolute() => vec![path.to_string()],
+        None => Vec::new(),
+    }
+}
+
+/// A permission ask keyed as the call it holds: its action in claude's words and first resource.
+fn opencode_permission(ask: &Value) -> (String, Option<String>) {
+    let action = ask
+        .get("action")
+        .and_then(Value::as_str)
+        .filter(|a| !a.is_empty())
+        .unwrap_or("tool");
+    let (name, _) = hyprlayer_core::opencode::normalize_tool(action, Value::Null);
+    let target = ask
+        .get("resources")
+        .and_then(Value::as_array)
+        .and_then(|r| r.first())
+        .and_then(Value::as_str)
+        .map(|r| r.chars().take(TOOL_TARGET_CHARS).collect());
+    (name, target)
 }
 
 fn claude_post_tool_tasks(
@@ -1508,7 +1681,242 @@ fn resolve(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{trim, HookEngine, PlanStep};
+    use super::{trim, AgentSignal, HookEngine, PlanStep, Value};
+
+    /// What the opencode plugin forwards: the event, and what it noted of the others.
+    fn opencode(kind: &str, data: Value, extra: Value) -> Option<AgentSignal> {
+        let mut report = serde_json::json!({ "type": kind, "data": data, "busy": true });
+        report
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().cloned().unwrap_or_default());
+        trim(report.to_string().as_bytes(), HookEngine::Opencode, None)
+    }
+
+    fn event_tool(signal: &AgentSignal) -> (&str, Option<&str>, Option<&str>) {
+        (
+            signal.event.as_str(),
+            signal.tool_name.as_deref(),
+            signal.tool_target.as_deref(),
+        )
+    }
+
+    // Payloads as opencode 2.5.1 sent them to the plugin.
+    #[test]
+    fn opencode_runs_map_to_claudes_lifecycle_hooks() {
+        let ready = opencode("hyprlayer.ready", Value::Null, Value::Null).unwrap();
+        assert_eq!(
+            (ready.event.as_str(), ready.session_id),
+            ("SessionStart", None)
+        );
+        let created = opencode(
+            "session.created",
+            serde_json::json!({ "sessionID": "ses_1", "slug": "lucky-comet" }),
+            Value::Null,
+        )
+        .unwrap();
+        assert_eq!(created.event, "SessionStart");
+        assert_eq!(created.session_id.as_deref(), Some("ses_1"));
+        let started = opencode(
+            "session.execution.started",
+            serde_json::json!({ "sessionID": "ses_1" }),
+            serde_json::json!({ "prompt": "run echo hi" }),
+        )
+        .unwrap();
+        assert_eq!(started.event, "UserPromptSubmit");
+        assert_eq!(started.prompt.as_deref(), Some("run echo hi"));
+        let done = opencode(
+            "session.execution.succeeded",
+            serde_json::json!({ "sessionID": "ses_1" }),
+            serde_json::json!({ "reply": "ok" }),
+        )
+        .unwrap();
+        assert_eq!(done.event, "Stop");
+        assert_eq!(done.last_assistant_message.as_deref(), Some("ok"));
+        let failed = opencode(
+            "session.execution.failed",
+            serde_json::json!({ "sessionID": "ses_1", "error": { "message": "rate limited\nretry later" } }),
+            Value::Null,
+        )
+        .unwrap();
+        assert_eq!(failed.event, "StopFailure");
+        assert_eq!(failed.reason.as_deref(), Some("rate limited"));
+        let esc = opencode(
+            "session.execution.interrupted",
+            serde_json::json!({ "sessionID": "ses_1", "reason": "user" }),
+            Value::Null,
+        )
+        .unwrap();
+        assert_eq!(esc.event, "Interrupt");
+    }
+
+    #[test]
+    fn an_opencode_ask_and_its_reply_name_the_same_call() {
+        let asked = serde_json::json!({
+            "id": "per_1",
+            "sessionID": "ses_1",
+            "action": "shell",
+            "resources": ["echo hi"],
+            "save": ["echo *"],
+            "source": { "type": "tool", "id": "call_1" },
+        });
+        let ask = opencode("permission.asked", asked.clone(), Value::Null).unwrap();
+        assert_eq!(
+            event_tool(&ask),
+            ("PermissionRequest", Some("Bash"), Some("echo hi"))
+        );
+        let reply = opencode(
+            "permission.replied",
+            serde_json::json!({ "sessionID": "ses_1", "requestID": "per_1", "reply": "once" }),
+            serde_json::json!({ "ask": asked }),
+        )
+        .unwrap();
+        assert_eq!(
+            event_tool(&reply),
+            ("PostToolUse", Some("Bash"), Some("echo hi"))
+        );
+        let unknown = opencode(
+            "permission.replied",
+            serde_json::json!({ "sessionID": "ses_1", "requestID": "per_2", "reply": "once" }),
+            Value::Null,
+        );
+        assert_eq!(
+            unknown, None,
+            "a reply to an ask it never saw names no call"
+        );
+
+        let form = serde_json::json!({ "id": "frm_1", "sessionID": "ses_1", "fields": [] });
+        let question = opencode(
+            "form.created",
+            serde_json::json!({ "form": form.clone() }),
+            Value::Null,
+        )
+        .unwrap();
+        assert_eq!(
+            event_tool(&question),
+            ("PreToolUse", Some("AskUserQuestion"), None)
+        );
+        let answered = opencode(
+            "form.replied",
+            serde_json::json!({ "id": "frm_1" }),
+            serde_json::json!({ "ask": form }),
+        )
+        .unwrap();
+        assert_eq!(
+            event_tool(&answered),
+            ("PostToolUse", Some("AskUserQuestion"), None)
+        );
+    }
+
+    #[test]
+    fn an_opencode_todowrite_sets_the_plan_and_a_write_credits_its_path() {
+        let todos = serde_json::json!({ "todos": [
+            { "content": "List /etc/hostname", "status": "completed" },
+            { "content": "Follow-up task", "status": "cancelled" },
+        ] });
+        let called = opencode(
+            "session.tool.called",
+            serde_json::json!({ "sessionID": "ses_1", "id": "call_1", "input": todos, "executed": false }),
+            serde_json::json!({ "name": "todowrite" }),
+        )
+        .unwrap();
+        assert_eq!(event_tool(&called), ("PreToolUse", Some("TodoWrite"), None));
+        let plan = called.plan.expect("the todo list");
+        assert_eq!(
+            plan.iter()
+                .map(|s| (s.step.as_str(), s.status.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("List /etc/hostname", "completed"),
+                ("Follow-up task", "cancelled")
+            ]
+        );
+
+        let shell = opencode(
+            "session.tool.called",
+            serde_json::json!({ "sessionID": "ses_1", "id": "call_2", "input": { "command": "ls -la" } }),
+            serde_json::json!({ "name": "shell" }),
+        )
+        .unwrap();
+        assert_eq!(
+            event_tool(&shell),
+            ("PreToolUse", Some("Bash"), Some("ls -la"))
+        );
+        assert_eq!(shell.plan, None);
+
+        let wrote = opencode(
+            "session.tool.success",
+            serde_json::json!({ "sessionID": "ses_1", "id": "call_3", "content": [] }),
+            serde_json::json!({
+                "name": "write",
+                "input": { "path": "notes/a.md", "content": "hi" },
+                "cwd": "/work",
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            event_tool(&wrote),
+            ("PostToolUse", Some("Write"), Some("notes/a.md"))
+        );
+        assert_eq!(wrote.written_paths, ["/work/notes/a.md"]);
+        let failed = opencode(
+            "session.tool.failed",
+            serde_json::json!({ "sessionID": "ses_1", "id": "call_4", "error": { "message": "declined" } }),
+            serde_json::json!({ "name": "shell", "input": { "command": "rm x" } }),
+        )
+        .unwrap();
+        assert_eq!(
+            event_tool(&failed),
+            ("PostToolUse", Some("Bash"), Some("rm x"))
+        );
+        assert!(failed.written_paths.is_empty());
+    }
+
+    #[test]
+    fn opencode_subagents_and_calls_outside_the_tuis_run_send_nothing() {
+        let tool = serde_json::json!({ "sessionID": "ses_kid", "id": "call_9", "input": {} });
+        for kind in [
+            "session.created",
+            "session.execution.started",
+            "session.execution.succeeded",
+            "session.tool.called",
+        ] {
+            let named = serde_json::json!({ "subagent": true, "name": "read" });
+            assert_eq!(opencode(kind, tool.clone(), named), None, "{kind}");
+        }
+        let ask = serde_json::json!({ "id": "per_9", "sessionID": "ses_kid", "action": "read", "resources": ["/etc/passwd"] });
+        let kids_ask = opencode(
+            "permission.asked",
+            ask.clone(),
+            serde_json::json!({ "subagent": true }),
+        )
+        .unwrap();
+        assert_eq!(
+            kids_ask.event, "PermissionRequest",
+            "a subagent's ask holds the run up"
+        );
+        assert_eq!(kids_ask.session_id, None, "it is not the TUI's session");
+
+        let idle = serde_json::json!({ "busy": false, "name": "read", "ask": ask });
+        for kind in [
+            "permission.asked",
+            "permission.replied",
+            "session.tool.called",
+        ] {
+            let data = serde_json::json!({ "sessionID": "ses_1", "id": "x", "requestID": "per_9" });
+            assert_eq!(opencode(kind, data, idle.clone()), None, "{kind}");
+        }
+        let ended = opencode(
+            "session.execution.interrupted",
+            serde_json::json!({ "sessionID": "ses_1" }),
+            serde_json::json!({ "busy": false }),
+        );
+        assert_eq!(ended.map(|s| s.event).as_deref(), Some("Interrupt"));
+        assert_eq!(
+            opencode("session.text.ended", Value::Null, Value::Null),
+            None
+        );
+    }
 
     /// codex 0.174's `PostToolUse` for a code-mode `update_plan`, its paths left out.
     fn codex_plan_hook(tool_input: serde_json::Value) -> Vec<u8> {

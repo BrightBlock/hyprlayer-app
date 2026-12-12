@@ -57,7 +57,7 @@ use transport::{
 /// standalone server must land on the same profile (ADR-0009).
 pub const APP_IDENTIFIER: &str = "ai.brightblock.hyprlayer";
 
-const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity> [event]|lead-guard <checkout> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
+const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity|opencode> [event]|lead-guard <checkout> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
 const STOP_POLLS: u32 = 100;
 /// How much of each log file `logs` prints.
 const LOGS_TAIL_BYTES: u64 = 64 * 1024;
@@ -126,7 +126,7 @@ impl Command {
                 let engine = args.next();
                 let Some(engine) = engine.as_deref().and_then(HookEngine::parse) else {
                     return Err(format!(
-                        "hook needs an engine: claude, codex or antigravity\n{USAGE}"
+                        "hook needs an engine: claude, codex, antigravity or opencode\n{USAGE}"
                     ));
                 };
                 Command::Hook(engine, args.next())
