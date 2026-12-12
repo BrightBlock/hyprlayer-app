@@ -166,8 +166,7 @@ impl Features {
 /// Event bytes a stream may have unread at the client before the server waits for `Credit`.
 pub const STREAM_WINDOW: u64 = 512 * 1024;
 
-/// The v0.7 `AppError` envelope, pinned by
-/// `src-tauri/tests/fixtures/compat/v0_7/app-errors.json`.
+/// The v0.7 `AppError` envelope.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireError {
     pub code: String,

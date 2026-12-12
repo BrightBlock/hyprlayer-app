@@ -31,7 +31,7 @@ const WAIT: Duration = Duration::from_secs(30);
 const STALL: Duration = Duration::from_secs(5);
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../hyprlayer-core/tests/fixtures/claude_tui/effort-2.1.330-120x40.bin"
+    "/fixtures/claude_tui/effort-2.1.330-120x40.bin"
 );
 
 /// A light desktop's OSC 11 answer, typed as input to see it reach the program.
