@@ -5,10 +5,13 @@
 (* terminals.rs's seed from the row), across a /clear that starts a new session, *)
 (* late transcript reads and statusLine reports, a server stop or crash, and the *)
 (* restart resume. Each datum is tagged with the session it came from (0: none). *)
+(* A codex with its app-server (Remote) learns of /new's thread from thread/started *)
+(* (codex_remote.rs notified → thread_started) and its context from tokenUsage.    *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
   Engine,       \* "claude" | "codex"
+  Remote,       \* codex with its app-server (CodexRemote); FALSE: embedded (Windows, a long socket path)
   Async,        \* hooks reach the server in any order
   MaxSess,      \* sessions the process goes through (/clear or /new starts the next)
   MaxTurns,
@@ -27,10 +30,11 @@ Rec(w, p, r, t, c) == [working |-> w, psid |-> p, reply |-> r, tasks |-> t, ctx 
 VARIABLES
   \* the agent process
   alive, sess, began, turn,
+  owed,      \* codex: /new left its next prompt to send the new session's SessionStart
   \* the server and its live entry
   up, live, st, psid, reply, tasks, ctx, nudge, saved,
   pipe,      \* hooks in flight: [ev, s] with s the session the process was in
-  side,      \* reads and reports in flight: [k |-> "read" | "rollout" | "status", s, tag]
+  side,      \* reads and reports in flight: [k |-> "read" | "rollout" | "status" | "usage" | "started", s, tag]
   queue,     \* PtyStore's channel: syncs not yet written
   row,       \* the pty_agents row: Rec plus resumes
   resumes,
@@ -42,12 +46,13 @@ VARIABLES
   verdict,   \* after a restart: "resumed", "skipped", or "none" yet
   turns, restarts
 
-vars == <<alive, sess, began, turn, up, live, st, psid, reply, tasks, ctx, nudge, saved, pipe, side,
+vars == <<alive, sess, began, turn, owed, up, live, st, psid, reply, tasks, ctx, nudge, saved, pipe, side,
           queue, row, resumes, cutSess, begun, lastSess, resumedSess, verdict, turns, restarts>>
 
 RecType == [working: BOOLEAN, psid: Tag, reply: Tag, tasks: Tag, ctx: Tag]
 TypeOK ==
   /\ alive \in BOOLEAN /\ sess \in Sess /\ began \in BOOLEAN /\ turn \in {"idle", "running"}
+  /\ owed \in BOOLEAN
   /\ up \in BOOLEAN /\ live \in BOOLEAN
   /\ st \in {"Starting", "Idle", "Working", "Exited"}
   /\ psid \in Tag /\ reply \in Tag /\ tasks \in Tag /\ ctx \in Tag
@@ -55,7 +60,7 @@ TypeOK ==
   /\ verdict \in {"none", "resumed", "skipped"}
 
 Init ==
-  /\ alive = TRUE /\ sess = 1 /\ began = FALSE /\ turn = "idle"
+  /\ alive = TRUE /\ sess = 1 /\ began = FALSE /\ turn = "idle" /\ owed = FALSE
   /\ up = TRUE /\ live = TRUE /\ st = "Starting"
   /\ psid = 0 /\ reply = 0 /\ tasks = 0 /\ ctx = 0 /\ nudge = FALSE
   /\ saved = Rec(FALSE, 0, 0, 0, 0) /\ row = Rec(FALSE, 0, 0, 0, 0) /\ resumes = 0
@@ -66,7 +71,7 @@ AgentReady == Async \/ pipe = <<>>
 Emit(hs) == Len(pipe) + Len(hs) <= MaxPipe /\ pipe' = pipe \o hs
 H(e, s) == [ev |-> e, s |-> s]
 
-(* ---------------- save_entry and next_saved, pty_agents.rs:1153, :1257 ---------------- *)
+(* ---------------- save_entry and next_saved, pty_agents.rs:1171, :1275 ---------------- *)
 
 \* What a change leaves the row: an Idle agent still owed its nudge, or one Starting or
 \* Exited, keeps the stored turn. The session id falls back to the stored one (next_saved's
@@ -97,19 +102,20 @@ Write ==
                    q.tasks, q.ctx)
   /\ resumes' = IF Head(queue).done THEN 0 ELSE resumes
   /\ queue' = Tail(queue)
-  /\ UNCHANGED <<alive, sess, began, turn, up, live, st, psid, reply, tasks, ctx, nudge, saved,
+  /\ UNCHANGED <<alive, sess, began, turn, owed, up, live, st, psid, reply, tasks, ctx, nudge, saved,
                  pipe, side, cutSess, begun, lastSess, resumedSess, verdict, turns, restarts>>
 
-(* ---------------- apply and fold, pty_agents.rs:706, :1400 ---------------- *)
+(* ---------------- apply and fold, pty_agents.rs:707, :1425 ---------------- *)
 
 \* A claude hook on UserPromptSubmit, PostToolUse or Stop starts a transcript read of its own
-\* transcript_path, tagged with the session the entry is in once folded (:756-782); it lands only
-\* while the entry is still in that session (:984). A codex hook starts a rollout read, tagged the
-\* same way (:748-779).
+\* transcript_path, tagged with the session the entry is in once folded (:761-787); it lands only
+\* while the entry is still in that session (:1002). An embedded codex's hook starts a rollout
+\* read, tagged the same way (:753-760); one with its app-server starts none.
 Reads(h, p) ==
   IF Claude
   THEN IF h.ev \in {"UserPromptSubmit", "PostToolUse", "Stop"}
        THEN {[k |-> "read", s |-> h.s, tag |-> p]} ELSE {}
+  ELSE IF Remote THEN {}
   ELSE {[k |-> "rollout", s |-> h.s, tag |-> p]}
 
 Deliver ==
@@ -124,7 +130,7 @@ Deliver ==
                    [] h.ev = "Stop" -> "Idle"
                    [] h.ev = "SessionEnd" -> "Exited"
            r1 == IF h.ev = "Stop" THEN h.s ELSE IF new THEN 0 ELSE reply
-           \* codex's update_plan rides its PostToolUse (signal.plan, :1465).
+           \* codex's update_plan rides its PostToolUse (signal.plan, :1477).
            t1 == IF ~Claude /\ h.ev = "PostToolUse" THEN h.s ELSE IF new THEN 0 ELSE tasks
            c1 == IF new THEN 0 ELSE ctx
            rd == Reads(h, p1)
@@ -133,13 +139,17 @@ Deliver ==
           /\ Save(s1, p1, r1, t1, c1)
           /\ pipe' = SubSeq(pipe, 1, i - 1) \o SubSeq(pipe, i + 1, Len(pipe))
           /\ begun' = IF h.ev = "SessionStart" THEN h.s ELSE begun
-  /\ UNCHANGED <<alive, sess, began, turn, up, live, row, resumes, cutSess, lastSess, resumedSess, verdict,
-                 turns, restarts>>
+  /\ UNCHANGED <<alive, sess, began, turn, owed, up, live, row, resumes, cutSess, lastSess, resumedSess,
+                 verdict, turns, restarts>>
 
-\* read_claude_tasks (:963): the task list, only while the entry is in the session it read for.
+\* read_claude_tasks (:981): the task list, only while the entry is in the session it read for.
 \* read_rollout: codex's context, only while the entry is in the session it read for.
 \* report_status: claude's statusLine names its session and context. stale_report drops one
 \* naming another session than the hooks set; with no session yet, it sets it.
+\* codex's app-server, codex_remote.rs notified (:440): tokenUsage lands only for the thread the
+\* remote follows (`ours`, :455), here the entry's session. thread/started for a thread in place
+\* of the one it follows (replaced_by, :108) is thread_started (pty_agents.rs:801): apply with a
+\* bare SessionStart, so fold's new-session clear and no read.
 Land ==
   /\ up /\ live
   /\ \E x \in side:
@@ -149,58 +159,86 @@ Land ==
                  ELSE UNCHANGED <<st, psid, reply, tasks, ctx, nudge, saved, queue>>
             [] x.k = "rollout" /\ psid = x.tag -> Save(st, psid, reply, tasks, x.s)
             [] x.k = "status" /\ psid \in {0, x.s} -> Save(st, x.s, reply, tasks, x.s)
+            [] x.k = "usage" /\ psid = x.s -> Save(st, psid, reply, tasks, x.s)
+            [] x.k = "started" /\ psid # x.s ->
+                 LET new == psid # 0
+                 IN Save(IF st \in {"Starting", "Exited"} THEN "Idle" ELSE st, x.s,
+                         IF new THEN 0 ELSE reply, IF new THEN 0 ELSE tasks, IF new THEN 0 ELSE ctx)
             [] OTHER -> UNCHANGED <<st, psid, reply, tasks, ctx, nudge, saved, queue>>
-  /\ UNCHANGED <<alive, sess, began, turn, up, live, pipe, row, resumes, cutSess, begun, lastSess, resumedSess, verdict,
-                 turns, restarts>>
+       /\ begun' = IF x.k = "started" /\ psid # x.s THEN x.s ELSE begun
+  /\ UNCHANGED <<alive, sess, began, turn, owed, up, live, pipe, row, resumes, cutSess, lastSess, resumedSess,
+                 verdict, turns, restarts>>
 
 (* ---------------- the agent ---------------- *)
 
 Unchanged_server == UNCHANGED <<up, live, st, psid, reply, tasks, ctx, nudge, saved, queue, row,
                                 resumes, cutSess, begun, lastSess, resumedSess, verdict, restarts>>
 
+\* claude starts its session at launch. codex (0.174) fires SessionStart only with a session's
+\* first prompt (spawn.rs:1675), at launch, on a resume and after /new.
 Boot ==
-  /\ AgentReady /\ alive /\ ~began
+  /\ Claude /\ AgentReady /\ alive /\ ~began
   /\ Emit(<<H("SessionStart", sess)>>)
   /\ began' = TRUE
-  /\ UNCHANGED <<alive, sess, turn, side, turns>> /\ Unchanged_server
+  /\ UNCHANGED <<alive, sess, turn, owed, side, turns>> /\ Unchanged_server
 
-\* A prompt: the person's, or the restart nudge once the agent reads Idle (send_first_prompt).
+PromptHooks ==
+  IF ~Claude /\ (~began \/ owed)
+  THEN <<H("SessionStart", sess), H("UserPromptSubmit", sess)>>
+  ELSE <<H("UserPromptSubmit", sess)>>
+
+\* A prompt: the person's, or the restart nudge (send_first_prompt) once the agent reads Idle,
+\* or for codex after a quiet spell while still Starting (spawn.rs:1675).
 Prompt ==
-  /\ AgentReady /\ alive /\ began /\ turn = "idle" /\ turns < MaxTurns
-  /\ (nudge => st = "Idle")
-  /\ Emit(<<H("UserPromptSubmit", sess)>>)
-  /\ turn' = "running" /\ turns' = turns + 1
-  /\ UNCHANGED <<alive, sess, began, side>> /\ Unchanged_server
+  /\ AgentReady /\ alive /\ (began \/ ~Claude) /\ turn = "idle" /\ turns < MaxTurns
+  /\ (nudge => st = "Idle" \/ (~Claude /\ st = "Starting"))
+  /\ Emit(PromptHooks)
+  /\ turn' = "running" /\ turns' = turns + 1 /\ began' = TRUE /\ owed' = FALSE
+  /\ UNCHANGED <<alive, sess, side>> /\ Unchanged_server
 
 \* A tool call that changes the task list: claude's TodoWrite, codex's update_plan.
 ListTool ==
   /\ AgentReady /\ alive /\ turn = "running"
   /\ Emit(<<H("PostToolUse", sess)>>)
-  /\ UNCHANGED <<alive, sess, began, turn, side, turns>> /\ Unchanged_server
+  /\ UNCHANGED <<alive, sess, began, turn, owed, side, turns>> /\ Unchanged_server
 
 TurnEnds ==
   /\ AgentReady /\ alive /\ turn = "running"
   /\ Emit(<<H("Stop", sess)>>)
   /\ turn' = "idle"
-  /\ UNCHANGED <<alive, sess, began, side, turns>> /\ Unchanged_server
+  /\ UNCHANGED <<alive, sess, began, owed, side, turns>> /\ Unchanged_server
 
-\* /clear (claude) or /new (codex): SessionEnd, then SessionStart with the next session's id.
+\* /clear (claude) or /new (codex): SessionEnd, then claude's SessionStart with the next session's
+\* id. codex owes that hook to the next prompt; its app-server sends thread/started for the new
+\* thread at once, on the remote's own connection, which the TUI doesn't wait on.
 NewSession ==
   /\ AgentReady /\ alive /\ began /\ turn = "idle" /\ sess < MaxSess
-  /\ Emit(<<H("SessionEnd", sess), H("SessionStart", sess + 1)>>)
+  /\ IF Claude
+     THEN Emit(<<H("SessionEnd", sess), H("SessionStart", sess + 1)>>) /\ UNCHANGED <<owed, side>>
+     ELSE /\ Emit(<<H("SessionEnd", sess)>>)
+          /\ owed' = TRUE
+          /\ IF Remote
+             THEN Cardinality(side) < MaxSide /\ side' = side \cup {[k |-> "started", s |-> sess + 1, tag |-> 0]}
+             ELSE UNCHANGED side
   /\ sess' = sess + 1
-  /\ UNCHANGED <<alive, began, turn, side, turns>> /\ Unchanged_server
+  /\ UNCHANGED <<alive, began, turn, turns>> /\ Unchanged_server
 
 \* claude runs its statusLine on its own schedule; the face reports it on its own connection.
 StatusLine ==
   /\ Claude /\ alive /\ began /\ up /\ Cardinality(side) < MaxSide
   /\ side' = side \cup {[k |-> "status", s |-> sess, tag |-> 0]}
-  /\ UNCHANGED <<alive, sess, began, turn, pipe, turns>> /\ Unchanged_server
+  /\ UNCHANGED <<alive, sess, began, turn, owed, pipe, turns>> /\ Unchanged_server
+
+\* codex's app-server reports the context of the thread a turn runs in (thread/tokenUsage/updated).
+Usage ==
+  /\ Remote /\ alive /\ up /\ turn = "running" /\ Cardinality(side) < MaxSide
+  /\ side' = side \cup {[k |-> "usage", s |-> sess, tag |-> 0]}
+  /\ UNCHANGED <<alive, sess, began, turn, owed, pipe, turns>> /\ Unchanged_server
 
 (* ---------------- stop, crash, restart and resume ---------------- *)
 
 \* shutdown, runtime/mod.rs:754: server_stopping saves every entry and flushes the writer (:267),
-\* then the PTYs are killed; their exits keep the rows (release, :430). A crash loses the
+\* then the PTYs are killed; their exits keep the rows (release, :431). A crash loses the
 \* writer's queue. Either way the agent dies with the server, and hooks in flight are lost.
 Down(graceful) ==
   /\ up /\ restarts < MaxRestarts
@@ -226,29 +264,29 @@ Down(graceful) ==
   /\ cutSess' = IF live /\ (st = "Working" \/ (nudge /\ saved.working)) THEN sess ELSE 0
   /\ lastSess' = begun
   /\ restarts' = restarts + 1 /\ verdict' = "none"
-  /\ UNCHANGED <<sess, began, turn, st, psid, reply, tasks, ctx, nudge, saved, turns, begun>>
+  /\ UNCHANGED <<sess, began, turn, owed, st, psid, reply, tasks, ctx, nudge, saved, turns, begun>>
 
 \* resume_after_restart → resume_pty → restart_skip (resume.rs:72): only a row that was
 \* mid-turn, with a conversation, under MAX_PTY_RESUMES. relaunch (:260) bumps resumes
-\* (record_pty_resume), launches `--resume <row's session>`, and terminals.rs:695-731 seeds the
+\* (record_pty_resume), launches `--resume <row's session>`, and terminals.rs:696-732 seeds the
 \* entry from the row with the nudge owed.
 Up ==
   /\ ~up
   /\ up' = TRUE
   /\ IF row.working /\ row.psid # 0 /\ resumes < MaxResumes
-     THEN /\ live' = TRUE /\ alive' = TRUE /\ sess' = row.psid /\ began' = FALSE
+     THEN /\ live' = TRUE /\ alive' = TRUE /\ sess' = row.psid /\ began' = FALSE /\ owed' = FALSE
           /\ turn' = "idle" /\ st' = "Starting"
           /\ psid' = row.psid /\ reply' = row.reply /\ tasks' = row.tasks /\ ctx' = row.ctx
           /\ nudge' = TRUE /\ saved' = row /\ resumes' = resumes + 1
           /\ verdict' = "resumed" /\ resumedSess' = row.psid /\ begun' = 0
      ELSE /\ verdict' = "skipped"
-          /\ UNCHANGED <<live, alive, sess, began, turn, st, psid, reply, tasks, ctx, nudge, saved,
+          /\ UNCHANGED <<live, alive, sess, began, turn, owed, st, psid, reply, tasks, ctx, nudge, saved,
                          resumes, resumedSess, begun>>
   /\ UNCHANGED <<pipe, side, queue, row, cutSess, lastSess, turns, restarts>>
 
 Next ==
   \/ Deliver \/ Land \/ Write
-  \/ Boot \/ Prompt \/ ListTool \/ TurnEnds \/ NewSession \/ StatusLine
+  \/ Boot \/ Prompt \/ ListTool \/ TurnEnds \/ NewSession \/ StatusLine \/ Usage
   \/ Down(TRUE) \/ (Crashes /\ Down(FALSE)) \/ Up
   \/ UNCHANGED vars
 

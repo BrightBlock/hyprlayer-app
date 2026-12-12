@@ -73,7 +73,7 @@ Init ==
 
 (* ---------------- The server ---------------- *)
 
-\* fold, pty_agents.rs:1400; the asks clear at its end, :1530.
+\* fold, pty_agents.rs:1425; the asks clear at its end, :1557.
 Fold(s, a, h) ==
   LET was == Asking(s)
       e == h.ev
@@ -100,16 +100,16 @@ Fold(s, a, h) ==
              [] OTHER -> <<s, a>>
   IN <<r[1], IF Asking(r[1]) THEN r[2] ELSE {}>>
 
-\* publish, :1004: entering an ask bumps entry.ask.
+\* publish, :1022: entering an ask bumps entry.ask.
 Gen(before, after) == IF Asking(after) /\ ~Asking(before) THEN askGen + 1 ELSE askGen
 
-\* settles, :1392: without a screen (codex) only Working settles.
+\* settles, :1417: without a screen (codex) only Working settles.
 Settles(s) == s = "Working" \/ (Asking(s) /\ Claude)
 
-\* note_input, :1041: arms (or re-arms) the settle; leaves it alone when the state doesn't settle.
+\* note_input, :1059: arms (or re-arms) the settle; leaves it alone when the state doesn't settle.
 NoteInput(s) == IF Settles(s) THEN "armed" ELSE settle
 
-\* apply, :706: entry.signals bumps, startup_prompt is taken (unprompt, :1385), then fold.
+\* apply, :707: entry.signals bumps, startup_prompt is taken (unprompt, :1410), then fold.
 Deliver ==
   /\ pipe # <<>>
   /\ \E i \in IF Async THEN 1..Len(pipe) ELSE {1}:
@@ -124,7 +124,7 @@ Deliver ==
           /\ pipe' = SubSeq(pipe, 1, i - 1) \o SubSeq(pipe, i + 1, Len(pipe))
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, first, answering, turns, idleNoted>>
 
-\* settle, :1071: 2 s with no output and no signal since the last input idles it, once
+\* settle, :1089: 2 s with no output and no signal since the last input idles it, once
 \* claude's screen shows its input box (codex has no screen, so any quiet will do); a prompt
 \* on screen ends it; 30 s of output gives up.
 Quiet == phase \in {"trust", "boot", "prompt"} \/ open # {}
@@ -138,7 +138,7 @@ SettleWake ==
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, startup, pipe, first, answering,
                  turns, idleNoted>>
 
-\* first_prompt's loop, spawn.rs:1638-1689: startup_prompt(covered) each poll, :691.
+\* first_prompt's loop, spawn.rs:1649-1691: startup_prompt(covered) each poll, :692.
 Covered == phase = "trust" \/ open # {}
 StartupEffect ==
   IF Covered
@@ -163,8 +163,8 @@ Emit(hs) == Len(pipe) + Len(hs) <= MaxPipe /\ pipe' = pipe \o hs
 \* on while the server may still fold it later, behind newer hooks on other connections.
 AgentReady == Async \/ pipe = <<>>
 
-\* idle(), spawn.rs:1640: paste once it is Idle at its input box. codex fires no hook before its
-\* first turn, so its launch pastes after a quiet spell while still Starting (:1671).
+\* idle(), spawn.rs:1636: paste once it is Idle at its input box. codex fires no hook before its
+\* first turn, so its launch pastes after a quiet spell while still Starting (:1675).
 CanPaste == phase = "prompt" /\ open = {} /\
             (state = "Idle" \/ (~Claude /\ state = "Starting"))
 \* codex sends SessionStart with its first turn.
@@ -323,7 +323,7 @@ TurnEnds ==
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, first,
                  answering, turns, idleNoted>>
 
-\* Esc mid-turn, by the person or a spawner's interrupt (spawn.rs:1516 note_input).
+\* Esc mid-turn, by the person or a spawner's interrupt (spawn.rs:1517 note_input).
 Interrupt ==
   /\ AgentReady
   /\ phase = "turn"
