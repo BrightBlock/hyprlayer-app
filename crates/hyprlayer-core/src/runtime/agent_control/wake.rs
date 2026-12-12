@@ -1526,7 +1526,7 @@ mod tests {
     /// and ends a turn for each line.
     #[cfg(unix)]
     mod lead_reports {
-        use std::os::unix::fs::PermissionsExt as _;
+
         use std::path::Path;
         use std::time::Duration;
 
@@ -1544,7 +1544,7 @@ mod tests {
             std::fs::create_dir_all(&bin).unwrap();
             let path = bin.join("claude");
             let log = root.join("input");
-            std::fs::write(
+            crate::process::write_executable(
                 &path,
                 format!(
                     "#!/bin/sh\n[ \"$1\" = --version ] && echo '{version} (Claude Code)' && exit 0\nwhile IFS= read -r line; do\nprintf '%s\\n' \"$line\" >> '{}'\n[ -e '{}' ] && continue\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}}'\ndone\n",
@@ -1553,7 +1553,6 @@ mod tests {
                 ),
             )
             .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
         async fn exited_lead(root: &Path) -> (std::sync::Arc<HyprlayerRuntime>, String) {

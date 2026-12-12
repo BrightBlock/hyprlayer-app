@@ -331,7 +331,7 @@ fn run_copy(run: &str) -> PathBuf {
     let marker = dir.join("run");
     if std::fs::read_to_string(&marker).ok().as_deref() != Some(run) {
         let tmp = dir.join(".hyprlayer-server.tmp");
-        std::fs::copy(build(), &tmp).expect("copy the server");
+        hyprlayer_core::process::copy_executable(&build(), &tmp).expect("copy the server");
         // Renamed over, so a previous run's process still spawning it never finds it missing.
         std::fs::rename(&tmp, &copy).expect("publish the server copy");
         std::fs::write(&marker, run).expect("record the run");

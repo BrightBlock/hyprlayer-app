@@ -915,10 +915,9 @@ mod tests {
 
         /// A claude that records each launch's argv, then stays up.
         fn stub(root: &Path) -> String {
-            use std::os::unix::fs::PermissionsExt;
             let path = root.join("claude-stub");
             let log = root.join("launches");
-            std::fs::write(
+            crate::process::write_executable(
                 &path,
                 format!(
                     "#!/bin/sh\necho \"$@\" >> '{}'\nexec sleep 30\n",
@@ -926,7 +925,6 @@ mod tests {
                 ),
             )
             .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path.display().to_string()
         }
 

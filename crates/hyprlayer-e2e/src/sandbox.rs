@@ -163,7 +163,7 @@ impl Sandbox {
             .join("sandbox_cli.exe");
         let staged = self.bin.join("hyprlayer.exe");
         std::fs::hard_link(&wrapper, &staged)
-            .or_else(|_| std::fs::copy(&wrapper, &staged).map(drop))
+            .or_else(|_| hyprlayer_core::process::copy_executable(&wrapper, &staged))
             .unwrap_or_else(|e| panic!("stage the CLI wrapper {}: {e}", wrapper.display()));
         let real = std::mem::replace(&mut self.hyprlayer, staged);
         self.set_env("HYPRLAYER_E2E_CLI_VERSION", cli_assets::version(&real));
@@ -317,13 +317,7 @@ impl Sandbox {
     /// real provider there.
     pub fn stage_tool(&self, name: &str, script: &str) -> PathBuf {
         let path = self.bin.join(name);
-        std::fs::write(&path, script).expect("write a staged tool");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("make a staged tool executable");
-        }
+        hyprlayer_core::process::write_executable(&path, script).expect("write a staged tool");
         self.pin_tool(name, &path);
         path
     }
@@ -336,7 +330,7 @@ impl Sandbox {
         // macOS assesses each new executable file on first exec, for minutes when syspolicyd is
         // backed up; a hard link shares the one already assessed.
         std::fs::hard_link(exe, &path)
-            .or_else(|_| std::fs::copy(exe, &path).map(drop))
+            .or_else(|_| hyprlayer_core::process::copy_executable(exe, &path))
             .expect("stage a binary");
         self.pin_tool(name, &path);
         path
@@ -348,13 +342,7 @@ impl Sandbox {
         assert!(ABSENT.contains(&name), "{name} is not pinned absent");
         let path = self.root.join("absent").join(name);
         std::fs::create_dir_all(path.parent().expect("absent dir")).expect("create the absent dir");
-        std::fs::write(&path, script).expect("write an installed tool");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("make an installed tool executable");
-        }
+        hyprlayer_core::process::write_executable(&path, script).expect("write an installed tool");
         path
     }
 

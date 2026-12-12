@@ -2636,11 +2636,9 @@ mod tests {
     /// process, not about git itself.
     #[cfg(unix)]
     fn fake_git_echoing_ssh_auth_sock(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
         let path = dir.join("fake-git");
-        std::fs::write(&path, "#!/bin/sh\nprintf '%s' \"$SSH_AUTH_SOCK\"\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::process::write_executable(&path, "#!/bin/sh\nprintf '%s' \"$SSH_AUTH_SOCK\"\n")
+            .unwrap();
         path
     }
 

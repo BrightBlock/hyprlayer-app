@@ -452,9 +452,7 @@ fn copy_vetted_hooks(trusted: &Path, into: &Path) -> Result<()> {
         return Ok(());
     }
     let hook = into.join(name);
-    std::fs::write(&hook, script)?;
-    #[cfg(unix)]
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    crate::process::write_executable(&hook, script)?;
     Ok(())
 }
 
@@ -812,10 +810,9 @@ mod tests {
         /// The main checkout's trusted hook hands off to a script in the worktree, as husky and
         /// pre-commit do, and the Lead has written that script.
         fn hook_into_worktree(&self, script: &str) {
-            use std::os::unix::fs::PermissionsExt;
             let hook = self.checkout.join(".git/hooks/pre-commit");
-            std::fs::write(&hook, "#!/bin/sh\nexec sh ./.husky/pre-commit\n").unwrap();
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::process::write_executable(&hook, "#!/bin/sh\nexec sh ./.husky/pre-commit\n")
+                .unwrap();
             std::fs::create_dir_all(self.worktree.join(".husky")).unwrap();
             std::fs::write(self.worktree.join(".husky/pre-commit"), script).unwrap();
         }
@@ -1056,17 +1053,15 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_codex_that_does_not_confine_counts_as_no_sandbox() {
-        use std::os::unix::fs::PermissionsExt;
         let p = project().await;
         p.note();
         p.hook_into_worktree("exit 0\n");
         let fake = p.checkout.join("fake-codex");
-        std::fs::write(
+        crate::process::write_executable(
             &fake,
             "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n",
         )
         .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         p.rt.binaries
             .set_override(BinaryKind::Codex, Some(fake))
             .await;
@@ -1163,13 +1158,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn without_a_sandbox_the_thoughts_post_commit_hook_is_never_started() {
-        use std::os::unix::fs::PermissionsExt;
         let p = project().await;
         p.note();
         for (name, text) in THOUGHTS_HOOKS {
             let hook = p.checkout.join(".git/hooks").join(name);
-            std::fs::write(&hook, text).unwrap();
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::process::write_executable(&hook, text).unwrap();
         }
 
         p.commit(&p.owned, &["note.md"]).await.unwrap();
@@ -1230,10 +1223,9 @@ mod tests {
     /// A gpg that signs anything and notes where it ran, which a sandbox would stop.
     #[cfg(unix)]
     fn fake_gpg(p: &Project) -> (PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let root = p.checkout.parent().unwrap();
         let (gpg, ran) = (root.join("fake-gpg"), root.join("gpg-ran"));
-        std::fs::write(
+        crate::process::write_executable(
             &gpg,
             format!(
                 "#!/bin/sh\ncat >/dev/null\necho \"$@\" > '{}'\n\
@@ -1243,7 +1235,6 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).unwrap();
         (gpg, ran)
     }
 
@@ -1413,12 +1404,8 @@ mod tests {
         std::fs::create_dir(&hooks).unwrap();
         let ran = p.checkout.join("ran");
         let hook = hooks.join("pre-commit");
-        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::process::write_executable(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display()))
+            .unwrap();
         git(&p.checkout, &["config", "core.hooksPath", ".hooks"]);
         let before = git(&p.worktree, &["rev-parse", "HEAD"]);
 
@@ -1552,12 +1539,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn without_a_sandbox_the_stock_thoughts_hooks_run_unless_they_chain_to_another() {
-        use std::os::unix::fs::PermissionsExt;
         let hooks = tempfile::tempdir().unwrap();
         for (name, text) in THOUGHTS_HOOKS {
             let hook = hooks.path().join(name);
-            std::fs::write(&hook, text).unwrap();
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::process::write_executable(&hook, text).unwrap();
         }
         assert_eq!(what_a_commit_runs(hooks.path(), ""), Vec::<String>::new());
 

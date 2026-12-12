@@ -100,11 +100,11 @@ fn choose(shell: &mut Shell, select: &str, value: &str) -> bool {
 /// An executable that prints `out` and exits `code`, as a binary override.
 fn fake_binary(dir: &Path, name: &str, out: &str, code: i32) -> PathBuf {
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\necho '{out}'\nexit {code}\n"))
-        .expect("write the fake binary");
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-        .expect("make the fake binary executable");
+    hyprlayer_core::process::write_executable(
+        &path,
+        format!("#!/bin/sh\necho '{out}'\nexit {code}\n"),
+    )
+    .expect("write the fake binary");
     path
 }
 
@@ -295,16 +295,11 @@ fn gpui_system_settings() {
     // reports a failed repair. Each has its own Dismiss error.
     let unrunnable = fake_binary(&sandbox.root, "unrunnable-hyprlayer", "nope", 3);
     let failing = sandbox.root.join("failing-hyprlayer");
-    std::fs::write(
+    hyprlayer_core::process::write_executable(
         &failing,
         "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'hyprlayer 9.9.9'; exit 0; }\necho 'repair broke' >&2\nexit 3\n",
     )
     .expect("write the failing CLI");
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755))
-            .expect("make the failing CLI executable");
-    }
     for (cli, note, what) in [
         (
             &unrunnable,

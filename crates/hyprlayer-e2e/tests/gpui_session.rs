@@ -931,19 +931,13 @@ fn last_reply(items: &[TranscriptItem]) -> Option<(String, bool)> {
 /// A new inode, so a stub still running from the last scenario keeps reading its own script.
 fn restage(path: &Path, script: &str) {
     let next = path.with_extension("next");
-    std::fs::write(&next, script).expect("write the next stub");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755))
-            .expect("make the stub executable");
-    }
+    hyprlayer_core::process::write_executable(&next, script).expect("write the next stub");
     std::fs::rename(&next, path).expect("swap the stub in");
 }
 
 fn restage_bin(path: &Path, exe: &Path) {
     let next = path.with_extension("next");
-    std::fs::copy(exe, &next).expect("copy the next stub");
+    hyprlayer_core::process::copy_executable(exe, &next).expect("copy the next stub");
     std::fs::rename(&next, path).expect("swap the stub in");
 }
 

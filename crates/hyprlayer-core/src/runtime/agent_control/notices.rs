@@ -1557,8 +1557,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_queued_prompt_and_idle_notices_are_dropped_before_delivery() {
-        use std::os::unix::fs::PermissionsExt;
-
         use hyprlayer_models::PtyLaunchSession;
 
         use crate::runtime::sessions::held;
@@ -1585,7 +1583,7 @@ mod tests {
         // Install a claude stub that logs every pasted notice to a file per terminal.
         let stub = root.path().join("claude-stub");
         let parent_stdin = root.path().join("parent-stdin.log");
-        std::fs::write(
+        crate::process::write_executable(
             &stub,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.340 (Claude Code)'; exit 0; fi\nprintf '────────────────────────────────────────\\r\\n❯ \\r\\n────────────────────────────────────────\\r\\n'\nexec cat >> '{}'\n",
@@ -1593,7 +1591,6 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         rt.settings
             .update(|s| {
                 let engine = s
@@ -1897,8 +1894,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn prompt_notice_delivers_when_prompt_id_changes_while_still_asking_and_exited_idle_delivers(
     ) {
-        use std::os::unix::fs::PermissionsExt;
-
         use hyprlayer_models::PtyLaunchSession;
 
         use crate::runtime::terminals::LaunchAgentRequest;
@@ -1923,7 +1918,7 @@ mod tests {
 
         let stub = root.path().join("claude-stub");
         let parent_stdin = root.path().join("parent-stdin.log");
-        std::fs::write(
+        crate::process::write_executable(
             &stub,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.340 (Claude Code)'; exit 0; fi\nprintf '────────────────────────────────────────\\r\\n❯ \\r\\n────────────────────────────────────────\\r\\n'\nexec cat >> '{}'\n",
@@ -1931,7 +1926,6 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         rt.settings
             .update(|s| {
                 let engine = s

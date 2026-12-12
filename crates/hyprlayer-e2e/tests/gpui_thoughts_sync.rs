@@ -41,13 +41,7 @@ fn hook(remote: &Path, gate: &Path) {
         gate.display()
     );
     let path = remote.join("hooks").join("pre-receive");
-    std::fs::write(&path, script).expect("write the pre-receive hook");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("make the hook executable");
-    }
+    hyprlayer_core::process::write_executable(&path, script).expect("write the pre-receive hook");
 }
 
 fn note(dir: &Path, name: &str) {

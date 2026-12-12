@@ -667,12 +667,7 @@ mod tests {
         let resolver = BinaryResolver::initialize(&real_environment(), HashMap::new());
         for (version, found) in [("1.19.6", "1.19.6"), ("garbled", "of an unknown version")] {
             let bin = dir.join(format!("opencode-{version}"));
-            std::fs::write(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::process::write_executable(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
             resolver.set_override(BinaryKind::OpenCode, Some(bin)).await;
             match resolver.require(BinaryKind::OpenCode).await {
                 Err(crate::CoreError::OpencodeUnsupported { found: got }) => assert_eq!(got, found),
@@ -717,12 +712,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_optional_tool_upgraded_or_removed_outside_is_seen() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("codex");
         let install = |version: &str| {
-            std::fs::write(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::process::write_executable(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
         };
         let resolver = BinaryResolver::initialize(&real_environment(), HashMap::new());
         resolver

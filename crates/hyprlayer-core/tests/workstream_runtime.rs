@@ -79,12 +79,7 @@ fn write_fake_hyprlayer(root: &Path, exit_code: i32) -> PathBuf {
         )
     };
     let script = root.join(name);
-    std::fs::write(&script, body).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    hyprlayer_core::process::write_executable(&script, body).unwrap();
     script
 }
 
@@ -1477,12 +1472,7 @@ esac
     .replace("NUMBER", &number.to_string())
     .replace("STATE", state)
     .replace("HEAD", head);
-    std::fs::write(&script, body).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    hyprlayer_core::process::write_executable(&script, body).unwrap();
     (script, log)
 }
 
@@ -1687,14 +1677,12 @@ async fn restore_refuses_a_target_with_dot_dot() {
 /// husky and pre-commit do, and a Lead chose that worktree's base.
 #[cfg(unix)]
 fn hand_off_post_checkout(repo: &Path, ran: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     let hook = repo.join(".git/hooks/post-checkout");
-    std::fs::write(
+    hyprlayer_core::process::write_executable(
         &hook,
         "#!/bin/sh\n[ -f .husky/post-checkout ] && exec sh .husky/post-checkout file\nexit 0\n",
     )
     .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     sh(repo, &["switch", "--create", "lead-base"]);
     std::fs::create_dir_all(repo.join(".husky")).unwrap();
     std::fs::write(
@@ -1882,7 +1870,6 @@ async fn archive_drops_the_leads_sandbox_folders_for_that_workstream_only() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_leads_create_runs_no_index_or_ref_hook_from_a_relative_path_or_config() {
-    use std::os::unix::fs::PermissionsExt;
     let (f, repo) = fixture(Some(0)).await;
     let ran = repo.parent().unwrap().join("ran");
     sh(&repo, &["switch", "--create", "lead-base"]);
@@ -1890,8 +1877,7 @@ async fn a_leads_create_runs_no_index_or_ref_hook_from_a_relative_path_or_config
     let note = |line: &str| format!("#!/bin/sh\necho {line} >> '{}'\n", ran.display());
     for name in ["post-index-change", "reference-transaction"] {
         let hook = repo.join(".husky/_").join(name);
-        std::fs::write(&hook, note(&format!("path-{name}"))).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hyprlayer_core::process::write_executable(&hook, note(&format!("path-{name}"))).unwrap();
     }
     std::fs::write(repo.join(".husky/handoff"), note("config-\"$1\"")).unwrap();
     sh(&repo, &["add", ".husky"]);

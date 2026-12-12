@@ -3,7 +3,6 @@
 #![cfg(unix)] // windows: its Setup script and terminal run `/bin/sh`
 
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,13 +27,11 @@ async fn workstream_lifecycle() {
     let mut sandbox = Sandbox::new();
     let askpass = sandbox.home.join("askpass.sh");
     let asked = sandbox.home.join("askpass.log");
-    std::fs::write(
+    hyprlayer_core::process::write_executable(
         &askpass,
         format!("#!/bin/sh\necho \"$*\" >> '{}'\n", asked.display()),
     )
     .expect("write the askpass");
-    std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o755))
-        .expect("make the askpass executable");
     sandbox.set_env("GIT_ASKPASS", askpass.clone());
     sandbox.set_env("SSH_ASKPASS", askpass);
     let repo = sandbox.fixture_repo(

@@ -63,7 +63,7 @@ pub fn keep(app_data_dir: &Path, version: &str, bin: &Path, build: &str) -> std:
         let part = app_data_dir.join(DIR).join(format!(".{version}.part"));
         let _ = std::fs::remove_dir_all(&part);
         std::fs::create_dir_all(&part)?;
-        std::fs::copy(bin, part.join(SERVER_FILE))?;
+        hyprlayer_core::process::copy_executable(bin, &part.join(SERVER_FILE))?;
         let copied = crate::provision::sha256_file_sync(&part.join(SERVER_FILE))?;
         if copied != build {
             let _ = std::fs::remove_dir_all(&part);

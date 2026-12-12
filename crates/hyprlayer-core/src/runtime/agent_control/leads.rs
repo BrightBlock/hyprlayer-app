@@ -711,18 +711,15 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_send_to_the_leads_session_after_a_switch_hands_over_to_the_chosen_codex_model() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let root = tempfile::tempdir().unwrap();
         let bin = root.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let codex = bin.join("codex");
-        std::fs::write(
+        crate::process::write_executable(
             &codex,
             "#!/bin/sh\n[ \"$1\" = --version ] && echo 'codex-cli 0.174.0' && exit 0\nexit 1\n",
         )
         .unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
         let rt = super::super::test_runtime_with_path(root.path(), Some(bin.into())).await;
         let repo = root.path().join("repo");
         git2::Repository::init(&repo).unwrap();
@@ -794,8 +791,6 @@ mod tests {
     #[cfg(unix)]
     impl LeadProject {
         async fn new(lead_harness: Harness) -> Self {
-            use std::os::unix::fs::PermissionsExt as _;
-
             let root = tempfile::tempdir().unwrap();
             let bin = root.path().join("bin");
             std::fs::create_dir_all(&bin).unwrap();
@@ -804,14 +799,13 @@ mod tests {
                 ("codex", "codex-cli 0.174.0"),
             ] {
                 let path = bin.join(name);
-                std::fs::write(
+                crate::process::write_executable(
                     &path,
                     format!(
                         "#!/bin/sh\n[ \"$1\" = --version ] && echo '{version}' && exit 0\nexit 1\n"
                     ),
                 )
                 .unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             let rt = super::super::test_runtime_with_path(root.path(), Some(bin.into())).await;
             let repo = root.path().join("repo");

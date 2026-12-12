@@ -1805,12 +1805,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_update_stops_nothing_for_a_server_that_cannot_run() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hyprlayer_core::process::write_executable(&path, format!("#!/bin/sh\n{body}\n"))
+                .unwrap();
             OwnServer {
                 path,
                 version: "0.9.9".into(),
@@ -1858,10 +1857,8 @@ mod tests {
 
     #[cfg(unix)]
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hyprlayer_core::process::write_executable(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         path
     }
 

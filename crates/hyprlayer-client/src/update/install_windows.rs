@@ -98,12 +98,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_installer_gets_tauris_update_flags() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let args = dir.path().join("args");
         let setup = dir.path().join("setup.sh");
-        std::fs::write(
+        hyprlayer_core::process::write_executable(
             &setup,
             format!(
                 "#!/bin/sh\necho \"$@\" > {}.tmp\nmv {0}.tmp {0}\n",
@@ -111,7 +109,6 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         spawn(&setup).unwrap();
 

@@ -3,7 +3,6 @@
 //! lives only in a user install dir runs at checkout.
 #![cfg(unix)] // windows: its smudge filter is a `#!/bin/sh` script
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use hyprlayer_core::WorktreeMode;
@@ -36,9 +35,7 @@ async fn git_child_path() {
     let tools = sandbox.home.join(".local").join("bin");
     std::fs::create_dir_all(&tools).expect("create ~/.local/bin");
     let smudge = tools.join("hl-probe-smudge");
-    std::fs::write(&smudge, SMUDGE).expect("write the filter");
-    std::fs::set_permissions(&smudge, std::fs::Permissions::from_mode(0o755))
-        .expect("make the filter executable");
+    hyprlayer_core::process::write_executable(&smudge, SMUDGE).expect("write the filter");
 
     let mut j = Journey::new("git_child_path", &sandbox);
     let server = Server::start(&sandbox).await;

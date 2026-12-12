@@ -856,8 +856,6 @@ pub(super) async fn test_runtime(root: &std::path::Path) -> Arc<HyprlayerRuntime
 /// A hooked claude-code PTY agent on a stub that swallows its input, in a fresh workstream.
 #[cfg(all(test, unix))]
 pub(super) async fn launch_stub_claude(rt: &HyprlayerRuntime, root: &std::path::Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
-
     use hyprlayer_models::PtyLaunchSession;
 
     use crate::runtime::terminals::LaunchAgentRequest;
@@ -878,12 +876,11 @@ pub(super) async fn launch_stub_claude(rt: &HyprlayerRuntime, root: &std::path::
         })
         .unwrap();
     let stub = root.join("claude-stub");
-    std::fs::write(
+    crate::process::write_executable(
         &stub,
         "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.340 (Claude Code)'; exit 0; fi\nexec cat > /dev/null\n",
     )
     .unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     rt.settings
         .update(|s| {
             let engine = s

@@ -27,7 +27,6 @@ const OLD_RELEASE: &str = "0.8.6";
 
 /// `ssh -F` with a config naming only the test host, its own known_hosts and no agent.
 fn ssh_wrapper(dir: &Path, port: &str) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir).expect("create the ssh dir");
     let known_hosts = dir.join("known_hosts");
     let config = dir.join("config");
@@ -42,7 +41,7 @@ fn ssh_wrapper(dir: &Path, port: &str) -> (PathBuf, PathBuf) {
     )
     .expect("write the ssh config");
     let program = dir.join("ssh");
-    std::fs::write(
+    hyprlayer_core::process::write_executable(
         &program,
         format!(
             "#!/bin/sh\nexec /usr/bin/ssh -F '{}' \"$@\"\n",
@@ -50,8 +49,6 @@ fn ssh_wrapper(dir: &Path, port: &str) -> (PathBuf, PathBuf) {
         ),
     )
     .expect("write the ssh wrapper");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        .expect("make the wrapper executable");
     (program, known_hosts)
 }
 
