@@ -143,7 +143,7 @@ Results at the sync commit, per provider (`expected.txt`):
 | `AskClosesOnAnswer` | PASS | not modeled | not modeled |
 | `ResolvedOnce` | PASS | not modeled | not modeled |
 | `InterruptSafe` | PASS | PASS | PASS |
-| `InterruptHonored` | PASS | PASS (`-compact`, `-agentcompact`: FAIL, finding 33) | PASS |
+| `InterruptHonored` | PASS | PASS | PASS |
 
 In `OpenCodeTurns` a stored echo keeps a message only while OpenCode does not
 hold it parked and unread with nothing on its way to run it: an echo stored at
@@ -576,7 +576,7 @@ When one of these is fixed in the code, change the model to match, run
     Lead with the failed switch, with nothing to send it (5 steps):
     `take_back_lead` now starts a delivery.
 
-33. **Open (model only): `CodexTurns-compact.InterruptHonored`, `-agentcompact`: a stop before codex begins a `/compact` is dropped.**
+33. **Fixed (found by the model): `CodexTurns-compact.InterruptHonored`, `-agentcompact`: a stop before codex begins a `/compact` is dropped.**
     #394 (9af81487) sends a composer's or agent's `/compact` as
     `thread/compact/start` through `command_turn` (codex/driver.rs:454), which
     puts its rpc id in `pending_turn_starts` as `turn/start` does. codex
@@ -592,7 +592,15 @@ When one of these is fixed in the code, change the model to match, run
     finds neither id nor start and returns Ok, sending nothing. Either way the
     compaction runs to its end and the session shows working until then. An
     agent's `/compact` (`message_agent`) loses a stop the same way, in 6 steps.
-    Not reproduced live; codex's `turn/started` for a compaction is assumed.
+    A scratch `codex app-server` run (0.174, 2026-12-11) showed the protocol:
+    the answer is `{}`, then `turn/started` names the compaction's turn, and
+    `turn/interrupt` on that id ends it `interrupted`. Fixed: an accepted start
+    that names no turn sets `unnamed_turn_started` (the model's `dUnnamed`),
+    which `turn/started` and `turn/completed` clear; `interrupt` and
+    `turn_start_answered` count it as a start (`turn_starting`), so the stop
+    waits and goes out on the compaction's `turn/started`. A refused start
+    still drops it. `a_stop_during_a_compactions_start_interrupts_it_once_started`
+    (codex/driver.rs) drives both stops and the refusal.
 
 ## The GPUI client's desktop side
 
@@ -756,9 +764,9 @@ ask, or what reports the server's death.
 | `SendServer`, `WriteOk` | `CodexDriver::send_user_turn`, codex/driver.rs:388 (`running_turn`, protocol.rs:227: `steer`, 481, with the echo in `steering`, protocol.rs:159; none: echo, then `start_turn`, 436 → `command_turn`, 454: the rpc id into `pending_turn_starts`, then `turn/start`), `write`, 791, `write_loop`, 1048. A built-in command (`slash::protocol`, 407; `Commands` in the model, `/compact`) is declined at once with `declined_message` while a turn is known, and otherwise echoed and sent through `command_turn` as `thread/compact/start` (`/review` as `review/start`, `/init` as `turn/start` with codex's init prompt) |
 | `ClientAnswer` | `respond_permission`, codex/driver.rs:538 (an id not in `pending_approvals` returns Ok and writes nothing) |
 | `AgentAnswer` | `CodexDriver::reply_as`, codex/driver.rs:591, called as claude's is: takes the approval only while `pending_approvals` holds it |
-| `Interrupt` | `CodexDriver::interrupt`, codex/driver.rs:639 (`active_turn`: sends `turn/interrupt`; none while `requested_turn` is set or `pending_turn_starts` is not empty: reserves `deferred_interrupt`; neither: returns Ok, sends nothing) |
+| `Interrupt` | `CodexDriver::interrupt`, codex/driver.rs:639 (`active_turn`: sends `turn/interrupt`; none while `turn_starting` (a start unanswered, or answered with or without a turn id and not yet begun): reserves `deferred_interrupt`; neither: returns Ok, sends nothing) |
 | `CodexRead`, `CodexBegin`, `CodexAsk`, `CodexOtherTool`, `CodexCommitSteer`, `CodexFinish`, `CodexExit` | codex app-server's own behaviour (see the assumptions below) |
-| `DriverRead` | `read_and_wait`, codex/driver.rs:1073 → `route_incoming`, 1137 → `Translator`: `observe_response`, protocol.rs:250 → `turn_start_answered`, 215, sets `requested_turn` from a response that names a turn (`thread/compact/start`'s names none), in line order, and drops its rpc id from `pending_turn_starts` (and `deferred_interrupt` when the answer, a refusal or a turnless one, leaves no turn and no other start); after each notification, `started_turn_interrupt`, 233, sends the deferred stop once `turn/started` named the turn (`write_line`, driver.rs:1165); `turn/started`, 363; `item_completed`'s `userMessage` releases a steer's echo, 895; a refused steer's task takes it and sends `declined_message`; a failed `turn/start`'s task sends a failed `TurnDone`; `turn/completed`, 377, clears both ids and runs `decline_steers`, 208; `server_request`, 495 (`pending_approvals`); `serverRequest/resolved`, 342 → `settle`, 463 (drops the approval with that rpc id, `PermissionResolved {allow: false}`); `Exited`, driver.rs:1130. A child thread's notifications (`accepts_notification` false) go to `child_notification` and never touch the turn ids |
+| `DriverRead` | `read_and_wait`, codex/driver.rs:1072 → `route_incoming`, 1136 → `Translator`: `observe_response`, protocol.rs:262 → `turn_start_answered`, 218, sets `requested_turn` from a response that names a turn, or `unnamed_turn_started` from an accepted one that names none (`thread/compact/start`'s `{}`), in line order, and drops its rpc id from `pending_turn_starts` (and `deferred_interrupt` when a refusal leaves no turn and no other start: `turn_starting`); after each notification, `started_turn_interrupt`, 245, sends the deferred stop once `turn/started` named the turn (`write_line`, driver.rs:1164); `turn/started`, 374; `item_completed`'s `userMessage` releases a steer's echo, 908; a refused steer's task takes it and sends `declined_message`; a failed `turn/start`'s task sends a failed `TurnDone`; `turn/completed`, 389, clears both ids and `unnamed_turn_started` and runs `decline_steers`, 211; `server_request`, 508 (`pending_approvals`); `serverRequest/resolved`, 353 → `settle`, 476 (drops the approval with that rpc id, `PermissionResolved {allow: false}`); `Exited`, driver.rs:1129. A child thread's notifications (`accepts_notification` false) go to `child_notification` and never touch the turn ids |
 | `Relay` | as `SessionTurns`, with `settleAnsweredPrompt`, transcript.ts:407 (GPUI: `settle_answered_prompt`, transcript.rs:426), deciding a codex card by its `tool_use_id`, the approval's `itemId` (`Translator::gated_call`, protocol.rs:852; a child thread's is scoped by its thread) |
 | `ClientResume` | `thread/resume` in a fresh app-server and driver, then `held::resend` |
 
@@ -1044,7 +1052,8 @@ wrong: fix the action, re-run, and say what you changed.
      the echo without sending `declined_message`, so the agent's message
      steered into the composer's compaction (`NonSteerableTurnKind`) is
      never resent: 14 steps.
-   - `CodexTurns-compact.InterruptHonored` fails as the code is (finding 33).
+   - `CodexTurns-compact.InterruptHonored`: an accepted `{}` sets no `dUnnamed`
+     (the driver before finding 33's fix): 4 steps.
    - `OpenCodeTurns-stop.NoLostUserMessage`: a run's end steers nothing again
      (`again` and `giveUp` empty, the driver before finding 21): 8 steps.
    - Findings 23, 29 and 30 were found on `OpenCodeTurns` (the main config,

@@ -638,8 +638,7 @@ impl CodexDriver {
 
     pub fn interrupt(&self) -> Result<()> {
         let turn_id = self.state.lock().ok().and_then(|mut s| {
-            let starting = s.requested_turn.is_some() || !s.pending_turn_starts.is_empty();
-            if s.active_turn.is_none() && starting {
+            if s.active_turn.is_none() && s.turn_starting() {
                 s.deferred_interrupt = Some(self.next_rpc_id());
             }
             s.active_turn.clone()
@@ -2149,6 +2148,110 @@ mod tests {
             stops(written()),
             none,
             "a refused turn's stop is not carried over"
+        );
+    }
+
+    // codex 0.174 answers thread/compact/start with `{}` and names the compaction's turn only in
+    // its turn/started.
+    #[tokio::test]
+    async fn a_stop_during_a_compactions_start_interrupts_it_once_started() {
+        let mut state = Translator::default();
+        state.set_root_thread_id("t1".into());
+        let (driver, mut codex) = fake_driver(true, state);
+        let feed = |line: String| {
+            route_incoming(
+                decode_line(&line).expect("a JSON-RPC line"),
+                &driver.events,
+                &driver.pending,
+                &driver.state,
+                &driver.stdin_tx.downgrade(),
+            );
+        };
+        let mut written = || -> Vec<Value> {
+            std::iter::from_fn(|| codex.requests.try_recv().ok())
+                .map(|line| serde_json::from_str(line.trim()).unwrap())
+                .collect()
+        };
+        let answered = |start: &Value| format!(r#"{{"id":{},"result":{{}}}}"#, start["id"]);
+        let started = |turn: &str| {
+            format!(
+                r#"{{"method":"turn/started","params":{{"threadId":"t1","turn":{{"id":"{turn}","status":"inProgress"}}}}}}"#
+            )
+        };
+        let completed = |turn: &str| {
+            format!(
+                r#"{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"id":"{turn}","status":"interrupted","error":null}}}}}}"#
+            )
+        };
+        let stops = |lines: Vec<Value>| -> Vec<(Value, Value)> {
+            lines
+                .into_iter()
+                .map(|line| (line["method"].clone(), line["params"].clone()))
+                .collect()
+        };
+        let interrupt_of = |turn: &str| {
+            vec![(
+                json!("turn/interrupt"),
+                json!({ "threadId": "t1", "turnId": turn }),
+            )]
+        };
+        let none = Vec::<(Value, Value)>::new();
+
+        driver
+            .send_user_turn("/compact", None, None, Some("c1"))
+            .unwrap();
+        let start = written();
+        driver.interrupt().unwrap();
+        feed(answered(&start[0]));
+        tokio::task::yield_now().await;
+        assert_eq!(stops(written()), none, "codex has no turn to stop yet");
+        feed(started("compact-1"));
+        assert_eq!(
+            stops(written()),
+            interrupt_of("compact-1"),
+            "a stop before the answer"
+        );
+        feed(completed("compact-1"));
+
+        driver
+            .send_user_turn("/compact", None, None, Some("c2"))
+            .unwrap();
+        let start = written();
+        feed(answered(&start[0]));
+        tokio::task::yield_now().await;
+        driver.interrupt().unwrap();
+        assert_eq!(stops(written()), none, "codex has no turn to stop yet");
+        feed(started("compact-2"));
+        assert_eq!(
+            stops(written()),
+            interrupt_of("compact-2"),
+            "a stop between the answer and turn/started"
+        );
+        feed(completed("compact-2"));
+
+        driver
+            .send_user_turn("/compact", None, None, Some("c3"))
+            .unwrap();
+        let refused = written();
+        driver.interrupt().unwrap();
+        feed(format!(
+            r#"{{"id":{},"error":{{"code":-32600,"message":"no"}}}}"#,
+            refused[0]["id"]
+        ));
+        tokio::task::yield_now().await;
+        driver
+            .send_user_turn("go on", None, None, Some("c4"))
+            .unwrap();
+        let start = written();
+        feed(format!(
+            r#"{{"id":{},"result":{{"turn":{{"id":"turn-4","status":"inProgress"}}}}}}"#,
+            start[0]["id"]
+        ));
+        feed(started("turn-4"));
+        assert_eq!(
+            stops(written()),
+            none,
+            "a refused compaction's stop is not carried over"
         );
     }
 

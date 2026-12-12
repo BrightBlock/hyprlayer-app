@@ -135,6 +135,9 @@ pub struct Translator {
     pub active_turn: Option<String>,
     pub requested_turn: Option<String>,
     pub pending_turn_starts: HashSet<u64>,
+    /// A start codex accepted without naming its turn (`thread/compact/start` answers `{}`):
+    /// the turn exists from here, and its id arrives with its turn/started.
+    pub unnamed_turn_started: bool,
     pub deferred_interrupt: Option<u64>,
     started_tools: HashSet<String>,
     // Child transcript events stay hidden, but file-change approvals omit the
@@ -212,16 +215,28 @@ impl Translator {
             .collect()
     }
 
-    fn turn_start_answered(&mut self, rpc_id: u64, turn: Option<&str>) {
+    fn turn_start_answered(&mut self, rpc_id: u64, result: &Result<Value, String>) {
         if !self.pending_turn_starts.remove(&rpc_id) {
             return;
         }
-        if let Some(turn) = turn {
-            self.requested_turn = Some(turn.to_string());
+        match result
+            .as_ref()
+            .map(|r| r.pointer("/turn/id").and_then(Value::as_str))
+        {
+            Ok(Some(turn)) => self.requested_turn = Some(turn.to_string()),
+            Ok(None) => self.unnamed_turn_started = true,
+            Err(_) => {}
         }
-        if self.pending_turn_starts.is_empty() && self.running_turn().is_none() {
+        if !self.turn_starting() && self.running_turn().is_none() {
             self.deferred_interrupt = None;
         }
+    }
+
+    /// A start codex has yet to answer, or one it accepted whose turn/started is still to come.
+    pub fn turn_starting(&self) -> bool {
+        !self.pending_turn_starts.is_empty()
+            || self.requested_turn.is_some()
+            || self.unnamed_turn_started
     }
 
     pub fn running_turn(&self) -> Option<&str> {
@@ -248,8 +263,7 @@ impl Translator {
     }
 
     pub fn observe_response(&mut self, rpc_id: u64, result: &Result<Value, String>) {
-        let turn = result.as_ref().ok().and_then(|r| r.pointer("/turn/id"));
-        self.turn_start_answered(rpc_id, turn.and_then(Value::as_str));
+        self.turn_start_answered(rpc_id, result);
         if self.root_rpc != Some(rpc_id) {
             return;
         }
@@ -362,6 +376,7 @@ impl Translator {
         match method {
             "turn/started" => {
                 self.error_reported = false;
+                self.unnamed_turn_started = false;
                 self.active_turn = p
                     .get("turn")
                     .and_then(|t| t.get("id"))
@@ -378,6 +393,7 @@ impl Translator {
                 self.child_file_change_inputs.clear();
                 self.active_turn = None;
                 self.requested_turn = None;
+                self.unnamed_turn_started = false;
                 let raw_status = p
                     .get("turn")
                     .and_then(|t| t.get("status"))
