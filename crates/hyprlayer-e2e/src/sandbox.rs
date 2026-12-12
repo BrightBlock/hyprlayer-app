@@ -155,11 +155,8 @@ impl Sandbox {
     /// Replaces the CLI with `bin/sandbox_cli.rs`, which cargo builds beside the test binaries.
     #[cfg(windows)]
     fn isolate_cli(mut self) -> Self {
-        let exe = std::env::current_exe().expect("locate the test executable");
-        let wrapper = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target/<profile>/deps/<test>")
+        let wrapper = crate::journey::target_and_profile()
+            .1
             .join("sandbox_cli.exe");
         let staged = self.bin.join("hyprlayer.exe");
         std::fs::hard_link(&wrapper, &staged)

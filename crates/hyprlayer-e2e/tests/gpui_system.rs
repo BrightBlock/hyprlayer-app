@@ -120,6 +120,7 @@ fn dismissed_reads(
 fn gpui_system() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_system", &sandbox);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();

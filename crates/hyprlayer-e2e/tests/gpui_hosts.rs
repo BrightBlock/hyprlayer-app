@@ -42,6 +42,7 @@ fn hosts_model(d: &Value) -> &Value {
 fn gpui_hosts() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_hosts", &sandbox);
     j.alias(
         format!("v{}", hyprlayer_server::VERSION),

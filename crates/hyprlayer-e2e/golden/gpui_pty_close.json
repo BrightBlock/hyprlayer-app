@@ -39,7 +39,7 @@
           "ok": true
         }
       ],
-      "step": "after a server restart, the other agent's restored tab shows it stopped"
+      "step": "after a server restart that can't reopen it, the other agent's restored tab shows it stopped"
     },
     {
       "guards": [

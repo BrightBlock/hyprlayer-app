@@ -1203,9 +1203,7 @@ fn frame_cpu(desktops: &[&FrameDesktop]) -> Value {
 
 /// The report scrubs times, so the figures go beside it.
 fn save_frame_cpu(cpu: &Value) {
-    let exe = std::env::current_exe().expect("the test executable");
-    let dir = exe.ancestors().nth(3).expect("the target dir");
-    let dir = dir.join("e2e/shared_terminal_screen");
+    let dir = hyprlayer_e2e::artifact_dir("shared_terminal_screen");
     let _ = std::fs::write(dir.join("frame_cpu.json"), format!("{cpu:#}\n"));
     eprintln!("frame cpu: {cpu}");
 }

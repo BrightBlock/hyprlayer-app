@@ -171,14 +171,26 @@ fn gpui_project_surfaces() {
         (text(&a, "/item/id"), text(&b, "/item/id"))
     });
     shell.click(&format!("projects:{project}"));
-    let cards = [format!("card:{first}"), format!("card:{second}")];
+    // The table's rows are per agent by default, and these workstreams run none, so it lists them
+    // by workstream.
+    let rows = |view: &str| match view {
+        "table" => "table-row",
+        _ => "card",
+    };
     let shows = |d: &Value, view: &str| {
-        d["shell"]["board"]["view"] == json!(view) && cards.iter().all(|c| painted(d, c))
+        d["shell"]["board"]["view"] == json!(view)
+            && [&first, &second]
+                .iter()
+                .all(|id| painted(d, &format!("{}:{id}", rows(view))))
     };
     let (board, _) = shell.wait(SETTLE, |d| page(d) == "board" && shows(d, "board"));
     j.guard("the board view lists both cards", board, json!({}));
     for view in ["triage", "table", "board"] {
         shell.click(&format!("board-view-{view}"));
+        if view == "table" {
+            shell.wait(SETTLE, |d| painted(d, "table-rows-workstreams"));
+            shell.click("table-rows-workstreams");
+        }
         let (ok, d) = shell.wait(SETTLE, |d| shows(d, view));
         j.guard(
             &format!("the {view} view is selected and lists both"),
