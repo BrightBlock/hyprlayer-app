@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -107,6 +107,7 @@ struct Launch {
     args: Vec<String>,
     cwd: PathBuf,
     env: Vec<(String, String)>,
+    unset: Vec<String>,
     sandbox: Option<ScriptSandbox>,
 }
 
@@ -170,13 +171,18 @@ impl ScriptService<'_> {
                     &augmented,
                     self.runtime.environment.overlay_env(),
                 );
-                let LoginCommand { program, args, env } =
-                    login_command(&scripts::build_block(commands), &cwd, env).await;
+                let LoginCommand {
+                    program,
+                    args,
+                    env,
+                    unset,
+                } = login_command(&scripts::build_block(commands), &cwd, env).await;
                 Launch {
                     program,
                     args,
                     cwd,
                     env,
+                    unset,
                     sandbox: None,
                 }
             }
@@ -196,12 +202,19 @@ impl ScriptService<'_> {
                     )
                     .collect();
                 let shell = default_shell();
-                let probe = Exec::new(sandbox.codex())
-                    .cwd(sandbox.home())
-                    .envs(env.iter().cloned())
-                    .args(sandbox.args(&shell));
-                let LoginCommand { program, args, env } =
-                    login_shell::login_command(&shell, &block, probe, env).await;
+                let probe_env = env.clone();
+                let launch = |program: &Path| {
+                    Exec::new(sandbox.codex())
+                        .cwd(sandbox.home())
+                        .envs(probe_env)
+                        .args(sandbox.args(program))
+                };
+                let LoginCommand {
+                    program,
+                    args,
+                    env,
+                    unset,
+                } = login_shell::login_command(&shell, &block, launch, env).await;
                 Launch {
                     program: sandbox.codex().to_path_buf(),
                     args: sandbox
@@ -212,6 +225,7 @@ impl ScriptService<'_> {
                         .collect(),
                     cwd: sandbox.home().to_path_buf(),
                     env,
+                    unset,
                     sandbox: Some(sandbox),
                 }
             }
@@ -254,6 +268,7 @@ impl ScriptService<'_> {
             args,
             cwd,
             env,
+            unset,
             sandbox,
         } = self.launch(&item, kind, &commands, by).await?;
 
@@ -270,6 +285,7 @@ impl ScriptService<'_> {
             rows,
             env,
             workstream_id: item.id.clone(),
+            unset,
         })
         .map_err(|e| io_context("spawn script pty", e))?;
 
@@ -608,6 +624,7 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "ws-monitor".into(),
+            unset: Vec::new(),
         })
         .expect("spawn pty");
         scripts

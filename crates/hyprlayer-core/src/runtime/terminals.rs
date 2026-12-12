@@ -246,6 +246,7 @@ impl TerminalService<'_> {
             rows: req.rows,
             env,
             workstream_id: ws.id.clone(),
+            unset: Vec::new(),
         })
         .map_err(|e| io_context("open pty", e))?;
         Ok(self.register(session).await)
@@ -414,6 +415,7 @@ impl TerminalService<'_> {
             rows: req.rows,
             env,
             workstream_id: "onboarding".into(),
+            unset: Vec::new(),
         })
         .map_err(|e| io_context("open pty", e))?;
         Ok(self.register(session).await)
@@ -422,8 +424,12 @@ impl TerminalService<'_> {
     pub async fn open_shell(&self, req: OpenShellTerminalRequest) -> Result<TerminalAttachment> {
         ensure_running(self.runtime)?;
         let cwd = self.home();
-        let LoginCommand { program, args, env } =
-            login_command(&req.command, &cwd, self.runtime.child_env().await).await;
+        let LoginCommand {
+            program,
+            args,
+            env,
+            unset,
+        } = login_command(&req.command, &cwd, self.runtime.child_env().await).await;
         let session = PtySession::spawn(SpawnTerminal {
             shell: program,
             args,
@@ -432,6 +438,7 @@ impl TerminalService<'_> {
             rows: req.rows,
             env,
             workstream_id: "harness".into(),
+            unset,
         })
         .map_err(|e| io_context("open pty", e))?;
         Ok(self.register(session).await)
@@ -448,7 +455,12 @@ impl TerminalService<'_> {
             .hold_unarchived(&req.workstream_id)
             .await?;
         let cwd = PathBuf::from(&ws.worktree_path);
-        let LoginCommand { program, args, env } = login_command(
+        let LoginCommand {
+            program,
+            args,
+            env,
+            unset,
+        } = login_command(
             &agent_command_line(&req.command, &req.args),
             &cwd,
             self.runtime.child_env().await,
@@ -462,6 +474,7 @@ impl TerminalService<'_> {
             rows: req.rows,
             env,
             workstream_id: ws.id.clone(),
+            unset,
         })
         .map_err(|e| io_context("open agent pty", e))?;
         Ok(self.register(session).await)
@@ -614,8 +627,12 @@ impl TerminalService<'_> {
         }
 
         let cwd = PathBuf::from(&ws.worktree_path);
-        let LoginCommand { program, args, env } =
-            login_command(&agent_command_line(&engine.command, &argv), &cwd, env).await;
+        let LoginCommand {
+            program,
+            args,
+            env,
+            unset,
+        } = login_command(&agent_command_line(&engine.command, &argv), &cwd, env).await;
         let pty = match PtySession::spawn(SpawnTerminal {
             shell: program,
             args,
@@ -624,6 +641,7 @@ impl TerminalService<'_> {
             rows: req.rows,
             env,
             workstream_id: ws.id.clone(),
+            unset,
         }) {
             Ok(pty) => pty,
             Err(e) => {
@@ -1080,7 +1098,12 @@ impl TerminalService<'_> {
 
     async fn probe_codex(&self, command: &str, args: &[&str], cwd: &Path) -> Option<String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let LoginCommand { program, args, env } = login_command(
+        let LoginCommand {
+            program,
+            args,
+            env,
+            unset,
+        } = login_command(
             &agent_command_line(command, &args),
             cwd,
             self.runtime.child_env().await,
@@ -1090,6 +1113,7 @@ impl TerminalService<'_> {
             .args(args)
             .cwd(cwd)
             .envs(env)
+            .env_remove(unset)
             .timeout(VERSION_PROBE_TIMEOUT)
             .run_unchecked()
             .await
@@ -1625,8 +1649,9 @@ pub(crate) async fn login_command(
     env: Vec<(String, String)>,
 ) -> LoginCommand {
     let shell = default_shell();
-    let probe = Exec::new(&shell).cwd(cwd).envs(env.iter().cloned());
-    login_shell::login_command(&shell, line, probe, env).await
+    let probe_env = env.clone();
+    let launch = |program: &Path| Exec::new(program).cwd(cwd).envs(probe_env);
+    login_shell::login_command(&shell, line, launch, env).await
 }
 
 #[cfg(test)]
@@ -1688,6 +1713,7 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "ws".into(),
+            unset: Vec::new(),
         })
         .expect("spawn pty");
         registry.insert("t".into(), session.clone()).await;
