@@ -7,6 +7,7 @@
 (* restart resume. Each datum is tagged with the session it came from (0: none). *)
 (* A codex with its app-server (Remote) learns of /new's thread from thread/started *)
 (* (codex_remote.rs notified → thread_started) and its context from tokenUsage.    *)
+(* An embedded one's resume is seen up once its composer shows (watch_resumed_codex). *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
@@ -34,7 +35,7 @@ VARIABLES
   \* the server and its live entry
   up, live, st, psid, reply, tasks, ctx, nudge, saved,
   pipe,      \* hooks in flight: [ev, s] with s the session the process was in
-  side,      \* reads and reports in flight: [k |-> "read" | "rollout" | "status" | "usage" | "started" | "loaded", s, tag]
+  side,      \* reads and reports in flight: [k |-> "read" | "rollout" | "status" | "usage" | "started" | "loaded" | "shown", s, tag]
   queue,     \* PtyStore's channel: syncs not yet written
   row,       \* the pty_agents row: Rec plus resumes
   resumes,
@@ -173,6 +174,10 @@ Land ==
             \* loaded_resume): thread_started with the session it holds, so no clear.
             [] x.k = "loaded" /\ psid = x.s ->
                  Save(IF st \in {"Starting", "Exited"} THEN "Idle" ELSE st, psid, reply, tasks, ctx)
+            \* An embedded codex's resume, once its composer shows past any prompt over it
+            \* (pty_agents.rs watch_resumed_codex → tui_up): Starting goes Idle, nothing else.
+            [] x.k = "shown" ->
+                 Save(IF st = "Starting" THEN "Idle" ELSE st, psid, reply, tasks, ctx)
             [] OTHER -> UNCHANGED <<st, psid, reply, tasks, ctx, nudge, saved, queue>>
        \* The session the server learned: a new thread, a loaded one, or claude's statusLine
        \* naming the first session before its SessionStart folded.
@@ -284,7 +289,9 @@ Down(graceful) ==
 \* with a conversation, under MAX_PTY_RESUMES, resumes its turn; an idle one comes back. relaunch (:260) bumps resumes
 \* (record_pty_resume), launches `--resume <row's session>`, and terminals.rs:696-732 seeds the
 \* entry from the row with the nudge owed. A codex with its app-server follows the thread it
-\* resumes (CodexRemote::resume), and learns when the TUI has loaded it.
+\* resumes (CodexRemote::resume), and learns when the TUI has loaded it; an embedded one's
+\* server watches its screen for the composer (terminals.rs → watch_resumed_codex).
+Resumed == IF Remote THEN "loaded" ELSE "shown"
 Up ==
   /\ ~up
   /\ up' = TRUE
@@ -294,7 +301,7 @@ Up ==
           /\ psid' = row.psid /\ reply' = row.reply /\ tasks' = row.tasks /\ ctx' = row.ctx
           /\ nudge' = TRUE /\ saved' = row /\ resumes' = resumes + 1
           /\ verdict' = "resumed" /\ resumedSess' = row.psid /\ begun' = 0
-          /\ side' = IF ~Claude /\ Remote THEN {[k |-> "loaded", s |-> row.psid, tag |-> 0]} ELSE {}
+          /\ side' = IF ~Claude THEN {[k |-> Resumed, s |-> row.psid, tag |-> 0]} ELSE {}
      \* An idle row: a stop or crash closes no tab, so it comes back as a person's Restart brings
      \* it (ResumeCause::Reopen): its own conversation, or a fresh one if it never had one, with no
      \* nudge and no resume counted.
@@ -304,8 +311,8 @@ Up ==
           /\ psid' = row.psid /\ reply' = row.reply /\ tasks' = row.tasks /\ ctx' = row.ctx
           /\ nudge' = FALSE /\ saved' = row /\ UNCHANGED resumes
           /\ verdict' = "reopened" /\ resumedSess' = row.psid /\ begun' = 0
-          /\ side' = IF ~Claude /\ Remote /\ row.psid # 0
-                     THEN {[k |-> "loaded", s |-> row.psid, tag |-> 0]} ELSE {}
+          /\ side' = IF ~Claude /\ row.psid # 0
+                     THEN {[k |-> Resumed, s |-> row.psid, tag |-> 0]} ELSE {}
      ELSE /\ verdict' = "skipped"
           /\ UNCHANGED <<live, alive, sess, began, turn, owed, st, psid, reply, tasks, ctx, nudge, saved,
                          resumes, resumedSess, begun, side>>

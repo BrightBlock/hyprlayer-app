@@ -8,7 +8,10 @@
 (* run_hook), so signals queue in `pipe`: Async = FALSE delivers them in the     *)
 (* order the agent sent them, Async = TRUE in any order. opencode's hooks come   *)
 (* from hyprlayer's plugin in its server (opencode_plugin.js), which runs one at *)
-(* a time and maps each event as hook.rs trim_opencode does.                     *)
+(* a time and maps each event as hook.rs trim_opencode does. A codex with its     *)
+(* app-server (Remote) hears each approval request and its serverRequest/resolved *)
+(* on the remote's own connection (codex_remote.rs requested, notified); an       *)
+(* embedded one has its composer read off the screen by the settle.               *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
@@ -19,12 +22,16 @@ CONSTANTS
   Trust,                  \* claude shows a startup prompt first_prompt holds for a person
   SpawnerAnswers,         \* the spawner answers prompts with answer_prompt
   CodexDeclineContinues,  \* codex goes on with the turn after a declined call
+  Remote,                 \* codex runs over its app-server (CodexRemote); FALSE: embedded
   MaxTurns,
   MaxPipe                 \* hooks in flight at once
 
 Claude == Engine = "claude"
 Codex == Engine = "codex"
 Opencode == Engine = "opencode"
+OverServer == Codex /\ Remote
+\* The settle reads the screen: claude's input box, an embedded codex's composer.
+Screen == Claude \/ (Codex /\ ~Remote)
 Q == "AskUserQuestion"
 \* opencode's question is a form (form.created), folded as claude's AskUserQuestion.
 AllTools == IF Claude \/ Opencode THEN Tools \cup {Q} ELSE Tools
@@ -49,10 +56,12 @@ VARIABLES
   pipe,       \* hooks sent and not yet folded, oldest first
   first,      \* the first prompt: "owed" while first_prompt's loop runs, then "sent"
   answering,  \* a spawner's answer_screen between choose_with and answered(): its ask gen, or -1
+  seen,       \* approvals the remote holds (CodexRemote approvals): <<call, the ask gen it came in>>
+  resolving,  \* their serverRequest/resolved, sent and not yet folded
   turns, idleNoted
 
 vars == <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe,
-          first, answering, turns, idleNoted>>
+          first, answering, seen, resolving, turns, idleNoted>>
 
 Asking(s) == s \in {"AwaitingPermission", "AwaitingQuestion"}
 MidTurn(s) == s \in {"Working", "AwaitingPermission", "AwaitingQuestion"}
@@ -69,12 +78,14 @@ TypeOK ==
   /\ Len(pipe) <= MaxPipe
   /\ first \in {"owed", "sent"}
   /\ answering \in {-1} \cup Nat
+  /\ seen \subseteq AllTools \X Nat /\ resolving \subseteq AllTools \X Nat
 
 Init ==
   /\ phase = IF Claude /\ Trust THEN "trust" ELSE IF Codex THEN "prompt" ELSE "boot"
   /\ started = FALSE /\ running = {} /\ open = {} /\ asked = {} /\ allowed = {}
   /\ state = "Starting" /\ asks = {} /\ askGen = 0 /\ startup = FALSE /\ settle = "off"
-  /\ pipe = <<>> /\ first = "owed" /\ answering = -1 /\ turns = 0 /\ idleNoted = FALSE
+  /\ pipe = <<>> /\ first = "owed" /\ answering = -1 /\ seen = {} /\ resolving = {}
+  /\ turns = 0 /\ idleNoted = FALSE
 
 (* ---------------- The server ---------------- *)
 
@@ -109,8 +120,8 @@ Fold(s, a, h) ==
 \* publish, :1022: entering an ask bumps entry.ask.
 Gen(before, after) == IF Asking(after) /\ ~Asking(before) THEN askGen + 1 ELSE askGen
 
-\* settles, :1417: without a screen (codex) only Working settles.
-Settles(s) == s = "Working" \/ (Asking(s) /\ Claude)
+\* settles: without a screen (a codex over its app-server, opencode) only Working settles.
+Settles(s) == s = "Working" \/ (Asking(s) /\ Screen)
 
 \* note_input, :1059: arms (or re-arms) the settle; leaves it alone when the state doesn't settle.
 NoteInput(s) == IF Settles(s) THEN "armed" ELSE settle
@@ -128,15 +139,18 @@ Deliver ==
           /\ startup' = FALSE
           /\ settle' = IF settle = "armed" THEN "stale" ELSE settle
           /\ pipe' = SubSeq(pipe, 1, i - 1) \o SubSeq(pipe, i + 1, Len(pipe))
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, first, answering, turns, idleNoted>>
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, first, answering, seen, resolving, turns, idleNoted>>
 
-\* settle, :1089: 2 s with no output and no signal since the last input idles it, once
-\* claude's screen shows its input box (codex has no screen, so any quiet will do); a prompt
-\* on screen ends it; 30 s of output gives up. Output under claude's input box while an ask is
-\* open is the answered call running (close_ask, as answered() does), and the settle goes on.
+\* settle: 2 s with no output and no signal since the last input idles it, once the screen
+\* shows claude's input box or an embedded codex's composer (read_screen; with no screen any
+\* quiet will do); a prompt on screen ends it; 30 s of output gives up. Output under that box
+\* while an ask is open is the answered call running (close_ask, as answered() does), and the
+\* settle goes on. codex's composer shows through a turn, an approval takes its place.
 Quiet == phase \in {"trust", "boot", "prompt"} \/ open # {}
-Boxed == IF Claude THEN phase = "prompt" /\ open = {} ELSE TRUE
-AnswerShown == settle = "armed" /\ Claude /\ Asking(state) /\ ~Quiet /\ open = {}
+Boxed == CASE Claude -> phase = "prompt" /\ open = {}
+           [] Screen -> open = {}
+           [] OTHER -> TRUE
+AnswerShown == settle = "armed" /\ Screen /\ Asking(state) /\ ~Quiet /\ open = {}
 SettleWake ==
   /\ settle # "off"
   /\ \/ /\ ~AnswerShown
@@ -151,7 +165,7 @@ SettleWake ==
         /\ asks' = IF startup THEN asks ELSE {}
         /\ startup' = FALSE
         /\ UNCHANGED settle
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, answering,
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, answering, seen, resolving,
                  turns, idleNoted>>
 
 \* first_prompt's loop, spawn.rs:1649-1691: startup_prompt(covered) each poll, :692.
@@ -168,7 +182,7 @@ StartupPoll ==
   /\ state' = StartupEffect[1]
   /\ startup' = StartupEffect[2]
   /\ askGen' = Gen(state, StartupEffect[1])
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, asks, settle, pipe, first, answering,
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, asks, settle, pipe, first, answering, seen, resolving,
                  turns, idleNoted>>
 
 Emit(hs) == Len(pipe) + Len(hs) <= MaxPipe /\ pipe' = pipe \o hs
@@ -193,7 +207,7 @@ SendFirst ==
   /\ first = "owed" /\ CanPaste /\ turns < MaxTurns
   /\ Emit(PromptHooks)
   /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ first' = "sent" /\ turns' = turns + 1
-  /\ UNCHANGED <<running, open, allowed, state, asks, askGen, startup, settle, answering, idleNoted>>
+  /\ UNCHANGED <<running, open, allowed, state, asks, askGen, startup, settle, answering, seen, resolving, idleNoted>>
 
 \* answered(terminal_id, ask), pty_agents.rs, then note_input (prompts.rs choose_on_screen). It
 \* acts only on the ask answer_screen read (entry.ask unchanged) while one ask at most is open. A
@@ -210,7 +224,35 @@ AnswerLands ==
         /\ startup' = IF back THEN FALSE ELSE startup
         /\ settle' = IF Settles(s1) THEN "armed" ELSE settle
   /\ answering' = -1
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, turns, idleNoted>>
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, seen, resolving,
+                 turns, idleNoted>>
+
+\* codex sends an approval request once its PermissionRequest hook returns, and the hook waits for
+\* the server, so in order the hook has folded when the remote hears of it (codex_remote.rs
+\* requested, which keeps the ask it came in, ask_of).
+RequestSeen(t) ==
+  /\ OverServer /\ AgentReady
+  /\ t \in open /\ ~\E r \in seen: r[1] = t
+  /\ seen' = seen \cup {<<t, askGen>>}
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle,
+                 pipe, first, answering, resolving, turns, idleNoted>>
+
+\* serverRequest/resolved, on the remote's own connection, so in any order with the hooks
+\* (notified → approval_resolved): it closes only the ask its request came in, while awaiting
+\* permission; of several open asks one goes (the oldest, in the code).
+ResolvedLands ==
+  /\ \E r \in resolving:
+       /\ resolving' = resolving \ {r}
+       /\ IF state = "AwaitingPermission" /\ askGen = r[2]
+          THEN IF Cardinality(asks) <= 1
+               THEN /\ state' = IF startup THEN "Starting" ELSE "Working"
+                    /\ asks' = IF startup THEN asks ELSE {}
+                    /\ startup' = FALSE
+               ELSE /\ \E u \in asks: asks' = asks \ {u}
+                    /\ UNCHANGED <<state, startup>>
+          ELSE UNCHANGED <<state, asks, startup>>
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, settle, pipe, first, answering,
+                 seen, turns, idleNoted>>
 
 (* ---------------- The agent, its person and its spawner ---------------- *)
 
@@ -221,7 +263,7 @@ PersonTrust ==
   /\ phase' = "boot"
   /\ settle' = NoteInput(state)
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, pipe, first,
-                 answering, turns, idleNoted>>
+                 answering, seen, resolving, turns, idleNoted>>
 
 \* answer_screen: choose_with picks an option and returns once the prompt is gone (prompts.rs:407).
 \* The screen must show a numbered prompt while the agent reads as asking (:365), and `choice`
@@ -234,7 +276,7 @@ SpawnerTrust ==
   /\ phase' = "boot"
   /\ answering' = askGen
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe, first,
-                 turns, idleNoted>>
+                 seen, resolving, turns, idleNoted>>
 
 \* claude starts its session once the startup prompt is gone; opencode's plugin reports ready
 \* (hyprlayer.ready) once the server it runs in is up.
@@ -243,7 +285,7 @@ Boot ==
   /\ phase = "boot"
   /\ Emit(<<Hook("SessionStart", NoTool, "")>>)
   /\ phase' = "prompt" /\ started' = TRUE
-  /\ UNCHANGED <<running, open, asked, allowed, state, asks, askGen, startup, settle, first, answering,
+  /\ UNCHANGED <<running, open, asked, allowed, state, asks, askGen, startup, settle, first, answering, seen, resolving,
                  turns, idleNoted>>
 
 \* The person types a prompt.
@@ -253,7 +295,7 @@ PersonPrompt ==
   /\ Emit(PromptHooks)
   /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ turns' = turns + 1
   /\ settle' = NoteInput(state)
-  /\ UNCHANGED <<running, open, allowed, state, asks, askGen, startup, first, answering, idleNoted>>
+  /\ UNCHANGED <<running, open, allowed, state, asks, askGen, startup, first, answering, seen, resolving, idleNoted>>
 
 CanStartTool(t) == phase = "turn" /\ t \notin running /\ t \notin asked /\ open = {} /\
                    (Parallel \/ running = {})
@@ -264,7 +306,7 @@ ToolStart(t) ==
   /\ Emit(<<Hook("PreToolUse", t, "")>>)
   /\ running' = running \cup {t}
   /\ UNCHANGED <<phase, started, open, asked, allowed, state, asks, askGen, startup, settle, first,
-                 answering, turns, idleNoted>>
+                 answering, seen, resolving, turns, idleNoted>>
 
 \* claude's AskUserQuestion: its PreToolUse is the ask. opencode's form.created is its question's.
 AskQuestion ==
@@ -272,7 +314,7 @@ AskQuestion ==
   /\ (Claude \/ Opencode) /\ CanStartTool(Q)
   /\ Emit(<<Hook("PreToolUse", Q, "")>>)
   /\ running' = running \cup {Q} /\ open' = open \cup {Q} /\ asked' = asked \cup {Q}
-  /\ UNCHANGED <<phase, started, allowed, state, asks, askGen, startup, settle, first, answering, turns,
+  /\ UNCHANGED <<phase, started, allowed, state, asks, askGen, startup, settle, first, answering, seen, resolving, turns,
                  idleNoted>>
 
 \* A permission prompt: PermissionRequest, and for claude maybe its permission_prompt Notification.
@@ -283,27 +325,36 @@ AskPermission(t) ==
        Emit(<<Hook("PermissionRequest", t, "")>> \o
             (IF n THEN <<Hook("Notification", NoTool, "permission_prompt")>> ELSE <<>>))
   /\ open' = open \cup {t} /\ asked' = asked \cup {t}
-  /\ UNCHANGED <<phase, started, running, allowed, state, asks, askGen, startup, settle, first, answering,
+  /\ UNCHANGED <<phase, started, running, allowed, state, asks, askGen, startup, settle, first, answering, seen, resolving,
                  turns, idleNoted>>
+
+\* An answer to a call's approval: the app-server resolves the request the remote holds. The TUI
+\* shows the request the app-server sends every client, the remote among them, so no answer comes
+\* before the remote has it.
+Shown(t) == ~OverServer \/ \E r \in seen: r[1] = t
+Resolve(ts) == /\ resolving' = resolving \cup {r \in seen: r[1] \in ts}
+               /\ seen' = {r \in seen: r[1] \notin ts}
 
 \* The person allows a call or answers the question; the call goes on to its PostToolUse.
 \* opencode says so (permission.replied, form.replied), which the plugin sends carrying the ask
 \* it answers, so trim_opencode names the call as its PermissionRequest did.
 PersonAllow(t) ==
   /\ AgentReady
-  /\ t \in open
+  /\ t \in open /\ Shown(t)
   /\ open' = open \ {t} /\ allowed' = allowed \cup {t}
   /\ settle' = NoteInput(state)
   /\ IF Opencode THEN Emit(<<Hook("PostToolUse", t, "")>>) ELSE UNCHANGED pipe
+  /\ Resolve({t})
   /\ UNCHANGED <<phase, started, running, asked, state, asks, askGen, startup, first,
                  answering, turns, idleNoted>>
 
 \* The spawner allows it through answer_prompt; answered() follows as AnswerLands.
 SpawnerAllow(t) ==
   /\ AgentReady
-  /\ SpawnerAnswers /\ t \in open /\ Asking(state) /\ answering = -1
+  /\ SpawnerAnswers /\ t \in open /\ Shown(t) /\ Asking(state) /\ answering = -1
   /\ open' = open \ {t} /\ allowed' = allowed \cup {t}
   /\ answering' = askGen
+  /\ Resolve({t})
   /\ UNCHANGED <<phase, started, running, asked, state, asks, askGen, startup, settle, pipe, first,
                  turns, idleNoted>>
 
@@ -313,7 +364,7 @@ ToolEnd(t) ==
   /\ Emit(<<Hook("PostToolUse", t, "")>>)
   /\ running' = running \ {t} /\ allowed' = allowed \ {t}
   /\ UNCHANGED <<phase, started, open, asked, state, asks, askGen, startup, settle, first,
-                 answering, turns, idleNoted>>
+                 answering, seen, resolving, turns, idleNoted>>
 
 \* A declined call or an Esc on a prompt. claude ends the turn and fires no hook (the settle
 \* idles it); codex either aborts the turn with Interrupt or, if CodexDeclineContinues, goes on
@@ -327,18 +378,20 @@ DeclineHooks(t) ==
 DeclineEnds(t, by) ==
   /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
   /\ IF Claude THEN UNCHANGED pipe ELSE Emit(DeclineHooks(t))
+  /\ Resolve({t})
   /\ IF by = "person"
      THEN settle' = NoteInput(state) /\ UNCHANGED answering
      ELSE answering' = askGen /\ UNCHANGED settle
 Decline(t) ==
   /\ AgentReady
-  /\ t \in open
+  /\ t \in open /\ Shown(t)
   /\ \E by \in IF SpawnerAnswers /\ Asking(state) /\ answering = -1 /\ Claude
                THEN {"person", "spawner"} ELSE {"person"}:
        \/ DeclineEnds(t, by)
        \/ /\ Codex /\ CodexDeclineContinues /\ by = "person"
           /\ open' = open \ {t} /\ running' = running \ {t}
           /\ settle' = NoteInput(state)
+          /\ Resolve({t})
           /\ UNCHANGED <<phase, pipe, answering, allowed>>
   /\ UNCHANGED <<started, asked, state, asks, askGen, startup, first, turns, idleNoted>>
 
@@ -348,7 +401,7 @@ TurnEnds ==
   /\ Emit(<<Hook("Stop", NoTool, "")>>)
   /\ phase' = "prompt"
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, first,
-                 answering, turns, idleNoted>>
+                 answering, seen, resolving, turns, idleNoted>>
 
 \* Esc mid-turn, by the person or a spawner's interrupt (spawn.rs:1517 note_input). Once
 \* opencode's run is interrupted, its plugin marks a reply to an ask still open as outside the
@@ -359,6 +412,7 @@ Interrupt ==
   /\ IF Claude THEN UNCHANGED pipe ELSE Emit(<<Hook("Interrupt", NoTool, "")>>)
   /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
   /\ settle' = NoteInput(state)
+  /\ Resolve(AllTools)
   /\ UNCHANGED <<started, asked, state, asks, askGen, startup, first, answering, turns, idleNoted>>
 
 \* claude's idle_prompt Notification, after a minute at its input box: long after any settle
@@ -369,14 +423,14 @@ IdleNotice ==
   /\ Emit(<<Hook("Notification", NoTool, "idle_prompt")>>)
   /\ idleNoted' = TRUE
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle, first,
-                 answering, turns>>
+                 answering, seen, resolving, turns>>
 
 Next ==
-  \/ Deliver \/ SettleWake \/ StartupPoll \/ SendFirst \/ AnswerLands
+  \/ Deliver \/ SettleWake \/ StartupPoll \/ SendFirst \/ AnswerLands \/ ResolvedLands
   \/ PersonTrust \/ SpawnerTrust \/ Boot \/ PersonPrompt \/ AskQuestion \/ TurnEnds \/ Interrupt
   \/ IdleNotice
   \/ \E t \in AllTools: ToolStart(t) \/ AskPermission(t) \/ PersonAllow(t) \/ SpawnerAllow(t)
-                        \/ ToolEnd(t) \/ Decline(t)
+                        \/ ToolEnd(t) \/ Decline(t) \/ RequestSeen(t)
   \/ (turns = MaxTurns /\ phase = "prompt" /\ UNCHANGED vars)
 
 Spec == Init /\ [][Next]_vars
@@ -386,7 +440,7 @@ Spec == Init /\ [][Next]_vars
 \* Nothing left to change the state: every hook folded, no settle armed, no answer landing,
 \* and first_prompt's loop has nothing left to do.
 Quiescent ==
-  /\ pipe = <<>> /\ settle = "off" /\ answering = -1 /\ allowed = {}
+  /\ pipe = <<>> /\ settle = "off" /\ answering = -1 /\ resolving = {} /\ allowed = {}
   /\ ~(first = "owed" /\ StartupEffect # <<state, startup>>)
   /\ ~(first = "owed" /\ CanPaste /\ turns < MaxTurns)
 
@@ -405,7 +459,8 @@ BusyWhileTurn ==
 \* Once a call's ask was allowed and the call runs on, with nothing left to fold, it doesn't
 \* read asking, though its PostToolUse comes only when the call ends.
 AnsweredNotAsking ==
-  pipe = <<>> /\ settle = "off" /\ answering = -1 /\ phase = "turn" /\ open = {} /\ allowed # {}
+  pipe = <<>> /\ settle = "off" /\ answering = -1 /\ resolving = {} /\ phase = "turn" /\ open = {}
+    /\ allowed # {}
     => ~Asking(state)
 
 \* A launch's first prompt is pasted once the agent is at its input box.

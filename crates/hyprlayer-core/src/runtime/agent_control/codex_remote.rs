@@ -55,6 +55,12 @@ mod unix {
     /// The dialog's height above its key hints (observed 0.164.0: 7 rows).
     const REVIEW_ROWS: usize = 12;
     const ESC: &[u8] = b"\x1b";
+    /// The requests a codex TUI shows as an approval, each after its `PermissionRequest` hook.
+    const APPROVALS: [&str; 3] = [
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "item/permissions/requestApproval",
+    ];
 
     /// One app-server, run like the TUI (a login shell, in the worktree) with the agent's identity env.
     pub(crate) struct AppServerSpec {
@@ -105,6 +111,8 @@ mod unix {
         mode_reported: bool,
         /// What the bar changed; a thread change is the thread's alone, so a new one takes them again.
         picked: Picks,
+        /// Approval requests the TUI holds open, by request id, with the ask each arrived in.
+        approvals: HashMap<String, u64>,
     }
 
     impl State {
@@ -444,7 +452,10 @@ mod unix {
                     }
                 }
                 // Approvals fan out to every client; the TUI answers them, so a request is never ours to.
-                (Some(_), Some(_)) => {}
+                (Some(id), Some(method)) => {
+                    let params = message.get("params").unwrap_or(&Value::Null);
+                    self.requested(id, method, params);
+                }
                 (None, Some(method)) => {
                     let params = message.get("params").unwrap_or(&Value::Null);
                     self.notified(method, params);
@@ -468,14 +479,20 @@ mod unix {
                 }
                 return;
             }
-            let ours = params
-                .get("threadId")
-                .and_then(Value::as_str)
-                .is_some_and(|id| self.lock().thread.as_deref() == Some(id));
-            if !ours {
+            if !self.ours(params) {
                 return;
             }
             match method {
+                // No hook says an approval was answered, and the call it allowed may run for
+                // minutes before its `PostToolUse`.
+                "serverRequest/resolved" => {
+                    let ask = params
+                        .get("requestId")
+                        .and_then(|id| self.lock().approvals.remove(&id.to_string()));
+                    if let (Some(ask), Some(agents)) = (ask, self.agents.upgrade()) {
+                        agents.approval_resolved(&self.terminal_id, ask);
+                    }
+                }
                 "thread/status/changed" => {
                     match params.pointer("/status/type").and_then(Value::as_str) {
                         Some("active") => {
@@ -508,6 +525,28 @@ mod unix {
                     }
                 }
                 _ => {}
+            }
+        }
+
+        fn ours(&self, params: &Value) -> bool {
+            params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| self.lock().thread.as_deref() == Some(id))
+        }
+
+        /// The TUI's hook has folded by now: codex sends the request once its `PermissionRequest`
+        /// hook returns, and the hook waits for the server.
+        fn requested(&self, id: &Value, method: &str, params: &Value) {
+            if !APPROVALS.contains(&method) || !self.ours(params) {
+                return;
+            }
+            let ask = self
+                .agents
+                .upgrade()
+                .and_then(|agents| agents.ask_of(&self.terminal_id));
+            if let Some(ask) = ask {
+                self.lock().approvals.insert(id.to_string(), ask);
             }
         }
 

@@ -15,7 +15,7 @@ use tokio::sync::broadcast;
 use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
-use super::pty_controls::{footer_mode, ready};
+use super::pty_controls::{codex_ready, footer_mode, ready};
 use super::rollout::RolloutTail;
 use super::TokenGuard;
 use crate::codex::protocol::plan_events;
@@ -26,12 +26,22 @@ use crate::terminal::screen::Screen;
 use crate::terminal::{PtySession, RingReader};
 
 pub(crate) const CLAUDE_ENGINE: &str = "claude-code";
+const CODEX_ENGINE: &str = "codex";
+/// How long a resumed embedded codex gets to show its composer, past an update or hook prompt.
+const COMPOSER_WAIT: Duration = Duration::from_secs(600);
+const COMPOSER_POLL: Duration = Duration::from_millis(250);
 pub(crate) const ANTIGRAVITY_ENGINE: &str = "antigravity";
 pub(crate) const OPENCODE_ENGINE: &str = "opencode";
 
 /// The engines a launch can hook, so that they report their turns, asks and sessions.
 pub(crate) fn hookable(engine_id: &str) -> bool {
-    [CLAUDE_ENGINE, "codex", ANTIGRAVITY_ENGINE, OPENCODE_ENGINE].contains(&engine_id)
+    [
+        CLAUDE_ENGINE,
+        CODEX_ENGINE,
+        ANTIGRAVITY_ENGINE,
+        OPENCODE_ENGINE,
+    ]
+    .contains(&engine_id)
 }
 pub const LAST_REPLY_BYTES: usize = 4 * 1024;
 const ACTIVITY_THROTTLE: Duration = Duration::from_millis(500);
@@ -114,6 +124,9 @@ struct Entry {
     context_saved_at: Option<Instant>,
     /// Hooked claude only: what the change driver reads.
     screen: Option<Arc<Screen>>,
+    /// A hooked codex with no app-server, which would report an answered approval and a resumed
+    /// thread loaded: the settle and the resume watch read its composer instead.
+    codex_screen: Option<Arc<Screen>>,
     /// Held by an agent's message or a change from the bar, so their keystrokes never interleave.
     input: Arc<tokio::sync::Mutex<()>>,
     /// Until when a footer follower reads the screen; each report extends it rather than spawning another.
@@ -366,6 +379,8 @@ impl PtyAgents {
             claude_tasks,
         } = launch;
         let screen = (agent.hooked && agent.engine_id == CLAUDE_ENGINE).then(|| session.screen());
+        let codex_screen = (agent.hooked && agent.engine_id == CODEX_ENGINE && remote.is_none())
+            .then(|| session.screen());
         agent.status.controllable = screen.is_some() || remote.is_some();
         let terminal_id = agent.terminal_id.clone();
         self.clear_empty_reply_cache(&terminal_id);
@@ -410,6 +425,7 @@ impl PtyAgents {
                 finished_task_ids: HashSet::new(),
                 context_saved_at: None,
                 screen,
+                codex_screen,
                 input: Arc::default(),
                 footer_watch: None,
                 switch_pending: false,
@@ -690,6 +706,68 @@ impl PtyAgents {
         self.publish(entry, terminal_id, &before);
     }
 
+    /// The ask a codex app-server's approval request arrived in.
+    #[cfg(unix)]
+    pub(crate) fn ask_of(&self, terminal_id: &str) -> Option<u64> {
+        lock(&self.entries).get(terminal_id).map(|e| e.ask)
+    }
+
+    /// A codex app-server's approval, requested in ask `ask`, was answered. Of several open asks
+    /// the oldest goes, as codex shows its approvals one at a time; a later ask is left alone.
+    #[cfg(unix)]
+    pub(crate) fn approval_resolved(self: &Arc<Self>, terminal_id: &str, ask: u64) {
+        let mut entries = lock(&self.entries);
+        let Some(entry) = entries.get_mut(terminal_id) else {
+            return;
+        };
+        if entry.ask != ask || entry.agent.state != PtyAgentState::AwaitingPermission {
+            return;
+        }
+        let before = entry.agent.clone();
+        if entry.asks.len() > 1 {
+            entry.asks.remove(0);
+        } else {
+            close_ask(entry);
+        }
+        self.publish(entry, terminal_id, &before);
+    }
+
+    /// A resumed embedded codex fires no hook before a prompt, so its composer on screen is the
+    /// TUI up: `Starting` goes `Idle`.
+    pub(crate) fn watch_resumed_codex(self: &Arc<Self>, terminal_id: &str) {
+        let Some(screen) = lock(&self.entries)
+            .get(terminal_id)
+            .and_then(|e| e.codex_screen.clone())
+        else {
+            return;
+        };
+        let agents = self.clone();
+        let id = terminal_id.to_string();
+        tokio::spawn(async move {
+            let deadline = Instant::now() + COMPOSER_WAIT;
+            while !screen.rows().is_some_and(|rows| codex_ready(&rows)) {
+                if Instant::now() >= deadline || !lock(&agents.entries).contains_key(&id) {
+                    return;
+                }
+                tokio::time::sleep(COMPOSER_POLL).await;
+            }
+            agents.tui_up(&id);
+        });
+    }
+
+    fn tui_up(self: &Arc<Self>, terminal_id: &str) {
+        let mut entries = lock(&self.entries);
+        let Some(entry) = entries
+            .get_mut(terminal_id)
+            .filter(|e| e.agent.state == PtyAgentState::Starting)
+        else {
+            return;
+        };
+        let before = entry.agent.clone();
+        entry.agent.state = PtyAgentState::Idle;
+        self.publish(entry, terminal_id, &before);
+    }
+
     pub(crate) fn startup_prompt(self: &Arc<Self>, terminal_id: &str, showing: bool) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
@@ -759,7 +837,7 @@ impl PtyAgents {
         let session = signal_session(signal).or(entry.agent.provider_session_id.as_deref());
         let session = session.map(str::to_string);
         let rollout = transcript
-            .filter(|_| entry.agent.engine_id == "codex" && remote.is_none())
+            .filter(|_| entry.agent.engine_id == CODEX_ENGINE && remote.is_none())
             .map(|path| (entry.rollout.clone(), PathBuf::from(path), session.clone()));
         let claude_tasks = transcript
             .filter(|_| {
@@ -1069,7 +1147,7 @@ impl PtyAgents {
             // Antigravity's screen watcher sees a cancelled turn itself, and quiet there isn't idle.
             if !entry.agent.hooked
                 || entry.agent.engine_id == ANTIGRAVITY_ENGINE
-                || !settles(entry.agent.state, entry.screen.is_some())
+                || !settles(entry.agent.state, read_screen(entry).is_some())
             {
                 return;
             }
@@ -1088,9 +1166,9 @@ impl PtyAgents {
         tokio::spawn(async move { agents.settle(reader, &id).await });
     }
 
-    /// 2 s of no output and no signal since the last input → idle, once claude's screen shows its
-    /// input box; output under that box with an ask open is the allowed call running, since no hook
-    /// reports an answered permission. Gives up after 30 s of output.
+    /// 2 s of no output and no signal since the last input → idle, once the screen shows claude's
+    /// input box or an embedded codex's composer; output under it with an ask open is the allowed
+    /// call running, since no hook reports an answered permission. Gives up after 30 s of output.
     async fn settle(&self, mut reader: RingReader, terminal_id: &str) {
         loop {
             let quiet = tokio::time::timeout(SETTLE_QUIET, reader.skip()).await;
@@ -1101,13 +1179,11 @@ impl PtyAgents {
             let Some(arm) = entry.settle else {
                 return;
             };
-            let stale =
-                entry.signals != arm.signals || !settles(entry.agent.state, entry.screen.is_some());
+            let stale = entry.signals != arm.signals
+                || !settles(entry.agent.state, read_screen(entry).is_some());
             // A person moving a prompt's highlight is input too; the prompt is still open.
-            let boxed = entry
-                .screen
-                .as_ref()
-                .is_none_or(|screen| screen.rows().is_some_and(|rows| ready(&rows)));
+            let boxed = read_screen(entry)
+                .is_none_or(|(screen, ready)| screen.rows().is_some_and(|rows| ready(&rows)));
             match quiet {
                 Ok(true) if !stale && arm.at.elapsed() < SETTLE_GIVE_UP => {
                     if boxed && asking(entry.agent.state) {
@@ -1460,7 +1536,21 @@ fn unprompt(agent: &mut PtyAgent) {
     }
 }
 
-/// Without a screen to read (codex), a quiet ask can't be told from a denied one.
+/// Whether a screen shows the agent's input box.
+type InputBox = fn(&[String]) -> bool;
+
+/// The screen the settle reads, and how it knows the agent's input box.
+fn read_screen(entry: &Entry) -> Option<(&Arc<Screen>, InputBox)> {
+    let claude = entry.screen.as_ref().map(|s| (s, ready as InputBox));
+    claude.or_else(|| {
+        entry
+            .codex_screen
+            .as_ref()
+            .map(|s| (s, codex_ready as InputBox))
+    })
+}
+
+/// Without a screen to read (a codex over its app-server), a quiet ask can't be told from a denied one.
 fn settles(state: PtyAgentState, mirrored: bool) -> bool {
     match state {
         PtyAgentState::Working => true,
