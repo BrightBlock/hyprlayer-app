@@ -13,6 +13,16 @@ struct LiveSession {
     handed: HashSet<String>,
     /// Whether a background task was open when the log ended at this sequence.
     background: Option<(i64, bool)>,
+    lead: Option<LeadLaunch>,
+}
+
+/// What a Lead's harness was launched with, so a change relaunches it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeadLaunch {
+    pub project_path: String,
+    pub prompt: String,
+    /// A person's Restart that came mid-turn, waiting for the next one.
+    pub restart_asked: bool,
 }
 
 #[derive(Default)]
@@ -39,6 +49,7 @@ impl SessionRegistry {
                 permission_mode,
                 handed: HashSet::new(),
                 background: None,
+                lead: None,
             },
         );
     }
@@ -51,6 +62,28 @@ impl SessionRegistry {
     pub(crate) async fn set_background(&self, id: &str, seq: i64, pending: bool) {
         if let Some(session) = self.live.lock().await.get_mut(id) {
             session.background = Some((seq, pending));
+        }
+    }
+
+    pub(crate) async fn set_lead_launch(&self, id: &str, launch: LeadLaunch) {
+        if let Some(session) = self.live.lock().await.get_mut(id) {
+            session.lead = Some(launch);
+        }
+    }
+
+    pub(crate) async fn lead_launch(&self, id: &str) -> Option<LeadLaunch> {
+        self.live.lock().await.get(id)?.lead.clone()
+    }
+
+    pub(crate) async fn ask_lead_restart(&self, id: &str) {
+        if let Some(lead) = self
+            .live
+            .lock()
+            .await
+            .get_mut(id)
+            .and_then(|s| s.lead.as_mut())
+        {
+            lead.restart_asked = true;
         }
     }
 

@@ -1939,3 +1939,142 @@ fn home_opens_the_library_unscoped(cx: &mut gpui::TestAppContext) {
     h.nav.update(vcx, |n, cx| n.open_library_unscoped(cx));
     assert_eq!(scope(vcx), None);
 }
+
+/// A peer announcing `features` that answers `restart_lead` with `now` and notes the project,
+/// lists `leads`, and refuses anything else.
+fn lead_restart_server(
+    io: &Io,
+    features: Vec<String>,
+    leads: Vec<LeadView>,
+    now: bool,
+) -> (Arc<RpcClient>, Arc<std::sync::Mutex<Vec<String>>>) {
+    use hyprlayer_proto::{Outcome, WireError, PROTOCOL_VERSION};
+    use hyprlayer_server::rpc::{Request, Response};
+    use hyprlayer_server::transport::{Control, FrameReader, FrameWriter};
+    let restarted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let noted = restarted.clone();
+    let client = io.handle().block_on(async move {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let (rd, wr) = tokio::io::split(theirs);
+            let (mut reader, mut writer) = (FrameReader::new(rd), FrameWriter::new(wr));
+            let _ = reader.next_control().await;
+            let hello = Control::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                build: None,
+                version: None,
+                features,
+                stream_window: None,
+            };
+            let _ = writer.write_control(&hello).await;
+            while let Ok(Some(control)) = reader.next_control().await {
+                let Control::Request { id, body } = control else {
+                    continue;
+                };
+                let outcome = match body {
+                    // server-compat: gated on lead_restart
+                    Request::RestartLead { project_path } => {
+                        noted.lock().unwrap().push(project_path);
+                        Outcome::Ok(Response::RestartLead(now))
+                    }
+                    Request::ListLeads {} => Outcome::Ok(Response::ListLeads(leads.clone())),
+                    _ => Outcome::Err(WireError::internal("not scripted")),
+                };
+                let _ = writer
+                    .write_control(&Control::Response { id, outcome })
+                    .await;
+            }
+        });
+        RpcClient::connect(ours).await.expect("the peer says hello")
+    });
+    (client, restarted)
+}
+
+fn open_lead_panel(
+    features: Vec<String>,
+    now: bool,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    ShellHarness,
+    &mut VisualTestContext,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let proj = "/tmp/proj-a";
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj, "Alpha")],
+        vec![sample_workstream(
+            proj,
+            "ws-lead",
+            "Lead",
+            Stage::General,
+            None,
+            None,
+        )],
+        Vec::new(),
+        vec![sample_lead(proj)],
+        cx,
+    );
+    let (client, restarted) = lead_restart_server(&h.io, features, vec![sample_lead(proj)], now);
+    h.connection
+        .update(vcx, |c, cx| c.attach_for_test(client, cx));
+    h.nav.update(vcx, |n, cx| n.go(Route::project(proj), cx));
+    draw(vcx);
+    let lead_dock = h.nav.read_with(vcx, |n, _| n.lead_dock.clone());
+    vcx.update(|window, cx| {
+        lead_dock.update(cx, |d, cx| {
+            d.lead_go(DockEvent::Expand, window, cx);
+            d.lead_go(DockEvent::Settled, window, cx);
+        });
+    });
+    draw(vcx);
+    (h, vcx, restarted)
+}
+
+fn toast_after(h: &ShellHarness, vcx: &mut VisualTestContext) -> Option<String> {
+    for _ in 0..50 {
+        draw(vcx);
+        let shown = h.nav.read_with(vcx, |n, _| {
+            n.toast.as_ref().map(|t| t.dump()["message"].to_string())
+        });
+        if shown.is_some() {
+            return shown;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    None
+}
+
+#[gpui::test]
+fn the_lead_panels_restart_restarts_the_projects_lead(cx: &mut gpui::TestAppContext) {
+    let features = vec![hyprlayer_proto::LEAD_RESTART.to_string()];
+    let (h, vcx, restarted) = open_lead_panel(features, true, cx);
+
+    click_tracked(vcx, "lead-dock-panel-restart");
+
+    assert_eq!(toast_after(&h, vcx).as_deref(), Some("\"Lead restarted\""));
+    assert_eq!(*restarted.lock().unwrap(), ["/tmp/proj-a"]);
+}
+
+#[gpui::test]
+fn a_restart_mid_turn_says_it_waits_for_the_turn(cx: &mut gpui::TestAppContext) {
+    let features = vec![hyprlayer_proto::LEAD_RESTART.to_string()];
+    let (h, vcx, _) = open_lead_panel(features, false, cx);
+
+    click_tracked(vcx, "lead-dock-panel-restart");
+
+    assert_eq!(
+        toast_after(&h, vcx).as_deref(),
+        Some("\"The Lead restarts once its turn ends\"")
+    );
+}
+
+#[gpui::test]
+fn an_older_server_is_never_asked_to_restart_the_lead(cx: &mut gpui::TestAppContext) {
+    let (h, vcx, restarted) = open_lead_panel(Vec::new(), true, cx);
+
+    click_tracked(vcx, "lead-dock-panel-restart");
+
+    let shown = toast_after(&h, vcx).unwrap_or_default();
+    assert!(shown.contains("can't restart the Lead"), "{shown}");
+    assert!(restarted.lock().unwrap().is_empty());
+}

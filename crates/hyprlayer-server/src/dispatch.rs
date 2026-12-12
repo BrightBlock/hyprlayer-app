@@ -3396,6 +3396,14 @@ impl Dispatch for Server {
             .wire()
     }
 
+    async fn restart_lead(&self, project_path: String) -> Result<bool, WireError> {
+        self.runtime
+            .agent_control()
+            .restart_lead(&project_path)
+            .await
+            .wire()
+    }
+
     async fn list_lead_queue(&self, project_path: String) -> Result<Vec<LeadQueueItem>, WireError> {
         self.runtime
             .agent_control()
