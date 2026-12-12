@@ -25,9 +25,12 @@ use super::agent_control::claude_tasks::ClaudeTaskTail;
 use super::agent_control::codex_remote;
 use super::agent_control::codex_remote::CodexRemote;
 use super::agent_control::pty_agents::{
-    is_terminal_reply, CodexGate, Ended, PtyLaunchEntry, ANTIGRAVITY_ENGINE, CLAUDE_ENGINE,
+    hookable, is_terminal_reply, CodexGate, Ended, PtyLaunchEntry, ANTIGRAVITY_ENGINE,
+    CLAUDE_ENGINE, OPENCODE_ENGINE,
 };
-use super::agent_control::{antigravity, inject, resume, spawn, AgentIdentity};
+use super::agent_control::{
+    antigravity, inject, resume, spawn, AgentControlEndpoint, AgentIdentity,
+};
 use super::HyprlayerRuntime;
 
 type CodexGateCell = tokio::sync::OnceCell<CodexGate>;
@@ -513,6 +516,7 @@ impl TerminalService<'_> {
             })
             .await;
         let gate = CodexGateCell::new();
+        let mut env = self.runtime.child_env().await;
         let injected = match &identity {
             Some((identity_env, _)) => {
                 self.injected_args(
@@ -520,6 +524,7 @@ impl TerminalService<'_> {
                     &terminal_id,
                     &ws,
                     identity_env,
+                    &env,
                     mode,
                     &req.session,
                     &gate,
@@ -562,8 +567,10 @@ impl TerminalService<'_> {
         let launched_bypass = session.bypass;
         let launched_permission_mode = session.permission_mode.clone();
         let (identity_env, token) = identity.unzip();
-        let mut env = self.runtime.child_env().await;
         env.extend(identity_env.unwrap_or_default());
+        let (injected, injected_env) =
+            injected.map_or((None, Vec::new()), |i| (Some(i.args), i.env));
+        set_env(&mut env, injected_env);
         #[cfg(unix)]
         let remote = match injected.as_ref().filter(|_| hooked_codex) {
             Some(config) => {
@@ -841,18 +848,114 @@ impl TerminalService<'_> {
         terminal_id: &str,
         ws: &Workstream,
         identity_env: &[(String, String)],
+        env: &[(String, String)],
         mode: PermissionMode,
         session: &PtyLaunchSession,
         gate: &CodexGateCell,
-    ) -> Option<Vec<String>> {
-        if !matches!(
-            engine.id.as_str(),
-            "claude-code" | "codex" | ANTIGRAVITY_ENGINE
-        ) {
+    ) -> Option<Injected> {
+        if !hookable(&engine.id) {
             return None;
         }
         let endpoint = self.runtime.agent_control_endpoint.as_ref()?;
         let ctl = &endpoint.ctl;
+        if engine.id == OPENCODE_ENGINE {
+            return self.opencode_injection(engine, terminal_id, ctl, identity_env, env, mode);
+        }
+        self.hook_args(
+            engine,
+            terminal_id,
+            ws,
+            identity_env,
+            mode,
+            session,
+            gate,
+            ctl,
+            endpoint,
+        )
+        .await
+        .map(|args| Injected {
+            args,
+            env: Vec::new(),
+        })
+    }
+
+    /// The plugin that pipes opencode's events to its hook, and the config that loads it with
+    /// the MCP server. `None` when the engine's args pick a server of their own.
+    fn opencode_injection(
+        &self,
+        engine: &Engine,
+        terminal_id: &str,
+        ctl: &Path,
+        identity_env: &[(String, String)],
+        env: &[(String, String)],
+        mode: PermissionMode,
+    ) -> Option<Injected> {
+        if engine
+            .args
+            .iter()
+            .any(|a| a == "--server" || a.starts_with("--server="))
+        {
+            tracing::info!("opencode launches unhooked: its args name a server of their own");
+            return None;
+        }
+        let agents = &self.runtime.pty_agents;
+        let written = agents
+            .write_launch_subpath(
+                terminal_id,
+                Path::new("opencode/plugin/package.json"),
+                inject::OPENCODE_PLUGIN_PACKAGE.as_bytes(),
+            )
+            .and_then(|_| {
+                agents.write_launch_subpath(
+                    terminal_id,
+                    Path::new("opencode/plugin/index.js"),
+                    inject::opencode_plugin(ctl).as_bytes(),
+                )
+            });
+        let plugin_dir = match written {
+            Ok(path) => path.parent()?.to_path_buf(),
+            Err(e) => {
+                tracing::warn!("opencode launches unhooked: cannot write its plugin: {e}");
+                return None;
+            }
+        };
+        let existing = |key: &str| {
+            env.iter()
+                .rev()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        let config = inject::opencode_config_content(
+            existing("OPENCODE_CONFIG_CONTENT"),
+            &plugin_dir,
+            ctl,
+            identity_env,
+            mode != PermissionMode::BypassPermissions,
+        );
+        // The todo tool is what fills an opencode agent's Tasks; opencode leaves it off by default.
+        let flags = crate::opencode::runtime::flags_with_todo(existing("OPENCODE_FLAGS"));
+        Some(Injected {
+            args: vec![inject::OPENCODE_STANDALONE.to_string()],
+            env: vec![
+                ("OPENCODE_CONFIG_CONTENT".into(), config),
+                ("OPENCODE_FLAGS".into(), flags),
+            ],
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn hook_args(
+        &self,
+        engine: &Engine,
+        terminal_id: &str,
+        ws: &Workstream,
+        identity_env: &[(String, String)],
+        mode: PermissionMode,
+        session: &PtyLaunchSession,
+        gate: &CodexGateCell,
+        ctl: &Path,
+        endpoint: &AgentControlEndpoint,
+    ) -> Option<Vec<String>> {
         if engine
             .args
             .iter()
@@ -1613,6 +1716,18 @@ pub fn login_shell_args(command: &str) -> Vec<String> {
             command.to_string(),
         ]
     }
+}
+
+/// What a launch adds so its engine reports back: args ahead of the engine's own, and env.
+struct Injected {
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+/// Each pair replaces any the env already holds for its key.
+fn set_env(env: &mut Vec<(String, String)>, pairs: Vec<(String, String)>) {
+    env.retain(|(key, _)| !pairs.iter().any(|(k, _)| k == key));
+    env.extend(pairs);
 }
 
 #[cfg(test)]

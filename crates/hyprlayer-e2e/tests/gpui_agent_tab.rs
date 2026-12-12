@@ -1101,7 +1101,7 @@ fn gpui_agent_tab() {
         })
     });
     j.guard(
-        "the menu lists Claude Code, Codex and Antigravity but not the disabled Gemini, marks Codex, and Codex opens a codex agent tab",
+        "the menu lists Claude Code, Codex, Antigravity and OpenCode but not the disabled Gemini, marks Codex, and Codex opens a codex agent tab",
         shown
             && opened
             && order
@@ -1110,6 +1110,7 @@ fn gpui_agent_tab() {
                     "claude-code",
                     "codex",
                     "antigravity",
+                    "opencode",
                     "chat",
                     "configure",
                 ]

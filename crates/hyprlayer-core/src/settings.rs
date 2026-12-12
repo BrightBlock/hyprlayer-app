@@ -763,6 +763,7 @@ impl Engine {
             Engine::builtin("codex", "Codex", "◆", "--color-validate", "codex"),
             Engine::builtin("gemini", "Gemini", "✦", "--color-brand", "gemini"),
             Engine::builtin("antigravity", "Antigravity", "◉", "--color-commit", "agy"),
+            Engine::builtin("opencode", "OpenCode", "◇", "--color-accent", "opencode"),
         ]
     }
 }
@@ -1342,7 +1343,10 @@ mod tests {
             .iter()
             .map(|e| e.id.as_str())
             .collect();
-        assert_eq!(ids, ["claude-code", "codex", "gemini", "antigravity"]);
+        assert_eq!(
+            ids,
+            ["claude-code", "codex", "gemini", "antigravity", "opencode"]
+        );
         assert!(s.multiplexer.engines.iter().all(|e| e.builtin && e.enabled));
     }
 

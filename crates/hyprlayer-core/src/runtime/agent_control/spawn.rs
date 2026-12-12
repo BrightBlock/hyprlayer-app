@@ -14,7 +14,9 @@ use tokio::time::Instant;
 
 use super::antigravity;
 use super::notices::Cut;
-use super::pty_agents::{asking, PtyAgents, PtySnapshot, ANTIGRAVITY_ENGINE};
+use super::pty_agents::{
+    asking, hookable, PtyAgents, PtySnapshot, ANTIGRAVITY_ENGINE, OPENCODE_ENGINE,
+};
 use super::pty_controls::{self, composing};
 use super::resume::{ResumeCause, Resumed};
 use super::{blocking, denied, in_project, AgentControlService, AgentIdentity};
@@ -775,12 +777,7 @@ impl AgentControlService<'_> {
             )));
         }
         let prompted = stage.is_some() || prompt.as_ref().is_some_and(|p| !p.trim().is_empty());
-        if prompted
-            && !matches!(
-                engine_id.as_str(),
-                "claude-code" | "codex" | ANTIGRAVITY_ENGINE
-            )
-        {
+        if prompted && !hookable(&engine_id) {
             self.check_unhooked_input(identity, false).await?;
         }
         // Asking for a mode makes the spawn check refuse one above the caller's.
@@ -1646,6 +1643,8 @@ async fn first_prompt(
                 .is_some_and(|now| now.agent.state == PtyAgentState::Starting)
         };
         let codex = launch.agent.engine_id == "codex";
+        // opencode's plugin idles it once its server is up, which can be before the TUI has drawn.
+        let mut painted = launch.agent.engine_id != OPENCODE_ENGINE;
         let mut reader = launch.session.subscribe();
         loop {
             if agents.snapshot(&terminal_id).is_none() {
@@ -1664,6 +1663,13 @@ async fn first_prompt(
                     continue;
                 }
                 None => {}
+            }
+            if idle() && !painted {
+                if !quiet_spell(&mut reader).await {
+                    break None;
+                }
+                painted = true;
+                continue;
             }
             if idle() {
                 let _input = launch.input.lock().await;
