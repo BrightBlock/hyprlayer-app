@@ -40,6 +40,7 @@ FAIL PtySessionRow-claude-async.ResumeMatchesCut        # findings 7, 8
 FAIL PtySessionRow-claude-async.ResumesItsConversation  # findings 7, 8
 PASS PtySessionRow-claude-async.ResumeSettles
 FAIL PtySessionRow-claude-async.NeverResumed            # not a rule: must FAIL (the path is reachable)
+FAIL PtySessionRow-claude-async.NeverReopened           # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-claude.TypeOK
 PASS PtySessionRow-claude.SessionDataFresh
 PASS PtySessionRow-claude.RowMatchesLive
@@ -47,6 +48,7 @@ PASS PtySessionRow-claude.ResumeMatchesCut
 PASS PtySessionRow-claude.ResumesItsConversation
 PASS PtySessionRow-claude.ResumeSettles
 FAIL PtySessionRow-claude.NeverResumed                  # not a rule: must FAIL (the path is reachable)
+FAIL PtySessionRow-claude.NeverReopened                 # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-claude-crash.TypeOK
 PASS PtySessionRow-claude-crash.SessionDataFresh
 PASS PtySessionRow-claude-crash.RowMatchesLive
@@ -54,6 +56,7 @@ FAIL PtySessionRow-claude-crash.ResumeMatchesCut        # finding 7: a crash los
 FAIL PtySessionRow-claude-crash.ResumesItsConversation  # finding 7
 PASS PtySessionRow-claude-crash.ResumeSettles
 FAIL PtySessionRow-claude-crash.NeverResumed            # not a rule: must FAIL (the path is reachable)
+FAIL PtySessionRow-claude-crash.NeverReopened           # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-claude-fixed.TypeOK
 PASS PtySessionRow-claude-fixed.SessionDataFresh
 PASS PtySessionRow-claude-fixed.RowMatchesLive
@@ -61,6 +64,7 @@ PASS PtySessionRow-claude-fixed.ResumeMatchesCut
 PASS PtySessionRow-claude-fixed.ResumesItsConversation
 PASS PtySessionRow-claude-fixed.ResumeSettles
 FAIL PtySessionRow-claude-fixed.NeverResumed            # not a rule: must FAIL (the path is reachable)
+FAIL PtySessionRow-claude-fixed.NeverReopened           # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-codex-async.TypeOK
 FAIL PtySessionRow-codex-async.SessionDataFresh         # finding 8
 PASS PtySessionRow-codex-async.RowMatchesLive
@@ -68,6 +72,7 @@ FAIL PtySessionRow-codex-async.ResumeMatchesCut         # findings 7, 8
 FAIL PtySessionRow-codex-async.ResumesItsConversation   # findings 7, 8
 PASS PtySessionRow-codex-async.ResumeSettles
 FAIL PtySessionRow-codex-async.NeverResumed             # not a rule: must FAIL (the path is reachable)
+FAIL PtySessionRow-codex-async.NeverReopened            # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-codex-embedded.TypeOK
 FAIL PtySessionRow-codex-embedded.SessionDataFresh      # finding 9, accepted: codex 0.174 sends no hook at /new; display only
 PASS PtySessionRow-codex-embedded.RowMatchesLive
@@ -75,6 +80,7 @@ PASS PtySessionRow-codex-embedded.ResumeMatchesCut
 PASS PtySessionRow-codex-embedded.ResumesItsConversation
 FAIL PtySessionRow-codex-embedded.ResumeSettles         # finding 11: an embedded codex has no signal that its resumed TUI is up
 FAIL PtySessionRow-codex-embedded.NeverResumed          # not a rule: must FAIL (the path is reachable)
+FAIL PtySessionRow-codex-embedded.NeverReopened         # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-codex.TypeOK
 PASS PtySessionRow-codex.SessionDataFresh
 PASS PtySessionRow-codex.RowMatchesLive
@@ -82,3 +88,46 @@ PASS PtySessionRow-codex.ResumeMatchesCut
 PASS PtySessionRow-codex.ResumesItsConversation
 PASS PtySessionRow-codex.ResumeSettles
 FAIL PtySessionRow-codex.NeverResumed                   # not a rule: must FAIL (the path is reachable)
+FAIL PtySessionRow-codex.NeverReopened                  # not a rule: must FAIL (an idle agent comes back)
+PASS PtyReopen.TypeOK
+PASS PtyReopen.OneAgent
+PASS PtyReopen.OpenTabsComeBack
+PASS PtyReopen.ClosedStaysDown
+PASS PtyReopen.ResumesItsConversation
+PASS PtyReopen.KeepsItsReply
+FAIL PtyReopen.NeverBack                                # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-close-first.TypeOK
+PASS PtyReopen-close-first.OneAgent
+FAIL PtyReopen-close-first.OpenTabsComeBack             # finding 13: the Restart closed the old PTY, which dropped its row
+PASS PtyReopen-close-first.ClosedStaysDown
+PASS PtyReopen-close-first.ResumesItsConversation
+FAIL PtyReopen-close-first.KeepsItsReply                # finding 13
+FAIL PtyReopen-close-first.NeverBack                    # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-idle-stays.TypeOK
+PASS PtyReopen-idle-stays.OneAgent
+FAIL PtyReopen-idle-stays.OpenTabsComeBack              # finding 14: an idle agent stayed down after a restart
+PASS PtyReopen-idle-stays.ClosedStaysDown
+PASS PtyReopen-idle-stays.ResumesItsConversation
+PASS PtyReopen-idle-stays.KeepsItsReply
+FAIL PtyReopen-idle-stays.NeverBack                     # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-launch-session.TypeOK
+FAIL PtyReopen-launch-session.OneAgent                  # finding 12: a Restart resumed the pre-/clear session, so supersede missed the agent
+PASS PtyReopen-launch-session.OpenTabsComeBack
+FAIL PtyReopen-launch-session.ClosedStaysDown           # finding 12
+FAIL PtyReopen-launch-session.ResumesItsConversation    # finding 12
+FAIL PtyReopen-launch-session.KeepsItsReply             # finding 12
+FAIL PtyReopen-launch-session.NeverBack                 # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-main.TypeOK
+PASS PtyReopen-main.OneAgent
+FAIL PtyReopen-main.OpenTabsComeBack                    # findings 12-14: main before this fix
+PASS PtyReopen-main.ClosedStaysDown
+FAIL PtyReopen-main.ResumesItsConversation              # findings 12-14
+FAIL PtyReopen-main.KeepsItsReply                       # findings 12-14
+FAIL PtyReopen-main.NeverBack                           # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-unlocked.TypeOK
+FAIL PtyReopen-unlocked.OneAgent                        # finding 15: the server's relaunch and the tab's Restart, unlocked
+PASS PtyReopen-unlocked.OpenTabsComeBack
+FAIL PtyReopen-unlocked.ClosedStaysDown                 # finding 15
+FAIL PtyReopen-unlocked.ResumesItsConversation          # finding 15
+FAIL PtyReopen-unlocked.KeepsItsReply                   # finding 15
+FAIL PtyReopen-unlocked.NeverBack                       # not a rule: must FAIL (an agent runs again after a restart)

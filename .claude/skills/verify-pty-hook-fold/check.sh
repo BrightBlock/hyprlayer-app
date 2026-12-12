@@ -1,5 +1,5 @@
 #!/bin/sh
-# Model-checks PtyAskFold.tla and PtySessionRow.tla one rule at a time and compares with expected.txt.
+# Model-checks PtyAskFold.tla, PtySessionRow.tla and PtyReopen.tla one rule at a time and compares with expected.txt.
 # Usage: check.sh [Model ...]   SRC=dir checks the .tla and .cfg files in dir instead (a break check).
 # Prints one line per rule, PASS or FAIL, and keeps the TLC logs in $OUT (default: a fresh dir under ~/.cache/hyprlayer/tlc; never /tmp, a RAM-backed tmpfs):
 # $OUT/<Model>.<Rule>/tlc.out for each FAIL, $OUT/<Model>.pass/tlc.out for the run every PASS shares.
@@ -10,7 +10,7 @@ src=${SRC:-$here}
 . "$here/../tlc.sh"
 mkdir -p "$HOME/.cache/hyprlayer/tlc"
 out=${OUT:-$(mktemp -d "$HOME/.cache/hyprlayer/tlc/verify-pty-hook-fold.XXXXXX")}
-models=${*:-PtyAskFold PtySessionRow}
+models=${*:-PtyAskFold PtySessionRow PtyReopen}
 mkdir -p "$out"
 
 got=$out/result.txt

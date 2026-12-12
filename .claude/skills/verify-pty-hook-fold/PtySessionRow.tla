@@ -40,10 +40,10 @@ VARIABLES
   resumes,
   \* history for the rules
   cutSess,   \* at the last stop or crash: the session the server knew it mid-turn in, or 0
-  begun,     \* the session of the last SessionStart the server folded
+  begun,     \* the session the server last learned the agent began (SessionStart, a first statusLine)
   lastSess,  \* at the last stop or crash: begun
   resumedSess, \* the session the restart resumed
-  verdict,   \* after a restart: "resumed", "skipped", or "none" yet
+  verdict,   \* after a restart: "resumed" (with the nudge), "reopened" (idle), "skipped", or "none" yet
   turns, restarts
 
 vars == <<alive, sess, began, turn, owed, up, live, st, psid, reply, tasks, ctx, nudge, saved, pipe, side,
@@ -57,7 +57,7 @@ TypeOK ==
   /\ st \in {"Starting", "Idle", "Working", "Exited"}
   /\ psid \in Tag /\ reply \in Tag /\ tasks \in Tag /\ ctx \in Tag
   /\ nudge \in BOOLEAN /\ saved \in RecType /\ row \in RecType
-  /\ verdict \in {"none", "resumed", "skipped"}
+  /\ verdict \in {"none", "resumed", "reopened", "skipped"}
 
 Init ==
   /\ alive = TRUE /\ sess = 1 /\ began = FALSE /\ turn = "idle" /\ owed = FALSE
@@ -169,7 +169,11 @@ Land ==
             [] x.k = "loaded" /\ psid = x.s ->
                  Save(IF st \in {"Starting", "Exited"} THEN "Idle" ELSE st, psid, reply, tasks, ctx)
             [] OTHER -> UNCHANGED <<st, psid, reply, tasks, ctx, nudge, saved, queue>>
-       /\ begun' = IF (x.k = "started" /\ psid # x.s) \/ (x.k = "loaded" /\ psid = x.s) THEN x.s ELSE begun
+       \* The session the server learned: a new thread, a loaded one, or claude's statusLine
+       \* naming the first session before its SessionStart folded.
+       /\ begun' = IF (x.k = "started" /\ psid # x.s) \/ (x.k = "loaded" /\ psid = x.s)
+                      \/ (x.k = "status" /\ psid = 0)
+                   THEN x.s ELSE begun
   /\ UNCHANGED <<alive, sess, began, turn, owed, up, live, pipe, row, resumes, cutSess, lastSess, resumedSess,
                  verdict, turns, restarts>>
 
@@ -271,8 +275,8 @@ Down(graceful) ==
   /\ restarts' = restarts + 1 /\ verdict' = "none"
   /\ UNCHANGED <<sess, began, turn, owed, st, psid, reply, tasks, ctx, nudge, saved, turns, begun>>
 
-\* resume_after_restart → resume_pty → restart_skip (resume.rs:72): only a row that was
-\* mid-turn, with a conversation, under MAX_PTY_RESUMES. relaunch (:260) bumps resumes
+\* resume_after_restart → resume_pty → restart_skip (resume.rs:72): a row that was mid-turn,
+\* with a conversation, under MAX_PTY_RESUMES, resumes its turn; an idle one comes back. relaunch (:260) bumps resumes
 \* (record_pty_resume), launches `--resume <row's session>`, and terminals.rs:696-732 seeds the
 \* entry from the row with the nudge owed. A codex with its app-server follows the thread it
 \* resumes (CodexRemote::resume), and learns when the TUI has loaded it.
@@ -286,6 +290,17 @@ Up ==
           /\ nudge' = TRUE /\ saved' = row /\ resumes' = resumes + 1
           /\ verdict' = "resumed" /\ resumedSess' = row.psid /\ begun' = 0
           /\ side' = IF ~Claude /\ Remote THEN {[k |-> "loaded", s |-> row.psid, tag |-> 0]} ELSE {}
+     \* An idle row: a stop or crash closes no tab, so it comes back as a person's Restart brings
+     \* it (ResumeCause::Reopen): its own conversation, or a fresh one if it never had one, with no
+     \* nudge and no resume counted.
+     ELSE IF ~row.working
+     THEN /\ live' = TRUE /\ alive' = TRUE /\ sess' = IF row.psid # 0 THEN row.psid ELSE sess
+          /\ began' = FALSE /\ owed' = FALSE /\ turn' = "idle" /\ st' = "Starting"
+          /\ psid' = row.psid /\ reply' = row.reply /\ tasks' = row.tasks /\ ctx' = row.ctx
+          /\ nudge' = FALSE /\ saved' = row /\ UNCHANGED resumes
+          /\ verdict' = "reopened" /\ resumedSess' = row.psid /\ begun' = 0
+          /\ side' = IF ~Claude /\ Remote /\ row.psid # 0
+                     THEN {[k |-> "loaded", s |-> row.psid, tag |-> 0]} ELSE {}
      ELSE /\ verdict' = "skipped"
           /\ UNCHANGED <<live, alive, sess, began, turn, owed, st, psid, reply, tasks, ctx, nudge, saved,
                          resumes, resumedSess, begun, side>>
@@ -321,14 +336,17 @@ RowMatchesLive ==
 ResumeMatchesCut ==
   verdict # "none" => ((verdict = "resumed") <=> (cutSess # 0))
 ResumesItsConversation ==
-  verdict = "resumed" => resumedSess = lastSess
+  verdict \in {"resumed", "reopened"} => resumedSess = lastSess
 
 \* A resumed agent at rest whose TUI is up (claude sent SessionStart; codex's signals landed)
 \* doesn't read Starting, so its tab and its spawner's waits see it ready.
 ResumeSettles ==
-  Quiescent /\ live /\ verdict = "resumed" /\ turn = "idle" /\ (Claude => began) => st # "Starting"
+  Quiescent /\ live /\ verdict \in {"resumed", "reopened"} /\ resumedSess # 0 /\ turn = "idle"
+    /\ (Claude => began) => st # "Starting"
 
 \* Not a rule: it must FAIL, which shows a restart resume is reachable, so the two rules above
 \* do not pass for want of one.
 NeverResumed == verdict # "resumed"
+\* Not a rule either: it must FAIL, which shows an idle agent comes back after a restart.
+NeverReopened == verdict # "reopened"
 ================================================================================
